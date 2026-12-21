@@ -15,6 +15,7 @@ logs/
 .env.*
 !.env.example
 githubkey.txt
+githubapi.txt
 
 # IDE / OS
 .vscode/
