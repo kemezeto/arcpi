@@ -1,0 +1,10 @@
+[package]
+name = "arcpi-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+arcpi-contract = { workspace = true }
+rusqlite = { workspace = true }
+tracing = { workspace = true }

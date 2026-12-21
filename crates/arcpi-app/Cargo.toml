@@ -1,0 +1,12 @@
+[package]
+name = "arcpi-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+arcpi-contract = { workspace = true }
+arcpi-core = { workspace = true }
+arcpi-ui = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
