@@ -1,7 +1,7 @@
 use arcpi_core::{AppCore, ThemeMode};
 use gpui::{
-    actions, div, img, prelude::*, px, rgb, rgba, Context, FocusHandle, Focusable, KeyBinding,
-    KeyDownEvent, MouseButton, Rgba, SharedString, Window, WindowControlArea,
+    actions, div, img, prelude::*, px, rgb, rgba, svg, AnyElement, Context, FocusHandle, Focusable,
+    KeyBinding, KeyDownEvent, MouseButton, Rgba, SharedString, Window, WindowControlArea,
 };
 use gpui_icons::LucideIcon;
 
@@ -578,15 +578,23 @@ impl ArcPiShell {
                 .items_center()
                 .justify_between()
                 .pr(px(4.0))
-                .child(div().flex_1().child(self.sidebar_link(
-                    "sec-wsl",
-                    LucideIcon::Terminal,
-                    "WSL",
-                    "WSL",
-                    false,
-                    palette,
-                    cx,
-                )))
+                .child(
+                    div().flex_1().child(
+                        self.sidebar_link_with_icon(
+                            "sec-wsl",
+                            svg()
+                                .path("brand/wsl-penguin.svg")
+                                .size(px(15.0))
+                                .text_color(palette.text_secondary)
+                                .into_any_element(),
+                            "WSL",
+                            "WSL",
+                            false,
+                            palette,
+                            cx,
+                        ),
+                    ),
+                )
                 .child(
                     div()
                         .id("sidebar-add-btn")
@@ -659,6 +667,28 @@ impl ArcPiShell {
         palette: FmPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.sidebar_link_with_icon(
+            id,
+            icon(glyph, 14.0, palette.text_secondary).into_any_element(),
+            label,
+            target,
+            has_chevron,
+            palette,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sidebar_link_with_icon(
+        &self,
+        id: &'static str,
+        icon_el: AnyElement,
+        label: &'static str,
+        target: &'static str,
+        has_chevron: bool,
+        palette: FmPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let is_active = self.fm.current_path() == target;
         div()
             .id(id)
@@ -695,7 +725,7 @@ impl ArcPiShell {
                 this.fm.navigate_current(target);
                 cx.notify();
             }))
-            .child(icon(glyph, 14.0, palette.text_secondary))
+            .child(icon_el)
             .child(label)
             .when(has_chevron, |el| {
                 el.child(icon(LucideIcon::ChevronRight, 12.0, palette.text_muted))
