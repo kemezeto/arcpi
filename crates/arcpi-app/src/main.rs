@@ -64,7 +64,8 @@ fn launch_window(core: AppCore) {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
                 title: Some("ArcPi".into()),
-                ..Default::default()
+                appears_transparent: true,
+                traffic_light_position: None,
             }),
             ..Default::default()
         };

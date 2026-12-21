@@ -1,7 +1,6 @@
-pub mod chat;
-pub mod command_palette;
+pub mod fm_state;
+pub mod fm_views;
 pub mod input;
-pub mod modals;
 pub mod runtime;
 pub mod shell;
 pub mod theme;
