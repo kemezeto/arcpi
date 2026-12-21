@@ -163,6 +163,7 @@ dependencies = [
  "arcpi-core",
  "arcpi-ui",
  "gpui",
+ "gpui-icons",
  "gpui_platform",
  "tracing",
  "tracing-subscriber",
@@ -195,6 +196,7 @@ dependencies = [
  "arcpi-contract",
  "arcpi-core",
  "gpui",
+ "gpui-icons",
 ]
 
 [[package]]
@@ -957,7 +959,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1597,6 +1599,15 @@ dependencies = [
  "waker-fn",
  "windows 0.62.2",
  "zed-scap",
+]
+
+[[package]]
+name = "gpui-icons"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f2521e4b895bd324b82a4dba9bc3b5802a6413c7d93ef2381fd3816669c639c"
+dependencies = [
+ "gpui",
 ]
 
 [[package]]

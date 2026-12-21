@@ -3,14 +3,15 @@ use gpui::{
     actions, div, prelude::*, px, rgb, rgba, Context, FocusHandle, Focusable, KeyBinding,
     KeyDownEvent, MouseButton, Rgba, SharedString, Window, WindowControlArea,
 };
+use gpui_icons::LucideIcon;
 
 use crate::fm_state::{
     AuxiliaryPanel, FmOverlay, FmState, MockEntry, SidebarSectionConfig, SidebarSectionId, SortDir,
     SortField, ViewMode,
 };
 use crate::fm_views::{
-    render_alt_view, render_chip_button, render_details_view, render_entry_icon,
-    render_operations_panel, render_preview_panel, render_primary_pill,
+    icon, render_alt_view, render_chip_button, render_details_view, render_entry_icon,
+    render_icon_chip, render_operations_panel, render_preview_panel, render_primary_pill,
 };
 use crate::input::TextFieldState;
 use crate::runtime::SessionRuntime;
@@ -45,7 +46,7 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// 1:1 复刻参考图的文件管理式工作台外壳（纯 UI Mock 数据壳，方便后期改为 Agent 工作台）。
+/// 1:1 复刻参考图的文件管理式工作台外壳（全套 Lucide SVG 矢量图标 + 纯 UI Mock 数据壳）。
 pub struct ArcPiShell {
     core: AppCore,
     _runtime: Box<dyn SessionRuntime>,
@@ -175,32 +176,24 @@ impl ArcPiShell {
             .justify_between()
             .pl(px(12.0))
             .bg(palette.shell_bg)
-            // 左侧：品牌标 + 后退/前进/刷新/编辑/侧栏开关
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(4.0))
                     .child(
-                        // 极简品牌图标（暖橙色斜角方块）
                         div()
-                            .w(px(22.0))
-                            .h(px(22.0))
+                            .w(px(24.0))
+                            .h(px(24.0))
                             .mr(px(6.0))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(
-                                div()
-                                    .w(px(12.0))
-                                    .h(px(10.0))
-                                    .rounded(px(2.0))
-                                    .bg(palette.brand),
-                            ),
+                            .child(icon(LucideIcon::FolderOpen, 17.0, palette.brand)),
                     )
                     .child(self.nav_icon_btn(
                         "nav-back",
-                        "←",
+                        LucideIcon::ArrowLeft,
                         can_back,
                         palette,
                         cx.listener(|this, _, _, cx| {
@@ -210,7 +203,7 @@ impl ArcPiShell {
                     ))
                     .child(self.nav_icon_btn(
                         "nav-fwd",
-                        "→",
+                        LucideIcon::ArrowRight,
                         can_fwd,
                         palette,
                         cx.listener(|this, _, _, cx| {
@@ -220,7 +213,7 @@ impl ArcPiShell {
                     ))
                     .child(self.nav_icon_btn(
                         "nav-refresh",
-                        "↻",
+                        LucideIcon::RotateCw,
                         true,
                         palette,
                         cx.listener(|this, _, _, cx| {
@@ -233,7 +226,7 @@ impl ArcPiShell {
                     ))
                     .child(self.nav_icon_btn(
                         "nav-new-folder-top",
-                        "✎",
+                        LucideIcon::Pencil,
                         true,
                         palette,
                         cx.listener(|this, _, _, cx| {
@@ -245,7 +238,7 @@ impl ArcPiShell {
                     ))
                     .child(div().ml(px(14.0)).child(self.nav_icon_btn(
                         "nav-sidebar-toggle",
-                        "◧",
+                        LucideIcon::PanelLeft,
                         true,
                         palette,
                         cx.listener(|this, _, _, cx| {
@@ -254,14 +247,12 @@ impl ArcPiShell {
                         }),
                     ))),
             )
-            // 左中拖拽空白
             .child(
                 div()
                     .flex_1()
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
-            // 居中搜索药丸框
             .child(
                 div()
                     .id("global-search-bar")
@@ -292,7 +283,7 @@ impl ArcPiShell {
                             .items_center()
                             .gap(px(8.0))
                             .overflow_hidden()
-                            .child(div().text_xs().text_color(palette.text_muted).child("⌕"))
+                            .child(icon(LucideIcon::Search, 13.0, palette.text_muted))
                             .child(
                                 div()
                                     .text_xs()
@@ -313,11 +304,10 @@ impl ArcPiShell {
                     .child(
                         div()
                             .id("search-opts-btn")
-                            .px(px(4.0))
-                            .text_xs()
-                            .text_color(palette.text_muted)
+                            .p(px(2.0))
+                            .flex()
+                            .items_center()
                             .cursor_pointer()
-                            .hover(|s| s.text_color(palette.text_primary))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.fm.overlay = match this.fm.overlay {
@@ -326,17 +316,15 @@ impl ArcPiShell {
                                 };
                                 cx.notify();
                             }))
-                            .child("▾"),
+                            .child(icon(LucideIcon::ChevronDown, 13.0, palette.text_muted)),
                     ),
             )
-            // 右中拖拽空白
             .child(
                 div()
                     .flex_1()
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
-            // 右侧：操作中心图标 + Windows 原生最小/最大/关闭
             .child(
                 div()
                     .flex()
@@ -352,12 +340,6 @@ impl ArcPiShell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_xs()
-                            .text_color(if self.fm.aux_panel == AuxiliaryPanel::Operations {
-                                palette.text_primary
-                            } else {
-                                palette.text_secondary
-                            })
                             .bg(if self.fm.aux_panel == AuxiliaryPanel::Operations {
                                 palette.active_bg
                             } else {
@@ -368,7 +350,15 @@ impl ArcPiShell {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_aux_panel(AuxiliaryPanel::Operations, cx);
                             }))
-                            .child("◷"),
+                            .child(icon(
+                                LucideIcon::Clock,
+                                14.0,
+                                if self.fm.aux_panel == AuxiliaryPanel::Operations {
+                                    palette.text_primary
+                                } else {
+                                    palette.text_secondary
+                                },
+                            )),
                     )
                     .child(
                         div()
@@ -378,13 +368,11 @@ impl ArcPiShell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_xs()
-                            .text_color(palette.text_secondary)
                             .cursor_pointer()
                             .hover(|s| s.bg(palette.hover_bg))
                             .window_control_area(WindowControlArea::Min)
                             .on_click(|_, window, _| window.minimize_window())
-                            .child("─"),
+                            .child(icon(LucideIcon::Minus, 13.0, palette.text_secondary)),
                     )
                     .child(
                         div()
@@ -394,13 +382,11 @@ impl ArcPiShell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_xs()
-                            .text_color(palette.text_secondary)
                             .cursor_pointer()
                             .hover(|s| s.bg(palette.hover_bg))
                             .window_control_area(WindowControlArea::Max)
                             .on_click(|_, window, _| window.zoom_window())
-                            .child("□"),
+                            .child(icon(LucideIcon::Square, 11.0, palette.text_secondary)),
                     )
                     .child(
                         div()
@@ -410,13 +396,11 @@ impl ArcPiShell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_xs()
-                            .text_color(palette.text_secondary)
                             .cursor_pointer()
                             .hover(|s| s.bg(palette.danger).text_color(rgb(0xffffff)))
                             .window_control_area(WindowControlArea::Close)
                             .on_click(|_, window, _| window.remove_window())
-                            .child("×"),
+                            .child(icon(LucideIcon::X, 14.0, palette.text_secondary)),
                     ),
             )
     }
@@ -424,11 +408,16 @@ impl ArcPiShell {
     fn nav_icon_btn(
         &self,
         id: &'static str,
-        glyph: &'static str,
+        glyph: LucideIcon,
         enabled: bool,
         palette: FmPalette,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> impl IntoElement {
+        let fg = if enabled {
+            palette.text_secondary
+        } else {
+            palette.text_muted
+        };
         div()
             .id(id)
             .w(px(26.0))
@@ -437,16 +426,10 @@ impl ArcPiShell {
             .flex()
             .items_center()
             .justify_center()
-            .text_xs()
-            .text_color(if enabled {
-                palette.text_secondary
-            } else {
-                palette.text_muted
-            })
             .cursor_pointer()
-            .hover(|s| s.bg(palette.hover_bg).text_color(palette.text_primary))
+            .hover(|s| s.bg(palette.hover_bg))
             .on_click(on_click)
-            .child(glyph)
+            .child(icon(glyph, 14.0, fg))
     }
 
     /// 左侧导航栏（208px，可折叠，支持配置显隐与重排区块）。
@@ -477,7 +460,6 @@ impl ArcPiShell {
                         .map(|(i, sec)| self.render_sidebar_section(i, sec, palette, cx)),
                 ),
             )
-            // 底部固定：设置按钮
             .child(
                 div()
                     .id("sidebar-settings-btn")
@@ -495,7 +477,7 @@ impl ArcPiShell {
                         this.fm.overlay = Some(FmOverlay::SettingsModal);
                         cx.notify();
                     }))
-                    .child("⚙")
+                    .child(icon(LucideIcon::Settings, 14.0, palette.text_secondary))
                     .child("设置"),
             )
     }
@@ -530,7 +512,7 @@ impl ArcPiShell {
                     this.fm.navigate_current("主页");
                     cx.notify();
                 }))
-                .child(div().text_color(palette.brand).child("⌂"))
+                .child(icon(LucideIcon::House, 15.0, palette.brand))
                 .child("主页")
                 .into_any_element(),
             SidebarSectionId::Favorites => div()
@@ -562,7 +544,7 @@ impl ArcPiShell {
                             }
                             cx.notify();
                         }))
-                        .child("⌖")
+                        .child(icon(LucideIcon::Pin, 14.0, palette.text_secondary))
                         .child("收藏夹"),
                 )
                 .when(sec.expanded, |el| {
@@ -579,7 +561,7 @@ impl ArcPiShell {
                                     .child(self.fav_tile(
                                         "fav-desktop",
                                         "桌面",
-                                        "▣",
+                                        LucideIcon::Monitor,
                                         palette.fav_desktop,
                                         palette,
                                         cx,
@@ -587,7 +569,7 @@ impl ArcPiShell {
                                     .child(self.fav_tile(
                                         "fav-downloads",
                                         "下载",
-                                        "↓",
+                                        LucideIcon::CircleArrowDown,
                                         palette.fav_downloads,
                                         palette,
                                         cx,
@@ -595,7 +577,7 @@ impl ArcPiShell {
                                     .child(self.fav_tile(
                                         "fav-docs",
                                         "文档",
-                                        "▤",
+                                        LucideIcon::FileText,
                                         palette.fav_docs,
                                         palette,
                                         cx,
@@ -608,7 +590,7 @@ impl ArcPiShell {
                                     .child(self.fav_tile(
                                         "fav-pictures",
                                         "图片",
-                                        "◫",
+                                        LucideIcon::Image,
                                         palette.fav_pictures,
                                         palette,
                                         cx,
@@ -616,7 +598,7 @@ impl ArcPiShell {
                                     .child(self.fav_tile(
                                         "fav-music",
                                         "音乐",
-                                        "♪",
+                                        LucideIcon::Headphones,
                                         palette.fav_music,
                                         palette,
                                         cx,
@@ -624,7 +606,7 @@ impl ArcPiShell {
                                     .child(self.fav_tile(
                                         "fav-videos",
                                         "视频",
-                                        "▷",
+                                        LucideIcon::SquarePlay,
                                         palette.fav_videos,
                                         palette,
                                         cx,
@@ -634,13 +616,26 @@ impl ArcPiShell {
                 })
                 .into_any_element(),
             SidebarSectionId::RecycleBin => self
-                .sidebar_link("sec-recycle", "⌧", "回收站", "回收站", false, palette, cx)
+                .sidebar_link(
+                    "sec-recycle",
+                    LucideIcon::Trash,
+                    "回收站",
+                    "回收站",
+                    false,
+                    palette,
+                    cx,
+                )
                 .into_any_element(),
-            SidebarSectionId::Shelf => div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(self.sidebar_link("sec-shelf", "⊟", "暂存架", "暂存架", true, palette, cx))
+            SidebarSectionId::Shelf => self
+                .sidebar_link(
+                    "sec-shelf",
+                    LucideIcon::Inbox,
+                    "暂存架",
+                    "暂存架",
+                    true,
+                    palette,
+                    cx,
+                )
                 .into_any_element(),
             SidebarSectionId::ThisPc => div()
                 .mt(px(4.0))
@@ -650,11 +645,19 @@ impl ArcPiShell {
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
-                .child(self.sidebar_link("sec-pc", "▭", "此电脑", "此电脑", true, palette, cx))
+                .child(self.sidebar_link(
+                    "sec-pc",
+                    LucideIcon::Laptop,
+                    "此电脑",
+                    "此电脑",
+                    true,
+                    palette,
+                    cx,
+                ))
                 .when(sec.expanded, |el| {
                     el.child(self.sidebar_link(
                         "sec-disk-d",
-                        "●",
+                        LucideIcon::HardDrive,
                         "数据盘 (D:)",
                         "D:\\",
                         false,
@@ -663,44 +666,47 @@ impl ArcPiShell {
                     ))
                 })
                 .into_any_element(),
-            SidebarSectionId::Network => {
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pr(px(4.0))
-                    .child(div().flex_1().child(
-                        self.sidebar_link("sec-net", "⊕", "网络", "网络", false, palette, cx),
-                    ))
-                    .child(
-                        div()
-                            .id("sidebar-add-btn")
-                            .w(px(22.0))
-                            .h(px(22.0))
-                            .rounded(px(4.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .text_color(palette.text_muted)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.fm.overlay = Some(FmOverlay::SettingsModal);
-                                cx.notify();
-                            }))
-                            .child("+"),
-                    )
-                    .into_any_element()
-            }
+            SidebarSectionId::Network => div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .pr(px(4.0))
+                .child(div().flex_1().child(self.sidebar_link(
+                    "sec-net",
+                    LucideIcon::Globe,
+                    "网络",
+                    "网络",
+                    false,
+                    palette,
+                    cx,
+                )))
+                .child(
+                    div()
+                        .id("sidebar-add-btn")
+                        .w(px(22.0))
+                        .h(px(22.0))
+                        .rounded(px(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(palette.hover_bg))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.overlay = Some(FmOverlay::SettingsModal);
+                            cx.notify();
+                        }))
+                        .child(icon(LucideIcon::Plus, 13.0, palette.text_muted)),
+                )
+                .into_any_element(),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn fav_tile(
         &self,
         id: &'static str,
         label: &'static str,
-        glyph: &'static str,
+        glyph: LucideIcon,
         icon_color: Rgba,
         palette: FmPalette,
         cx: &mut Context<Self>,
@@ -709,12 +715,12 @@ impl ArcPiShell {
         div()
             .id(id)
             .w(px(58.0))
-            .py(px(7.0))
+            .py(px(8.0))
             .rounded(px(6.0))
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(5.0))
             .bg(if is_active {
                 palette.active_bg
             } else {
@@ -726,19 +732,7 @@ impl ArcPiShell {
                 this.fm.navigate_current(label);
                 cx.notify();
             }))
-            .child(
-                div()
-                    .w(px(24.0))
-                    .h(px(20.0))
-                    .rounded(px(4.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgba(0xffffff0d))
-                    .text_sm()
-                    .text_color(icon_color)
-                    .child(glyph),
-            )
+            .child(icon(glyph, 19.0, icon_color))
             .child(
                 div()
                     .text_xs()
@@ -751,7 +745,7 @@ impl ArcPiShell {
     fn sidebar_link(
         &self,
         id: &'static str,
-        glyph: &'static str,
+        glyph: LucideIcon,
         label: &'static str,
         target: &'static str,
         has_chevron: bool,
@@ -794,14 +788,14 @@ impl ArcPiShell {
                 this.fm.navigate_current(target);
                 cx.notify();
             }))
-            .child(div().text_color(palette.text_muted).child(glyph))
+            .child(icon(glyph, 14.0, palette.text_secondary))
             .child(label)
             .when(has_chevron, |el| {
-                el.child(div().text_color(palette.text_muted).child("›"))
+                el.child(icon(LucideIcon::ChevronRight, 12.0, palette.text_muted))
             })
     }
 
-    /// 右侧圆角主工作区（#1d1d1d）：标签条 + 路径工具栏 + 中央视图 + 可选辅助面板 + 状态栏。
+    /// 右侧圆角主工作区（#1d1d1d）。
     fn render_workspace(&self, palette: FmPalette, cx: &mut Context<Self>) -> impl IntoElement {
         let cur_path = self.fm.current_path();
         let prefs = self.fm.prefs_for(&cur_path);
@@ -819,11 +813,8 @@ impl ArcPiShell {
             .overflow_hidden()
             .flex()
             .flex_col()
-            // 子行 A：标签页栏（36px）
             .child(self.render_tab_strip(palette, cx))
-            // 子行 B：路径面包屑 + 高频文件操作 + 视图切换（38px）
             .child(self.render_toolbar(&cur_path, &prefs, palette, cx))
-            // 中央主画布 + 可选双窗格 + 可选辅助面板
             .child(
                 div()
                     .flex_1()
@@ -862,7 +853,6 @@ impl ArcPiShell {
                         el.child(render_operations_panel(&self.fm, &palette))
                     }),
             )
-            // 底部状态栏（26px）
             .child(self.render_status_bar(entries_primary.len(), hidden_count, palette, cx))
     }
 
@@ -925,12 +915,11 @@ impl ArcPiShell {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(palette.text_secondary)
-                                            .child("▭"),
-                                    )
+                                    .child(icon(
+                                        LucideIcon::HardDrive,
+                                        13.0,
+                                        palette.text_secondary,
+                                    ))
                                     .child(
                                         div()
                                             .text_xs()
@@ -946,17 +935,16 @@ impl ArcPiShell {
                                 el.child(
                                     div()
                                         .id(SharedString::from(format!("tab-close-{}", tab.id)))
-                                        .px(px(2.0))
-                                        .text_xs()
-                                        .text_color(palette.text_muted)
+                                        .p(px(2.0))
+                                        .rounded(px(3.0))
                                         .cursor_pointer()
-                                        .hover(|s| s.text_color(palette.text_primary))
+                                        .hover(|s| s.bg(palette.hover_bg))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.fm.close_tab(idx);
                                             cx.notify();
                                         }))
-                                        .child("×"),
+                                        .child(icon(LucideIcon::X, 12.0, palette.text_muted)),
                                 )
                             })
                     }))
@@ -969,27 +957,25 @@ impl ArcPiShell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_sm()
-                            .text_color(palette.text_secondary)
                             .cursor_pointer()
-                            .hover(|s| s.bg(palette.hover_bg).text_color(palette.text_primary))
+                            .hover(|s| s.bg(palette.hover_bg))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.fm.open_new_tab("主页");
                                 cx.notify();
                             }))
-                            .child("+"),
+                            .child(icon(LucideIcon::Plus, 14.0, palette.text_secondary)),
                     ),
             )
-            // 标签栏右侧：双窗格 + 预览面板快捷切换
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(4.0))
                     .child(
-                        render_chip_button(
+                        render_icon_chip(
                             "tab-dual-pane",
-                            "⧉",
+                            LucideIcon::Columns2,
+                            None,
                             self.fm.dual_pane_enabled,
                             &palette,
                         )
@@ -1002,9 +988,10 @@ impl ArcPiShell {
                         })),
                     )
                     .child(
-                        render_chip_button(
+                        render_icon_chip(
                             "tab-preview-toggle",
-                            "◨",
+                            LucideIcon::PanelRight,
+                            None,
                             self.fm.aux_panel == AuxiliaryPanel::Preview,
                             &palette,
                         )
@@ -1038,7 +1025,6 @@ impl ArcPiShell {
             .justify_between()
             .gap(px(10.0))
             .bg(palette.canvas_bg)
-            // 左：↑ + 面包屑路径栏
             .child(
                 div()
                     .flex_1()
@@ -1047,7 +1033,7 @@ impl ArcPiShell {
                     .gap(px(6.0))
                     .child(self.nav_icon_btn(
                         "path-up",
-                        "↑",
+                        LucideIcon::ArrowUp,
                         true,
                         palette,
                         cx.listener(|this, _, _, cx| {
@@ -1071,10 +1057,10 @@ impl ArcPiShell {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(px(4.0))
                                     .text_xs()
                                     .text_color(palette.text_primary)
-                                    .child(div().text_color(palette.text_muted).child("›"))
+                                    .child(icon(LucideIcon::ChevronRight, 12.0, palette.text_muted))
                                     .children(segments.iter().enumerate().map(|(i, seg)| {
                                         let target = if i == 0 && seg.ends_with(':') {
                                             format!("{seg}\\")
@@ -1085,7 +1071,7 @@ impl ArcPiShell {
                                             .id(SharedString::from(format!("crumb-{i}")))
                                             .flex()
                                             .items_center()
-                                            .gap(px(6.0))
+                                            .gap(px(4.0))
                                             .px(px(4.0))
                                             .rounded(px(4.0))
                                             .cursor_pointer()
@@ -1095,38 +1081,53 @@ impl ArcPiShell {
                                                 cx.notify();
                                             }))
                                             .child(seg.clone())
-                                            .child(div().text_color(palette.text_muted).child("›"))
+                                            .child(icon(
+                                                LucideIcon::ChevronRight,
+                                                12.0,
+                                                palette.text_muted,
+                                            ))
                                     })),
                             )
-                            .child(div().text_xs().text_color(palette.text_muted).child("▾")),
+                            .child(icon(LucideIcon::ChevronDown, 13.0, palette.text_muted)),
                     ),
             )
-            // 右：高频操作（粘贴 / 新建文件夹）+ 排序 + 5 视图切换 + 辅助面板图标
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(4.0))
                     .child(
-                        render_chip_button("act-paste", "粘贴", false, &palette).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.fm.record_paste_mock();
-                                cx.notify();
-                            }),
-                        ),
+                        render_icon_chip(
+                            "act-paste",
+                            LucideIcon::ClipboardPaste,
+                            Some("粘贴"),
+                            false,
+                            &palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.record_paste_mock();
+                            cx.notify();
+                        })),
                     )
                     .child(
-                        render_chip_button("act-new-folder", "+ 新建文件夹", false, &palette)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.fm.create_mock_folder(None);
-                                cx.notify();
-                            })),
+                        render_icon_chip(
+                            "act-new-folder",
+                            LucideIcon::FolderPlus,
+                            Some("新建文件夹"),
+                            false,
+                            &palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.create_mock_folder(None);
+                            cx.notify();
+                        })),
                     )
                     .child(div().w(px(1.0)).h(px(16.0)).mx(px(4.0)).bg(palette.border))
                     .child(
-                        render_chip_button(
+                        render_icon_chip(
                             "act-sort",
-                            "↑↓ ⌃",
+                            LucideIcon::ArrowUpDown,
+                            None,
                             matches!(self.fm.overlay, Some(FmOverlay::SortMenu)),
                             &palette,
                         )
@@ -1139,10 +1140,9 @@ impl ArcPiShell {
                         })),
                     )
                     .child(div().w(px(1.0)).h(px(16.0)).mx(px(4.0)).bg(palette.border))
-                    // 5 种视图切换图标
                     .child(self.view_btn(
                         "vw-details",
-                        "☰",
+                        LucideIcon::List,
                         ViewMode::Details,
                         prefs.view,
                         palette,
@@ -1150,26 +1150,41 @@ impl ArcPiShell {
                     ))
                     .child(self.view_btn(
                         "vw-compact",
-                        "≡",
+                        LucideIcon::TextAlignJustify,
                         ViewMode::Compact,
                         prefs.view,
                         palette,
                         cx,
                     ))
-                    .child(self.view_btn("vw-grid", "⊞", ViewMode::Grid, prefs.view, palette, cx))
+                    .child(self.view_btn(
+                        "vw-grid",
+                        LucideIcon::LayoutGrid,
+                        ViewMode::Grid,
+                        prefs.view,
+                        palette,
+                        cx,
+                    ))
                     .child(self.view_btn(
                         "vw-columns",
-                        "▥",
+                        LucideIcon::Columns3,
                         ViewMode::Columns,
                         prefs.view,
                         palette,
                         cx,
                     ))
-                    .child(self.view_btn("vw-tiles", "◫", ViewMode::Tiles, prefs.view, palette, cx))
+                    .child(self.view_btn(
+                        "vw-tiles",
+                        LucideIcon::LayoutList,
+                        ViewMode::Tiles,
+                        prefs.view,
+                        palette,
+                        cx,
+                    ))
                     .child(
-                        render_chip_button(
+                        render_icon_chip(
                             "vw-more",
-                            "▾",
+                            LucideIcon::ChevronDown,
+                            None,
                             matches!(self.fm.overlay, Some(FmOverlay::ViewMenu)),
                             &palette,
                         )
@@ -1183,9 +1198,10 @@ impl ArcPiShell {
                     )
                     .child(div().w(px(1.0)).h(px(16.0)).mx(px(4.0)).bg(palette.border))
                     .child(
-                        render_chip_button(
+                        render_icon_chip(
                             "tb-preview",
-                            "◧",
+                            LucideIcon::PanelRight,
+                            None,
                             self.fm.aux_panel == AuxiliaryPanel::Preview,
                             &palette,
                         )
@@ -1194,11 +1210,17 @@ impl ArcPiShell {
                         })),
                     )
                     .child(
-                        render_chip_button("tb-dual", "◫", self.fm.dual_pane_enabled, &palette)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.fm.dual_pane_enabled = !this.fm.dual_pane_enabled;
-                                cx.notify();
-                            })),
+                        render_icon_chip(
+                            "tb-dual",
+                            LucideIcon::Columns2,
+                            None,
+                            self.fm.dual_pane_enabled,
+                            &palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.dual_pane_enabled = !this.fm.dual_pane_enabled;
+                            cx.notify();
+                        })),
                     ),
             )
     }
@@ -1207,13 +1229,13 @@ impl ArcPiShell {
     fn view_btn(
         &self,
         id: &'static str,
-        glyph: &'static str,
+        glyph: LucideIcon,
         mode: ViewMode,
         current: ViewMode,
         palette: FmPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        render_chip_button(id, glyph, mode == current, &palette)
+        render_icon_chip(id, glyph, None, mode == current, &palette)
             .on_click(cx.listener(move |this, _, _, cx| this.set_view(mode, cx)))
     }
 
@@ -1335,12 +1357,16 @@ impl ArcPiShell {
                                     .bg(palette.control_bg)
                                     .border_1()
                                     .border_color(palette.border_strong)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
                                     .text_color(palette.accent)
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.fm.undo_last();
                                         cx.notify();
                                     }))
+                                    .child(icon(LucideIcon::Undo2, 11.0, palette.accent))
                                     .child("撤销"),
                             )
                         }),
@@ -1497,12 +1523,11 @@ impl ArcPiShell {
                                 .child(format!("快速预览 · {}", entry.name)),
                         )
                         .child(
-                            render_chip_button("qp-close", "×", false, &palette).on_click(
-                                cx.listener(|this, _, _, cx| {
+                            render_icon_chip("qp-close", LucideIcon::X, None, false, &palette)
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.fm.overlay = None;
                                     cx.notify();
-                                }),
-                            ),
+                                })),
                         ),
                 )
                 .child(
@@ -1606,12 +1631,16 @@ impl ArcPiShell {
                                 .child("界面主题"),
                         )
                         .child(
-                            render_chip_button(
+                            render_icon_chip(
                                 "st-theme",
                                 match self.theme {
+                                    ThemeMode::Dark => LucideIcon::Moon,
+                                    ThemeMode::Light => LucideIcon::Sun,
+                                },
+                                Some(match self.theme {
                                     ThemeMode::Dark => "深色（点击切浅色）",
                                     ThemeMode::Light => "浅色（点击切深色）",
-                                },
+                                }),
                                 false,
                                 &palette,
                             )
@@ -1648,18 +1677,34 @@ impl ArcPiShell {
                                 .items_center()
                                 .gap(px(4.0))
                                 .child(
-                                    render_chip_button(format!("sec-up-{i}"), "↑", false, &palette)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    render_icon_chip(
+                                        format!("sec-up-{i}"),
+                                        LucideIcon::ChevronUp,
+                                        None,
+                                        false,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             this.fm.move_sidebar_section(i, -1);
                                             cx.notify();
-                                        })),
+                                        },
+                                    )),
                                 )
                                 .child(
-                                    render_chip_button(format!("sec-dn-{i}"), "↓", false, &palette)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    render_icon_chip(
+                                        format!("sec-dn-{i}"),
+                                        LucideIcon::ChevronDown,
+                                        None,
+                                        false,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             this.fm.move_sidebar_section(i, 1);
                                             cx.notify();
-                                        })),
+                                        },
+                                    )),
                                 )
                                 .child(
                                     render_chip_button(

@@ -31,6 +31,7 @@ ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
 | `rusqlite` | `0.32.1` (`bundled`) | SQLite 单文件存储（ADR-002） |
 | `tracing` / `tracing-subscriber` | `0.1.45` / `0.3.24` | 结构化 JSON 日志 |
 | `gpui` / `gpui_platform` | `0.3.0` / `0.3.0` | Windows GPU 原生 UI 与平台后端（ADR-001） |
+| `gpui-icons` | `0.11.0` | 完整内嵌 Lucide 1.89.0 SVG 图标库（锁定 `gpui = "=0.3.0"`） |
 
 ## 变更记录
 

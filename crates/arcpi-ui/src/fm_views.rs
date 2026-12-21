@@ -1,9 +1,15 @@
 use gpui::{div, prelude::*, px, rgb, Rgba, SharedString};
+use gpui_icons::{lucide, LucideIcon};
 
 use crate::fm_state::{FmState, FolderPrefs, MockEntry, SortDir, SortField, ViewMode};
 use crate::theme::FmPalette;
 
-/// 纯几何矢量文件夹图标（仿 Windows / 参考图暖黄色文件夹，无字体缺字风险）。
+/// 渲染指定尺寸与颜色的 Lucide 矢量 SVG 图标（GPUI 要求显式 text_color）。
+pub fn icon(glyph: LucideIcon, size_px: f32, color: Rgba) -> impl IntoElement {
+    lucide(glyph).size(px(size_px)).text_color(color)
+}
+
+/// 纯几何实心暖黄文件夹图标（贴近参考图 Windows 文件夹观感）。
 pub fn render_folder_icon(color: Rgba, size_px: f32) -> impl IntoElement {
     let tab_w = size_px * 0.44;
     let tab_h = size_px * 0.22;
@@ -26,26 +32,9 @@ pub fn render_folder_icon(color: Rgba, size_px: f32) -> impl IntoElement {
 }
 
 /// 纯几何文件缩略图标。
+/// Lucide 矢量文件图标。
 pub fn render_file_icon(palette: &FmPalette, size_px: f32) -> impl IntoElement {
-    div()
-        .w(px(size_px * 0.78))
-        .h(px(size_px * 0.92))
-        .rounded(px(2.0))
-        .bg(palette.control_bg)
-        .border_1()
-        .border_color(palette.text_secondary)
-        .flex()
-        .flex_col()
-        .justify_center()
-        .gap(px(2.0))
-        .px(px(2.0))
-        .child(div().h(px(1.0)).w_full().bg(palette.text_muted))
-        .child(
-            div()
-                .h(px(1.0))
-                .w(px(size_px * 0.42))
-                .bg(palette.text_muted),
-        )
+    icon(LucideIcon::FileText, size_px, palette.text_secondary)
 }
 
 pub fn render_entry_icon(entry: &MockEntry, palette: &FmPalette, size_px: f32) -> impl IntoElement {
@@ -526,6 +515,46 @@ pub fn render_operations_panel(fm: &FmState, palette: &FmPalette) -> impl IntoEl
                         .child(op.detail.clone()),
                 )
         }))
+}
+
+pub fn render_icon_chip(
+    id: impl Into<SharedString>,
+    glyph: LucideIcon,
+    label: Option<&'static str>,
+    active: bool,
+    palette: &FmPalette,
+) -> gpui::Stateful<gpui::Div> {
+    let fg = if active {
+        palette.text_primary
+    } else {
+        palette.text_secondary
+    };
+    div()
+        .id(id.into())
+        .h(px(26.0))
+        .px(if label.is_some() { px(8.0) } else { px(6.0) })
+        .rounded(px(6.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(5.0))
+        .bg(if active {
+            palette.active_bg
+        } else {
+            palette.canvas_bg
+        })
+        .border_1()
+        .border_color(if active {
+            palette.border_strong
+        } else {
+            palette.canvas_bg
+        })
+        .text_xs()
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(|s| s.bg(palette.hover_bg).text_color(palette.text_primary))
+        .child(icon(glyph, 14.0, fg))
+        .when_some(label, |el, text| el.child(text))
 }
 
 pub fn render_chip_button(
