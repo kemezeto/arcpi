@@ -189,6 +189,7 @@ name = "arcpi-ui"
 version = "0.1.0"
 dependencies = [
  "arcpi-contract",
+ "arcpi-core",
  "gpui",
 ]
 

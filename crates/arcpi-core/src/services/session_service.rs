@@ -151,6 +151,29 @@ impl AppCore {
             .map_err(|e| db_err("映射会话列表失败", e))
     }
 
+    pub fn list_archived_sessions(
+        &self,
+        space_id: &SpaceId,
+        limit: usize,
+    ) -> AppResult<Vec<SessionRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, space_id, profile_id, agent_kind, external_session_id, title, cwd, pin_state, status, unread, last_error, archived_at, created_at, updated_at
+                 FROM sessions
+                 WHERE space_id = ?1 AND deleted_at IS NULL AND archived_at IS NOT NULL
+                 ORDER BY archived_at DESC
+                 LIMIT ?2",
+            )
+            .map_err(|e| db_err("准备查询归档会话失败", e))?;
+
+        let rows = stmt
+            .query_map(params![space_id.as_str(), limit as i64], map_session_row)
+            .map_err(|e| db_err("执行查询归档会话失败", e))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| db_err("映射归档会话列表失败", e))
+    }
+
     pub fn set_session_pin_state(
         &mut self,
         session_id: &SessionId,
@@ -264,6 +287,12 @@ mod tests {
             .list_active_sessions(&space.id, 50)
             .expect("active list")
             .is_empty());
+        assert_eq!(
+            core.list_archived_sessions(&space.id, 50)
+                .expect("archived list")
+                .len(),
+            1
+        );
         assert!(core
             .get_session(&s.id)
             .expect("get archived")

@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
-use arcpi_contract::AppResult;
-use arcpi_core::{apply_migrations, open_database, recover_orphans};
-use arcpi_ui::ArcPiShell;
+use arcpi_contract::{AgentKind, AppResult, PermissionMode};
+use arcpi_core::AppCore;
+use arcpi_ui::{default_key_bindings, ArcPiShell};
 use gpui::{prelude::*, px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 use tracing_subscriber::EnvFilter;
 
@@ -21,26 +21,42 @@ fn default_db_path() -> PathBuf {
     base.join("ArcPi").join("data").join("arcpi.db")
 }
 
-fn bootstrap_core() -> AppResult<()> {
+fn seed_default_profiles(core: &mut AppCore) -> AppResult<()> {
+    if !core.list_profiles(1)?.is_empty() {
+        return Ok(());
+    }
+    let defaults = [
+        (AgentKind::Claude, "Claude Code", "claude"),
+        (AgentKind::Codex, "Codex", "codex"),
+        (AgentKind::Pi, "Pi", "pi"),
+    ];
+    for (kind, name, exec) in defaults {
+        core.create_profile(kind, name, exec, None, PermissionMode::Manual, Vec::new())?;
+    }
+    tracing::info!("seeded default agent profiles with manual permission mode");
+    Ok(())
+}
+
+fn bootstrap_core() -> AppResult<AppCore> {
     let db_path = default_db_path();
-    let mut conn = open_database(&db_path)?;
-    let applied = apply_migrations(&mut conn)?;
-    let recovered = recover_orphans(&mut conn)?;
+    let (mut core, recovered) = AppCore::open(&db_path)?;
+    seed_default_profiles(&mut core)?;
     tracing::info!(
         db = %db_path.display(),
-        applied_migrations = applied,
         recovered_sessions = recovered.recovered_sessions,
         cancelled_approvals = recovered.cancelled_approvals,
         cancelled_tool_calls = recovered.cancelled_tool_calls,
         ui_ready = arcpi_ui::UI_MODULE_READY,
         "arcpi core bootstrap complete"
     );
-    Ok(())
+    Ok(core)
 }
 
-fn launch_window() {
-    gpui_platform::application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1200.0), px(760.0)), cx);
+fn launch_window(core: AppCore) {
+    let mut core_slot = Some(core);
+    gpui_platform::application().run(move |cx: &mut App| {
+        cx.bind_keys(default_key_bindings());
+        let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -49,7 +65,14 @@ fn launch_window() {
             }),
             ..Default::default()
         };
-        let open_task = cx.open_window(options, |_, cx| cx.new(|_| ArcPiShell::new()));
+        let Some(core) = core_slot.take() else {
+            return;
+        };
+        let open_task = cx.open_window(options, move |window, cx| {
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            cx.new(|_| ArcPiShell::new(core, focus))
+        });
         cx.spawn(async move |cx| {
             if let Err(err) = open_task.await {
                 tracing::error!(error = %err, "failed to open ArcPi main window");
@@ -65,15 +88,18 @@ fn main() {
     init_logging();
     let smoke_exit = std::env::args().any(|arg| arg == "--smoke-exit");
 
-    if let Err(err) = bootstrap_core() {
-        tracing::error!(code = ?err.code, message = %err.message, "arcpi startup failed");
-        std::process::exit(1);
-    }
+    let core = match bootstrap_core() {
+        Ok(core) => core,
+        Err(err) => {
+            tracing::error!(code = ?err.code, message = %err.message, "arcpi startup failed");
+            std::process::exit(1);
+        }
+    };
 
     if smoke_exit {
         tracing::info!("smoke-exit flag set; skipping GUI event loop");
         return;
     }
 
-    launch_window();
+    launch_window(core);
 }
