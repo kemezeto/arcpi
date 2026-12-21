@@ -1,6 +1,26 @@
-use arcpi_contract::{AgentCommand, AgentKind, AppResult};
+pub mod claude;
+pub mod codex;
+pub mod common;
+pub mod pi;
+pub mod probe;
+pub mod process;
 
-/// 统一 Agent 适配器接口（具体 Claude/Codex/Pi 实现在阶段 4 落地）。
+pub use claude::ClaudeAdapter;
+pub use codex::CodexAdapter;
+pub use probe::probe_executable_version;
+pub use process::ProcessSession;
+
+use arcpi_contract::{AgentCommand, AgentEvent, AgentKind, AppResult};
+
+/// 统一 Agent 协议编解码抽象（纯逻辑，便于离线 fixture 回放与进程解耦）。
+pub trait ProtocolCodec: Send {
+    fn kind(&self) -> AgentKind;
+    fn build_spawn_args(&self, cmd: &AgentCommand) -> AppResult<(String, Vec<String>)>;
+    fn encode_command(&mut self, cmd: &AgentCommand) -> AppResult<Vec<String>>;
+    fn parse_line(&mut self, line: &str) -> Vec<AgentEvent>;
+}
+
+/// 统一 Agent 运行时会话接口。
 pub trait AgentAdapter: Send {
     fn kind(&self) -> AgentKind;
     fn send(&mut self, command: AgentCommand) -> AppResult<()>;

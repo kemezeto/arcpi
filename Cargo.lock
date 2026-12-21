@@ -149,6 +149,9 @@ name = "arcpi-adapters"
 version = "0.1.0"
 dependencies = [
  "arcpi-contract",
+ "serde",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]
