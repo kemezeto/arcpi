@@ -65,21 +65,19 @@ pub enum AuxiliaryPanel {
 pub enum SidebarSectionId {
     Home,
     Favorites,
-    RecycleBin,
-    Shelf,
+    Bot,
     ThisPc,
-    Network,
+    Wsl,
 }
 
 impl SidebarSectionId {
     pub fn label(self) -> &'static str {
         match self {
             Self::Home => "主页",
-            Self::Favorites => "收藏夹",
-            Self::RecycleBin => "回收站",
-            Self::Shelf => "暂存架",
+            Self::Favorites => "常用",
+            Self::Bot => "bot",
             Self::ThisPc => "此电脑",
-            Self::Network => "网络",
+            Self::Wsl => "WSL",
         }
     }
 }
@@ -324,14 +322,9 @@ impl FmState {
                     expanded: true,
                 },
                 SidebarSectionConfig {
-                    id: SidebarSectionId::RecycleBin,
+                    id: SidebarSectionId::Bot,
                     visible: true,
                     expanded: true,
-                },
-                SidebarSectionConfig {
-                    id: SidebarSectionId::Shelf,
-                    visible: true,
-                    expanded: false,
                 },
                 SidebarSectionConfig {
                     id: SidebarSectionId::ThisPc,
@@ -339,7 +332,7 @@ impl FmState {
                     expanded: false,
                 },
                 SidebarSectionConfig {
-                    id: SidebarSectionId::Network,
+                    id: SidebarSectionId::Wsl,
                     visible: true,
                     expanded: true,
                 },
@@ -347,7 +340,7 @@ impl FmState {
             tabs,
             active_tab_idx: 0,
             dual_pane_enabled: false,
-            secondary_path: "下载".to_owned(),
+            secondary_path: "项目1".to_owned(),
             secondary_selected: None,
             focused_secondary: false,
             aux_panel: AuxiliaryPanel::None,
@@ -721,71 +714,22 @@ fn build_mock_entries() -> Vec<MockEntry> {
         ),
         dir("主页", "Codex 审查空间", "今天 15:40", 1380, 4 * mb, "4 MB"),
         dir("主页", "Pi 轻量实验", "昨天", 1200, 2 * mb, "2 MB"),
-        dir("桌面", "ArcPi 快捷方式", "今天 15:00", 1350, 0, "0 B"),
+        // 常用项目1~6 / bot / WSL 示例数据
+        dir("项目1", "src", "今天 16:10", 1400, 12 * mb, "12 MB"),
         file_item(
-            "桌面",
-            "需求说明 v1.0.md",
-            "今天 15:22",
-            1360,
+            "项目1",
+            "README.md",
+            "今天 16:08",
+            1395,
             "Markdown 文档",
-            14200,
-            "14 KB",
+            4200,
+            "4.2 KB",
         ),
-        dir("下载", "rustup", "今天 15:30", 1370, 12 * mb, "12 MB"),
-        file_item(
-            "下载",
-            "ai-dev-playbook.zip",
-            "今天 15:18",
-            1355,
-            "ZIP 压缩包",
-            4 * mb,
-            "4.2 MB",
-        ),
-        file_item(
-            "文档",
-            "架构设计.md",
-            "今天 15:25",
-            1365,
-            "Markdown 文档",
-            18500,
-            "18 KB",
-        ),
-        file_item(
-            "文档",
-            "PRD.md",
-            "今天 15:22",
-            1362,
-            "Markdown 文档",
-            24000,
-            "24 KB",
-        ),
-        file_item(
-            "图片",
-            "layout-reference.png",
-            "今天 16:22",
-            1410,
-            "PNG 图片",
-            320 * 1024,
-            "320 KB",
-        ),
-        file_item(
-            "音乐",
-            "focus-lofi.mp3",
-            "12月1日",
-            1201,
-            "MP3 音频",
-            6 * mb,
-            "6.1 MB",
-        ),
-        file_item(
-            "视频",
-            "demo-capture.mp4",
-            "12月8日",
-            1208,
-            "MP4 视频",
-            48 * mb,
-            "48 MB",
-        ),
+        dir("项目2", "crates", "今天 15:40", 1380, 4 * mb, "4 MB"),
+        dir("项目3", "docs", "昨天", 1200, 2 * mb, "2 MB"),
+        dir("项目4", "scripts", "今天 15:00", 1350, 0, "0 B"),
+        dir("项目5", "tests", "今天 15:22", 1360, 14200, "14 KB"),
+        dir("项目6", "assets", "今天 15:30", 1370, 12 * mb, "12 MB"),
         dir(
             "此电脑",
             "本地磁盘 (C:)",
@@ -802,16 +746,10 @@ fn build_mock_entries() -> Vec<MockEntry> {
             32 * gb,
             "32 GB",
         ),
-        dir("回收站", "旧构建缓存", "昨天", 1200, 120 * mb, "120 MB"),
-        dir(
-            "暂存架",
-            "待分发上下文",
-            "今天 14:10",
-            1320,
-            48 * 1024,
-            "48 KB",
-        ),
-        dir("网络", "Local-NAS", "12月10日", 1210, 0, "网络位置"),
+        dir("bot", "Claude Code", "今天 16:20", 1410, 0, "Agent"),
+        dir("bot", "Codex", "今天 16:18", 1408, 0, "Agent"),
+        dir("bot", "Pi", "今天 16:15", 1405, 0, "Agent"),
+        dir("WSL", "Ubuntu-24.04", "今天 12:10", 1210, 0, "发行版"),
     ]
 }
 
@@ -828,8 +766,8 @@ mod tests {
 
         assert_eq!(state.prefs_for("D:\\").view, ViewMode::Grid);
         assert_eq!(state.prefs_for("D:\\").sort_field, SortField::Size);
-        assert_eq!(state.prefs_for("文档").view, ViewMode::Details);
-        assert_eq!(state.prefs_for("文档").sort_field, SortField::Name);
+        assert_eq!(state.prefs_for("项目1").view, ViewMode::Details);
+        assert_eq!(state.prefs_for("项目1").sort_field, SortField::Name);
     }
 
     #[test]
@@ -861,9 +799,9 @@ mod tests {
         assert_eq!(state.sidebar_sections[0].id, second);
         assert_eq!(state.sidebar_sections[1].id, first);
 
-        state.open_new_tab("文档");
+        state.open_new_tab("项目1");
         assert_eq!(state.tabs.len(), 2);
-        assert_eq!(state.current_path(), "文档");
+        assert_eq!(state.current_path(), "项目1");
         state.close_tab(1);
         assert_eq!(state.tabs.len(), 1);
     }
