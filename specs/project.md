@@ -1,0 +1,27 @@
+# project（AI 必读总规范）
+
+> 注入方式：每次会话开始必注入
+
+## 适用范围
+ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
+
+## 硬性规则
+
+| 编号 | 规则 | 自动检查手段 |
+| --- | --- | --- |
+| P1 | 目标平台仅 Windows x64，使用 Rust (`stable-x86_64-pc-windows-msvc`) + GPUI + SQLite (`rusqlite` bundled) | CI 构建目标 |
+| P2 | 严格保持单向依赖：`arcpi-app → (arcpi-ui → arcpi-core, arcpi-adapters) → arcpi-contract` | `checks/check-layering.ps1` |
+| P3 | `arcpi-ui` 禁止直接依赖 `arcpi-adapters` 或 `rusqlite`；禁止直接 spawn 子进程 | `checks/check-layering.ps1` |
+| P4 | `arcpi-adapters` 禁止直接依赖 `arcpi-core` 或 `rusqlite`；原始 CLI JSON 字段不得泄漏出适配器 crate | `checks/check-layering.ps1` + review |
+| P5 | `arcpi-contract` 禁止任何文件/网络/数据库/子进程 IO | `checks/check-layering.ps1` + review |
+| P6 | 禁止引入终端模拟器（ConPTY/alacritty）、Git 集成（Worktree/git2/分支 UI）、内置代码编辑器 | PR diff + review |
+| P7 | 禁止新增第三方 crate 依赖，除非任务明确允许并说明理由（依赖须锁定版本，禁止 `*`） | PR diff 检查 |
+| P8 | 严禁默认启用跳过审批参数（如 `--dangerously-skip-permissions`） | 单测 + review |
+| P9 | 严禁读取、持久化或打印 API Key / Token 明文 | review + 日志脱敏单测 |
+| P10 | 换技术栈、改表结构或改冻结契约前必读对应 ADR 与门禁 2 冻结清单 | 人工 review |
+
+## 变更记录
+
+| 日期 | 变更 | 原因 |
+| --- | --- | --- |
+| 2026-12-21 | 初版建立（门禁 2 冻结后） | 阶段 3 初始化 |
