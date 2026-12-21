@@ -8,5 +8,7 @@ license.workspace = true
 arcpi-contract = { workspace = true }
 arcpi-core = { workspace = true }
 arcpi-ui = { workspace = true }
+gpui = { workspace = true }
+gpui_platform = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

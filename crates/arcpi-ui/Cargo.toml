@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 arcpi-contract = { workspace = true }
+gpui = { workspace = true }
