@@ -1,16 +1,25 @@
-use arcpi_contract::{AgentKind, AppErrorCode, PinState, SessionId, SessionStatus, SpaceId};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use arcpi_contract::{
+    AgentCommand, AgentEvent, AgentKind, AppErrorCode, ApprovalDecision, ApprovalId, MessageId,
+    PinState, SessionId, SessionStatus, SpaceId,
+};
 use arcpi_core::{
-    AgentProfileRecord, AppCore, LayoutStateRecord, SessionRecord, SpaceRecord, ThemeMode,
-    MAX_SPLIT_PANES,
+    AgentProfileRecord, AppCore, ApprovalRecord, LayoutStateRecord, MessageRecord, SessionRecord,
+    SessionTransitionEvent, SpaceRecord, ThemeMode, ToolCallRecord, MAX_SPLIT_PANES,
 };
 use gpui::{
     actions, div, prelude::*, px, rgb, Context, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
     MouseButton, Rgba, SharedString, Window,
 };
 
+use crate::chat::{render_approval_card, render_message_bubble, render_tool_call_card};
 use crate::command_palette::{filter_items, PaletteCommand, PaletteItem};
 use crate::input::TextFieldState;
 use crate::modals::{ActiveOverlay, CreateSpaceModalState, SpaceModalField};
+use crate::runtime::SessionRuntime;
 use crate::theme::{parse_hex_color, Palette, SPACE_ACCENTS};
 
 actions!(
@@ -40,9 +49,10 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// ArcPi 主工作台视图（直接持有单写入口 AppCore）。
+/// ArcPi 主工作台视图（直接持有单写入口 AppCore + 解耦的 SessionRuntime 边界）。
 pub struct ArcPiShell {
     core: AppCore,
+    runtime: Box<dyn SessionRuntime>,
     focus_handle: FocusHandle,
     theme: ThemeMode,
     spaces: Vec<SpaceRecord>,
@@ -55,6 +65,15 @@ pub struct ArcPiShell {
     overlay: Option<ActiveOverlay>,
     toast_message: Option<String>,
     new_session_seq: usize,
+    messages_by_session: HashMap<SessionId, Vec<MessageRecord>>,
+    tools_by_session: HashMap<SessionId, Vec<ToolCallRecord>>,
+    approvals_by_session: HashMap<SessionId, Vec<ApprovalRecord>>,
+    drafts: HashMap<SessionId, TextFieldState>,
+    streaming_msg_ids: HashMap<SessionId, MessageId>,
+    dirty_streams: HashSet<SessionId>,
+    last_flush_at: Instant,
+    expanded_thinking: HashSet<String>,
+    expanded_tools: HashSet<String>,
 }
 
 impl Focusable for ArcPiShell {
@@ -64,9 +83,15 @@ impl Focusable for ArcPiShell {
 }
 
 impl ArcPiShell {
-    pub fn new(core: AppCore, focus_handle: FocusHandle) -> Self {
+    pub fn new(
+        core: AppCore,
+        runtime: Box<dyn SessionRuntime>,
+        focus_handle: FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut shell = Self {
             core,
+            runtime,
             focus_handle,
             theme: ThemeMode::Dark,
             spaces: Vec::new(),
@@ -79,9 +104,397 @@ impl ArcPiShell {
             overlay: None,
             toast_message: None,
             new_session_seq: 1,
+            messages_by_session: HashMap::new(),
+            tools_by_session: HashMap::new(),
+            approvals_by_session: HashMap::new(),
+            drafts: HashMap::new(),
+            streaming_msg_ids: HashMap::new(),
+            dirty_streams: HashSet::new(),
+            last_flush_at: Instant::now(),
+            expanded_thinking: HashSet::new(),
+            expanded_tools: HashSet::new(),
         };
         shell.reload_state();
+        shell.start_event_pump(cx);
         shell
+    }
+
+    fn start_event_pump(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let keep_going = this
+                .update(cx, |shell, cx| shell.pump_runtime_events(cx))
+                .is_ok();
+            if !keep_going {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn load_session_view_data(&mut self, session_id: &SessionId) {
+        if let Ok(msgs) = self.core.list_messages_page(session_id, None, 100) {
+            self.messages_by_session.insert(session_id.clone(), msgs);
+        }
+        if let Ok(tools) = self.core.list_tool_calls(session_id, 100) {
+            self.tools_by_session.insert(session_id.clone(), tools);
+        }
+        if let Ok(approvals) = self.core.list_pending_approvals(session_id, 20) {
+            self.approvals_by_session
+                .insert(session_id.clone(), approvals);
+        }
+        self.drafts
+            .entry(session_id.clone())
+            .or_insert_with(|| TextFieldState::new("输入提示词…（Ctrl+Enter 发送）"));
+    }
+
+    fn pump_runtime_events(&mut self, cx: &mut Context<Self>) {
+        let events = self.runtime.drain_events();
+        let mut changed = !events.is_empty();
+        for env in events {
+            self.handle_agent_event(env.session_id, env.event);
+        }
+        if !self.dirty_streams.is_empty()
+            && self.last_flush_at.elapsed() >= Duration::from_millis(500)
+        {
+            self.flush_dirty_streams("streaming");
+            self.last_flush_at = Instant::now();
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn ensure_streaming_message(&mut self, session_id: &SessionId) -> Option<MessageId> {
+        if let Some(id) = self.streaming_msg_ids.get(session_id) {
+            return Some(id.clone());
+        }
+        match self.core.begin_assistant_message(session_id) {
+            Ok(msg) => {
+                let id = msg.id.clone();
+                self.messages_by_session
+                    .entry(session_id.clone())
+                    .or_default()
+                    .push(msg);
+                self.streaming_msg_ids
+                    .insert(session_id.clone(), id.clone());
+                Some(id)
+            }
+            Err(err) => {
+                self.toast_message = Some(err.message);
+                None
+            }
+        }
+    }
+
+    fn flush_dirty_streams(&mut self, status: &str) {
+        let sids: Vec<SessionId> = self.dirty_streams.drain().collect();
+        for sid in sids {
+            self.flush_session_stream(&sid, status);
+        }
+    }
+
+    fn flush_session_stream(&mut self, session_id: &SessionId, status: &str) {
+        let Some(msg_id) = self.streaming_msg_ids.get(session_id).cloned() else {
+            return;
+        };
+        let Some(msg) = self
+            .messages_by_session
+            .get_mut(session_id)
+            .and_then(|list| list.iter_mut().find(|m| m.id == msg_id))
+        else {
+            return;
+        };
+        msg.status = status.to_owned();
+        if let Err(err) =
+            self.core
+                .flush_assistant_message(&msg.id, &msg.content, &msg.thinking, status)
+        {
+            self.toast_message = Some(err.message);
+        }
+        if status != "streaming" {
+            self.streaming_msg_ids.remove(session_id);
+        }
+        self.dirty_streams.remove(session_id);
+    }
+
+    fn handle_agent_event(&mut self, session_id: SessionId, event: AgentEvent) {
+        match event {
+            AgentEvent::SessionStarted {
+                external_session_id,
+                ..
+            } => {
+                let _ = self
+                    .core
+                    .set_session_external_id(&session_id, &external_session_id);
+            }
+            AgentEvent::MessageDelta { text } => {
+                if let Some(msg_id) = self.ensure_streaming_message(&session_id) {
+                    if let Some(msg) = self
+                        .messages_by_session
+                        .get_mut(&session_id)
+                        .and_then(|list| list.iter_mut().find(|m| m.id == msg_id))
+                    {
+                        msg.content.push_str(&text);
+                        self.dirty_streams.insert(session_id);
+                    }
+                }
+            }
+            AgentEvent::ThinkingDelta { text } => {
+                if let Some(msg_id) = self.ensure_streaming_message(&session_id) {
+                    if let Some(msg) = self
+                        .messages_by_session
+                        .get_mut(&session_id)
+                        .and_then(|list| list.iter_mut().find(|m| m.id == msg_id))
+                    {
+                        msg.thinking.push_str(&text);
+                        self.dirty_streams.insert(session_id);
+                    }
+                }
+            }
+            AgentEvent::ToolCallStarted {
+                call_id,
+                name,
+                input_json,
+            } => {
+                let mid = self.streaming_msg_ids.get(&session_id).cloned();
+                let _ = self.core.upsert_tool_call_started(
+                    &session_id,
+                    mid.as_ref(),
+                    &call_id,
+                    &name,
+                    &input_json,
+                );
+                if let Ok(tools) = self.core.list_tool_calls(&session_id, 100) {
+                    self.tools_by_session.insert(session_id, tools);
+                }
+            }
+            AgentEvent::ToolCallFinished {
+                call_id,
+                output_text,
+                is_error,
+                inline_diff,
+            } => {
+                let _ = self.core.finish_tool_call(
+                    &session_id,
+                    &call_id,
+                    &output_text,
+                    is_error,
+                    inline_diff.as_deref(),
+                );
+                if let Ok(tools) = self.core.list_tool_calls(&session_id, 100) {
+                    self.tools_by_session.insert(session_id, tools);
+                }
+            }
+            AgentEvent::ApprovalRequested {
+                external_request_id,
+                kind,
+                summary,
+                details_json,
+                options,
+            } => {
+                let _ = self.core.record_approval_request(
+                    &session_id,
+                    &external_request_id,
+                    kind,
+                    &summary,
+                    &details_json,
+                    &options,
+                );
+                let _ = self.core.transition_session(
+                    &session_id,
+                    SessionTransitionEvent::ApprovalRequested,
+                    None,
+                );
+                self.load_session_view_data(&session_id);
+                self.reload_state();
+            }
+            AgentEvent::TurnCompleted { .. } => {
+                self.flush_session_stream(&session_id, "complete");
+                let has_pending = !self
+                    .core
+                    .list_pending_approvals(&session_id, 5)
+                    .unwrap_or_default()
+                    .is_empty();
+                let _ = self.core.transition_session(
+                    &session_id,
+                    SessionTransitionEvent::TurnCompleted {
+                        has_remaining_pending: has_pending,
+                    },
+                    None,
+                );
+                self.reload_state();
+            }
+            AgentEvent::ProtocolWarning { reason, .. } => {
+                self.toast_message = Some(format!("协议告警：{reason}"));
+            }
+            AgentEvent::ProcessExited { stderr_summary, .. } => {
+                self.flush_session_stream(&session_id, "error");
+                let _ = self.core.cancel_pending_for_session(&session_id);
+                self.runtime.stop_session(&session_id);
+                let err_msg = stderr_summary.unwrap_or_else(|| "Agent 子进程已退出".to_owned());
+                let _ = self.core.transition_session(
+                    &session_id,
+                    SessionTransitionEvent::ProcessFailed,
+                    Some(&err_msg),
+                );
+                self.load_session_view_data(&session_id);
+                self.reload_state();
+            }
+        }
+    }
+
+    fn send_composer_message(&mut self, session_id: SessionId, cx: &mut Context<Self>) {
+        let text = self
+            .drafts
+            .get(&session_id)
+            .map(|d| d.value.clone())
+            .unwrap_or_default();
+        if text.trim().is_empty() {
+            return;
+        }
+        let Some(session) = self
+            .active_sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(profile) = self
+            .profiles
+            .iter()
+            .find(|p| p.id == session.profile_id)
+            .cloned()
+        else {
+            self.toast_message = Some("未找到关联 Agent 模板".to_owned());
+            cx.notify();
+            return;
+        };
+
+        let start_cmd = AgentCommand::StartSession {
+            session_id: session.id.clone(),
+            cwd: PathBuf::from(&session.cwd),
+            executable: profile.executable,
+            model: profile.default_model,
+            permission_mode: profile.permission_mode,
+            extra_args: profile.extra_args,
+            resume_external_id: session.external_session_id,
+        };
+        if let Err(err) = self.runtime.ensure_started(session.agent_kind, &start_cmd) {
+            let _ = self.core.transition_session(
+                &session.id,
+                SessionTransitionEvent::ProcessFailed,
+                Some(&err.message),
+            );
+            self.toast_message = Some(err.message);
+            self.reload_state();
+            cx.notify();
+            return;
+        }
+
+        let client_msg_id = MessageId::new_v7().as_str().to_owned();
+        if let Err(err) = self
+            .core
+            .append_user_message(&session.id, &client_msg_id, &text)
+        {
+            self.toast_message = Some(err.message);
+            cx.notify();
+            return;
+        }
+        if let Some(draft) = self.drafts.get_mut(&session.id) {
+            draft.value.clear();
+        }
+        let _ = self.core.transition_session(
+            &session.id,
+            SessionTransitionEvent::UserSentMessage,
+            None,
+        );
+        let send_cmd = AgentCommand::SendUserMessage {
+            session_id: session.id.clone(),
+            client_msg_id,
+            text,
+            streaming_behavior: None,
+        };
+        if let Err(err) = self.runtime.send_command(&session.id, send_cmd) {
+            let _ = self.core.transition_session(
+                &session.id,
+                SessionTransitionEvent::ProcessFailed,
+                Some(&err.message),
+            );
+            self.toast_message = Some(err.message);
+        }
+        self.load_session_view_data(&session.id);
+        self.reload_state();
+        cx.notify();
+    }
+
+    fn interrupt_turn(&mut self, session_id: SessionId, cx: &mut Context<Self>) {
+        self.flush_session_stream(&session_id, "interrupted");
+        let _ = self.core.cancel_pending_for_session(&session_id);
+        let _ = self.runtime.send_command(
+            &session_id,
+            AgentCommand::InterruptTurn {
+                session_id: session_id.clone(),
+            },
+        );
+        let _ = self.core.transition_session(
+            &session_id,
+            SessionTransitionEvent::TurnInterrupted,
+            None,
+        );
+        self.load_session_view_data(&session_id);
+        self.reload_state();
+        cx.notify();
+    }
+
+    fn decide_approval(
+        &mut self,
+        session_id: SessionId,
+        approval_id: ApprovalId,
+        external_request_id: String,
+        decision: ApprovalDecision,
+        cx: &mut Context<Self>,
+    ) {
+        // C3：先做原子条件更新，仅 changes == 1 时才允许向子进程写回响应
+        match self
+            .core
+            .resolve_approval_once(&approval_id, decision, None)
+        {
+            Ok(true) => {
+                let _ = self.runtime.send_command(
+                    &session_id,
+                    AgentCommand::RespondApproval {
+                        session_id: session_id.clone(),
+                        external_request_id,
+                        decision,
+                        feedback: None,
+                    },
+                );
+                let has_remaining_pending = !self
+                    .core
+                    .list_pending_approvals(&session_id, 5)
+                    .unwrap_or_default()
+                    .is_empty();
+                let _ = self.core.transition_session(
+                    &session_id,
+                    SessionTransitionEvent::ApprovalResolved {
+                        has_remaining_pending,
+                    },
+                    None,
+                );
+                self.load_session_view_data(&session_id);
+                self.reload_state();
+            }
+            Ok(false) => {}
+            Err(err) => {
+                self.toast_message = Some(err.message);
+            }
+        }
+        cx.notify();
     }
 
     fn reload_state(&mut self) {
@@ -133,6 +546,10 @@ impl ArcPiShell {
         }
         if self.focused_pane_idx >= self.layout.panes.len() {
             self.focused_pane_idx = self.layout.panes.len().saturating_sub(1);
+        }
+        let open_panes = self.layout.panes.clone();
+        for pid in open_panes {
+            self.load_session_view_data(&pid);
         }
     }
 
@@ -523,6 +940,18 @@ impl ArcPiShell {
             }
             other => {
                 self.overlay = other;
+                if let Some(sid) = self.layout.panes.get(self.focused_pane_idx).cloned() {
+                    if key == "enter" && ctrl {
+                        self.send_composer_message(sid, cx);
+                        return;
+                    }
+                    let draft = self
+                        .drafts
+                        .entry(sid)
+                        .or_insert_with(|| TextFieldState::new("输入提示词…（Ctrl+Enter 发送）"));
+                    draft.apply_keystroke(key, ev.keystroke.key_char.as_deref(), ctrl, alt);
+                    cx.notify();
+                }
             }
         }
     }
@@ -1315,28 +1744,198 @@ impl ArcPiShell {
                             ),
                     ),
             )
-            .child(
+            .child({
+                let messages = self
+                    .messages_by_session
+                    .get(sid)
+                    .cloned()
+                    .unwrap_or_default();
+                let tools = self.tools_by_session.get(sid).cloned().unwrap_or_default();
+                let approvals = self
+                    .approvals_by_session
+                    .get(sid)
+                    .cloned()
+                    .unwrap_or_default();
+                let draft = self
+                    .drafts
+                    .get(sid)
+                    .cloned()
+                    .unwrap_or_else(|| TextFieldState::new("输入提示词…（Ctrl+Enter 发送）"));
+                let is_busy = matches!(
+                    status,
+                    SessionStatus::Running | SessionStatus::WaitingApproval
+                );
+                let sid_send = sid.clone();
+                let sid_stop = sid.clone();
+                let can_send = !draft.value.trim().is_empty();
+                let last_error = session.and_then(|s| s.last_error.clone());
+
                 div()
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.0))
-                    .p(px(16.0))
+                    .justify_between()
+                    .overflow_hidden()
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(palette.text_secondary)
-                            .child("原生对话流将在 T-005 接入 Claude Code stream-json 适配器"),
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .p(px(12.0))
+                            .overflow_hidden()
+                            .when(messages.is_empty() && tools.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .py(px(24.0))
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(palette.text_secondary)
+                                                .child("输入提示词开始对话（Ctrl+Enter 发送）"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(palette.text_muted)
+                                                .child(format!("工作目录：{cwd}")),
+                                        ),
+                                )
+                            })
+                            .children(messages.iter().map(|msg| {
+                                let mid = msg.id.as_str().to_owned();
+                                let expanded = self.expanded_thinking.contains(&mid);
+                                let entity = cx.entity().clone();
+                                render_message_bubble(
+                                    msg,
+                                    &palette,
+                                    accent,
+                                    expanded,
+                                    move |_, cx| {
+                                        let key = mid.clone();
+                                        entity.update(cx, |this, cx| {
+                                            if !this.expanded_thinking.remove(&key) {
+                                                this.expanded_thinking.insert(key);
+                                            }
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                            }))
+                            .children(tools.iter().map(|tool| {
+                                let tid = tool.id.as_str().to_owned();
+                                let expanded = self.expanded_tools.contains(&tid);
+                                let entity = cx.entity().clone();
+                                render_tool_call_card(tool, &palette, expanded, move |_, cx| {
+                                    let key = tid.clone();
+                                    entity.update(cx, |this, cx| {
+                                        if !this.expanded_tools.remove(&key) {
+                                            this.expanded_tools.insert(key);
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                            }))
+                            .when_some(last_error, |el, err_text| {
+                                el.child(
+                                    div()
+                                        .p(px(8.0))
+                                        .rounded(px(8.0))
+                                        .bg(palette.bg_canvas)
+                                        .border_1()
+                                        .border_color(palette.status_error)
+                                        .text_xs()
+                                        .text_color(palette.status_error)
+                                        .child(err_text),
+                                )
+                            }),
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(palette.text_muted)
-                            .child(format!("工作目录：{cwd}")),
-                    ),
-            )
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .p(px(10.0))
+                            .border_t_1()
+                            .border_color(palette.border)
+                            .children(approvals.into_iter().map(|ap| {
+                                let ap_sid = sid.clone();
+                                let ap_id = ap.id.clone();
+                                let ext_id = ap.external_request_id.clone();
+                                let entity = cx.entity().clone();
+                                render_approval_card(&ap, &palette, move |decision, _, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        this.decide_approval(
+                                            ap_sid.clone(),
+                                            ap_id.clone(),
+                                            ext_id.clone(),
+                                            decision,
+                                            cx,
+                                        );
+                                    });
+                                })
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(div().flex_1().child(
+                                        draft.render_box(&palette, is_focused, accent, None),
+                                    ))
+                                    .when(is_busy, |el| {
+                                        el.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "stop-{}",
+                                                    sid.as_str()
+                                                )))
+                                                .px(px(10.0))
+                                                .py(px(7.0))
+                                                .rounded(px(8.0))
+                                                .bg(palette.status_error)
+                                                .text_xs()
+                                                .text_color(rgb(0xffffff))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.interrupt_turn(sid_stop.clone(), cx);
+                                                }))
+                                                .child("停止"),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "send-{}",
+                                                sid.as_str()
+                                            )))
+                                            .px(px(12.0))
+                                            .py(px(7.0))
+                                            .rounded(px(8.0))
+                                            .bg(if can_send {
+                                                accent
+                                            } else {
+                                                palette.bg_surface_hover
+                                            })
+                                            .text_xs()
+                                            .text_color(if can_send {
+                                                rgb(0xffffff)
+                                            } else {
+                                                palette.text_muted
+                                            })
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.send_composer_message(sid_send.clone(), cx);
+                                            }))
+                                            .child("发送"),
+                                    ),
+                            ),
+                    )
+            })
     }
 
     fn render_overlay(

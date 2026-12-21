@@ -1,9 +1,12 @@
+mod runtime;
+
 use std::path::PathBuf;
 
 use arcpi_contract::{AgentKind, AppResult, PermissionMode};
 use arcpi_core::AppCore;
 use arcpi_ui::{default_key_bindings, ArcPiShell};
 use gpui::{prelude::*, px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
+use runtime::ProcessRuntimeBridge;
 use tracing_subscriber::EnvFilter;
 
 fn init_logging() {
@@ -71,7 +74,8 @@ fn launch_window(core: AppCore) {
         let open_task = cx.open_window(options, move |window, cx| {
             let focus = cx.focus_handle();
             focus.focus(window, cx);
-            cx.new(|_| ArcPiShell::new(core, focus))
+            let runtime = Box::new(ProcessRuntimeBridge::new());
+            cx.new(|cx| ArcPiShell::new(core, runtime, focus, cx))
         });
         cx.spawn(async move |cx| {
             if let Err(err) = open_task.await {

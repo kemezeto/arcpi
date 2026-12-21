@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+arcpi-adapters = { workspace = true }
 arcpi-contract = { workspace = true }
 arcpi-core = { workspace = true }
 arcpi-ui = { workspace = true }
