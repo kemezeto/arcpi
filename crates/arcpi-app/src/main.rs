@@ -1,14 +1,42 @@
 mod runtime;
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use arcpi_contract::{AgentKind, AppResult, PermissionMode};
 use arcpi_core::AppCore;
 use arcpi_ui::{default_key_bindings, ArcPiShell};
-use gpui::{prelude::*, px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
+use gpui::{
+    prelude::*, px, size, App, AssetSource, Bounds, Result as GpuiResult, SharedString,
+    TitlebarOptions, WindowBounds, WindowOptions,
+};
 use gpui_icons::LucideAssetSource;
 use runtime::ProcessRuntimeBridge;
 use tracing_subscriber::EnvFilter;
+
+const BRAND_LOGO_ASSET: &str = "brand/arcpi-logo.svg";
+const BRAND_MARK_ASSET: &str = "brand/arcpi-mark.svg";
+const BRAND_LOGO_SVG: &[u8] = include_bytes!("../../../assets/arcpi-logo.svg");
+const BRAND_MARK_SVG: &[u8] = include_bytes!("../../../assets/arcpi-mark.svg");
+
+struct ArcPiAssetSource;
+
+impl AssetSource for ArcPiAssetSource {
+    fn load(&self, path: &str) -> GpuiResult<Option<Cow<'static, [u8]>>> {
+        match path {
+            BRAND_LOGO_ASSET => Ok(Some(Cow::Borrowed(BRAND_LOGO_SVG))),
+            BRAND_MARK_ASSET => Ok(Some(Cow::Borrowed(BRAND_MARK_SVG))),
+            _ => LucideAssetSource.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> GpuiResult<Vec<SharedString>> {
+        if path == "brand" || path == "brand/" {
+            return Ok(vec![BRAND_LOGO_ASSET.into(), BRAND_MARK_ASSET.into()]);
+        }
+        LucideAssetSource.list(path)
+    }
+}
 
 fn init_logging() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
@@ -59,7 +87,7 @@ fn bootstrap_core() -> AppResult<AppCore> {
 fn launch_window(core: AppCore) {
     let mut core_slot = Some(core);
     gpui_platform::application()
-        .with_assets(LucideAssetSource)
+        .with_assets(ArcPiAssetSource)
         .run(move |cx: &mut App| {
             cx.bind_keys(default_key_bindings());
             let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
@@ -110,4 +138,48 @@ fn main() {
     }
 
     launch_window(core);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brand_assets_load_as_flat_vector_svgs() {
+        let source = ArcPiAssetSource;
+        for asset in [BRAND_LOGO_ASSET, BRAND_MARK_ASSET] {
+            let bytes = source
+                .load(asset)
+                .expect("asset load should succeed")
+                .expect("brand asset must exist");
+            let svg = std::str::from_utf8(&bytes).expect("brand svg must be valid utf-8");
+            assert!(svg.contains("<svg"), "{asset} missing <svg> root");
+            assert!(
+                svg.contains("fill=\"#638C7D\""),
+                "{asset} missing swift color"
+            );
+            assert!(
+                svg.contains("fill=\"#E6C47A\""),
+                "{asset} missing moon color"
+            );
+            assert!(
+                !svg.contains("Gradient"),
+                "{asset} must not contain gradients"
+            );
+            assert!(
+                !svg.contains("clipPath"),
+                "{asset} must not contain clipPath"
+            );
+        }
+        let listed = source.list("brand").expect("brand list should succeed");
+        assert_eq!(listed.len(), 2);
+        let lucide = source
+            .load("icons/lucide/house.svg")
+            .expect("lucide fallback should succeed");
+        assert!(lucide.is_some(), "lucide icon fallback must work");
+        assert!(source
+            .load("brand/missing.svg")
+            .expect("unknown asset should not error")
+            .is_none());
+    }
 }

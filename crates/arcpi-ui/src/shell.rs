@@ -1,6 +1,6 @@
 use arcpi_core::{AppCore, ThemeMode};
 use gpui::{
-    actions, div, prelude::*, px, rgb, rgba, Context, FocusHandle, Focusable, KeyBinding,
+    actions, div, img, prelude::*, px, rgb, rgba, Context, FocusHandle, Focusable, KeyBinding,
     KeyDownEvent, MouseButton, Rgba, SharedString, Window, WindowControlArea,
 };
 use gpui_icons::LucideIcon;
@@ -185,7 +185,12 @@ impl ArcPiShell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon(LucideIcon::FolderOpen, 17.0, palette.brand)),
+                            .child(
+                                img("brand/arcpi-mark.svg")
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .flex_shrink_0(),
+                            ),
                     )
                     .child(self.nav_icon_btn(
                         "nav-sidebar-toggle",
