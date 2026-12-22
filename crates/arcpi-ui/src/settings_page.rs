@@ -1,11 +1,13 @@
-use gpui::{div, img, prelude::*, px, AnyElement, Context, SharedString};
+use gpui::{canvas, div, img, prelude::*, px, AnyElement, Context, SharedString, Window};
 
+use crate::components::blinking_caret;
 use crate::components::{
     button, card, icon, icon_button, keycap, segment_item, segmented_track, switch, ButtonSize,
     ButtonVariant, IconButtonSize,
 };
 use crate::fm_state::{FmState, SettingsCategory, TabStripPlace};
 use crate::icons::LucideIcon;
+use crate::input::render_field_text_content;
 use crate::shell::ArcPiShell;
 use crate::theme::{
     ArkeTheme, FmPalette, FS_11, FS_12, FS_13, FS_14, FS_15, FS_24, FW_STRONG, H_ROW_SIDE,
@@ -39,6 +41,7 @@ pub fn category_icon(cat: SettingsCategory) -> LucideIcon {
 pub fn render_settings_page(
     fm: &FmState,
     theme: ArkeTheme,
+    window: &Window,
     palette: FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
@@ -55,8 +58,9 @@ pub fn render_settings_page(
     let hover_bg = palette.wash();
     let text_hi = palette.text();
     let show_nav_search = fm.settings.tab_strip_place == TabStripPlace::TitleBar;
-    let search_value = fm.settings.search.value.clone();
     let search_active = fm.settings.search_focused;
+    fm.settings.search.prepare_layout(13.0);
+    let search_layout_paint = fm.settings.search.layout_cell();
 
     div()
         .flex_1()
@@ -88,9 +92,13 @@ pub fn render_settings_page(
                         .flex_col()
                         .gap(px(S_2))
                         .when(show_nav_search, |el| {
+                            let search_empty = fm.settings.search.value.is_empty();
                             el.child(
                                 div()
                                     .id("settings-nav-search")
+                                    .role(gpui::Role::TextInput)
+                                    .aria_label("设置搜索")
+                                    .relative()
                                     .h(px(30.0))
                                     .mb(px(S_6))
                                     .px(px(S_8))
@@ -107,30 +115,111 @@ pub fn render_settings_page(
                                     .items_center()
                                     .gap(px(S_6))
                                     .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.fm.settings.search_focused = true;
-                                        this.fm.search_focused = false;
-                                        this.fm.overlay = None;
-                                        cx.notify();
-                                    }))
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(
+                                            move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                                                this.fm.settings.search_focused = true;
+                                                this.fm.search_focused = false;
+                                                this.fm.overlay = None;
+                                                this.text_menu = None;
+                                                let byte = this
+                                                    .fm
+                                                    .settings
+                                                    .search
+                                                    .byte_at_point(
+                                                        window,
+                                                        f32::from(ev.position.x),
+                                                        f32::from(ev.position.y),
+                                                    )
+                                                    .unwrap_or(this.fm.settings.search.value.len());
+                                                if ev.click_count >= 3 {
+                                                    this.fm.settings.search.select_all();
+                                                } else if ev.click_count == 2 {
+                                                    this.fm
+                                                        .settings
+                                                        .search
+                                                        .select_word_at_byte(byte);
+                                                } else {
+                                                    this.fm
+                                                        .settings
+                                                        .search
+                                                        .set_caret_byte(byte, ev.modifiers.shift);
+                                                }
+                                                this.fm.settings.search.dragging = true;
+                                                cx.notify();
+                                            },
+                                        ),
+                                    )
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Right,
+                                        cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.fm.settings.search_focused = true;
+                                            this.fm.search_focused = false;
+                                            this.text_menu = Some((
+                                                f32::from(ev.position.x),
+                                                f32::from(ev.position.y),
+                                            ));
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(
+                                        canvas(
+                                            move |bounds, _w, _cx| {
+                                                let l = f32::from(bounds.origin.x) + 24.0;
+                                                let t = f32::from(bounds.origin.y);
+                                                let w =
+                                                    (f32::from(bounds.size.width) - 32.0).max(0.0);
+                                                let h = f32::from(bounds.size.height);
+                                                let mut info =
+                                                    search_layout_paint.get().unwrap_or_default();
+                                                info.left = l;
+                                                info.top = t;
+                                                info.width = w;
+                                                info.height = h;
+                                                search_layout_paint.set(Some(info));
+                                            },
+                                            |_bounds, (), _w, _cx| {},
+                                        )
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .size_full(),
+                                    )
                                     .child(icon(LucideIcon::Search, 13.0, palette.text_subtle()))
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(FS_13))
-                                            .text_color(if search_value.is_empty() {
-                                                palette.text_subtle()
-                                            } else {
-                                                palette.text()
+                                            .when(search_empty, |d| {
+                                                d.flex()
+                                                    .items_center()
+                                                    .gap(px(1.0))
+                                                    .when(search_active, |d| {
+                                                        d.child(blinking_caret(
+                                                            "settings-caret-empty",
+                                                            14.0,
+                                                            palette.signal(),
+                                                        ))
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(FS_13))
+                                                            .text_color(palette.text_subtle())
+                                                            .child("查找设置"),
+                                                    )
                                             })
-                                            .truncate()
-                                            .child(if search_value.is_empty() {
-                                                "查找设置".to_owned()
-                                            } else if search_active {
-                                                format!("{search_value}|")
-                                            } else {
-                                                search_value
+                                            .when(!search_empty, |d| {
+                                                d.child(render_field_text_content(
+                                                    &fm.settings.search,
+                                                    &palette,
+                                                    search_active,
+                                                    "settings-caret",
+                                                    14.0,
+                                                    13.0,
+                                                    window,
+                                                ))
                                             }),
                                     ),
                             )
@@ -736,30 +825,36 @@ fn render_category_body(
             palette,
         )
         .into_any_element(),
-        SettingsCategory::Agents => info_module_card(
-            "已支持的编码 Agent",
-            vec![
-                (
-                    LucideIcon::Cpu,
-                    "Claude Code",
-                    "stream-json 结构化协议 · 默认 Manual 审批",
-                    keycap("CLI", palette).into_any_element(),
-                ),
-                (
-                    LucideIcon::Cpu,
-                    "Codex",
-                    "app-server --stdio JSON-RPC 2.0",
-                    keycap("CLI", palette).into_any_element(),
-                ),
-                (
-                    LucideIcon::Cpu,
-                    "Pi",
-                    "--mode rpc JSONL 协议",
-                    keycap("CLI", palette).into_any_element(),
-                ),
-            ],
-            palette,
-        ),
+        SettingsCategory::Agents => div()
+            .flex()
+            .flex_col()
+            .gap(px(S_20))
+            .child(info_module_card(
+                "已支持的编码 Agent",
+                vec![
+                    (
+                        LucideIcon::Cpu,
+                        "Claude Code",
+                        "stream-json 结构化协议 · 默认 Manual 审批",
+                        keycap("CLI", palette).into_any_element(),
+                    ),
+                    (
+                        LucideIcon::Cpu,
+                        "Codex",
+                        "app-server --stdio JSON-RPC 2.0",
+                        keycap("CLI", palette).into_any_element(),
+                    ),
+                    (
+                        LucideIcon::Cpu,
+                        "Pi",
+                        "--mode rpc JSONL 协议",
+                        keycap("CLI", palette).into_any_element(),
+                    ),
+                ],
+                palette,
+            ))
+            .child(profiles_card(fm, palette))
+            .into_any_element(),
         SettingsCategory::ModelApi => info_module_card(
             "模型与 API 配置",
             vec![(
@@ -878,6 +973,73 @@ fn info_module_card(
         palette,
     )
     .into_any_element()
+}
+
+/// 展示自 SQLite `agent_profiles` 恢复的真实 Agent 模板（名称 / 可执行文件 / 版本）。
+fn profiles_card(fm: &FmState, palette: &FmPalette) -> AnyElement {
+    use arcpi_contract::AgentKind;
+
+    if fm.profiles.is_empty() {
+        return div().into_any_element();
+    }
+    let rows: Vec<AnyElement> = fm
+        .profiles
+        .iter()
+        .map(|profile| {
+            let kind_label = match profile.kind {
+                AgentKind::Claude => "Claude Code",
+                AgentKind::Codex => "Codex",
+                AgentKind::Pi => "Pi",
+            };
+            let version = profile
+                .detected_version
+                .clone()
+                .unwrap_or_else(|| "未检测版本".to_owned());
+            let desc = format!(
+                "{kind_label} · 可执行文件：{} · 权限：{} · {version}",
+                profile.executable,
+                profile.permission_mode.as_str()
+            );
+            div()
+                .relative()
+                .w_full()
+                .min_h(px(64.0))
+                .px(px(S_16))
+                .py(px(S_12))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(S_16))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(S_12))
+                        .child(icon(LucideIcon::Cpu, 16.0, palette.text_subtle()))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(S_2))
+                                .child(
+                                    div()
+                                        .text_size(px(FS_14))
+                                        .text_color(palette.text())
+                                        .child(profile.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text_subtle())
+                                        .child(desc),
+                                ),
+                        ),
+                )
+                .child(keycap("已加载", palette))
+                .into_any_element()
+        })
+        .collect();
+    settings_group_card(Some("已配置的 Agent 模板"), rows, palette).into_any_element()
 }
 
 fn shortcut_row(label: &'static str, key: &'static str, palette: &FmPalette) -> AnyElement {

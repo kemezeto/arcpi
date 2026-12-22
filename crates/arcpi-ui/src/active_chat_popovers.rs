@@ -1,10 +1,13 @@
 use gpui::{
     canvas, div, point, prelude::*, px, rgb, svg, AnyElement, Context, PathBuilder, SharedString,
+    Window,
 };
 
+use crate::components::blinking_caret;
 use crate::components::{circular_progress_ring, icon};
 use crate::fm_state::{FmState, ToastNotice};
 use crate::icons::{agent_icon_path, LucideIcon};
+use crate::input::render_field_text_content;
 use crate::motion::{fade_in_slide, FAST};
 use crate::shell::ArcPiShell;
 use crate::theme::{
@@ -33,7 +36,7 @@ pub(crate) fn context_segment_shares(pct: u8) -> [f32; 5] {
 fn close_chat_popover(this: &mut ArcPiShell) {
     this.fm.overlay = None;
     this.fm.menu_anchor = None;
-    let key = this.fm.active_tab().path.clone();
+    let key = this.fm.active_tab().chat_key().to_owned();
     if let Some(t) = this.fm.chat_threads.get_mut(&key) {
         t.git_search_focused = false;
     }
@@ -42,10 +45,11 @@ fn close_chat_popover(this: &mut ArcPiShell) {
 /// 图 8：对话底栏 Git 分支切换弹窗（已接入 `arcpi_core::git_service` 本地真实分支探测与切换）。
 pub(crate) fn render_git_menu(
     fm: &FmState,
+    window: &Window,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let tab_key = fm.active_tab().path.clone();
+    let tab_key = fm.active_tab().chat_key().to_owned();
     let thread = fm.ensure_chat_thread(&tab_key);
     let current = thread
         .git_branch
@@ -53,19 +57,17 @@ pub(crate) fn render_git_menu(
         .unwrap_or_else(|| "main".to_owned());
     let query_raw = thread.git_search.value.trim().to_owned();
     let query = query_raw.to_lowercase();
-    let search_text = if thread.git_search.value.is_empty() {
-        "查找或新建分支".to_owned()
-    } else if thread.git_search_focused {
-        format!("{}|", thread.git_search.value)
-    } else {
-        thread.git_search.value.clone()
-    };
+    let git_search_view = thread.git_search.clone();
+    git_search_view.prepare_layout(14.0);
+    let git_layout_paint = git_search_view.layout_cell();
+    let git_search_focused = thread.git_search_focused;
     let branches: Vec<(String, String)> = thread
         .git_branches
         .into_iter()
         .filter(|(name, _)| query.is_empty() || name.to_lowercase().contains(&query))
         .collect();
     let key_for_focus = tab_key.clone();
+    let key_for_right = tab_key.clone();
     let key_for_curr = tab_key.clone();
     let key_for_new = tab_key.clone();
     let curr_clone = current.clone();
@@ -84,6 +86,9 @@ pub(crate) fn render_git_menu(
         .child(
             div()
                 .id("chat-git-search")
+                .role(gpui::Role::TextInput)
+                .aria_label("查找或新建分支")
+                .relative()
                 .m(px(S_6))
                 .px(px(S_12))
                 .h(px(34.0))
@@ -93,29 +98,110 @@ pub(crate) fn render_git_menu(
                 .items_center()
                 .gap(px(S_8))
                 .cursor_text()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let t = this
-                        .fm
-                        .chat_threads
-                        .entry(key_for_focus.clone())
-                        .or_insert_with(|| crate::fm_state::ChatThread::sample_for("开始实现吧"));
-                    t.git_search_focused = true;
-                    this.fm.chat_reply_focused = false;
-                    cx.notify();
-                }))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                        let t = this
+                            .fm
+                            .chat_threads
+                            .entry(key_for_focus.clone())
+                            .or_insert_with(|| {
+                                crate::fm_state::ChatThread::sample_for("开始实现吧")
+                            });
+                        t.git_search_focused = true;
+                        this.fm.chat_reply_focused = false;
+                        this.text_menu = None;
+                        let byte = t
+                            .git_search
+                            .byte_at_point(
+                                window,
+                                f32::from(ev.position.x),
+                                f32::from(ev.position.y),
+                            )
+                            .unwrap_or(t.git_search.value.len());
+                        if ev.click_count >= 3 {
+                            t.git_search.select_all();
+                        } else if ev.click_count == 2 {
+                            t.git_search.select_word_at_byte(byte);
+                        } else {
+                            t.git_search.set_caret_byte(byte, ev.modifiers.shift);
+                        }
+                        t.git_search.dragging = true;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let t = this
+                            .fm
+                            .chat_threads
+                            .entry(key_for_right.clone())
+                            .or_insert_with(|| {
+                                crate::fm_state::ChatThread::sample_for("开始实现吧")
+                            });
+                        t.git_search_focused = true;
+                        this.fm.chat_reply_focused = false;
+                        this.text_menu = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    canvas(
+                        move |bounds, _w, _cx| {
+                            let l = f32::from(bounds.origin.x) + 30.0;
+                            let t = f32::from(bounds.origin.y);
+                            let w = (f32::from(bounds.size.width) - 42.0).max(0.0);
+                            let h = f32::from(bounds.size.height);
+                            let mut info = git_layout_paint.get().unwrap_or_default();
+                            info.left = l;
+                            info.top = t;
+                            info.width = w;
+                            info.height = h;
+                            git_layout_paint.set(Some(info));
+                        },
+                        |_bounds, (), _w, _cx| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
                 .child(icon(LucideIcon::Search, 14.0, palette.text_subtle()))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(FS_14))
-                        .text_color(if thread.git_search.value.is_empty() {
-                            palette.text_subtle()
-                        } else {
-                            palette.text()
+                        .when(git_search_view.value.is_empty(), |d| {
+                            d.flex()
+                                .items_center()
+                                .gap(px(1.0))
+                                .when(git_search_focused, |d| {
+                                    d.child(blinking_caret(
+                                        "git-caret-empty",
+                                        16.0,
+                                        palette.signal(),
+                                    ))
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(FS_14))
+                                        .text_color(palette.text_subtle())
+                                        .child("查找或新建分支"),
+                                )
                         })
-                        .truncate()
-                        .child(search_text),
+                        .when(!git_search_view.value.is_empty(), |d| {
+                            d.child(render_field_text_content(
+                                &git_search_view,
+                                palette,
+                                git_search_focused,
+                                "git-caret",
+                                16.0,
+                                14.0,
+                                window,
+                            ))
+                        }),
                 ),
         )
         // 此会话
@@ -277,7 +363,7 @@ pub(crate) fn render_git_menu(
 
 /// 图 9：对话右下角「输出速度」统计弹窗（已适配 ArcPi 令牌、等宽数字与动态虚线均速参考线）。
 pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement {
-    let tab_key = fm.active_tab().path.clone();
+    let tab_key = fm.active_tab().chat_key().to_owned();
     let thread = fm.ensure_chat_thread(&tab_key);
     let bar_soft = if palette.is_dark {
         rgb(0x3f546b)
@@ -555,7 +641,7 @@ pub(crate) fn render_context_menu(
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let tab_key = fm.active_tab().path.clone();
+    let tab_key = fm.active_tab().chat_key().to_owned();
     let thread = fm.ensure_chat_thread(&tab_key);
     let agent = &fm.new_chat.agent;
     let lower = agent.to_lowercase();

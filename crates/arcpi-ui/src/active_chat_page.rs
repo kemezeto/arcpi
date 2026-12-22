@@ -1,6 +1,6 @@
 use gpui::{
     canvas, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, svg, Animation,
-    AnimationExt as _, Context, ScrollHandle, SharedString,
+    AnimationExt as _, Context, ScrollHandle, SharedString, Window,
 };
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use crate::fm_state::{
 };
 use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
+use crate::input::render_field_text_content;
 use crate::markdown_view::render_assistant_markdown;
 use crate::motion::{fade_in, fisheye_weight, MENU};
 use crate::right_panel::render_chat_corner_actions;
@@ -45,6 +46,7 @@ pub fn render_active_chat_page(
     chat_scroll: &ScrollHandle,
     probes: ComposerProbes,
     anim: ChatAnimFrame<'_>,
+    window: &Window,
     palette: FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
@@ -52,13 +54,15 @@ pub fn render_active_chat_page(
     let nav_open_t = anim.nav_open_t;
     let changes_anim = anim.changes;
     let trace_anim = anim.traces;
-    let tab_key = fm.active_tab().path.clone();
+    let tab_key = fm.active_tab().chat_key().to_owned();
     let thread = fm.ensure_chat_thread(&tab_key);
     let draft = &fm.new_chat;
     let reply_value = &fm.chat_reply_input.value;
     let has_text = !reply_value.trim().is_empty();
     let input_focused = fm.chat_reply_focused;
     let send_lit = has_text;
+    fm.chat_reply_input.prepare_layout(15.0);
+    let reply_layout_paint = fm.chat_reply_input.layout_cell();
 
     let lower_agent = draft.agent.to_lowercase();
     let agent_color = if lower_agent.contains("claude") {
@@ -979,28 +983,96 @@ pub fn render_active_chat_page(
                                 .child(
                                     div()
                                         .id("chat-reply-input")
+                                        .role(gpui::Role::TextInput)
+                                        .aria_label("回复输入框")
                                         .w_full()
                                         .min_h(px(42.0))
                                         .text_size(px(FS_15))
                                         .flex()
                                         .items_start()
                                         .cursor_text()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.fm.chat_reply_focused = true;
-                                            this.fm.new_chat.focused = false;
-                                            this.fm.search_focused = false;
-                                            this.fm.settings.search_focused = false;
-                                            this.fm.overlay = None;
-                                            cx.notify();
-                                        }))
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(
+                                                move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                                                    this.fm.chat_reply_focused = true;
+                                                    this.fm.new_chat.focused = false;
+                                                    this.fm.search_focused = false;
+                                                    this.fm.settings.search_focused = false;
+                                                    this.fm.overlay = None;
+                                                    this.text_menu = None;
+                                                    let byte = this
+                                                        .fm
+                                                        .chat_reply_input
+                                                        .byte_at_point(
+                                                            window,
+                                                            f32::from(ev.position.x),
+                                                            f32::from(ev.position.y),
+                                                        )
+                                                        .unwrap_or(
+                                                            this.fm.chat_reply_input.value.len(),
+                                                        );
+                                                    if ev.click_count >= 3 {
+                                                        this.fm.chat_reply_input.select_all();
+                                                    } else if ev.click_count == 2 {
+                                                        this.fm
+                                                            .chat_reply_input
+                                                            .select_word_at_byte(byte);
+                                                    } else {
+                                                        this.fm.chat_reply_input.set_caret_byte(
+                                                            byte,
+                                                            ev.modifiers.shift,
+                                                        );
+                                                    }
+                                                    this.fm.chat_reply_input.dragging = true;
+                                                    cx.notify();
+                                                },
+                                            ),
+                                        )
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Right,
+                                            cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                this.fm.chat_reply_focused = true;
+                                                this.fm.new_chat.focused = false;
+                                                this.fm.overlay = None;
+                                                this.text_menu = Some((
+                                                    f32::from(ev.position.x),
+                                                    f32::from(ev.position.y),
+                                                ));
+                                                cx.notify();
+                                            }),
+                                        )
                                         .child(
                                             div()
-                                                .flex()
-                                                .flex_wrap()
-                                                .items_center()
-                                                .gap(px(1.0))
+                                                .relative()
+                                                .w_full()
+                                                .min_w_0()
+                                                .child(
+                                                    canvas(
+                                                        move |bounds, _w, _cx| {
+                                                            let l = f32::from(bounds.origin.x);
+                                                            let t = f32::from(bounds.origin.y);
+                                                            let w = f32::from(bounds.size.width);
+                                                            let h = f32::from(bounds.size.height);
+                                                            let mut info = reply_layout_paint
+                                                                .get()
+                                                                .unwrap_or_default();
+                                                            info.left = l;
+                                                            info.top = t;
+                                                            info.width = w;
+                                                            info.height = h;
+                                                            reply_layout_paint.set(Some(info));
+                                                        },
+                                                        |_bounds, (), _w, _cx| {},
+                                                    )
+                                                    .absolute()
+                                                    .top_0()
+                                                    .left_0()
+                                                    .size_full(),
+                                                )
                                                 .when(reply_value.is_empty(), |el| {
-                                                    el.when(input_focused, |d| {
+                                                    el.flex().items_center().when(input_focused, |d| {
                                                         d.child(blinking_caret(
                                                             "ac-caret-empty",
                                                             17.0,
@@ -1014,18 +1086,15 @@ pub fn render_active_chat_page(
                                                     )
                                                 })
                                                 .when(!reply_value.is_empty(), |el| {
-                                                    el.child(
-                                                        div()
-                                                            .text_color(palette.text())
-                                                            .child(reply_value.clone()),
-                                                    )
-                                                    .when(input_focused, |d| {
-                                                        d.child(blinking_caret(
-                                                            "ac-caret-text",
-                                                            17.0,
-                                                            palette.signal(),
-                                                        ))
-                                                    })
+                                                    el.child(render_field_text_content(
+                                                        &fm.chat_reply_input,
+                                                        &palette,
+                                                        input_focused,
+                                                        "ac-caret-text",
+                                                        17.0,
+                                                        15.0,
+                                                        window,
+                                                    ))
                                                 }),
                                         ),
                                 )

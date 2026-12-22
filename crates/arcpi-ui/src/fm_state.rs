@@ -3,251 +3,20 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-use arcpi_contract::{AgentEvent, ApprovalKind};
+use arcpi_contract::{AgentEvent, AgentKind, ApprovalKind, PinState, SessionId, SpaceId};
+use arcpi_core::{AgentProfileRecord, AppCore};
 
+pub use crate::fm_files::{
+    format_file_size, read_local_dir, AuxiliaryPanel, GroupMode, LocalDirEntry, MockEntry,
+    RightPanelMode, RightPanelState, RightPanelTab, SortDir, SortField, ViewMode,
+};
+use crate::fm_mock::{build_mock_entries, default_host_projects, same_host_path};
 use crate::input::TextFieldState;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ViewMode {
-    Details,
-    Compact,
-    Grid,
-    Columns,
-    Tiles,
-}
-
-impl ViewMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Details => "详细信息",
-            Self::Compact => "紧凑列表",
-            Self::Grid => "网格",
-            Self::Columns => "分栏",
-            Self::Tiles => "平铺",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortField {
-    Name,
-    Modified,
-    Kind,
-    Size,
-}
-
-impl SortField {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Name => "名称",
-            Self::Modified => "修改日期",
-            Self::Kind => "类型",
-            Self::Size => "大小",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortDir {
-    Asc,
-    Desc,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GroupMode {
-    None,
-    Kind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuxiliaryPanel {
-    None,
-    Preview,
-    Operations,
-}
-
-/// 聊天右侧拓展面板当前视图模式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RightPanelMode {
-    /// 启动页（「在侧边面板里打开」）
-    Launcher,
-    /// 当前项目目录真实文件浏览器
-    Files,
-    /// 右上角首个网格按钮预留视图
-    Apps,
-    Terminal,
-    Web,
-    Git,
-    Artifacts,
-    SideChat,
-    Requests,
-}
-
-impl RightPanelMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Launcher => "新建面板",
-            Self::Files => "文件",
-            Self::Apps => "看板",
-            Self::Terminal => "终端",
-            Self::Web => "网页",
-            Self::Git => "Git",
-            Self::Artifacts => "产物",
-            Self::SideChat => "侧聊",
-            Self::Requests => "请求",
-        }
-    }
-
-    /// 文件 / 终端 / 网页支持多开标签；其余工具页优先复用已有标签。
-    pub fn allows_multiple(self) -> bool {
-        matches!(self, Self::Files | Self::Terminal | Self::Web)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LocalDirEntry {
-    pub name: String,
-    pub path: String,
-    pub is_dir: bool,
-    pub size_bytes: u64,
-}
-
-#[derive(Debug, Clone)]
-pub struct RightPanelTab {
-    pub id: u64,
-    pub mode: RightPanelMode,
-    pub browse_path: Option<String>,
-    pub entries: Vec<LocalDirEntry>,
-    pub load_error: Option<String>,
-}
-
-impl RightPanelTab {
-    pub fn new(id: u64, mode: RightPanelMode) -> Self {
-        Self {
-            id,
-            mode,
-            browse_path: None,
-            entries: Vec::new(),
-            load_error: None,
-        }
-    }
-
-    /// 标签短标题；`Files` 动态显示当前目录名（未关联时显示「文件」）。
-    pub fn title(&self) -> String {
-        if self.mode == RightPanelMode::Files {
-            if let Some(ref p) = self.browse_path {
-                let name = std::path::Path::new(p)
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .filter(|s| !s.is_empty());
-                if let Some(n) = name {
-                    return n;
-                }
-            }
-        }
-        self.mode.label().to_owned()
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct RightPanelState {
-    pub open: bool,
-    pub expanded: bool,
-    pub custom_width: Option<f32>,
-    pub next_tab_id: u64,
-    pub tabs: Vec<RightPanelTab>,
-    pub active_tab_idx: usize,
-}
-
-impl Default for RightPanelState {
-    fn default() -> Self {
-        Self {
-            open: false,
-            expanded: false,
-            custom_width: None,
-            next_tab_id: 2,
-            tabs: vec![RightPanelTab::new(1, RightPanelMode::Launcher)],
-            active_tab_idx: 0,
-        }
-    }
-}
-
-impl RightPanelState {
-    pub fn active_tab(&self) -> Option<&RightPanelTab> {
-        self.tabs.get(self.active_tab_idx)
-    }
-
-    pub fn active_tab_mut(&mut self) -> Option<&mut RightPanelTab> {
-        self.tabs.get_mut(self.active_tab_idx)
-    }
-
-    pub fn active_mode(&self) -> RightPanelMode {
-        self.active_tab()
-            .map(|t| t.mode)
-            .unwrap_or(RightPanelMode::Launcher)
-    }
-
-    fn alloc_tab(&mut self, mode: RightPanelMode) -> usize {
-        let id = self.next_tab_id;
-        self.next_tab_id += 1;
-        self.tabs.push(RightPanelTab::new(id, mode));
-        self.active_tab_idx = self.tabs.len() - 1;
-        self.active_tab_idx
-    }
-
-    fn ensure_non_empty(&mut self) {
-        if self.tabs.is_empty() {
-            self.alloc_tab(RightPanelMode::Launcher);
-        } else if self.active_tab_idx >= self.tabs.len() {
-            self.active_tab_idx = self.tabs.len() - 1;
-        }
-    }
-}
-
-/// 只读扫描指定本地目录（文件夹在前、名称不区分大小写排序，最多返回 250 项防卡顿）。
-pub fn read_local_dir(dir: &std::path::Path) -> Result<Vec<LocalDirEntry>, String> {
-    if !dir.exists() {
-        return Err(format!("目录不存在：{}", dir.display()));
-    }
-    let read = std::fs::read_dir(dir).map_err(|e| format!("无法读取目录：{e}"))?;
-    let mut items = Vec::new();
-    for entry in read.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        let path = entry.path();
-        let meta = entry.metadata().ok();
-        let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
-        let size_bytes = if is_dir {
-            0
-        } else {
-            meta.as_ref().map_or(0, |m| m.len())
-        };
-        items.push(LocalDirEntry {
-            name,
-            path: path.to_string_lossy().to_string(),
-            is_dir,
-            size_bytes,
-        });
-    }
-    items.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-    items.truncate(250);
-    Ok(items)
-}
-
-pub fn format_file_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else if bytes < 1024 * 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
-    }
-}
+pub use crate::trace_util::format_elapsed;
+pub(crate) use crate::trace_util::{
+    ensure_current_trace_group, map_tool_kind_and_label, refresh_trace_summary, summarize_inline,
+    summarize_tool_input,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarSectionId {
@@ -298,30 +67,6 @@ impl Default for FolderPrefs {
             show_modified_col: true,
             show_kind_col: true,
             show_size_col: true,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MockEntry {
-    pub name: String,
-    pub is_dir: bool,
-    pub modified: String,
-    pub modified_rank: u32,
-    pub kind_label: String,
-    pub size_bytes: u64,
-    pub size_label: String,
-    pub hidden: bool,
-    pub parent_path: String,
-    pub summary: String,
-}
-
-impl MockEntry {
-    pub fn full_path(&self) -> String {
-        if self.parent_path.ends_with('\\') {
-            format!("{}{}", self.parent_path, self.name)
-        } else {
-            format!("{}\\{}", self.parent_path, self.name)
         }
     }
 }
@@ -564,7 +309,13 @@ pub struct TraceStep {
 }
 
 impl TraceStep {
-    fn simple(id: u64, kind: TraceKind, label: &str, detail: &str, duration: Option<&str>) -> Self {
+    pub(crate) fn simple(
+        id: u64,
+        kind: TraceKind,
+        label: &str,
+        detail: &str,
+        duration: Option<&str>,
+    ) -> Self {
         Self {
             id,
             kind,
@@ -706,6 +457,8 @@ pub struct ChatThread {
     pub external_session_id: Option<String>,
     pub pending_approvals: Vec<PendingApproval>,
     pub last_error: Option<String>,
+    /// 对应 SQLite `sessions.id`；`Some` 表示真实 Claude Code 会话（可落库与恢复）。
+    pub db_session_id: Option<SessionId>,
 }
 
 impl ChatThread {
@@ -999,6 +752,7 @@ impl ChatThread {
             external_session_id: None,
             pending_approvals: Vec::new(),
             last_error: None,
+            db_session_id: None,
         }
     }
 
@@ -1035,6 +789,7 @@ impl ChatThread {
             external_session_id: None,
             pending_approvals: Vec::new(),
             last_error: None,
+            db_session_id: None,
         };
         thread.sync_nav_items();
         thread
@@ -1108,7 +863,7 @@ pub struct NewChatDraft {
 impl Default for NewChatDraft {
     fn default() -> Self {
         Self {
-            input: TextFieldState::new("描述一个任务..."),
+            input: TextFieldState::new_multiline("描述一个任务..."),
             focused: false,
             host: HostKind::ThisPc,
             project_id: None,
@@ -1147,6 +902,8 @@ pub struct PaneTab {
     pub history: Vec<String>,
     pub history_idx: usize,
     pub selected: Option<String>,
+    /// 对话线程键：真实 Claude 会话使用 `SessionId` 字符串避免同名标题碰撞；Mock/文件标签回退 `path`。
+    pub thread_key: Option<String>,
 }
 
 impl PaneTab {
@@ -1160,6 +917,7 @@ impl PaneTab {
             path: p,
             agent: None,
             selected: None,
+            thread_key: None,
         }
     }
 
@@ -1172,6 +930,7 @@ impl PaneTab {
             history: vec!["设置".to_owned()],
             history_idx: 0,
             selected: None,
+            thread_key: None,
         }
     }
 
@@ -1184,6 +943,7 @@ impl PaneTab {
             history: vec!["新对话".to_owned()],
             history_idx: 0,
             selected: None,
+            thread_key: None,
         }
     }
 
@@ -1201,7 +961,18 @@ impl PaneTab {
             path,
             agent: Some(agent.to_owned()),
             selected: None,
+            thread_key: None,
         }
+    }
+
+    pub fn with_thread_key(mut self, key: impl Into<String>) -> Self {
+        self.thread_key = Some(key.into());
+        self
+    }
+
+    /// 对话线程在 `FmState.chat_threads` 中的键。
+    pub fn chat_key(&self) -> &str {
+        self.thread_key.as_deref().unwrap_or(&self.path)
     }
 
     pub fn display_title(&self) -> String {
@@ -1423,6 +1194,8 @@ pub struct ProjectSession {
     pub active_rank: u64,
     pub pinned: bool,
     pub archived: bool,
+    /// 对应 SQLite `sessions.id`；`None` 表示仅存在于 UI Mock 数据。
+    pub db_session_id: Option<SessionId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1438,122 +1211,9 @@ pub struct HostProject {
     pub expanded: bool,
     pub session_sort: SessionSortMode,
     pub show_archived_sessions: bool,
+    /// 对应 SQLite `spaces.id`（仅此电脑真实目录项目）；`None` 为 UI 演示项目。
+    pub db_space_id: Option<SpaceId>,
     pub sessions: Vec<ProjectSession>,
-}
-
-fn default_host_projects() -> Vec<HostProject> {
-    vec![
-        HostProject {
-            id: 101,
-            host: HostKind::ThisPc,
-            name: "arcpi".to_owned(),
-            path: "E:\\bio_inf\\arcpi".to_owned(),
-            updated_rank: 300,
-            pinned_local: false,
-            pinned_global: false,
-            archived: false,
-            expanded: false,
-            session_sort: SessionSortMode::RecentActive,
-            show_archived_sessions: false,
-            sessions: vec![
-                ProjectSession {
-                    id: 5001,
-                    title: "复刻 Arke 工作台布局".to_owned(),
-                    agent: "Claude Code".to_owned(),
-                    created_rank: 10,
-                    active_rank: 30,
-                    pinned: false,
-                    archived: false,
-                },
-                ProjectSession {
-                    id: 5002,
-                    title: "优化 Lucide 按需图标".to_owned(),
-                    agent: "Codex".to_owned(),
-                    created_rank: 20,
-                    active_rank: 20,
-                    pinned: false,
-                    archived: false,
-                },
-            ],
-        },
-        HostProject {
-            id: 102,
-            host: HostKind::ThisPc,
-            name: "demo-web".to_owned(),
-            path: "D:\\projects\\demo-web".to_owned(),
-            updated_rank: 200,
-            pinned_local: false,
-            pinned_global: false,
-            archived: false,
-            expanded: false,
-            session_sort: SessionSortMode::RecentActive,
-            show_archived_sessions: false,
-            sessions: vec![
-                ProjectSession {
-                    id: 5003,
-                    title: "修复响应式侧栏折叠".to_owned(),
-                    agent: "Codex".to_owned(),
-                    created_rank: 15,
-                    active_rank: 25,
-                    pinned: false,
-                    archived: false,
-                },
-                ProjectSession {
-                    id: 5004,
-                    title: "补齐登录页表单校验".to_owned(),
-                    agent: "Pi".to_owned(),
-                    created_rank: 18,
-                    active_rank: 12,
-                    pinned: false,
-                    archived: false,
-                },
-            ],
-        },
-        HostProject {
-            id: 103,
-            host: HostKind::ThisPc,
-            name: "bio-pipeline".to_owned(),
-            path: "D:\\projects\\bio-pipeline".to_owned(),
-            updated_rank: 100,
-            pinned_local: false,
-            pinned_global: false,
-            archived: false,
-            expanded: false,
-            session_sort: SessionSortMode::RecentActive,
-            show_archived_sessions: false,
-            sessions: vec![ProjectSession {
-                id: 5005,
-                title: "排查质控脚本内存峰值".to_owned(),
-                agent: "Claude Code".to_owned(),
-                created_rank: 5,
-                active_rank: 19,
-                pinned: false,
-                archived: false,
-            }],
-        },
-        HostProject {
-            id: 201,
-            host: HostKind::Wsl,
-            name: "ubuntu-workspace".to_owned(),
-            path: "/home/dev/workspace".to_owned(),
-            updated_rank: 250,
-            pinned_local: false,
-            pinned_global: false,
-            archived: false,
-            expanded: false,
-            session_sort: SessionSortMode::RecentActive,
-            show_archived_sessions: false,
-            sessions: vec![ProjectSession {
-                id: 5006,
-                title: "构建 Linux 批处理容器".to_owned(),
-                agent: "Codex".to_owned(),
-                created_rank: 8,
-                active_rank: 22,
-                pinned: false,
-                archived: false,
-            }],
-        },
-    ]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1855,6 +1515,8 @@ pub struct FmState {
     pub chat_reply_input: TextFieldState,
     pub chat_reply_focused: bool,
     pub new_folder_counter: usize,
+    /// 从 SQLite `agent_profiles` 恢复的真实 Agent 模板。
+    pub profiles: Vec<AgentProfileRecord>,
 }
 
 impl Default for FmState {
@@ -1923,7 +1585,7 @@ impl FmState {
             operations: vec![OperationLog {
                 id: 1,
                 label: "已就绪".to_owned(),
-                detail: "Mock 数据已载入（零磁盘写入）".to_owned(),
+                detail: "演示数据已载入".to_owned(),
                 timestamp: "刚刚".to_owned(),
             }],
             toast: None,
@@ -1933,9 +1595,10 @@ impl FmState {
             settings: SettingsState::default(),
             new_chat: NewChatDraft::default(),
             chat_threads: HashMap::new(),
-            chat_reply_input: TextFieldState::new("回复..."),
+            chat_reply_input: TextFieldState::new_multiline("回复..."),
             chat_reply_focused: false,
             new_folder_counter: 1,
+            profiles: Vec::new(),
         };
         // 默认选中 D:\ 的首条以演示预览面板
         if let Some(first) = state.visible_entries_for("D:\\").first() {
@@ -2071,7 +1734,7 @@ impl FmState {
         let mut thread = ChatThread::sample_for(&prompt);
         thread.sync_nav_items();
         self.chat_threads.insert(thread_key, thread);
-        self.new_chat.input.value.clear();
+        self.new_chat.input.clear();
         self.new_chat.focused = false;
         self.chat_reply_focused = true;
 
@@ -2084,7 +1747,7 @@ impl FmState {
         }
         self.sync_settings_flag();
         self.toast = Some(ToastNotice {
-            message: format!("已创建会话「{title}」（{agent} · Mock）"),
+            message: format!("已创建会话「{title}」（{agent} · 演示模式，未连接真实进程）"),
             can_undo: false,
         });
         Some((target_pid, sid))
@@ -2103,6 +1766,7 @@ impl FmState {
         project_id: u64,
         agent: &str,
         prompt: &str,
+        db_session_id: SessionId,
     ) -> Option<(u64, u64, String)> {
         let trimmed = prompt.trim().to_owned();
         if trimmed.is_empty() {
@@ -2113,24 +1777,274 @@ impl FmState {
             return None;
         }
         let sid = self.create_session_in_project(project_id, agent)?;
+        if let Some(project) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+            if let Some(session) = project.sessions.iter_mut().find(|s| s.id == sid) {
+                session.db_session_id = Some(db_session_id.clone());
+            }
+        }
         let title: String = trimmed.chars().take(24).collect();
         self.rename_session(project_id, sid, title.clone());
-        let tab_key = format!("{}/{}", proj.name, title);
-        let thread = ChatThread::live_for(&trimmed);
+        let tab_key = db_session_id.as_str().to_owned();
+        let mut thread = ChatThread::live_for(&trimmed);
+        thread.db_session_id = Some(db_session_id);
         self.chat_threads.insert(tab_key.clone(), thread);
-        self.new_chat.input.value.clear();
+        self.new_chat.input.clear();
         self.new_chat.focused = false;
         self.chat_reply_focused = true;
 
         let active_idx = self.active_tab_idx.min(self.tabs.len() - 1);
         if self.tabs[active_idx].kind == TabKind::NewChat {
             let tab_id = self.tabs[active_idx].id;
-            self.tabs[active_idx] = PaneTab::new_session(tab_id, &proj.name, &title, agent);
+            self.tabs[active_idx] = PaneTab::new_session(tab_id, &proj.name, &title, agent)
+                .with_thread_key(tab_key.clone());
         } else {
-            self.open_session_tab(&proj.name, &title, agent);
+            self.open_live_session_tab(&proj.name, &title, agent, &tab_key);
         }
         self.sync_settings_flag();
         Some((project_id, sid, tab_key))
+    }
+
+    /// 打开或聚焦真实会话标签（以 `SessionId` 作为线程键）。
+    pub fn open_live_session_tab(
+        &mut self,
+        project_name: &str,
+        session_title: &str,
+        agent: &str,
+        thread_key: &str,
+    ) {
+        if let Some(idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.kind == TabKind::Workspace && t.chat_key() == thread_key)
+        {
+            self.active_tab_idx = idx;
+        } else {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.tabs.push(
+                PaneTab::new_session(id, project_name, session_title, agent)
+                    .with_thread_key(thread_key.to_owned()),
+            );
+            self.active_tab_idx = self.tabs.len() - 1;
+        }
+        self.focused_secondary = false;
+        self.search_query.clear();
+        self.sync_settings_flag();
+    }
+
+    /// 侧栏会话高亮使用的线程键。
+    pub fn session_chat_key(
+        project_name: &str,
+        session_title: &str,
+        db_session_id: Option<&SessionId>,
+    ) -> String {
+        match db_session_id {
+            Some(id) => id.as_str().to_owned(),
+            None => format!("{project_name}/{session_title}"),
+        }
+    }
+
+    /// 返回当前线程对应的真实 SQLite 会话 ID；Mock 线程返回 `None`。
+    pub fn active_thread_db_session(&self, key: &str) -> Option<SessionId> {
+        self.chat_threads
+            .get(key)
+            .and_then(|t| t.db_session_id.clone())
+    }
+
+    /// 根据对话线程键解析所属项目目录（支持真实会话 `SessionId` 键与 Mock `项目名/标题` 键）。
+    pub fn project_path_for_chat_key(&self, key: &str) -> Option<String> {
+        for project in &self.host_projects {
+            if project.sessions.iter().any(|session| {
+                session
+                    .db_session_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == key)
+            }) {
+                return Some(project.path.clone());
+            }
+        }
+        let (project_name, _) = key.rsplit_once('/')?;
+        self.host_projects
+            .iter()
+            .find(|p| p.host == HostKind::ThisPc && !p.archived && p.name == project_name)
+            .map(|p| p.path.clone())
+    }
+
+    /// 按 SQLite 会话 ID 查找侧栏中的（项目名、标题、Agent 展示名）。
+    pub fn find_project_session_by_db_id(
+        &self,
+        db_session_id: &SessionId,
+    ) -> Option<(String, String, String)> {
+        for project in &self.host_projects {
+            if let Some(session) = project
+                .sessions
+                .iter()
+                .find(|s| s.db_session_id.as_ref() == Some(db_session_id))
+            {
+                return Some((
+                    project.name.clone(),
+                    session.title.clone(),
+                    session.agent.clone(),
+                ));
+            }
+        }
+        None
+    }
+
+    /// 对话标签对应的真实会话 ID（Mock/文件标签返回 `None`）。
+    pub fn tab_db_session_id(&self, tab: &PaneTab) -> Option<SessionId> {
+        self.chat_threads
+            .get(tab.chat_key())
+            .and_then(|t| t.db_session_id.clone())
+    }
+
+    /// 当前活跃标签所属项目的 Space ID。
+    pub fn active_space_id(&self) -> Option<SpaceId> {
+        let tab = self.active_tab();
+        let project_name = if tab.is_chat_tab() {
+            tab.path.rsplit_once('/').map(|(name, _)| name)
+        } else {
+            None
+        };
+        project_name
+            .and_then(|name| {
+                self.host_projects
+                    .iter()
+                    .find(|p| p.host == HostKind::ThisPc && p.name == name)
+            })
+            .or_else(|| {
+                self.new_chat
+                    .project_id
+                    .and_then(|pid| self.host_projects.iter().find(|p| p.id == pid))
+            })
+            .and_then(|p| p.db_space_id.clone())
+    }
+
+    /// 查找项目 + 会话对应的真实 SQLite 会话 ID。
+    pub fn session_db_id_in_project(&self, project_id: u64, session_id: u64) -> Option<SessionId> {
+        self.host_projects
+            .iter()
+            .find(|p| p.id == project_id)?
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)?
+            .db_session_id
+            .clone()
+    }
+
+    /// 启动时从 Core 恢复 Space / 会话列表到侧栏（保留既有 Mock 演示项目）。
+    pub fn restore_sessions_from_core(&mut self, core: &AppCore) {
+        let spaces = core.list_spaces(200).unwrap_or_default();
+        self.profiles = core.list_profiles(50).unwrap_or_default();
+        let mut next_project_id = self.host_projects.iter().map(|p| p.id).max().unwrap_or(100) + 1;
+        let mut next_session_id = self
+            .host_projects
+            .iter()
+            .flat_map(|p| p.sessions.iter().map(|s| s.id))
+            .max()
+            .unwrap_or(6000)
+            + 1;
+
+        for space in spaces {
+            let project_idx = self.host_projects.iter().position(|p| {
+                p.host == HostKind::ThisPc && same_host_path(&p.path, &space.root_dir)
+            });
+            let project_idx = match project_idx {
+                Some(idx) => idx,
+                None => {
+                    let project = HostProject {
+                        id: next_project_id,
+                        host: HostKind::ThisPc,
+                        name: space.name.chars().take(32).collect(),
+                        path: space.root_dir.clone(),
+                        updated_rank: self.project_rank_seq + 1,
+                        pinned_local: false,
+                        pinned_global: false,
+                        archived: false,
+                        expanded: false,
+                        session_sort: SessionSortMode::RecentActive,
+                        show_archived_sessions: false,
+                        db_space_id: Some(space.id.clone()),
+                        sessions: Vec::new(),
+                    };
+                    next_project_id += 1;
+                    self.project_rank_seq += 1;
+                    self.host_projects.push(project);
+                    self.host_projects.len() - 1
+                }
+            };
+            self.host_projects[project_idx].db_space_id = Some(space.id.clone());
+
+            let mut records = core
+                .list_active_sessions(&space.id, 500)
+                .unwrap_or_default();
+            records.extend(
+                core.list_archived_sessions(&space.id, 500)
+                    .unwrap_or_default(),
+            );
+
+            let project = &mut self.host_projects[project_idx];
+            for record in records {
+                let agent = match record.agent_kind {
+                    AgentKind::Claude => "Claude Code",
+                    AgentKind::Codex => "Codex",
+                    AgentKind::Pi => "Pi",
+                }
+                .to_owned();
+                let archived = record.archived_at.is_some();
+                let pinned = record.pin_state == PinState::Pinned;
+                if let Some(existing) = project
+                    .sessions
+                    .iter_mut()
+                    .find(|s| s.db_session_id.as_ref() == Some(&record.id))
+                {
+                    existing.title = record.title;
+                    existing.agent = agent;
+                    existing.pinned = pinned;
+                    existing.archived = archived;
+                    existing.active_rank = record.updated_at.max(0) as u64;
+                    continue;
+                }
+                project.sessions.push(ProjectSession {
+                    id: next_session_id,
+                    title: record.title,
+                    agent,
+                    created_rank: record.created_at.max(0) as u64,
+                    active_rank: record.updated_at.max(0) as u64,
+                    pinned,
+                    archived,
+                    db_session_id: Some(record.id),
+                });
+                next_session_id += 1;
+            }
+        }
+    }
+
+    /// 打开真实 Claude 会话标签并从 SQLite 恢复历史消息与工具调用。
+    pub fn open_session_tab_with_core(
+        &mut self,
+        project_name: &str,
+        session_title: &str,
+        agent: &str,
+        db_session_id: &SessionId,
+        core: &AppCore,
+    ) -> arcpi_contract::AppResult<()> {
+        let target = db_session_id.as_str().to_owned();
+        self.open_live_session_tab(project_name, session_title, agent, &target);
+
+        if !self.chat_threads.contains_key(&target) {
+            let thread = crate::live_session::restore_thread_from_core(
+                core,
+                db_session_id,
+                &mut self.next_id,
+            )?;
+            self.chat_threads.insert(target, thread);
+        } else if let Some(thread) = self.chat_threads.get_mut(&target) {
+            if thread.db_session_id.is_none() {
+                thread.db_session_id = Some(db_session_id.clone());
+            }
+        }
+        Ok(())
     }
 
     /// 在已有的真实会话线程中追加一轮用户消息并进入流式等待态。
@@ -2444,12 +2358,12 @@ impl FmState {
         if tab.kind != TabKind::Workspace || tab.agent.is_none() {
             return None;
         }
-        let key = tab.path.clone();
+        let key = tab.chat_key().to_owned();
         let already_probed = self.chat_threads.get(&key).is_some_and(|t| t.git_probed);
         if already_probed {
             return None;
         }
-        let proj_name = key.split('/').next()?;
+        let proj_name = tab.path.split('/').next()?;
         let proj = self.host_projects.iter().find(|p| p.name == proj_name)?;
         Some((key, proj.path.clone()))
     }
@@ -2558,7 +2472,7 @@ impl FmState {
             .entry(key.to_owned())
             .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
         thread.git_branch = Some(branch);
-        thread.git_search.value.clear();
+        thread.git_search.clear();
         thread.git_search_focused = false;
     }
 
@@ -2634,7 +2548,15 @@ impl FmState {
         }
     }
 
+    /// 当前对话关联的项目目录：优先按激活会话标签的线程键解析所属项目，
+    /// 新建对话页或未匹配时回退到新对话草稿所选项目。
     pub fn active_project_path(&self) -> Option<String> {
+        let tab = self.active_tab();
+        if tab.is_chat_tab() {
+            if let Some(path) = self.project_path_for_chat_key(tab.chat_key()) {
+                return Some(path);
+            }
+        }
         self.new_chat
             .project_id
             .and_then(|pid| self.host_project_by_id(pid))
@@ -2833,7 +2755,7 @@ impl FmState {
                 let info = arcpi_core::detect_git_repo(dir);
                 if let Some(t) = self.chat_threads.get_mut(key) {
                     t.apply_git_info(&dir_str, info);
-                    t.git_search.value.clear();
+                    t.git_search.clear();
                     t.git_search_focused = false;
                 }
                 let action = if create {
@@ -2860,7 +2782,7 @@ impl FmState {
         if text.is_empty() || self.active_tab().agent.is_none() {
             return false;
         }
-        let key = self.active_tab().path.clone();
+        let key = self.active_tab().chat_key().to_owned();
         let trace_id = self.next_id;
         self.next_id += 2;
         let thread = self
@@ -2897,7 +2819,10 @@ impl FmState {
             parts: vec![
                 (false, "已收到指令：".to_owned()),
                 (true, text),
-                (false, "（Mock 响应，尚未接真实 Agent 进程）。".to_owned()),
+                (
+                    false,
+                    "（演示模式响应，尚未接真实 Agent 进程）。".to_owned(),
+                ),
             ],
             meta: "刚刚 · 用时 1.2 秒 · 1.4k token".to_owned(),
             changes: None,
@@ -2905,7 +2830,7 @@ impl FmState {
         thread.context_pct = (thread.context_pct + 2).min(95);
         thread.sync_nav_items();
         thread.nav_active_idx = thread.nav_items.len().saturating_sub(1);
-        self.chat_reply_input.value.clear();
+        self.chat_reply_input.clear();
         true
     }
 
@@ -2914,7 +2839,7 @@ impl FmState {
         if let Some(idx) = self
             .tabs
             .iter()
-            .position(|t| t.kind == TabKind::Workspace && t.path == target)
+            .position(|t| t.kind == TabKind::Workspace && t.chat_key() == target)
         {
             self.active_tab_idx = idx;
         } else {
@@ -2925,7 +2850,7 @@ impl FmState {
             self.active_tab_idx = self.tabs.len() - 1;
         }
         self.focused_secondary = false;
-        self.search_query.value.clear();
+        self.search_query.clear();
         self.sync_settings_flag();
 
         // 打开会话标签时仅做内存初始化，绝不在 UI 主线程同步 spawn git.exe
@@ -2963,7 +2888,7 @@ impl FmState {
             tab.agent = None;
             tab.navigate(t);
         }
-        self.search_query.value.clear();
+        self.search_query.clear();
     }
 
     pub fn open_new_tab(&mut self, path: impl Into<String>) {
@@ -3140,6 +3065,7 @@ impl FmState {
             expanded: false,
             session_sort: SessionSortMode::RecentActive,
             show_archived_sessions: false,
+            db_space_id: None,
             sessions: Vec::new(),
         };
         self.host_projects.push(project);
@@ -3270,6 +3196,7 @@ impl FmState {
                 active_rank: rank,
                 pinned: false,
                 archived: false,
+                db_session_id: None,
             },
         );
         self.navigate_current(format!("{proj_name}/{title}"));
@@ -3499,11 +3426,9 @@ impl FmState {
         }
     }
 
-    pub fn undo_last(&mut self) -> bool {
-        let Some(action) = self.undo_stack.pop() else {
-            return false;
-        };
-        match action {
+    pub fn undo_last(&mut self) -> Option<UndoAction> {
+        let action = self.undo_stack.pop()?;
+        match action.clone() {
             UndoAction::RestoreCreated { parent_path, name } => {
                 self.entries
                     .retain(|e| !(e.parent_path == parent_path && e.name == name));
@@ -3573,14 +3498,14 @@ impl FmState {
                 }
             }
         }
-        true
+        Some(action)
     }
 
     pub fn record_paste_mock(&mut self) {
         let path = self.current_path();
-        self.record_op("模拟粘贴", format!("目标：{path}（纯 UI Mock）"));
+        self.record_op("模拟粘贴", format!("目标：{path}（演示模式）"));
         self.toast = Some(ToastNotice {
-            message: "剪贴板为空（Mock 演示）".to_owned(),
+            message: "剪贴板为空（演示模式）".to_owned(),
             can_undo: false,
         });
     }
@@ -3658,144 +3583,6 @@ impl FmState {
     }
 }
 
-fn dir(parent: &str, name: &str, modified: &str, rank: u32, bytes: u64, size: &str) -> MockEntry {
-    MockEntry {
-        name: name.to_owned(),
-        is_dir: true,
-        modified: modified.to_owned(),
-        modified_rank: rank,
-        kind_label: "文件夹".to_owned(),
-        size_bytes: bytes,
-        size_label: size.to_owned(),
-        hidden: false,
-        parent_path: parent.to_owned(),
-        summary: format!("示例工作区目录 · {size} · 最近修改 {modified}"),
-    }
-}
-
-fn hidden_dir(parent: &str, name: &str, modified: &str, rank: u32, size: &str) -> MockEntry {
-    MockEntry {
-        hidden: true,
-        ..dir(parent, name, modified, rank, 1024, size)
-    }
-}
-
-fn file_item(
-    parent: &str,
-    name: &str,
-    modified: &str,
-    rank: u32,
-    kind: &str,
-    bytes: u64,
-    size: &str,
-) -> MockEntry {
-    MockEntry {
-        name: name.to_owned(),
-        is_dir: false,
-        modified: modified.to_owned(),
-        modified_rank: rank,
-        kind_label: kind.to_owned(),
-        size_bytes: bytes,
-        size_label: size.to_owned(),
-        hidden: false,
-        parent_path: parent.to_owned(),
-        summary: format!("{kind} · {size} · 修改于 {modified}"),
-    }
-}
-
-fn build_mock_entries() -> Vec<MockEntry> {
-    let mb = 1024 * 1024u64;
-    let gb = 1024 * mb;
-    vec![
-        // 1:1 参考图 D:\ 目录清单
-        dir("D:\\", "_SolidSQUAD_", "3月7日", 307, 51 * mb, "51 MB"),
-        dir("D:\\", "ArcMD", "12月18日", 1218, 60 * mb, "60 MB"),
-        dir("D:\\", "autohotkey", "12月3日", 1203, 13 * mb, "13 MB"),
-        dir("D:\\", "blender", "11月24日", 1124, 961 * mb, "961 MB"),
-        dir("D:\\", "ccdesk", "12月17日", 1217, 0, "0 B"),
-        dir("D:\\", "DBX", "12月14日", 1214, 93 * mb, "93 MB"),
-        dir("D:\\", "EVCapture", "12月8日", 1208, 145 * mb, "145 MB"),
-        dir(
-            "D:\\",
-            "HEU_KMS_Activator_v64.0.0",
-            "8月1日",
-            801,
-            5 * mb,
-            "5.1 MB",
-        ),
-        dir("D:\\", "influxdb3", "3月30日", 330, 50 * mb, "50 MB"),
-        dir("D:\\", "jianyin", "12月10日", 1210, 404 * mb, "404 MB"),
-        dir("D:\\", "JianyingPro", "12月2日", 1202, 3 * gb, "3.3 GB"),
-        dir("D:\\", "JianyingPro Drafts", "12月10日", 1210, mb, "1.2 MB"),
-        dir("D:\\", "khealtheye", "11月6日", 1106, 93 * mb, "93 MB"),
-        dir("D:\\", "kuttu", "12月18日", 1218, 586 * mb, "586 MB"),
-        dir("D:\\", "linux", "12月16日", 1216, 0, "0 B"),
-        dir("D:\\", "magpie", "今天 13:25", 1300, 117 * mb, "117 MB"),
-        dir("D:\\", "minerU", "12月16日", 1216, 0, "0 B"),
-        dir("D:\\", "obs-studio", "12月16日", 1216, 234 * 1024, "234 KB"),
-        dir("D:\\", "postgresql", "11月24日", 1124, 313 * mb, "313 MB"),
-        dir("D:\\", "Program Files", "7月23日", 723, 923 * mb, "923 MB"),
-        dir("D:\\", "ProgramData", "3月17日", 317, 2 * gb, "1.6 GB"),
-        dir("D:\\", "Sanpin", "3月7日", 307, gb, "1.2 GB"),
-        dir("D:\\", "SOLIDWORKS Corp", "3月7日", 307, 22 * gb, "22 GB"),
-        dir("D:\\", "SOLIDWORKS Data", "3月7日", 307, 454 * mb, "454 MB"),
-        dir("D:\\", "temp", "11月20日", 1120, 0, "0 B"),
-        // 5 个隐藏项（Ctrl+H 显示）
-        hidden_dir("D:\\", "$RECYCLE.BIN", "3月7日", 307, "4 KB"),
-        hidden_dir("D:\\", "System Volume Information", "3月7日", 307, "0 B"),
-        hidden_dir("D:\\", ".git", "今天 15:30", 1350, "2.4 MB"),
-        hidden_dir("D:\\", ".cache", "12月19日", 1219, "18 MB"),
-        hidden_dir("D:\\", "pagefile.sys", "今天 09:00", 1290, "4.0 GB"),
-        // 其他导航节点示例数据
-        dir(
-            "主页",
-            "Claude Code 工作区",
-            "今天 16:10",
-            1400,
-            12 * mb,
-            "12 MB",
-        ),
-        dir("主页", "Codex 审查空间", "今天 15:40", 1380, 4 * mb, "4 MB"),
-        dir("主页", "Pi 轻量实验", "昨天", 1200, 2 * mb, "2 MB"),
-        // 常用项目1~6 / bot / WSL 示例数据
-        dir("项目1", "src", "今天 16:10", 1400, 12 * mb, "12 MB"),
-        file_item(
-            "项目1",
-            "README.md",
-            "今天 16:08",
-            1395,
-            "Markdown 文档",
-            4200,
-            "4.2 KB",
-        ),
-        dir("项目2", "crates", "今天 15:40", 1380, 4 * mb, "4 MB"),
-        dir("项目3", "docs", "昨天", 1200, 2 * mb, "2 MB"),
-        dir("项目4", "scripts", "今天 15:00", 1350, 0, "0 B"),
-        dir("项目5", "tests", "今天 15:22", 1360, 14200, "14 KB"),
-        dir("项目6", "assets", "今天 15:30", 1370, 12 * mb, "12 MB"),
-        dir(
-            "此电脑",
-            "本地磁盘 (C:)",
-            "今天 09:00",
-            1290,
-            180 * gb,
-            "180 GB",
-        ),
-        dir(
-            "此电脑",
-            "数据磁盘 (D:)",
-            "今天 13:25",
-            1300,
-            32 * gb,
-            "32 GB",
-        ),
-        dir("bot", "Claude Code", "今天 16:20", 1410, 0, "Agent"),
-        dir("bot", "Codex", "今天 16:18", 1408, 0, "Agent"),
-        dir("bot", "Pi", "今天 16:15", 1405, 0, "Agent"),
-        dir("WSL", "Ubuntu-24.04", "今天 12:10", 1210, 0, "发行版"),
-    ]
-}
-
 /// 计算弹出菜单相对于触发按钮的窗口坐标，并在靠近边缘时自动内收/翻转。
 pub fn clamp_menu_pos(
     anchor: (f32, f32),
@@ -3862,6 +3649,10 @@ pub struct ComposerProbes {
     pub tray: Rc<Cell<Option<[f32; 4]>>>,
     pub card_bottom: Rc<Cell<Option<f32>>>,
     pub inner_bar_top: Rc<Cell<Option<f32>>>,
+    /// 活跃对话回复输入区域（文本起点）窗口坐标，用于鼠标点击定位光标。
+    pub reply_input: Rc<Cell<Option<[f32; 4]>>>,
+    /// 新建对话输入区域窗口坐标，用于鼠标点击定位光标。
+    pub new_chat_input: Rc<Cell<Option<[f32; 4]>>>,
 }
 
 /// 底部输入框弹窗水平对齐策略。
@@ -3913,158 +3704,6 @@ pub fn composer_popover_pos(
     (left, bottom)
 }
 
-fn ensure_current_trace_group(thread: &mut ChatThread, next_id: u64) -> &mut TraceGroup {
-    let existing_idx = match thread.items.len() {
-        0 => None,
-        n => {
-            let last = n - 1;
-            if matches!(thread.items.get(last), Some(ChatMessageItem::Trace(_))) {
-                Some(last)
-            } else if last > 0
-                && matches!(
-                    thread.items.get(last),
-                    Some(ChatMessageItem::Assistant { .. })
-                )
-                && matches!(thread.items.get(last - 1), Some(ChatMessageItem::Trace(_)))
-            {
-                Some(last - 1)
-            } else {
-                None
-            }
-        }
-    };
-
-    let idx = match existing_idx {
-        Some(i) => i,
-        None => {
-            let insert_idx =
-                if matches!(thread.items.last(), Some(ChatMessageItem::Assistant { .. })) {
-                    thread.items.len().saturating_sub(1)
-                } else {
-                    thread.items.len()
-                };
-            thread.items.insert(
-                insert_idx,
-                ChatMessageItem::Trace(TraceGroup {
-                    id: next_id,
-                    summary: "执行中…".to_owned(),
-                    expanded: true,
-                    steps: Vec::new(),
-                }),
-            );
-            insert_idx
-        }
-    };
-    match &mut thread.items[idx] {
-        ChatMessageItem::Trace(group) => group,
-        _ => unreachable!("verified Trace index"),
-    }
-}
-
-fn refresh_trace_summary(group: &mut TraceGroup) {
-    let mut thoughts = 0usize;
-    let mut reads = 0usize;
-    let mut cmds = 0usize;
-    let mut edits = 0usize;
-    let mut tools = 0usize;
-    for s in &group.steps {
-        match s.kind {
-            TraceKind::Thought => thoughts += 1,
-            TraceKind::ReadFile => reads += 1,
-            TraceKind::RunCommand => cmds += 1,
-            TraceKind::EditFile => edits += 1,
-            TraceKind::CallTool | TraceKind::SearchFiles | TraceKind::WebFetch => tools += 1,
-        }
-    }
-    let mut parts = Vec::new();
-    if thoughts > 0 {
-        parts.push(format!("思考 {thoughts} 次"));
-    }
-    if reads > 0 {
-        parts.push(format!("读取 {reads} 个文件"));
-    }
-    if cmds > 0 {
-        parts.push(format!("运行 {cmds} 条命令"));
-    }
-    if edits > 0 {
-        parts.push(format!("编辑 {edits} 个文件"));
-    }
-    if tools > 0 {
-        parts.push(format!("调用 {tools} 次工具"));
-    }
-    group.summary = if parts.is_empty() {
-        "执行中…".to_owned()
-    } else {
-        parts.join(" · ")
-    };
-}
-
-fn map_tool_kind_and_label(name: &str) -> (TraceKind, &'static str) {
-    match name {
-        "Read" | "read_file" => (TraceKind::ReadFile, "读取了"),
-        "Bash" | "PowerShell" | "run_command" => (TraceKind::RunCommand, "运行了"),
-        "Edit" | "Write" | "MultiEdit" => (TraceKind::EditFile, "编辑了"),
-        "Grep" | "Glob" | "LS" => (TraceKind::SearchFiles, "搜索了"),
-        "WebFetch" | "WebSearch" => (TraceKind::WebFetch, "联网检索"),
-        _ => (TraceKind::CallTool, "调用工具"),
-    }
-}
-
-fn summarize_inline(raw: &str) -> String {
-    let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = flat.chars();
-    let head: String = chars.by_ref().take(120).collect();
-    if chars.next().is_some() {
-        format!("{head}…")
-    } else {
-        head
-    }
-}
-
-/// 轻量提取 JSON 对象中指定字符串字段的值（避免给 `arcpi-ui` 新增 `serde_json` 依赖）。
-fn extract_json_string_field(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let start = json.find(&needle)? + needle.len();
-    let rest = json[start..].trim_start();
-    let after_colon = rest.strip_prefix(':')?.trim_start();
-    let mut chars = after_colon.strip_prefix('"')?.chars();
-    let mut out = String::new();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.next()? {
-                'n' => out.push(' '),
-                'r' | 't' => out.push(' '),
-                other => out.push(other),
-            },
-            '"' => return Some(out),
-            other => out.push(other),
-        }
-    }
-    None
-}
-
-fn summarize_tool_input(name: &str, input_json: &str) -> String {
-    for key in ["file_path", "path", "command", "pattern", "url", "query"] {
-        if let Some(s) = extract_json_string_field(input_json, key) {
-            return summarize_inline(&s);
-        }
-    }
-    format!("{name} {}", summarize_inline(input_json))
-}
-
-/// 将实时流式耗时格式化为紧凑文本（`0.4s` / `12.3s` / `1m 05s`）。
-pub fn format_elapsed(secs: f32) -> String {
-    let clamped = secs.max(0.0);
-    if clamped < 60.0 {
-        format!("{clamped:.1}s")
-    } else {
-        let total = clamped.floor() as u64;
-        let mins = total / 60;
-        let rem = total % 60;
-        format!("{mins}m {rem:02}s")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4095,7 +3734,7 @@ mod tests {
             .visible_entries_for("D:\\")
             .iter()
             .any(|e| e.name == "test-dir"));
-        assert!(state.undo_last());
+        assert!(state.undo_last().is_some());
         assert!(!state
             .visible_entries_for("D:\\")
             .iter()
@@ -4183,13 +3822,13 @@ mod tests {
         // 归档与撤销
         state.archive_host_project(101);
         assert!(state.host_project_by_id(101).unwrap().archived);
-        assert!(state.undo_last());
+        assert!(state.undo_last().is_some());
         assert!(!state.host_project_by_id(101).unwrap().archived);
 
         // 删除与撤销
         state.delete_host_project(new_id);
         assert!(state.host_project_by_id(new_id).is_none());
-        assert!(state.undo_last());
+        assert!(state.undo_last().is_some());
         assert!(state.host_project_by_id(new_id).is_some());
     }
 
@@ -4244,7 +3883,7 @@ mod tests {
             FmState::visible_sessions_for(state.host_project_by_id(pid).unwrap()).len(),
             3
         );
-        assert!(state.undo_last());
+        assert!(state.undo_last().is_some());
         state.toggle_project_show_archived(pid);
         assert_eq!(
             FmState::visible_sessions_for(state.host_project_by_id(pid).unwrap()).len(),
@@ -4257,7 +3896,7 @@ mod tests {
             FmState::visible_sessions_for(state.host_project_by_id(pid).unwrap()).len(),
             2
         );
-        assert!(state.undo_last());
+        assert!(state.undo_last().is_some());
         assert_eq!(
             FmState::visible_sessions_for(state.host_project_by_id(pid).unwrap()).len(),
             3
@@ -4401,7 +4040,7 @@ mod tests {
     fn active_chat_trace_toggle_and_reply_append_work() {
         let mut state = FmState::new();
         state.open_session_tab("arcpi-core", "实现会话流", "Claude");
-        let key = state.active_tab().path.clone();
+        let key = state.active_tab().chat_key().to_owned();
 
         let initial = state.ensure_chat_thread(&key);
         assert_eq!(initial.items.len(), 3);
@@ -4597,7 +4236,8 @@ mod tests {
         use arcpi_contract::{ApprovalDecision, ApprovalOption, TurnUsage};
 
         let mut state = FmState::new();
-        let created = state.create_live_chat_session(101, "Claude", "介绍当前仓库");
+        let created =
+            state.create_live_chat_session(101, "Claude", "介绍当前仓库", SessionId::new_v7());
         let (_, _, key) = created.expect("should create live session");
         assert!(state.ensure_chat_thread(&key).is_live);
         assert!(state.ensure_chat_thread(&key).is_streaming);
@@ -4726,6 +4366,35 @@ mod tests {
             .as_deref()
             .is_some_and(|e| e.contains("登录")));
         assert!(exited.stream_started_at.is_none());
+    }
+
+    #[test]
+    fn active_project_path_resolves_from_active_session_tab() {
+        let mut state = FmState::new();
+        state.open_new_chat_tab(None);
+        assert_eq!(state.active_project_path(), None);
+
+        // 不经过新建对话页选择项目，直接打开既有会话标签时也应解析到会话所属项目目录
+        state.open_session_tab("arcpi", "实现会话流", "Claude Code");
+        assert_eq!(state.new_chat.project_id, None);
+        assert_eq!(
+            state.active_project_path().as_deref(),
+            Some("E:\\bio_inf\\arcpi")
+        );
+
+        // 新建对话页仍使用草稿所选项目
+        state.open_new_chat_tab(None);
+        let pid = state
+            .host_projects
+            .iter()
+            .find(|p| p.name == "arcpi")
+            .map(|p| p.id)
+            .expect("mock project");
+        state.new_chat.project_id = Some(pid);
+        assert_eq!(
+            state.active_project_path().as_deref(),
+            Some("E:\\bio_inf\\arcpi")
+        );
     }
 
     #[test]

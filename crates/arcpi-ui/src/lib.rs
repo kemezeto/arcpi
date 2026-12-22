@@ -3,10 +3,13 @@ pub mod active_chat_popovers;
 pub mod components;
 pub mod file_changes_view;
 pub mod file_icons;
+pub mod fm_files;
+pub mod fm_mock;
 pub mod fm_state;
 pub mod fm_views;
 pub mod icons;
 pub mod input;
+pub mod live_session;
 pub mod markdown_view;
 pub mod motion;
 pub mod new_chat_page;
@@ -16,7 +19,9 @@ pub mod runtime;
 pub mod settings_page;
 pub mod shell;
 pub mod theme;
+pub mod trace_util;
 pub mod trace_view;
+pub mod ui_store;
 
 pub use icons::{
     agent_icon_path, list_agent_assets, list_lucide_assets, load_agent_asset, load_lucide_asset,

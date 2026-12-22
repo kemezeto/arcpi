@@ -63,6 +63,8 @@ impl ProtocolCodec for ClaudeAdapter {
             Self::permission_mode_arg(*permission_mode).to_owned(),
             "--permission-prompts".to_owned(),
             "host".to_owned(),
+            "--permission-prompt-tool".to_owned(),
+            "stdio".to_owned(),
         ];
         if let Some(m) = model.as_deref().filter(|s| !s.trim().is_empty()) {
             args.push("--model".to_owned());
@@ -124,10 +126,14 @@ impl ProtocolCodec for ClaudeAdapter {
                 if let Some(msg) = feedback.as_deref().filter(|s| !s.trim().is_empty()) {
                     response["message"] = Value::String(msg.to_owned());
                 }
+                // Claude CLI 2.1 stream-json 控制协议：request_id 嵌在 response 对象内
                 let frame = json!({
                     "type": "control_response",
-                    "request_id": external_request_id,
-                    "response": response,
+                    "response": {
+                        "subtype": "success",
+                        "request_id": external_request_id,
+                        "response": response,
+                    },
                 });
                 let encoded = serde_json::to_string(&frame).map_err(|err| {
                     AppError::new(
@@ -168,6 +174,10 @@ impl ProtocolCodec for ClaudeAdapter {
         let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
         match event_type {
             "system" => {
+                // 仅 Init 帧代表会话启动；hook/status 等后续 system 帧不能重置 UI 状态
+                if val.get("subtype").and_then(Value::as_str) != Some("init") {
+                    return Vec::new();
+                }
                 let session_id = val
                     .get("session_id")
                     .and_then(Value::as_str)
@@ -378,6 +388,8 @@ mod tests {
         assert!(args.contains(&"manual".to_owned()));
         assert!(args.contains(&"--permission-prompts".to_owned()));
         assert!(args.contains(&"host".to_owned()));
+        assert!(args.contains(&"--permission-prompt-tool".to_owned()));
+        assert!(args.contains(&"stdio".to_owned()));
         assert!(!args.iter().any(|a| a.contains("skip-permissions")));
 
         let bad = AgentCommand::StartSession {
@@ -439,6 +451,55 @@ mod tests {
                     output_tokens: Some(20)
                 })
             }
+        ));
+    }
+
+    #[test]
+    fn claude_approval_response_uses_stream_json_control_envelope() {
+        let mut adapter = ClaudeAdapter::new();
+        let frames = adapter
+            .encode_command(&AgentCommand::RespondApproval {
+                session_id: SessionId::from_raw("s1"),
+                external_request_id: "req-9".to_owned(),
+                decision: ApprovalDecision::AllowOnce,
+                feedback: None,
+            })
+            .expect("encode approval");
+        assert_eq!(frames.len(), 1);
+        let value: Value = serde_json::from_str(&frames[0]).expect("valid json");
+        assert_eq!(value["type"], "control_response");
+        assert_eq!(value["response"]["subtype"], "success");
+        assert_eq!(value["response"]["request_id"], "req-9");
+        assert_eq!(value["response"]["response"]["behavior"], "allow");
+
+        let deny = adapter
+            .encode_command(&AgentCommand::RespondApproval {
+                session_id: SessionId::from_raw("s1"),
+                external_request_id: "req-10".to_owned(),
+                decision: ApprovalDecision::Deny,
+                feedback: Some("不安全".to_owned()),
+            })
+            .expect("encode deny");
+        let value: Value = serde_json::from_str(&deny[0]).expect("valid json");
+        assert_eq!(value["response"]["response"]["behavior"], "deny");
+        assert_eq!(value["response"]["response"]["message"], "不安全");
+    }
+
+    #[test]
+    fn claude_non_init_system_frames_do_not_emit_session_started() {
+        let mut adapter = ClaudeAdapter::new();
+        let events = adapter
+            .parse_line(r#"{"type":"system","subtype":"hook_started","session_id":"ext-1"}"#);
+        assert!(events.is_empty());
+        let events =
+            adapter.parse_line(r#"{"type":"system","subtype":"status","session_id":"ext-1"}"#);
+        assert!(events.is_empty());
+        let events = adapter.parse_line(
+            r#"{"type":"system","subtype":"init","session_id":"ext-1","model":"sonnet"}"#,
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::SessionStarted { external_session_id, .. }] if external_session_id == "ext-1"
         ));
     }
 

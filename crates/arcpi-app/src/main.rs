@@ -72,7 +72,7 @@ fn init_logging() {
 fn default_db_path() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+        .unwrap_or_else(std::env::temp_dir);
     base.join("ArcPi").join("data").join("arcpi.db")
 }
 
@@ -101,6 +101,7 @@ fn bootstrap_core() -> AppResult<AppCore> {
         recovered_sessions = recovered.recovered_sessions,
         cancelled_approvals = recovered.cancelled_approvals,
         cancelled_tool_calls = recovered.cancelled_tool_calls,
+        interrupted_messages = recovered.interrupted_messages,
         ui_ready = arcpi_ui::UI_MODULE_READY,
         "arcpi core bootstrap complete"
     );
@@ -257,6 +258,15 @@ mod tests {
             // 48 顶栏 + 12 顶边距 + 396 模型弹窗 + 12 间隙 + 182 输入托盘区 = 650
             assert!(MIN_WINDOW_HEIGHT >= 650.0);
             assert!(MIN_WINDOW_WIDTH >= 900.0);
+        }
+    }
+
+    #[test]
+    fn default_db_path_uses_app_data_layout_or_temp_fallback() {
+        let path = default_db_path();
+        assert!(path.ends_with("ArcPi/data/arcpi.db") || path.ends_with(r"ArcPi\data\arcpi.db"));
+        if std::env::var_os("LOCALAPPDATA").is_none() {
+            assert!(path.starts_with(std::env::temp_dir()));
         }
     }
 }

@@ -219,6 +219,28 @@ impl AppCore {
         Ok(())
     }
 
+    /// 软删除会话（保留行以支持撤销恢复）。
+    pub fn soft_delete_session(&mut self, session_id: &SessionId) -> AppResult<()> {
+        self.conn
+            .execute(
+                "UPDATE sessions SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
+                params![now_unix_ms(), session_id.as_str()],
+            )
+            .map_err(|e| db_err("软删除会话失败", e))?;
+        Ok(())
+    }
+
+    /// 恢复被软删除的会话（撤销删除）。
+    pub fn restore_deleted_session(&mut self, session_id: &SessionId) -> AppResult<()> {
+        self.conn
+            .execute(
+                "UPDATE sessions SET deleted_at = NULL, updated_at = ?1 WHERE id = ?2 AND deleted_at IS NOT NULL",
+                params![now_unix_ms(), session_id.as_str()],
+            )
+            .map_err(|e| db_err("恢复软删除会话失败", e))?;
+        Ok(())
+    }
+
     /// 唯一会话状态变更入口（C2）：必须经 state_machine::next_session_status 校验。
     pub fn transition_session(
         &mut self,
@@ -304,5 +326,51 @@ mod tests {
         let restored = core.get_session(&s.id).expect("get").expect("exists");
         assert!(restored.archived_at.is_none());
         assert_eq!(restored.pin_state, PinState::Pinned);
+    }
+
+    #[test]
+    fn session_soft_delete_and_restore_deleted_roundtrip() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = std::env::current_dir()
+            .expect("cwd")
+            .to_string_lossy()
+            .into_owned();
+        let space = core
+            .create_space("arcpi", &cwd, "#6366f1", None)
+            .expect("space");
+        let profile = core
+            .create_profile(
+                AgentKind::Claude,
+                "Claude",
+                "claude",
+                None,
+                PermissionMode::Manual,
+                vec![],
+            )
+            .expect("profile");
+        let session = core
+            .create_session(&space.id, &profile.id, "s1", &cwd)
+            .expect("session");
+
+        core.soft_delete_session(&session.id).expect("soft delete");
+        assert!(core.get_session(&session.id).expect("get").is_none());
+        assert!(core
+            .list_active_sessions(&space.id, 10)
+            .expect("list")
+            .is_empty());
+
+        core.restore_deleted_session(&session.id)
+            .expect("restore deleted");
+        let reloaded = core
+            .get_session(&session.id)
+            .expect("get")
+            .expect("restored");
+        assert_eq!(reloaded.title, "s1");
+        assert_eq!(
+            core.list_active_sessions(&space.id, 10)
+                .expect("list")
+                .len(),
+            1
+        );
     }
 }

@@ -1,7 +1,14 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use arcpi_contract::{AppError, AppErrorCode, AppResult};
+use arcpi_contract::{
+    AppError, AppErrorCode, AppResult, ApprovalDecision, SessionStatus, ToolCallStatus,
+};
 use rusqlite::{params, Connection};
+
+use crate::state_machine::{
+    next_approval_decision, next_session_status, next_tool_call_status, SessionTransitionEvent,
+    ToolCallTransitionEvent,
+};
 
 const MIGRATIONS: &[(&str, &str)] = &[(
     "V001__init",
@@ -13,6 +20,7 @@ pub struct RecoverySummary {
     pub cancelled_approvals: usize,
     pub cancelled_tool_calls: usize,
     pub recovered_sessions: usize,
+    pub interrupted_messages: usize,
 }
 
 fn now_unix_ms() -> i64 {
@@ -103,17 +111,27 @@ pub fn recover_orphans(conn: &mut Connection) -> AppResult<RecoverySummary> {
         )
     })?;
 
+    let cancelled_decision = next_approval_decision(None, ApprovalDecision::Cancelled)?;
     let cancelled_approvals = tx
         .execute(
-            "UPDATE approvals SET decision = 'cancelled', resolved_at = ?1 WHERE resolved_at IS NULL",
-            params![now],
+            "UPDATE approvals SET decision = ?1, resolved_at = ?2 WHERE resolved_at IS NULL",
+            params![cancelled_decision.as_str(), now],
         )
-        .map_err(|err| AppError::new(AppErrorCode::DbWriteFailed, format!("恢复未决审批失败: {err}")))?;
+        .map_err(|err| {
+            AppError::new(
+                AppErrorCode::DbWriteFailed,
+                format!("恢复未决审批失败: {err}"),
+            )
+        })?;
 
+    let cancelled_tool_status = next_tool_call_status(
+        Some(ToolCallStatus::Running),
+        ToolCallTransitionEvent::ProcessFailed,
+    )?;
     let cancelled_tool_calls = tx
         .execute(
-            "UPDATE tool_calls SET status = 'cancelled', finished_at = ?1 WHERE status = 'running'",
-            params![now],
+            "UPDATE tool_calls SET status = ?1, finished_at = ?2 WHERE status = 'running'",
+            params![cancelled_tool_status.as_str(), now],
         )
         .map_err(|err| {
             AppError::new(
@@ -122,17 +140,81 @@ pub fn recover_orphans(conn: &mut Connection) -> AppResult<RecoverySummary> {
             )
         })?;
 
-    let recovered_sessions = tx
+    let orphan_sessions: Vec<(String, SessionStatus)> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT id, status FROM sessions
+                 WHERE status IN ('running', 'waiting_approval') AND deleted_at IS NULL",
+            )
+            .map_err(|err| {
+                AppError::new(
+                    AppErrorCode::DbWriteFailed,
+                    format!("准备查询孤儿会话失败: {err}"),
+                )
+            })?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|err| {
+                AppError::new(
+                    AppErrorCode::DbWriteFailed,
+                    format!("执行查询孤儿会话失败: {err}"),
+                )
+            })?;
+        let mut collected = Vec::new();
+        for row in rows {
+            let (id, raw) = row.map_err(|err| {
+                AppError::new(
+                    AppErrorCode::DbWriteFailed,
+                    format!("映射孤儿会话失败: {err}"),
+                )
+            })?;
+            let status = SessionStatus::parse(&raw).ok_or_else(|| {
+                AppError::new(
+                    AppErrorCode::SessionStatusInvalid,
+                    format!("孤儿会话 {id} 状态无法解析: {raw}"),
+                )
+            })?;
+            collected.push((id, status));
+        }
+        collected
+    };
+
+    let mut recovered_sessions = 0usize;
+    for (session_id, status) in orphan_sessions {
+        let next = next_session_status(status, SessionTransitionEvent::StartupRecover)?;
+        let changed = tx
+            .execute(
+                "UPDATE sessions
+                 SET status = ?1, last_error = ?2, updated_at = ?3
+                 WHERE id = ?4 AND status = ?5",
+                params![
+                    next.as_str(),
+                    "上次运行意外中断",
+                    now,
+                    session_id,
+                    status.as_str()
+                ],
+            )
+            .map_err(|err| {
+                AppError::new(
+                    AppErrorCode::DbWriteFailed,
+                    format!("恢复孤儿会话失败: {err}"),
+                )
+            })?;
+        recovered_sessions += changed;
+    }
+
+    let interrupted_messages = tx
         .execute(
-            "UPDATE sessions
-             SET status = 'error', last_error = '上次运行意外中断', updated_at = ?1
-             WHERE status IN ('running', 'waiting_approval') AND deleted_at IS NULL",
+            "UPDATE messages SET status = 'interrupted', updated_at = ?1 WHERE status = 'streaming'",
             params![now],
         )
         .map_err(|err| {
             AppError::new(
                 AppErrorCode::DbWriteFailed,
-                format!("恢复孤儿会话失败: {err}"),
+                format!("恢复未完成消息失败: {err}"),
             )
         })?;
 
@@ -147,6 +229,7 @@ pub fn recover_orphans(conn: &mut Connection) -> AppResult<RecoverySummary> {
         cancelled_approvals,
         cancelled_tool_calls,
         recovered_sessions,
+        interrupted_messages,
     })
 }
 
@@ -227,10 +310,32 @@ mod tests {
         )
         .expect("insert running tool call");
 
+        conn.execute(
+            "INSERT INTO messages (id, session_id, seq, role, content, status, created_at, updated_at)
+             VALUES ('m1', 's1', 1, 'assistant', 'partial', 'streaming', 1, 1),
+                    ('m2', 's1', 2, 'assistant', 'done', 'complete', 1, 1)",
+            [],
+        )
+        .expect("insert messages");
+
         let summary = recover_orphans(&mut conn).expect("recover orphans");
         assert_eq!(summary.recovered_sessions, 2);
         assert_eq!(summary.cancelled_approvals, 1);
         assert_eq!(summary.cancelled_tool_calls, 1);
+        assert_eq!(summary.interrupted_messages, 1);
+
+        let m1_status: String = conn
+            .query_row("SELECT status FROM messages WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .expect("query interrupted message");
+        assert_eq!(m1_status, "interrupted");
+        let m2_status: String = conn
+            .query_row("SELECT status FROM messages WHERE id = 'm2'", [], |row| {
+                row.get(0)
+            })
+            .expect("query complete message");
+        assert_eq!(m2_status, "complete");
 
         let running_count: i64 = conn
             .query_row(

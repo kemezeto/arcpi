@@ -1,10 +1,13 @@
-use arcpi_contract::{AgentCommand, AgentKind, ApprovalDecision, PermissionMode, SessionId};
+use arcpi_contract::{
+    AgentCommand, AgentKind, ApprovalDecision, MessageId, PermissionMode, SessionId,
+};
 use arcpi_core::{AppCore, ThemeMode};
 use gpui::{
-    actions, canvas, div, img, point, prelude::*, px, rgb, size, svg, Bounds, Context,
-    ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, Rgba,
-    ScrollEvent, ScrollHandle, SharedString, UTF16Selection, Window, WindowControlArea,
+    actions, canvas, div, img, point, prelude::*, px, rgb, size, svg, AnyElement, Bounds,
+    ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle, Focusable,
+    KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions,
+    Pixels, Point, Rgba, ScrollEvent, ScrollHandle, SharedString, UTF16Selection, Window,
+    WindowControlArea,
 };
 use std::collections::HashMap;
 use std::ops::Range;
@@ -30,7 +33,8 @@ use crate::fm_views::{
     render_folder_open_icon, render_home_view, render_operations_panel, render_preview_panel,
 };
 use crate::icons::{agent_icon_path, LucideIcon};
-use crate::input::TextFieldState;
+use crate::input::{utf8_to_utf16_offset, TextFieldState};
+use crate::live_session::ClaudeLiveStore;
 use crate::motion::{fade_in, SpringSpec, SpringValue, MENU};
 use crate::new_chat_page::render_new_chat_page;
 use crate::new_chat_popovers::{
@@ -49,6 +53,7 @@ use crate::theme::{
     S_12, S_16, S_2, S_20, S_4, S_6, S_8, TILE_H, TILE_ICON,
 };
 use crate::trace_view::TraceAnimState;
+use crate::ui_store;
 
 actions!(
     arcpi_fm,
@@ -66,6 +71,14 @@ actions!(
         CloseOverlay,
     ]
 );
+
+#[derive(Clone, Copy)]
+enum TextMenuAction {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
 
 #[derive(Clone, Debug)]
 struct DraggedHostProject {
@@ -163,6 +176,7 @@ fn real_claude_model_arg(raw: &str) -> Option<String> {
 pub struct ArcPiShell {
     core: AppCore,
     runtime: Box<dyn SessionRuntime>,
+    live_store: ClaudeLiveStore,
     live_sessions: HashMap<String, SessionId>,
     session_to_tab: HashMap<SessionId, String>,
     runtime_poll_active: bool,
@@ -181,6 +195,17 @@ pub struct ArcPiShell {
     pub(crate) sidebar_width: f32,
     pub(crate) sidebar_drag: Option<(f32, f32)>,
     pub(crate) composer_probes: ComposerProbes,
+    last_persisted_snapshot: String,
+    /// 文本输入框右键菜单锚点（窗口坐标）。
+    pub(crate) text_menu: Option<(f32, f32)>,
+}
+
+fn ui_snapshot_key(fm: &FmState, sidebar_width: f32) -> String {
+    let ui = ui_store::snapshot_ui_state(fm, sidebar_width);
+    let layout = ui_store::build_layout_record(fm, sidebar_width);
+    let ui_json = serde_json::to_string(&ui).unwrap_or_default();
+    let layout_json = serde_json::to_string(&layout).unwrap_or_default();
+    format!("{ui_json}|{layout_json}")
 }
 
 impl Focusable for ArcPiShell {
@@ -198,10 +223,18 @@ impl ArcPiShell {
     ) -> Self {
         let mode = core.get_theme().unwrap_or(ThemeMode::Dark);
         let mut fm = FmState::new();
+        fm.restore_sessions_from_core(&core);
         fm.open_new_chat_tab(None);
+        let restored_ui = ui_store::restore_ui_state(&core, &mut fm);
+        let sidebar_width = restored_ui
+            .sidebar_width
+            .unwrap_or(SIDEBAR_W)
+            .clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
+        let last_persisted_snapshot = ui_snapshot_key(&fm, sidebar_width);
         Self {
             core,
             runtime,
+            live_store: ClaudeLiveStore::new(),
             live_sessions: HashMap::new(),
             session_to_tab: HashMap::new(),
             runtime_poll_active: false,
@@ -217,9 +250,74 @@ impl ArcPiShell {
             trace_springs: HashMap::new(),
             right_panel_spring: SpringValue::new(0.0, SpringSpec::SMOOTH),
             right_panel_drag: None,
-            sidebar_width: SIDEBAR_W,
+            sidebar_width,
             sidebar_drag: None,
             composer_probes: ComposerProbes::default(),
+            last_persisted_snapshot,
+            text_menu: None,
+        }
+    }
+
+    fn persist_ui_state_if_dirty(&mut self) {
+        if self.sidebar_drag.is_some() || self.right_panel_drag.is_some() {
+            return;
+        }
+        let key = ui_snapshot_key(&self.fm, self.sidebar_width);
+        if key == self.last_persisted_snapshot {
+            return;
+        }
+        let ui = ui_store::snapshot_ui_state(&self.fm, self.sidebar_width);
+        let layout = ui_store::build_layout_record(&self.fm, self.sidebar_width);
+        match ui_store::persist_ui_state(&mut self.core, &ui, &layout) {
+            Ok(()) => self.last_persisted_snapshot = key,
+            Err(err) => {
+                tracing::warn!(error = %err.message, "persist ui state failed");
+            }
+        }
+    }
+
+    fn add_project_persisted(&mut self, host: HostKind, input: String) -> Option<u64> {
+        ui_store::add_project(&mut self.core, &mut self.fm, host, input)
+    }
+
+    fn rename_project_persisted(&mut self, project_id: u64, new_name: String) -> bool {
+        ui_store::rename_project(&mut self.core, &mut self.fm, project_id, new_name)
+    }
+
+    fn delete_project_persisted(&mut self, project_id: u64) {
+        ui_store::delete_project(&mut self.core, &mut self.fm, project_id);
+    }
+
+    fn rename_session_persisted(
+        &mut self,
+        project_id: u64,
+        session_id: u64,
+        new_title: String,
+    ) -> bool {
+        ui_store::rename_session(
+            &mut self.core,
+            &mut self.fm,
+            project_id,
+            session_id,
+            new_title,
+        )
+    }
+
+    fn toggle_session_pin_persisted(&mut self, project_id: u64, session_id: u64) {
+        ui_store::toggle_session_pin(&mut self.core, &mut self.fm, project_id, session_id);
+    }
+
+    fn toggle_session_archive_persisted(&mut self, project_id: u64, session_id: u64) {
+        ui_store::toggle_session_archive(&mut self.core, &mut self.fm, project_id, session_id);
+    }
+
+    fn delete_session_persisted(&mut self, project_id: u64, session_id: u64) {
+        ui_store::delete_session(&mut self.core, &mut self.fm, project_id, session_id);
+    }
+
+    fn undo_last_persisted(&mut self) {
+        if let Some(action) = self.fm.undo_last() {
+            ui_store::apply_undo(&mut self.core, &self.fm, &action);
         }
     }
 
@@ -429,8 +527,32 @@ impl ArcPiShell {
                 return;
             };
             let agent = self.fm.new_chat.agent.clone();
-            let Some((_, _, tab_key)) = self.fm.create_live_chat_session(pid, &agent, &prompt)
+            let title: String = prompt.chars().take(24).collect();
+            let record = match self.live_store.create_claude_session(
+                &mut self.core,
+                &proj.path,
+                &proj.name,
+                &title,
+            ) {
+                Ok(record) => record,
+                Err(err) => {
+                    self.fm.record_live_error(
+                        &format!("{}/{}", proj.name, title),
+                        format!("创建本地会话失败：{}", err.message),
+                    );
+                    cx.notify();
+                    return;
+                }
+            };
+            let Some((_, _, tab_key)) =
+                self.fm
+                    .create_live_chat_session(pid, &agent, &prompt, record.id.clone())
             else {
+                let _ = self.live_store.fail_session(
+                    &mut self.core,
+                    &record.id,
+                    "创建 UI 会话标签失败",
+                );
                 return;
             };
             self.nav_open_spring.snap_to(0.0);
@@ -449,23 +571,31 @@ impl ArcPiShell {
 
     /// 提交当前对话页追加回复：若为真实 Claude 会话则发送到子进程，否则走 Mock。
     pub(crate) fn submit_active_chat_reply(&mut self, cx: &mut Context<Self>) {
-        let tab_key = self.fm.active_tab().path.clone();
-        if !self.live_sessions.contains_key(&tab_key) {
+        let tab_key = self.fm.active_tab().chat_key().to_owned();
+        let Some(session_id) = self.fm.active_thread_db_session(&tab_key) else {
             if self.fm.submit_chat_reply() {
                 cx.notify();
             }
             return;
-        }
+        };
         let prompt = self.fm.chat_reply_input.value.trim().to_owned();
         if prompt.is_empty() {
             return;
         }
-        self.fm.chat_reply_input.value.clear();
+        self.fm.chat_reply_input.clear();
         self.fm.start_live_user_turn(&tab_key, &prompt);
         let proj_dir = self
-            .fm
-            .active_project_path()
-            .map(PathBuf::from)
+            .core
+            .get_session(&session_id)
+            .ok()
+            .flatten()
+            .map(|session| PathBuf::from(session.cwd))
+            .or_else(|| {
+                self.fm
+                    .project_path_for_chat_key(&tab_key)
+                    .map(PathBuf::from)
+            })
+            .or_else(|| self.fm.active_project_path().map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
         self.dispatch_live_claude_message(tab_key, proj_dir, prompt, cx);
         cx.notify();
@@ -478,38 +608,65 @@ impl ArcPiShell {
         prompt: String,
         cx: &mut Context<Self>,
     ) {
-        let session_id = match self.live_sessions.get(&tab_key).cloned() {
-            Some(id) => id,
-            None => {
-                let id = SessionId::from_raw(format!("live-{}", self.fm.next_id));
-                self.fm.next_id += 1;
-                let resume_id = self
-                    .fm
-                    .chat_threads
-                    .get(&tab_key)
-                    .and_then(|t| t.external_session_id.clone());
-                let start_cmd = AgentCommand::StartSession {
-                    session_id: id.clone(),
-                    cwd: project_dir,
-                    executable: "claude".to_owned(),
-                    model: real_claude_model_arg(&self.fm.new_chat.model_name),
-                    permission_mode: map_approval_to_permission(self.fm.new_chat.approval),
-                    extra_args: Vec::new(),
-                    resume_external_id: resume_id,
-                };
-                if let Err(err) = self.runtime.ensure_started(AgentKind::Claude, &start_cmd) {
-                    self.fm
-                        .record_live_error(&tab_key, format!("启动 Claude 失败：{}", err.message));
-                    return;
-                }
-                self.live_sessions.insert(tab_key.clone(), id.clone());
-                self.session_to_tab.insert(id.clone(), tab_key.clone());
-                id
-            }
+        let Some(session_id) = self.fm.active_thread_db_session(&tab_key) else {
+            self.fm
+                .record_live_error(&tab_key, "缺少本地会话记录，无法发送".to_owned());
+            return;
         };
 
-        let client_msg_id = format!("msg-{}", self.fm.next_id);
-        self.fm.next_id += 1;
+        // 先落库用户消息并推进状态机（client_msg_id 用 UUIDv7，避免重启后计数冲突）
+        let client_msg_id = MessageId::new_v7().to_string();
+        if let Err(err) =
+            self.live_store
+                .prepare_turn(&mut self.core, &session_id, &client_msg_id, &prompt)
+        {
+            self.fm
+                .record_live_error(&tab_key, format!("写入会话消息失败：{}", err.message));
+            return;
+        }
+
+        if !self.live_sessions.contains_key(&tab_key) {
+            let resume_id = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .and_then(|t| t.external_session_id.clone())
+                .or_else(|| {
+                    self.core
+                        .get_session(&session_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|session| session.external_session_id)
+                });
+            let start_cmd = AgentCommand::StartSession {
+                session_id: session_id.clone(),
+                cwd: project_dir,
+                executable: "claude".to_owned(),
+                model: real_claude_model_arg(&self.fm.new_chat.model_name),
+                permission_mode: map_approval_to_permission(self.fm.new_chat.approval),
+                extra_args: Vec::new(),
+                resume_external_id: resume_id,
+            };
+            if let Err(err) = self.runtime.ensure_started(AgentKind::Claude, &start_cmd) {
+                let message = format!("启动 Claude 失败：{}", err.message);
+                self.fm.record_live_error(&tab_key, message.clone());
+                if let Err(persist_err) =
+                    self.live_store
+                        .fail_session(&mut self.core, &session_id, &message)
+                {
+                    tracing::warn!(
+                        error = %persist_err.message,
+                        "persist claude start failure failed"
+                    );
+                }
+                return;
+            }
+            self.live_sessions
+                .insert(tab_key.clone(), session_id.clone());
+            self.session_to_tab
+                .insert(session_id.clone(), tab_key.clone());
+        }
+
         let msg_cmd = AgentCommand::SendUserMessage {
             session_id: session_id.clone(),
             client_msg_id,
@@ -517,11 +674,20 @@ impl ArcPiShell {
             streaming_behavior: None,
         };
         if let Err(err) = self.runtime.send_command(&session_id, msg_cmd) {
-            self.fm
-                .record_live_error(&tab_key, format!("发送消息给 Claude 失败：{}", err.message));
+            let message = format!("发送消息给 Claude 失败：{}", err.message);
+            self.fm.record_live_error(&tab_key, message.clone());
             self.runtime.stop_session(&session_id);
             self.live_sessions.remove(&tab_key);
             self.session_to_tab.remove(&session_id);
+            if let Err(persist_err) =
+                self.live_store
+                    .fail_session(&mut self.core, &session_id, &message)
+            {
+                tracing::warn!(
+                    error = %persist_err.message,
+                    "persist claude send failure failed"
+                );
+            }
             return;
         }
         self.ensure_runtime_poller(cx);
@@ -534,42 +700,73 @@ impl ArcPiShell {
         allow: bool,
         cx: &mut Context<Self>,
     ) {
-        // C3：原子消费一次审批，防双击重复发给子进程
-        if self
-            .fm
-            .resolve_pending_approval(tab_key, external_request_id)
-            .is_none()
-        {
+        let Some(session_id) = self
+            .live_sessions
+            .get(tab_key)
+            .cloned()
+            .or_else(|| self.fm.active_thread_db_session(tab_key))
+        else {
             return;
-        }
-        if let Some(session_id) = self.live_sessions.get(tab_key).cloned() {
-            let decision = if allow {
-                ApprovalDecision::AllowOnce
-            } else {
-                ApprovalDecision::Deny
-            };
-            let cmd = AgentCommand::RespondApproval {
-                session_id: session_id.clone(),
-                external_request_id: external_request_id.to_owned(),
-                decision,
-                feedback: None,
-            };
-            if let Err(err) = self.runtime.send_command(&session_id, cmd) {
+        };
+        let decision = if allow {
+            ApprovalDecision::AllowOnce
+        } else {
+            ApprovalDecision::Deny
+        };
+        // C3：先在 SQLite 原子落定，仅 changed == 1 才允许回传子进程
+        match self.live_store.resolve_approval(
+            &mut self.core,
+            &session_id,
+            external_request_id,
+            decision,
+        ) {
+            Ok(true) => {
                 self.fm
-                    .record_live_error(tab_key, format!("回传审批失败：{}", err.message));
+                    .resolve_pending_approval(tab_key, external_request_id);
+                let cmd = AgentCommand::RespondApproval {
+                    session_id: session_id.clone(),
+                    external_request_id: external_request_id.to_owned(),
+                    decision,
+                    feedback: None,
+                };
+                if let Err(err) = self.runtime.send_command(&session_id, cmd) {
+                    self.fm
+                        .record_live_error(tab_key, format!("回传审批失败：{}", err.message));
+                }
+            }
+            Ok(false) => {
+                // 已决议/不存在：只清理 UI，防止重复回传
+                self.fm
+                    .resolve_pending_approval(tab_key, external_request_id);
+            }
+            Err(err) => {
+                self.fm
+                    .resolve_pending_approval(tab_key, external_request_id);
+                self.fm
+                    .record_live_error(tab_key, format!("记录审批决议失败：{}", err.message));
             }
         }
         cx.notify();
     }
 
     pub(crate) fn interrupt_active_chat(&mut self, tab_key: &str, cx: &mut Context<Self>) {
-        if let Some(session_id) = self.live_sessions.get(tab_key).cloned() {
-            let _ = self.runtime.send_command(
-                &session_id,
-                AgentCommand::InterruptTurn {
-                    session_id: session_id.clone(),
-                },
-            );
+        let session_id = self
+            .live_sessions
+            .get(tab_key)
+            .cloned()
+            .or_else(|| self.fm.active_thread_db_session(tab_key));
+        if let Some(session_id) = session_id {
+            if let Err(err) = self.live_store.interrupt(&mut self.core, &session_id) {
+                tracing::warn!(error = %err.message, "persist claude interrupt failed");
+            }
+            if self.live_sessions.contains_key(tab_key) {
+                let _ = self.runtime.send_command(
+                    &session_id,
+                    AgentCommand::InterruptTurn {
+                        session_id: session_id.clone(),
+                    },
+                );
+            }
         }
         if let Some(thread) = self.fm.chat_threads.get_mut(tab_key) {
             thread.is_streaming = false;
@@ -603,8 +800,9 @@ impl ArcPiShell {
                     .update(cx, |shell, cx| {
                         let events = shell.runtime.drain_events();
                         let had_events = !events.is_empty();
-                        let active_key = shell.fm.active_tab().path.clone();
+                        let active_key = shell.fm.active_tab().chat_key().to_owned();
                         let mut active_updated = false;
+                        let now = std::time::Instant::now();
                         for env in events {
                             if let Some(tab_key) =
                                 shell.session_to_tab.get(&env.session_id).cloned()
@@ -616,12 +814,30 @@ impl ArcPiShell {
                                     env.event,
                                     arcpi_contract::AgentEvent::ProcessExited { .. }
                                 );
+                                if let Err(err) = shell.live_store.on_agent_event(
+                                    &mut shell.core,
+                                    &env.session_id,
+                                    &env.event,
+                                    now,
+                                ) {
+                                    tracing::warn!(
+                                        error = %err.message,
+                                        session = %env.session_id,
+                                        "persist claude agent event failed"
+                                    );
+                                }
                                 shell.fm.apply_agent_event(&tab_key, &env.event);
                                 if exited {
                                     shell.live_sessions.remove(&tab_key);
                                     shell.session_to_tab.remove(&env.session_id);
                                 }
                             }
+                        }
+                        if let Err(err) = shell.live_store.flush_due(&mut shell.core, now) {
+                            tracing::warn!(
+                                error = %err.message,
+                                "flush claude assistant draft failed"
+                            );
                         }
                         // 若用户停留在当前流式会话底部附近（160px 内），平滑自动跟随最新输出
                         if active_updated {
@@ -677,10 +893,13 @@ impl ArcPiShell {
             };
             let path_str = path.to_string_lossy().into_owned();
             let _ = this.update(cx, |shell, cx| {
-                if let Some(pid) = shell.fm.add_host_project(HostKind::ThisPc, path_str) {
+                if let Some(pid) = shell.add_project_persisted(HostKind::ThisPc, path_str) {
                     if shell.fm.active_tab().kind == TabKind::NewChat {
                         shell.fm.new_chat.host = HostKind::ThisPc;
                         shell.fm.new_chat.project_id = Some(pid);
+                        if !shell.fm.new_chat.focused {
+                            shell.fm.new_chat.input.focus_end();
+                        }
                         shell.fm.new_chat.focused = true;
                     }
                 }
@@ -690,6 +909,33 @@ impl ArcPiShell {
             });
         })
         .detach();
+    }
+
+    /// 打开持久化 Claude 会话：必要时从 SQLite 恢复历史消息与工具调用。
+    fn open_persisted_session(
+        &mut self,
+        project_name: &str,
+        session_title: &str,
+        agent: &str,
+        db_session_id: &SessionId,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(err) = self.fm.open_session_tab_with_core(
+            project_name,
+            session_title,
+            agent,
+            db_session_id,
+            &self.core,
+        ) {
+            tracing::warn!(
+                error = %err.message,
+                session = %db_session_id,
+                "restore persisted claude session failed"
+            );
+        }
+        self.nav_open_spring.snap_to(0.0);
+        self.spawn_git_probe_if_needed(cx);
+        cx.notify();
     }
 
     /// 异步探测当前会话关联项目的本地 Git 状态，彻底消除主线程 spawn `git.exe` 导致的打开会话卡顿。
@@ -758,7 +1004,7 @@ impl ArcPiShell {
                     (Ok(()), info) => {
                         if let Some(t) = this.fm.chat_threads.get_mut(&thread_key) {
                             t.apply_git_info(&dir_str, info);
-                            t.git_search.value.clear();
+                            t.git_search.clear();
                             t.git_search_focused = false;
                         }
                         let action = if create {
@@ -830,7 +1076,7 @@ impl ArcPiShell {
             "前往位置，或输入 > 搜索命令…"
         });
         if command_mode {
-            input.value = ">".to_owned();
+            input.set_value(">");
         }
         self.fm.search_focused = false;
         self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected: 0 });
@@ -885,14 +1131,58 @@ impl ArcPiShell {
     fn handle_text_key(
         field: &mut TextFieldState,
         key: &str,
+        shift: bool,
         ctrl: bool,
         alt: bool,
+        window: &Window,
         cx: &Context<Self>,
     ) {
-        if ctrl && !alt && key == "v" {
+        // Windows 经典键位
+        if ctrl && !alt && key == "insert" {
+            if let Some(text) = field.selected_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+            }
+            return;
+        }
+        if shift && !ctrl && !alt && key == "insert" {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 field.replace_text_in_range(None, &text);
             }
+            return;
+        }
+        if shift && !ctrl && !alt && key == "delete" {
+            if let Some(text) = field.cut_selection() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            return;
+        }
+        if ctrl && !alt {
+            match key {
+                "c" => {
+                    if let Some(text) = field.selected_text() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                    }
+                    return;
+                }
+                "x" => {
+                    if let Some(text) = field.cut_selection() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    return;
+                }
+                "v" => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        field.replace_text_in_range(None, &text);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if field.handle_layout_key(window, key, shift, alt) {
+            return;
+        }
+        if field.handle_edit_key(key, shift, ctrl, alt) {
             return;
         }
         field.apply_ime_keystroke(key, ctrl, alt);
@@ -909,7 +1199,7 @@ impl ArcPiShell {
                 return Some(&self.fm.new_chat.project_search);
             }
             Some(FmOverlay::ChatGitMenu) => {
-                let key_path = self.fm.active_tab().path.as_str();
+                let key_path = self.fm.active_tab().chat_key();
                 if let Some(t) = self.fm.chat_threads.get(key_path) {
                     if t.git_search_focused {
                         return Some(&t.git_search);
@@ -939,7 +1229,7 @@ impl ArcPiShell {
         None
     }
 
-    fn active_text_field_mut(&mut self) -> Option<&mut TextFieldState> {
+    pub(crate) fn active_text_field_mut(&mut self) -> Option<&mut TextFieldState> {
         let has_modal_input = matches!(
             self.fm.overlay,
             Some(
@@ -966,7 +1256,7 @@ impl ArcPiShell {
             return Some(&mut self.fm.new_chat.project_search);
         }
         if matches!(self.fm.overlay, Some(FmOverlay::ChatGitMenu)) {
-            let key_path = self.fm.active_tab().path.clone();
+            let key_path = self.fm.active_tab().chat_key().to_owned();
             if self
                 .fm
                 .chat_threads
@@ -1002,6 +1292,9 @@ impl ArcPiShell {
     }
 
     fn active_ime_bounds(&self) -> Bounds<Pixels> {
+        if let Some([x, y, w, h]) = self.active_text_field().and_then(|f| f.ime_bounds()) {
+            return Bounds::new(point(px(x), px(y)), size(px(w.max(1.5)), px(h.max(16.0))));
+        }
         if let Some([l, t, r, _b]) = self.composer_probes.tray.get() {
             if self.fm.active_tab().kind == TabKind::NewChat
                 || (self.fm.active_tab().kind == TabKind::Workspace
@@ -1016,125 +1309,129 @@ impl ArcPiShell {
         Bounds::new(point(px(320.0), px(520.0)), size(px(260.0), px(24.0)))
     }
 
-    fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
+        let shift = ev.keystroke.modifiers.shift;
         let ctrl = ev.keystroke.modifiers.control;
         let alt = ev.keystroke.modifiers.alt;
 
-        if let Some(FmOverlay::CommandPalette {
-            mut input,
-            mut selected,
-        }) = self.fm.overlay.take()
-        {
-            let candidates = self.fm.palette_candidates(&input.value);
-            match key {
-                "down" => {
-                    if !candidates.is_empty() {
-                        selected = (selected + 1).min(candidates.len() - 1);
+        if matches!(self.fm.overlay, Some(FmOverlay::CommandPalette { .. })) {
+            if let Some(FmOverlay::CommandPalette {
+                mut input,
+                mut selected,
+            }) = self.fm.overlay.take()
+            {
+                let candidates = self.fm.palette_candidates(&input.value);
+                match key {
+                    "down" => {
+                        if !candidates.is_empty() {
+                            selected = (selected + 1).min(candidates.len() - 1);
+                        }
+                        self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected });
+                        cx.notify();
                     }
-                    self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected });
-                    cx.notify();
-                }
-                "up" => {
-                    selected = selected.saturating_sub(1);
-                    self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected });
-                    cx.notify();
-                }
-                "enter" => {
-                    if let Some(item) = candidates.get(selected) {
-                        self.run_palette_target(item.target.clone(), cx);
-                    } else {
+                    "up" => {
+                        selected = selected.saturating_sub(1);
+                        self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected });
+                        cx.notify();
+                    }
+                    "enter" => {
+                        if let Some(item) = candidates.get(selected) {
+                            self.run_palette_target(item.target.clone(), cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                    _ => {
+                        Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                        self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected: 0 });
                         cx.notify();
                     }
                 }
-                _ => {
-                    Self::handle_text_key(&mut input, key, ctrl, alt, cx);
-                    self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected: 0 });
+                return;
+            }
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::AddProjectModal { .. })) {
+            if let Some(FmOverlay::AddProjectModal { host, mut input }) = self.fm.overlay.take() {
+                if key == "enter" {
+                    self.add_project_persisted(host, input.value);
                     cx.notify();
+                    return;
                 }
-            }
-            return;
-        }
-
-        if let Some(FmOverlay::AddProjectModal { host, mut input }) = self.fm.overlay.take() {
-            if key == "enter" {
-                self.fm.add_host_project(host, input.value);
+                Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                self.fm.overlay = Some(FmOverlay::AddProjectModal { host, input });
                 cx.notify();
                 return;
             }
-            Self::handle_text_key(&mut input, key, ctrl, alt, cx);
-            self.fm.overlay = Some(FmOverlay::AddProjectModal { host, input });
-            cx.notify();
-            return;
         }
 
-        if let Some(FmOverlay::RenameProjectModal {
-            project_id,
-            mut input,
-        }) = self.fm.overlay.take()
-        {
-            if key == "enter" {
-                self.fm.rename_host_project(project_id, input.value);
+        if matches!(self.fm.overlay, Some(FmOverlay::RenameProjectModal { .. })) {
+            if let Some(FmOverlay::RenameProjectModal {
+                project_id,
+                mut input,
+            }) = self.fm.overlay.take()
+            {
+                if key == "enter" {
+                    self.rename_project_persisted(project_id, input.value);
+                    cx.notify();
+                    return;
+                }
+                Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                self.fm.overlay = Some(FmOverlay::RenameProjectModal { project_id, input });
                 cx.notify();
                 return;
             }
-            Self::handle_text_key(&mut input, key, ctrl, alt, cx);
-            self.fm.overlay = Some(FmOverlay::RenameProjectModal { project_id, input });
-            cx.notify();
-            return;
         }
 
-        if let Some(FmOverlay::RenameSessionModal {
-            project_id,
-            session_id,
-            mut input,
-        }) = self.fm.overlay.take()
-        {
-            if key == "enter" {
-                self.fm.rename_session(project_id, session_id, input.value);
-                cx.notify();
-                return;
-            }
-            Self::handle_text_key(&mut input, key, ctrl, alt, cx);
-            self.fm.overlay = Some(FmOverlay::RenameSessionModal {
+        if matches!(self.fm.overlay, Some(FmOverlay::RenameSessionModal { .. })) {
+            if let Some(FmOverlay::RenameSessionModal {
                 project_id,
                 session_id,
-                input,
-            });
-            cx.notify();
-            return;
-        }
-
-        if let Some(FmOverlay::NewFolderModal { mut input }) = self.fm.overlay.take() {
-            if key == "enter" {
-                let name = input.value;
-                self.fm.create_mock_folder(Some(name));
+                mut input,
+            }) = self.fm.overlay.take()
+            {
+                if key == "enter" {
+                    self.rename_session_persisted(project_id, session_id, input.value);
+                    cx.notify();
+                    return;
+                }
+                Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                self.fm.overlay = Some(FmOverlay::RenameSessionModal {
+                    project_id,
+                    session_id,
+                    input,
+                });
                 cx.notify();
                 return;
             }
-            Self::handle_text_key(&mut input, key, ctrl, alt, cx);
-            self.fm.overlay = Some(FmOverlay::NewFolderModal { input });
-            cx.notify();
-            return;
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::NewFolderModal { .. })) {
+            if let Some(FmOverlay::NewFolderModal { mut input }) = self.fm.overlay.take() {
+                if key == "enter" {
+                    let name = input.value;
+                    self.fm.create_mock_folder(Some(name));
+                    cx.notify();
+                    return;
+                }
+                Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                self.fm.overlay = Some(FmOverlay::NewFolderModal { input });
+                cx.notify();
+                return;
+            }
         }
 
         if matches!(self.fm.overlay, Some(FmOverlay::ChatGitMenu)) {
-            let key_path = self.fm.active_tab().path.clone();
+            let key_path = self.fm.active_tab().chat_key().to_owned();
             if self
                 .fm
                 .chat_threads
                 .get(&key_path)
                 .is_some_and(|t| t.git_search_focused)
             {
-                let pasted = (ctrl && !alt && key == "v")
-                    .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
-                    .flatten();
                 if let Some(t) = self.fm.chat_threads.get_mut(&key_path) {
-                    if let Some(text) = pasted {
-                        t.git_search.replace_text_in_range(None, &text);
-                    } else {
-                        t.git_search.apply_ime_keystroke(key, ctrl, alt);
-                    }
+                    Self::handle_text_key(&mut t.git_search, key, shift, ctrl, alt, window, cx);
                     cx.notify();
                     return;
                 }
@@ -1144,20 +1441,15 @@ impl ArcPiShell {
         if matches!(self.fm.overlay, Some(FmOverlay::NewChatProjectMenu))
             && self.fm.new_chat.project_search_focused
         {
-            let pasted = (ctrl && !alt && key == "v")
-                .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
-                .flatten();
-            if let Some(text) = pasted {
-                self.fm
-                    .new_chat
-                    .project_search
-                    .replace_text_in_range(None, &text);
-            } else {
-                self.fm
-                    .new_chat
-                    .project_search
-                    .apply_ime_keystroke(key, ctrl, alt);
-            }
+            Self::handle_text_key(
+                &mut self.fm.new_chat.project_search,
+                key,
+                shift,
+                ctrl,
+                alt,
+                window,
+                cx,
+            );
             cx.notify();
             return;
         }
@@ -1171,14 +1463,20 @@ impl ArcPiShell {
                 cx.notify();
                 return;
             }
-            if key == "enter" && !ev.keystroke.modifiers.shift {
+            if key == "enter" && shift {
+                self.fm.chat_reply_input.insert_newline();
+            } else if key == "enter" && !ev.keystroke.modifiers.alt {
                 self.submit_active_chat_reply(cx);
-            } else if ctrl && !alt && key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.fm.chat_reply_input.replace_text_in_range(None, &text);
-                }
             } else {
-                self.fm.chat_reply_input.apply_ime_keystroke(key, ctrl, alt);
+                Self::handle_text_key(
+                    &mut self.fm.chat_reply_input,
+                    key,
+                    shift,
+                    ctrl,
+                    alt,
+                    window,
+                    cx,
+                );
             }
             cx.notify();
             return;
@@ -1199,14 +1497,20 @@ impl ArcPiShell {
                 cx.notify();
                 return;
             }
-            if key == "enter" && !ev.keystroke.modifiers.shift {
+            if key == "enter" && shift {
+                self.fm.new_chat.input.insert_newline();
+            } else if key == "enter" && !ev.keystroke.modifiers.alt {
                 self.submit_new_chat_and_dispatch(cx);
-            } else if ctrl && !alt && key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.fm.new_chat.input.replace_text_in_range(None, &text);
-                }
             } else {
-                self.fm.new_chat.input.apply_ime_keystroke(key, ctrl, alt);
+                Self::handle_text_key(
+                    &mut self.fm.new_chat.input,
+                    key,
+                    shift,
+                    ctrl,
+                    alt,
+                    window,
+                    cx,
+                );
             }
             cx.notify();
             return;
@@ -1215,12 +1519,16 @@ impl ArcPiShell {
         if self.fm.settings_open && self.fm.settings.search_focused {
             if key == "enter" {
                 self.fm.settings.search_focused = false;
-            } else if ctrl && !alt && key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.fm.settings.search.replace_text_in_range(None, &text);
-                }
             } else {
-                self.fm.settings.search.apply_ime_keystroke(key, ctrl, alt);
+                Self::handle_text_key(
+                    &mut self.fm.settings.search,
+                    key,
+                    shift,
+                    ctrl,
+                    alt,
+                    window,
+                    cx,
+                );
             }
             cx.notify();
             return;
@@ -1229,15 +1537,90 @@ impl ArcPiShell {
         if self.fm.search_focused {
             if key == "enter" {
                 self.fm.search_focused = false;
-            } else if ctrl && !alt && key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.fm.search_query.replace_text_in_range(None, &text);
-                }
             } else {
-                self.fm.search_query.apply_ime_keystroke(key, ctrl, alt);
+                Self::handle_text_key(&mut self.fm.search_query, key, shift, ctrl, alt, window, cx);
             }
             cx.notify();
         }
+    }
+
+    fn text_menu_action(&mut self, action: TextMenuAction, cx: &mut Context<Self>) {
+        if let Some(field) = self.active_text_field_mut() {
+            match action {
+                TextMenuAction::Cut => {
+                    if let Some(text) = field.cut_selection() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                }
+                TextMenuAction::Copy => {
+                    if let Some(text) = field.selected_text() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                    }
+                }
+                TextMenuAction::Paste => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        field.replace_text_in_range(None, &text);
+                    }
+                }
+                TextMenuAction::SelectAll => field.select_all(),
+            }
+        }
+        self.text_menu = None;
+        cx.notify();
+    }
+
+    fn render_text_menu(
+        &self,
+        window: &Window,
+        palette: &FmPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some((mx, my)) = self.text_menu else {
+            return div().into_any_element();
+        };
+        let has_selection = self
+            .active_text_field()
+            .is_some_and(|field| field.selected_text().is_some());
+        let vp = window.viewport_size();
+        let x = mx.clamp(8.0, (f32::from(vp.width) - 144.0).max(8.0));
+        let y = my.clamp(8.0, (f32::from(vp.height) - 148.0).max(8.0));
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .child(
+                menu_surface(136.0, palette)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        menu_row("tm-cut", "剪切", None, false, None, palette)
+                            .when(!has_selection, |el| el.opacity(0.45))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.text_menu_action(TextMenuAction::Cut, cx);
+                            })),
+                    )
+                    .child(
+                        menu_row("tm-copy", "复制", None, false, None, palette)
+                            .when(!has_selection, |el| el.opacity(0.45))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.text_menu_action(TextMenuAction::Copy, cx);
+                            })),
+                    )
+                    .child(
+                        menu_row("tm-paste", "粘贴", None, false, None, palette).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.text_menu_action(TextMenuAction::Paste, cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        menu_row("tm-select-all", "全选", None, false, None, palette).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.text_menu_action(TextMenuAction::SelectAll, cx);
+                            }),
+                        ),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// 顶部全局栏（48px Arke `h_bar`）：`TitleBar` 模式下直接承载标签栏，`OwnRow` 模式下承载搜索框与设置标题。
@@ -2238,11 +2621,17 @@ impl ArcPiShell {
                             let sessions = FmState::visible_sessions_for(&proj);
                             el.children(sessions.into_iter().map(|sess| {
                                 let sess_id = sess.id;
-                                let target = format!("{}/{}", proj.name, sess.title);
-                                let is_sess_active = !self.fm.settings_open && cur_path == target;
+                                let target = FmState::session_chat_key(
+                                    &proj.name,
+                                    &sess.title,
+                                    sess.db_session_id.as_ref(),
+                                );
+                                let is_sess_active = !self.fm.settings_open
+                                    && self.fm.active_tab().chat_key() == target;
                                 let proj_name_tab = proj.name.clone();
                                 let sess_title_tab = sess.title.clone();
                                 let sess_agent_tab = sess.agent.clone();
+                                let sess_db_id_tab = sess.db_session_id.clone();
                                 let sess_menu_open = matches!(
                                     self.fm.overlay,
                                     Some(FmOverlay::SessionMenu {
@@ -2291,14 +2680,24 @@ impl ArcPiShell {
                                         el.hover(move |s| s.bg(hover_bg).text_color(text_hi))
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.fm.open_session_tab(
-                                            &proj_name_tab,
-                                            &sess_title_tab,
-                                            &sess_agent_tab,
-                                        );
-                                        this.nav_open_spring.snap_to(0.0);
-                                        this.spawn_git_probe_if_needed(cx);
-                                        cx.notify();
+                                        if let Some(db_id) = sess_db_id_tab.clone() {
+                                            this.open_persisted_session(
+                                                &proj_name_tab,
+                                                &sess_title_tab,
+                                                &sess_agent_tab,
+                                                &db_id,
+                                                cx,
+                                            );
+                                        } else {
+                                            this.fm.open_session_tab(
+                                                &proj_name_tab,
+                                                &sess_title_tab,
+                                                &sess_agent_tab,
+                                            );
+                                            this.nav_open_spring.snap_to(0.0);
+                                            this.spawn_git_probe_if_needed(cx);
+                                            cx.notify();
+                                        }
                                     }))
                                     .child(
                                         div()
@@ -2380,7 +2779,9 @@ impl ArcPiShell {
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.stop_propagation();
-                                                    this.fm.toggle_session_pin(proj_id, sess_id);
+                                                    this.toggle_session_pin_persisted(
+                                                        proj_id, sess_id,
+                                                    );
                                                     cx.notify();
                                                 })),
                                             ),
@@ -3183,7 +3584,7 @@ impl ArcPiShell {
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.fm.undo_last();
+                                        this.undo_last_persisted();
                                         cx.notify();
                                     },
                                 )),
@@ -3208,8 +3609,8 @@ impl ArcPiShell {
             FmOverlay::NewChatApprovalMenu => render_approval_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatModelMenu => render_model_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatHostMenu => render_host_menu(&self.fm, &palette, cx),
-            FmOverlay::NewChatProjectMenu => render_project_menu(&self.fm, &palette, cx),
-            FmOverlay::ChatGitMenu => render_git_menu(&self.fm, &palette, cx),
+            FmOverlay::NewChatProjectMenu => render_project_menu(&self.fm, window, &palette, cx),
+            FmOverlay::ChatGitMenu => render_git_menu(&self.fm, window, &palette, cx),
             FmOverlay::ChatSpeedMenu => render_speed_menu(&self.fm, &palette),
             FmOverlay::ChatContextMenu => render_context_menu(&self.fm, &palette, cx),
             FmOverlay::RightPanelNewTabMenu => render_new_tab_menu(&palette, cx),
@@ -3317,7 +3718,8 @@ impl ArcPiShell {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let mut input = TextFieldState::new("输入新的项目名称");
-                            input.value = proj_name.clone();
+                            input.set_max_chars(32);
+                            input.set_value(proj_name.clone());
                             this.fm.overlay = Some(FmOverlay::RenameProjectModal {
                                 project_id: pid,
                                 input,
@@ -3434,7 +3836,7 @@ impl ArcPiShell {
                             &palette,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.fm.delete_host_project(pid);
+                            this.delete_project_persisted(pid);
                             this.fm.overlay = None;
                             this.fm.menu_anchor = None;
                             cx.notify();
@@ -3502,7 +3904,7 @@ impl ArcPiShell {
                             &palette,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.fm.toggle_session_pin(pid, sid);
+                            this.toggle_session_pin_persisted(pid, sid);
                             this.fm.overlay = None;
                             this.fm.menu_anchor = None;
                             cx.notify();
@@ -3519,7 +3921,7 @@ impl ArcPiShell {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let mut input = TextFieldState::new("输入新的会话标题");
-                            input.value = title.clone();
+                            input.set_value(title.clone());
                             this.fm.overlay = Some(FmOverlay::RenameSessionModal {
                                 project_id: pid,
                                 session_id: sid,
@@ -3542,7 +3944,7 @@ impl ArcPiShell {
                             &palette,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.fm.toggle_session_archive(pid, sid);
+                            this.toggle_session_archive_persisted(pid, sid);
                             this.fm.overlay = None;
                             this.fm.menu_anchor = None;
                             cx.notify();
@@ -3558,7 +3960,7 @@ impl ArcPiShell {
                             &palette,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.fm.delete_session(pid, sid);
+                            this.delete_session_persisted(pid, sid);
                             this.fm.overlay = None;
                             this.fm.menu_anchor = None;
                             cx.notify();
@@ -3576,7 +3978,7 @@ impl ArcPiShell {
                         .text_color(palette.text())
                         .child("重命名会话"),
                 )
-                .child(input.render_box(&palette, true))
+                .child(input.render_box(&palette, true, window, cx))
                 .child(
                     div()
                         .flex()
@@ -3612,7 +4014,11 @@ impl ArcPiShell {
                                     input,
                                 }) = this.fm.overlay.take()
                                 {
-                                    this.fm.rename_session(project_id, session_id, input.value);
+                                    this.rename_session_persisted(
+                                        project_id,
+                                        session_id,
+                                        input.value,
+                                    );
                                     cx.notify();
                                 }
                             })),
@@ -3629,7 +4035,7 @@ impl ArcPiShell {
                         .text_color(palette.text())
                         .child(format!("打开项目 · {}", host.label())),
                 )
-                .child(input.render_box(&palette, true))
+                .child(input.render_box(&palette, true, window, cx))
                 .child(
                     div()
                         .flex()
@@ -3662,7 +4068,7 @@ impl ArcPiShell {
                                 if let Some(FmOverlay::AddProjectModal { host, input }) =
                                     this.fm.overlay.take()
                                 {
-                                    this.fm.add_host_project(host, input.value);
+                                    this.add_project_persisted(host, input.value);
                                     cx.notify();
                                 }
                             })),
@@ -3679,7 +4085,7 @@ impl ArcPiShell {
                         .text_color(palette.text())
                         .child("重命名项目"),
                 )
-                .child(input.render_box(&palette, true))
+                .child(input.render_box(&palette, true, window, cx))
                 .child(
                     div()
                         .flex()
@@ -3712,7 +4118,7 @@ impl ArcPiShell {
                                 if let Some(FmOverlay::RenameProjectModal { project_id, input }) =
                                     this.fm.overlay.take()
                                 {
-                                    this.fm.rename_host_project(project_id, input.value);
+                                    this.rename_project_persisted(project_id, input.value);
                                     cx.notify();
                                 }
                             })),
@@ -3826,7 +4232,7 @@ impl ArcPiShell {
                 dialog_surface(DIALOG_W_WIDE, &palette)
                     .p(px(S_12))
                     .gap(px(S_8))
-                    .child(input.render_box(&palette, true))
+                    .child(input.render_box(&palette, true, window, cx))
                     .child(div().flex().flex_col().gap(px(S_2)).children(
                         candidates.into_iter().enumerate().map(|(i, item)| {
                             let target = item.target.clone();
@@ -3933,7 +4339,7 @@ impl ArcPiShell {
                         .text_color(palette.text())
                         .child("新建文件夹"),
                 )
-                .child(input.render_box(&palette, true))
+                .child(input.render_box(&palette, true, window, cx))
                 .child(
                     div()
                         .flex()
@@ -3995,7 +4401,7 @@ impl ArcPiShell {
             FmOverlay::ChatSpeedMenu => Some((308.0, 314.0)),
             FmOverlay::RightPanelNewTabMenu => Some((252.0, 356.0)),
             FmOverlay::ChatContextMenu => {
-                let key = self.fm.active_tab().path.clone();
+                let key = self.fm.active_tab().chat_key().to_owned();
                 let detail_open = self
                     .fm
                     .chat_threads
@@ -4271,6 +4677,7 @@ impl ArcPiShell {
 
 impl Render for ArcPiShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.persist_ui_state_if_dirty();
         let palette = FmPalette::for_arke_theme(self.theme);
         let in_chat_view = !self.fm.settings_open
             && (self.fm.active_tab().kind == TabKind::NewChat
@@ -4312,7 +4719,7 @@ impl Render for ArcPiShell {
             && self.fm.active_tab().kind == TabKind::Workspace
             && self.fm.active_tab().agent.is_some()
         {
-            let key = self.fm.active_tab().path.clone();
+            let key = self.fm.active_tab().chat_key().to_owned();
             if self.chat_scroll_tab_key != key {
                 self.chat_scroll_tab_key = key.clone();
                 let cur_y = f32::from(self.chat_scroll.offset().y);
@@ -4363,6 +4770,25 @@ impl Render for ArcPiShell {
                 el.cursor_col_resize()
             })
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    let mut dragged = false;
+                    if let Some(field) = this.active_text_field_mut() {
+                        if field.dragging {
+                            if let Some(byte) = field.byte_at_point(
+                                window,
+                                f32::from(ev.position.x),
+                                f32::from(ev.position.y),
+                            ) {
+                                field.set_caret_byte(byte, true);
+                                dragged = true;
+                            }
+                        }
+                    }
+                    if dragged {
+                        cx.notify();
+                        return;
+                    }
+                }
                 if let Some((start_x, start_w)) = this.sidebar_drag {
                     if ev.pressed_button != Some(MouseButton::Left) {
                         this.sidebar_drag = None;
@@ -4412,7 +4838,14 @@ impl Render for ArcPiShell {
                 cx.listener(|this, _, _, cx| {
                     let cleared_rp = this.right_panel_drag.take().is_some();
                     let cleared_sb = this.sidebar_drag.take().is_some();
-                    if cleared_rp || cleared_sb {
+                    let cleared_text = if let Some(field) = this.active_text_field_mut() {
+                        let was = field.dragging;
+                        field.dragging = false;
+                        was
+                    } else {
+                        false
+                    };
+                    if cleared_rp || cleared_sb || cleared_text {
                         cx.notify();
                     }
                 }),
@@ -4422,7 +4855,54 @@ impl Render for ArcPiShell {
                 cx.listener(|this, _, _, cx| {
                     let cleared_rp = this.right_panel_drag.take().is_some();
                     let cleared_sb = this.sidebar_drag.take().is_some();
-                    if cleared_rp || cleared_sb {
+                    let cleared_text = if let Some(field) = this.active_text_field_mut() {
+                        let was = field.dragging;
+                        field.dragging = false;
+                        was
+                    } else {
+                        false
+                    };
+                    if cleared_rp || cleared_sb || cleared_text {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    let mut changed = this.text_menu.take().is_some();
+                    let modal_overlay = matches!(
+                        this.fm.overlay,
+                        Some(
+                            FmOverlay::CommandPalette { .. }
+                                | FmOverlay::AddProjectModal { .. }
+                                | FmOverlay::RenameProjectModal { .. }
+                                | FmOverlay::RenameSessionModal { .. }
+                                | FmOverlay::NewFolderModal { .. }
+                        )
+                    );
+                    if !modal_overlay && this.active_text_field().is_some() {
+                        let inside = this
+                            .active_text_field()
+                            .and_then(|field| field.render_bounds())
+                            .is_some_and(|[l, t, w, h]| {
+                                let x = f32::from(ev.position.x);
+                                let y = f32::from(ev.position.y);
+                                x >= l - 4.0 && x <= l + w + 4.0 && y >= t - 4.0 && y <= t + h + 4.0
+                            });
+                        if !inside {
+                            this.fm.chat_reply_focused = false;
+                            this.fm.new_chat.focused = false;
+                            this.fm.search_focused = false;
+                            this.fm.settings.search_focused = false;
+                            this.fm.new_chat.project_search_focused = false;
+                            for thread in this.fm.chat_threads.values_mut() {
+                                thread.git_search_focused = false;
+                            }
+                            changed = true;
+                        }
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }),
@@ -4458,9 +4938,15 @@ impl Render for ArcPiShell {
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
                 let idx = this.fm.active_tab_idx;
                 if let Some(tab) = this.fm.tabs.get(idx) {
-                    let key = tab.path.clone();
+                    let key = tab.chat_key().to_owned();
                     if let Some(sid) = this.live_sessions.remove(&key) {
                         this.session_to_tab.remove(&sid);
+                        if let Err(err) = this.live_store.interrupt(&mut this.core, &sid) {
+                            tracing::warn!(
+                                error = %err.message,
+                                "persist claude interrupt on close failed"
+                            );
+                        }
                         this.runtime.stop_session(&sid);
                     }
                 }
@@ -4468,10 +4954,18 @@ impl Render for ArcPiShell {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &UndoActionCmd, _, cx| {
-                this.fm.undo_last();
+                if this.active_text_field().is_some() {
+                    cx.propagate();
+                    return;
+                }
+                this.undo_last_persisted();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &QuickPreviewCmd, _, cx| {
+                if this.active_text_field().is_some() {
+                    cx.propagate();
+                    return;
+                }
                 if !this.fm.search_focused && this.fm.overlay.is_none() {
                     if let Some(entry) = this.fm.selected_entry() {
                         this.fm.overlay = Some(FmOverlay::QuickPreview { entry });
@@ -4480,6 +4974,10 @@ impl Render for ArcPiShell {
                 }
             }))
             .on_action(cx.listener(|this, _: &DeleteSelectedCmd, _, cx| {
+                if this.active_text_field().is_some() {
+                    cx.propagate();
+                    return;
+                }
                 if !this.fm.search_focused && this.fm.overlay.is_none() {
                     this.fm.delete_selected_to_recycle();
                     cx.notify();
@@ -4491,6 +4989,8 @@ impl Render for ArcPiShell {
                 this.fm.settings.search_focused = false;
                 this.fm.new_chat.project_search_focused = false;
                 this.fm.chat_reply_focused = false;
+                this.fm.new_chat.focused = false;
+                this.text_menu = None;
                 this.right_panel_drag = None;
                 this.sidebar_drag = None;
                 cx.notify();
@@ -4528,7 +5028,9 @@ impl Render for ArcPiShell {
                                 },
                             )
                             .when(self.fm.settings_open, |el| {
-                                el.child(render_settings_page(&self.fm, self.theme, palette, cx))
+                                el.child(render_settings_page(
+                                    &self.fm, self.theme, window, palette, cx,
+                                ))
                             })
                             .when(
                                 !self.fm.settings_open
@@ -4546,6 +5048,7 @@ impl Render for ArcPiShell {
                                             .child(render_new_chat_page(
                                                 &self.fm,
                                                 self.composer_probes.clone(),
+                                                window,
                                                 palette,
                                                 cx,
                                             ))
@@ -4591,6 +5094,7 @@ impl Render for ArcPiShell {
                                                     changes: &changes_anim,
                                                     traces: &trace_anim,
                                                 },
+                                                window,
                                                 palette,
                                                 cx,
                                             ))
@@ -4622,6 +5126,9 @@ impl Render for ArcPiShell {
             )
             .when_some(self.render_overlay(window, palette, cx), |el, ov| {
                 el.child(ov)
+            })
+            .when(self.text_menu.is_some(), |el| {
+                el.child(self.render_text_menu(window, &palette, cx))
             })
             .when(self.active_text_field().is_some(), |el| {
                 let fh = self.focus_handle.clone();
@@ -4668,10 +5175,8 @@ impl EntityInputHandler for ArcPiShell {
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         let field = self.active_text_field()?;
-        Some(UTF16Selection {
-            range: field.selected_utf16_end(),
-            reversed: false,
-        })
+        let (range, reversed) = field.selection_utf16();
+        Some(UTF16Selection { range, reversed })
     }
 
     fn marked_text_range(
@@ -4723,6 +5228,12 @@ impl EntityInputHandler for ArcPiShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if let Some([x, y, w, h]) = self.active_text_field().and_then(|f| f.ime_bounds()) {
+            return Some(Bounds::new(
+                point(px(x), px(y)),
+                size(px(w.max(1.0)), px(h.max(16.0))),
+            ));
+        }
         Some(Bounds::new(
             element_bounds.origin,
             size(px(1.0), element_bounds.size.height.max(px(18.0))),
@@ -4731,12 +5242,15 @@ impl EntityInputHandler for ArcPiShell {
 
     fn character_index_for_point(
         &mut self,
-        _point: Point<Pixels>,
-        _window: &mut Window,
+        point: Point<Pixels>,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        self.active_text_field()
-            .map(|f| f.value.encode_utf16().count())
+        let field = self.active_text_field()?;
+        let byte = field
+            .byte_at_point(window, f32::from(point.x), f32::from(point.y))
+            .unwrap_or(field.cursor);
+        Some(utf8_to_utf16_offset(&field.value, byte))
     }
 
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
