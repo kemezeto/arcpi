@@ -189,6 +189,33 @@ fn real_claude_model_arg(raw: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
+fn agent_kind_from_label(agent: &str) -> AgentKind {
+    let lower = agent.to_lowercase();
+    if lower.contains("codex") {
+        AgentKind::Codex
+    } else if lower.contains("pi") {
+        AgentKind::Pi
+    } else {
+        AgentKind::Claude
+    }
+}
+
+fn agent_executable_default(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => "claude",
+        AgentKind::Codex => "codex",
+        AgentKind::Pi => "pi",
+    }
+}
+
+fn agent_display_label(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => "Claude",
+        AgentKind::Codex => "Codex",
+        AgentKind::Pi => "Pi",
+    }
+}
+
 /// 1:1 复刻 Arke 设计系统与「框架 + 圆角纸面」布局壳（保留用户定制的标题栏精简与侧栏命名）。
 pub struct ArcPiShell {
     core: AppCore,
@@ -534,21 +561,21 @@ impl ArcPiShell {
             cx.notify();
             return;
         };
-        let is_claude = self.fm.new_chat.agent.eq_ignore_ascii_case("Claude");
+        let agent = self.fm.new_chat.agent.clone();
+        let kind = agent_kind_from_label(&agent);
         let project_opt = self.fm.host_project_by_id(pid).cloned();
-        let can_run_live = is_claude
-            && project_opt.as_ref().is_some_and(|p| {
-                p.host == HostKind::ThisPc && !p.archived && PathBuf::from(&p.path).is_dir()
-            });
+        let can_run_live = project_opt.as_ref().is_some_and(|p| {
+            p.host == HostKind::ThisPc && !p.archived && PathBuf::from(&p.path).is_dir()
+        });
 
         if can_run_live {
             let Some(proj) = project_opt else {
                 return;
             };
-            let agent = self.fm.new_chat.agent.clone();
             let title: String = prompt.chars().take(24).collect();
-            let record = match self.live_store.create_claude_session(
+            let record = match self.live_store.create_agent_session(
                 &mut self.core,
+                kind,
                 &proj.path,
                 &proj.name,
                 &title,
@@ -576,7 +603,7 @@ impl ArcPiShell {
             };
             self.nav_open_spring.snap_to(0.0);
             self.spawn_git_probe_if_needed(cx);
-            self.dispatch_live_claude_message(tab_key, PathBuf::from(&proj.path), prompt, cx);
+            self.dispatch_live_agent_message(tab_key, PathBuf::from(&proj.path), prompt, cx);
             cx.notify();
             return;
         }
@@ -616,11 +643,11 @@ impl ArcPiShell {
             })
             .or_else(|| self.fm.active_project_path().map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
-        self.dispatch_live_claude_message(tab_key, proj_dir, prompt, cx);
+        self.dispatch_live_agent_message(tab_key, proj_dir, prompt, cx);
         cx.notify();
     }
 
-    fn dispatch_live_claude_message(
+    fn dispatch_live_agent_message(
         &mut self,
         tab_key: String,
         project_dir: PathBuf,
@@ -645,6 +672,18 @@ impl ArcPiShell {
         }
 
         if !self.live_sessions.contains_key(&tab_key) {
+            let (kind, profile) = match self.core.get_session(&session_id) {
+                Ok(Some(session)) => (
+                    session.agent_kind,
+                    self.core.get_profile(&session.profile_id).ok().flatten(),
+                ),
+                _ => (
+                    agent_kind_from_label(
+                        self.fm.active_tab().agent.as_deref().unwrap_or("Claude"),
+                    ),
+                    None,
+                ),
+            };
             let resume_id = self
                 .fm
                 .chat_threads
@@ -657,17 +696,41 @@ impl ArcPiShell {
                         .flatten()
                         .and_then(|session| session.external_session_id)
                 });
+            let executable = profile
+                .as_ref()
+                .map(|p| p.executable.trim().to_owned())
+                .filter(|executable| !executable.is_empty())
+                .unwrap_or_else(|| agent_executable_default(kind).to_owned());
+            let model = profile
+                .as_ref()
+                .and_then(|p| p.default_model.clone())
+                .or_else(|| {
+                    if kind == AgentKind::Claude {
+                        real_claude_model_arg(&self.fm.new_chat.model_name)
+                    } else {
+                        None
+                    }
+                });
+            let permission_mode = profile
+                .as_ref()
+                .map(|p| p.permission_mode)
+                .unwrap_or_else(|| map_approval_to_permission(self.fm.new_chat.approval));
+            let extra_args = profile
+                .as_ref()
+                .map(|p| p.extra_args.clone())
+                .unwrap_or_default();
             let start_cmd = AgentCommand::StartSession {
                 session_id: session_id.clone(),
                 cwd: project_dir,
-                executable: "claude".to_owned(),
-                model: real_claude_model_arg(&self.fm.new_chat.model_name),
-                permission_mode: map_approval_to_permission(self.fm.new_chat.approval),
-                extra_args: Vec::new(),
+                executable,
+                model,
+                permission_mode,
+                extra_args,
                 resume_external_id: resume_id,
             };
-            if let Err(err) = self.runtime.ensure_started(AgentKind::Claude, &start_cmd) {
-                let message = format!("启动 Claude 失败：{}", err.message);
+            let label = agent_display_label(kind);
+            if let Err(err) = self.runtime.ensure_started(kind, &start_cmd) {
+                let message = format!("启动 {label} 失败：{}", err.message);
                 self.fm.record_live_error(&tab_key, message.clone());
                 if let Err(persist_err) =
                     self.live_store
@@ -675,7 +738,7 @@ impl ArcPiShell {
                 {
                     tracing::warn!(
                         error = %persist_err.message,
-                        "persist claude start failure failed"
+                        "persist agent start failure failed"
                     );
                 }
                 return;
@@ -693,7 +756,7 @@ impl ArcPiShell {
             streaming_behavior: None,
         };
         if let Err(err) = self.runtime.send_command(&session_id, msg_cmd) {
-            let message = format!("发送消息给 Claude 失败：{}", err.message);
+            let message = format!("发送消息给 Agent 失败：{}", err.message);
             self.fm.record_live_error(&tab_key, message.clone());
             self.runtime.stop_session(&session_id);
             self.live_sessions.remove(&tab_key);
@@ -6553,6 +6616,15 @@ impl EntityInputHandler for ArcPiShell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_kind_mapping_supports_claude_codex_and_pi() {
+        assert_eq!(agent_kind_from_label("Claude Code"), AgentKind::Claude);
+        assert_eq!(agent_kind_from_label("Codex"), AgentKind::Codex);
+        assert_eq!(agent_kind_from_label("Pi"), AgentKind::Pi);
+        assert_eq!(agent_executable_default(AgentKind::Codex), "codex");
+        assert_eq!(agent_display_label(AgentKind::Pi), "Pi");
+    }
 
     #[test]
     fn enter_to_send_preference_and_shift_enter_newline() {

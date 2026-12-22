@@ -29,23 +29,30 @@ struct AssistantDraft {
     last_flush: Instant,
 }
 
-/// 复用或创建 Space 与默认 Claude Profile（供会话启动与侧栏项目添加共用）。
-pub fn ensure_space_and_profile(
+/// 按 Agent 类型返回默认模板名称与可执行文件。
+pub fn agent_default_profile(kind: AgentKind) -> (&'static str, &'static str) {
+    match kind {
+        AgentKind::Claude => ("Claude Code", "claude"),
+        AgentKind::Codex => ("Codex", "codex"),
+        AgentKind::Pi => ("Pi", "pi"),
+    }
+}
+
+/// 复用或创建 Space 与指定类型 Agent Profile（供会话启动与侧栏项目添加共用）。
+pub fn ensure_space_and_profile_for(
     core: &mut AppCore,
+    kind: AgentKind,
     cwd: &str,
     project_name: &str,
 ) -> AppResult<(SpaceId, ProfileId)> {
-    let profile_id = match core
-        .list_profiles(50)?
-        .into_iter()
-        .find(|p| p.kind == AgentKind::Claude)
-    {
+    let profile_id = match core.list_profiles(50)?.into_iter().find(|p| p.kind == kind) {
         Some(profile) => profile.id,
         None => {
+            let (name, executable) = agent_default_profile(kind);
             core.create_profile(
-                AgentKind::Claude,
-                "Claude Code",
-                "claude",
+                kind,
+                name,
+                executable,
                 None,
                 PermissionMode::Manual,
                 Vec::new(),
@@ -66,6 +73,15 @@ pub fn ensure_space_and_profile(
         }
     };
     Ok((space_id, profile_id))
+}
+
+/// 复用或创建 Space 与默认 Claude Profile（供会话启动与侧栏项目添加共用）。
+pub fn ensure_space_and_profile(
+    core: &mut AppCore,
+    cwd: &str,
+    project_name: &str,
+) -> AppResult<(SpaceId, ProfileId)> {
+    ensure_space_and_profile_for(core, AgentKind::Claude, cwd, project_name)
 }
 
 /// Claude Code 真实会话的 Core 持久化编排器（UI 层唯一落库入口）。
@@ -91,6 +107,19 @@ impl ClaudeLiveStore {
         ensure_space_and_profile(core, cwd, project_name)
     }
 
+    /// 创建指定 Agent 类型的真实会话记录（初始状态 Idle）。
+    pub fn create_agent_session(
+        &mut self,
+        core: &mut AppCore,
+        kind: AgentKind,
+        cwd: &str,
+        project_name: &str,
+        title: &str,
+    ) -> AppResult<SessionRecord> {
+        let (space_id, profile_id) = ensure_space_and_profile_for(core, kind, cwd, project_name)?;
+        core.create_session(&space_id, &profile_id, title, cwd)
+    }
+
     /// 创建真实 Claude 会话记录（初始状态 Idle）。
     pub fn create_claude_session(
         &mut self,
@@ -99,8 +128,7 @@ impl ClaudeLiveStore {
         project_name: &str,
         title: &str,
     ) -> AppResult<SessionRecord> {
-        let (space_id, profile_id) = self.ensure_space_and_profile(core, cwd, project_name)?;
-        core.create_session(&space_id, &profile_id, title, cwd)
+        self.create_agent_session(core, AgentKind::Claude, cwd, project_name, title)
     }
 
     /// 发送前持久化用户消息并驱动会话状态机。
@@ -701,6 +729,35 @@ mod tests {
         store
             .create_claude_session(core, &cwd, "arcpi", "主链路测试")
             .expect("create claude session")
+    }
+
+    #[test]
+    fn create_agent_session_uses_kind_specific_profile() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = std::env::current_dir()
+            .expect("cwd")
+            .to_string_lossy()
+            .into_owned();
+        let mut store = ClaudeLiveStore::new();
+        let codex_session = store
+            .create_agent_session(&mut core, AgentKind::Codex, &cwd, "arcpi", "Codex 会话")
+            .expect("create codex session");
+        assert_eq!(codex_session.agent_kind, AgentKind::Codex);
+        let codex_profile = core
+            .get_profile(&codex_session.profile_id)
+            .expect("profile")
+            .expect("exists");
+        assert_eq!(codex_profile.kind, AgentKind::Codex);
+
+        let pi_session = store
+            .create_agent_session(&mut core, AgentKind::Pi, &cwd, "arcpi", "Pi 会话")
+            .expect("create pi session");
+        assert_eq!(pi_session.agent_kind, AgentKind::Pi);
+        let pi_profile = core
+            .get_profile(&pi_session.profile_id)
+            .expect("profile")
+            .expect("exists");
+        assert_eq!(pi_profile.kind, AgentKind::Pi);
     }
 
     #[test]
