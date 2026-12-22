@@ -1,0 +1,9 @@
+{"type":"session_started","sessionId":"pi-fixture"}
+{"type":"thinking_delta","delta":"fixture thinking"}
+{"type":"message_update","assistantMessageEvent":{"delta":"fixture answer"}}
+{"type":"tool_execution_start","toolCallId":"pi-tool-fixture","toolName":"bash","args":{"command":"echo ok"}}
+{"type":"tool_execution_end","toolCallId":"pi-tool-fixture","result":"ok","isError":false}
+{"type":"approval_request","id":"pi-approval-fixture","summary":"run bash"}
+{"type":"agent_settled"}
+{"type":"error","message":"fixture warning"}
+{"type":"unknown_future_event","payload":{}}

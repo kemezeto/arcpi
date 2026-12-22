@@ -443,6 +443,8 @@ pub struct PendingApproval {
 
 #[derive(Debug, Clone)]
 pub struct ChatThread {
+    /// 会话所属 Agent 的展示名（Claude Code / Codex / Pi），用于进程与事件文案。
+    pub agent_label: String,
     pub items: Vec<ChatMessageItem>,
     pub tok_per_sec: u32,
     pub context_pct: u8,
@@ -616,6 +618,7 @@ impl ChatThread {
         );
 
         Self {
+            agent_label: "Claude Code".to_owned(),
             items: vec![
                 ChatMessageItem::User {
                     text: user_text,
@@ -771,6 +774,7 @@ impl ChatThread {
     pub fn live_for(prompt: &str) -> Self {
         let user_text = prompt.trim().to_owned();
         let mut thread = Self {
+            agent_label: "Claude Code".to_owned(),
             items: vec![ChatMessageItem::User {
                 text: user_text,
                 source: "本机".to_owned(),
@@ -804,6 +808,30 @@ impl ChatThread {
         };
         thread.sync_nav_items();
         thread
+    }
+
+    pub fn set_agent_label(&mut self, agent: &str) {
+        let trimmed = agent.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.agent_label = match trimmed.to_ascii_lowercase().as_str() {
+            "claude" | "claude code" => "Claude Code".to_owned(),
+            "codex" => "Codex".to_owned(),
+            "pi" => "Pi".to_owned(),
+            _ => trimmed.to_owned(),
+        };
+    }
+
+    pub fn agent_cli_executable(&self) -> &'static str {
+        let lower = self.agent_label.to_ascii_lowercase();
+        if lower.contains("codex") {
+            "codex"
+        } else if lower.contains("pi") {
+            "pi"
+        } else {
+            "claude"
+        }
     }
 
     /// 根据真实消息流同步生成可点击跳转的导航节点列表。
@@ -2126,6 +2154,7 @@ impl FmState {
         self.rename_session(project_id, sid, title.clone());
         let tab_key = db_session_id.as_str().to_owned();
         let mut thread = ChatThread::live_for(&trimmed);
+        thread.set_agent_label(agent);
         thread.db_session_id = Some(db_session_id);
         self.chat_threads.insert(tab_key.clone(), thread);
         self.new_chat.input.clear();
@@ -2488,7 +2517,7 @@ impl FmState {
                 } else {
                     thread.items.push(ChatMessageItem::Assistant {
                         parts: vec![(false, text.clone())],
-                        meta: "Claude · 流式生成中…".to_owned(),
+                        meta: format!("{} · 流式生成中…", thread.agent_label),
                         changes: None,
                     });
                 }
@@ -2625,7 +2654,7 @@ impl FmState {
                 if !matches!(thread.items.last(), Some(ChatMessageItem::Assistant { .. })) {
                     thread.items.push(ChatMessageItem::Assistant {
                         parts: vec![(false, format!("提示：{reason}"))],
-                        meta: "Claude · 警告".to_owned(),
+                        meta: format!("{} · 警告", thread.agent_label),
                         changes: None,
                     });
                 }
@@ -2650,17 +2679,23 @@ impl FmState {
                         || lower.contains("api key")
                 };
                 if !raw_err.is_empty() || exit_code.is_some_and(|c| c != 0) {
+                    let agent = thread.agent_label.clone();
+                    let cli = thread.agent_cli_executable();
                     let msg = if needs_auth_hint {
-                        format!("Claude 尚未登录或鉴权失效（{raw_err}）。请先在终端运行 `claude` 登录或设置 `ANTHROPIC_API_KEY` 后重试。")
+                        if agent.to_ascii_lowercase().contains("claude") {
+                            format!("{agent} 尚未登录或鉴权失效（{raw_err}）。请先在终端运行 `{cli}` 登录或设置 `ANTHROPIC_API_KEY` 后重试。")
+                        } else {
+                            format!("{agent} 尚未登录或鉴权失效（{raw_err}）。请先在终端运行 `{cli}` 完成登录后重试。")
+                        }
                     } else if !raw_err.is_empty() {
-                        format!("Claude 进程已退出：{raw_err}")
+                        format!("{agent} 进程已退出：{raw_err}")
                     } else {
-                        format!("Claude 进程异常退出（退出码：{exit_code:?}）")
+                        format!("{agent} 进程异常退出（退出码：{exit_code:?}）")
                     };
                     thread.last_error = Some(msg.clone());
                     thread.items.push(ChatMessageItem::Assistant {
                         parts: vec![(false, msg)],
-                        meta: "Claude · 进程已退出".to_owned(),
+                        meta: format!("{} · 进程已退出", thread.agent_label),
                         changes: None,
                     });
                 }
@@ -2708,7 +2743,7 @@ impl FmState {
         thread.last_error = Some(message.clone());
         thread.items.push(ChatMessageItem::Assistant {
             parts: vec![(false, message)],
-            meta: "Claude · 启动失败".to_owned(),
+            meta: format!("{} · 启动失败", thread.agent_label),
             changes: None,
         });
     }
@@ -5253,5 +5288,49 @@ mod tests {
         assert_eq!(format_elapsed(12.34), "12.3s");
         assert_eq!(format_elapsed(65.9), "1m 05s");
         assert_eq!(format_elapsed(120.0), "2m 00s");
+    }
+
+    #[test]
+    fn agent_labels_are_used_for_stream_and_process_exit_messages() {
+        let mut state = FmState::new();
+        let key = "codex-thread-label";
+        let mut thread = ChatThread::live_for("hello");
+        thread.set_agent_label("Codex");
+        state.chat_threads.insert(key.to_owned(), thread);
+        state.apply_agent_event(
+            key,
+            &arcpi_contract::AgentEvent::MessageDelta {
+                text: "reply".to_owned(),
+            },
+        );
+        state.apply_agent_event(
+            key,
+            &arcpi_contract::AgentEvent::ProcessExited {
+                exit_code: Some(2),
+                stderr_summary: None,
+            },
+        );
+        let thread = state.chat_threads.get(key).expect("thread");
+        let combined: Vec<String> = thread
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                ChatMessageItem::Assistant { parts, meta, .. } => Some(format!(
+                    "{meta}|{}",
+                    parts.iter().map(|(_, t)| t.as_str()).collect::<String>()
+                )),
+                _ => None,
+            })
+            .collect();
+        assert!(combined
+            .iter()
+            .any(|line| line.contains("Codex · 流式生成中")));
+        assert!(combined
+            .iter()
+            .any(|line| line.contains("Codex · 进程已退出")));
+        assert!(combined
+            .iter()
+            .any(|line| line.contains("Codex 进程异常退出")));
+        assert!(!combined.iter().any(|line| line.contains("Claude 进程")));
     }
 }

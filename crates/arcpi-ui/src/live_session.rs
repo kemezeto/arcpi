@@ -276,13 +276,18 @@ impl ClaudeLiveStore {
                         session.status,
                         SessionStatus::Running | SessionStatus::WaitingApproval
                     );
+                    let agent_label = match session.agent_kind {
+                        AgentKind::Claude => "Claude Code",
+                        AgentKind::Codex => "Codex",
+                        AgentKind::Pi => "Pi",
+                    };
                     if session.status != SessionStatus::Error && (mid_turn || has_error) {
                         let message = if !raw_err.is_empty() {
                             raw_err.chars().take(300).collect::<String>()
                         } else if let Some(code) = exit_code.filter(|c| *c != 0) {
-                            format!("Claude 进程异常退出（退出码：{code}）")
+                            format!("{agent_label} 进程异常退出（退出码：{code}）")
                         } else {
-                            "Claude 进程在运行中意外退出".to_owned()
+                            format!("{agent_label} 进程在运行中意外退出")
                         };
                         core.transition_session(
                             session_id,
@@ -680,7 +685,13 @@ pub fn restore_thread_from_core(
         })
         .collect();
 
+    let agent_label = match session.agent_kind {
+        AgentKind::Claude => "Claude Code",
+        AgentKind::Codex => "Codex",
+        AgentKind::Pi => "Pi",
+    };
     let mut thread = ChatThread {
+        agent_label: agent_label.to_owned(),
         items,
         tok_per_sec: 0,
         context_pct: 0,
@@ -698,7 +709,7 @@ pub fn restore_thread_from_core(
         git_search: TextFieldState::new("查找或新建分支"),
         git_search_focused: false,
         context_detail_open: false,
-        is_live: session.agent_kind == AgentKind::Claude,
+        is_live: true,
         is_streaming: false,
         live_phase: LivePhase::Idle,
         live_status_hint: String::new(),
