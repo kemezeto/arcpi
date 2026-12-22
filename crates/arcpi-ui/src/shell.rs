@@ -82,6 +82,14 @@ enum TextMenuAction {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct PaneDrag {
+    splitter_idx: usize,
+    start_x: f32,
+    start_ratios: Vec<f32>,
+    stage_w: f32,
+}
+
+#[derive(Clone, Debug)]
 struct DraggedHostProject {
     host: HostKind,
     id: u64,
@@ -201,6 +209,7 @@ pub struct ArcPiShell {
     pub(crate) trace_springs: HashMap<String, SpringValue>,
     pub(crate) right_panel_spring: SpringValue,
     pub(crate) right_panel_drag: Option<(f32, f32)>,
+    pub(crate) pane_drag: Option<PaneDrag>,
     pub(crate) sidebar_width: f32,
     pub(crate) sidebar_drag: Option<(f32, f32)>,
     pub(crate) composer_probes: ComposerProbes,
@@ -259,6 +268,7 @@ impl ArcPiShell {
             trace_springs: HashMap::new(),
             right_panel_spring: SpringValue::new(0.0, SpringSpec::SMOOTH),
             right_panel_drag: None,
+            pane_drag: None,
             sidebar_width,
             sidebar_drag: None,
             composer_probes: ComposerProbes::default(),
@@ -3301,6 +3311,290 @@ impl ArcPiShell {
             })
     }
 
+    /// 左右 2~4 栏并排分屏舞台（最大化时仅渲染聚焦栏，其余栏保持比例待还原）。
+    #[allow(clippy::too_many_arguments)]
+    fn render_split_stage(
+        &self,
+        window: &Window,
+        palette: FmPalette,
+        show_right_panel: bool,
+        splitter_w: f32,
+        right_panel_w: f32,
+        rp_fixed_inner_w: Option<f32>,
+        nav_wave_center: f32,
+        nav_open_t: f32,
+        changes_anim: &[(usize, ChangeAnimState)],
+        trace_anim: &[(u64, TraceAnimState)],
+        cx: &mut Context<ArcPiShell>,
+    ) -> AnyElement {
+        let pane_indices = self.fm.tiled_pane_indices();
+        let maximized = self.fm.maximized_pane;
+        let visible: Vec<(usize, u64)> = if let Some(max_id) = maximized {
+            pane_indices
+                .iter()
+                .copied()
+                .filter(|(_, id)| *id == max_id)
+                .collect()
+        } else {
+            pane_indices
+        };
+        let container_w = self.chat_area_width(window);
+        let right_reserve = if show_right_panel {
+            right_panel_w + splitter_w
+        } else {
+            0.0
+        };
+        let avail = (container_w - right_reserve - PAPER_GAP).max(240.0);
+        let n = visible.len().max(1);
+        let split_gap = 8.0;
+        let usable = (avail - split_gap * (n.saturating_sub(1)) as f32).max(160.0);
+        let mut weights: Vec<f32> = visible
+            .iter()
+            .map(|(_, tab_id)| {
+                self.fm
+                    .tiled_panes
+                    .iter()
+                    .position(|id| id == tab_id)
+                    .and_then(|idx| self.fm.pane_ratios.get(idx).copied())
+                    .unwrap_or(1.0)
+            })
+            .collect();
+        if weights.is_empty() {
+            weights.push(1.0);
+        }
+        let weight_sum: f32 = weights.iter().sum::<f32>().max(0.001);
+
+        let mut row = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .pr(px(PAPER_GAP))
+            .pb(px(PAPER_GAP));
+
+        for (pos, (tab_idx, tab_id)) in visible.into_iter().enumerate() {
+            let weight = weights.get(pos).copied().unwrap_or(1.0);
+            let pane_w = usable * weight / weight_sum;
+            let focused = self.fm.active_tab_idx == tab_idx;
+            let is_max = maximized == Some(tab_id);
+            let tab = &self.fm.tabs[tab_idx];
+            let tab_title = tab.display_title();
+            let tab_key = tab.chat_key().to_owned();
+            let changes: &[(usize, ChangeAnimState)] = if focused { changes_anim } else { &[] };
+            let traces: &[(u64, TraceAnimState)] = if focused { trace_anim } else { &[] };
+            let wave = if focused { nav_wave_center } else { 12.0 };
+            let open_t = if focused { nav_open_t } else { 0.0 };
+            let page: AnyElement = match tab.kind {
+                TabKind::NewChat => render_new_chat_page(
+                    &self.fm,
+                    self.composer_probes.clone(),
+                    window,
+                    palette,
+                    cx,
+                )
+                .into_any_element(),
+                TabKind::Workspace if tab.agent.is_some() => render_active_chat_page(
+                    &self.fm,
+                    &tab_key,
+                    focused,
+                    &self.chat_scroll,
+                    self.composer_probes.clone(),
+                    ChatAnimFrame {
+                        nav_wave_center: wave,
+                        nav_open_t: open_t,
+                        changes,
+                        traces,
+                    },
+                    window,
+                    palette,
+                    cx,
+                )
+                .into_any_element(),
+                _ => div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(palette.text_subtle())
+                    .child("该标签页不支持分屏显示")
+                    .into_any_element(),
+            };
+            let header_icon = if tab.is_chat_tab() {
+                LucideIcon::MessageSquare
+            } else {
+                LucideIcon::Folder
+            };
+            let pane = div()
+                .id(SharedString::from(format!("split-pane-{tab_id}")))
+                .w(px(pane_w))
+                .h_full()
+                .flex_none()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .rounded(px(R_PAPER))
+                .overflow_hidden()
+                .border_1()
+                .border_color(if focused {
+                    palette.signal_line()
+                } else {
+                    palette.line()
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.fm.focus_pane_tab(tab_id);
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .h(px(28.0))
+                        .w_full()
+                        .flex_none()
+                        .px(px(S_8))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(S_6))
+                        .bg(palette.surface())
+                        .border_b_1()
+                        .border_color(palette.line())
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(S_6))
+                                .child(icon(header_icon, 12.0, palette.text_subtle()))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(FS_12))
+                                        .text_color(if focused {
+                                            palette.text()
+                                        } else {
+                                            palette.text_muted()
+                                        })
+                                        .child(tab_title),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(S_2))
+                                .child(
+                                    icon_button(
+                                        format!("pane-max-{tab_id}"),
+                                        LucideIcon::Columns2,
+                                        IconButtonSize::Small,
+                                        is_max,
+                                        true,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.fm.toggle_maximized_pane(tab_id);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    icon_button(
+                                        format!("pane-close-{tab_id}"),
+                                        LucideIcon::X,
+                                        IconButtonSize::Small,
+                                        false,
+                                        true,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.fm.close_pane_tab(tab_id);
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .w_full()
+                        .flex()
+                        .child(page),
+                );
+            row = row.child(pane);
+            if pos + 1 < n {
+                let splitter_idx = pos;
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("pane-splitter-{splitter_idx}")))
+                        .w(px(split_gap))
+                        .h_full()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_col_resize()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                let container_w = this.chat_area_width(window);
+                                let right_reserve = if this.fm.right_panel.open {
+                                    clamp_right_panel_width(
+                                        this.fm
+                                            .right_panel
+                                            .custom_width
+                                            .unwrap_or(RIGHT_PANEL_WIDTH),
+                                        container_w,
+                                    ) + SPLITTER_W
+                                } else {
+                                    0.0
+                                };
+                                let stage_w = (container_w - right_reserve - PAPER_GAP).max(240.0);
+                                this.pane_drag = Some(PaneDrag {
+                                    splitter_idx,
+                                    start_x: f32::from(ev.position.x),
+                                    start_ratios: this.fm.pane_ratios.clone(),
+                                    stage_w,
+                                });
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .w(px(2.0))
+                                .h(px(36.0))
+                                .rounded_full()
+                                .bg(palette.line_strong()),
+                        ),
+                );
+            }
+        }
+        if show_right_panel {
+            row = row
+                .child(self.render_right_splitter(splitter_w, right_panel_w, &palette, cx))
+                .child(render_right_panel(
+                    &self.fm,
+                    right_panel_w,
+                    rp_fixed_inner_w,
+                    &palette,
+                    cx,
+                ));
+        }
+        row.into_any_element()
+    }
+
     /// 右侧工作区纸面区域（标签栏已在主布局中统一置于对话页与设置页上方或标题栏内）。
     fn render_workspace(&self, palette: FmPalette, cx: &mut Context<Self>) -> impl IntoElement {
         let entries_primary = self.fm.visible_entries_for(&self.fm.active_tab().path);
@@ -4515,6 +4809,14 @@ impl ArcPiShell {
                     .host_project_by_id(pid)
                     .and_then(|p| p.sessions.iter().find(|s| s.id == sid))
                     .cloned();
+                let proj_name_tab = self
+                    .fm
+                    .host_project_by_id(pid)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                let sess_title_tab = sess.as_ref().map(|s| s.title.clone()).unwrap_or_default();
+                let sess_agent_tab = sess.as_ref().map(|s| s.agent.clone()).unwrap_or_default();
+                let sess_db_id_tab = sess.as_ref().and_then(|s| s.db_session_id.clone());
                 let (pinned, archived, title) = sess
                     .map(|s| (s.pinned, s.archived, s.title))
                     .unwrap_or((false, false, String::new()));
@@ -4556,6 +4858,49 @@ impl ArcPiShell {
                                 session_id: sid,
                                 input,
                             });
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        menu_row(
+                            "sm-split",
+                            "在右侧分屏打开",
+                            Some(LucideIcon::Columns2),
+                            false,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let left_id = this.fm.active_tab().id;
+                            let prev_panes = this.fm.tiled_panes.clone();
+                            let prev_ratios = this.fm.pane_ratios.clone();
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            if let Some(db_id) = sess_db_id_tab.clone() {
+                                this.open_persisted_session(
+                                    &proj_name_tab,
+                                    &sess_title_tab,
+                                    &sess_agent_tab,
+                                    &db_id,
+                                    cx,
+                                );
+                            } else {
+                                this.fm.open_session_tab(
+                                    &proj_name_tab,
+                                    &sess_title_tab,
+                                    &sess_agent_tab,
+                                );
+                                this.nav_open_spring.snap_to(0.0);
+                                this.spawn_git_probe_if_needed(cx);
+                            }
+                            let new_tab_id = this.fm.active_tab().id;
+                            if prev_panes.len() >= 2 {
+                                this.fm.tiled_panes = prev_panes;
+                                this.fm.pane_ratios = prev_ratios;
+                                this.fm.add_pane_tab(new_tab_id);
+                            } else {
+                                this.fm.start_split_with(left_id, new_tab_id);
+                            }
                             cx.notify();
                         })),
                     )
@@ -5011,7 +5356,7 @@ impl ArcPiShell {
                 ..
             } => Some((384.0, 232.0)),
             FmOverlay::ProjectMenu { .. } => Some((208.0, 232.0)),
-            FmOverlay::SessionMenu { .. } => Some((196.0, 134.0)),
+            FmOverlay::SessionMenu { .. } => Some((196.0, 168.0)),
             FmOverlay::SortMenu => Some((216.0, 132.0)),
             FmOverlay::ViewMenu => Some((216.0, 162.0)),
             FmOverlay::LayoutMenu => Some((204.0, 128.0)),
@@ -5420,9 +5765,10 @@ impl Render for ArcPiShell {
             .text_size(px(FS_14))
             .bg(palette.frame())
             .text_color(palette.text())
-            .when(is_dragging_rp || is_dragging_sb, |el| {
-                el.cursor_col_resize()
-            })
+            .when(
+                is_dragging_rp || is_dragging_sb || self.pane_drag.is_some(),
+                |el| el.cursor_col_resize(),
+            )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if ev.pressed_button == Some(MouseButton::Left) {
                     let mut dragged = false;
@@ -5442,6 +5788,28 @@ impl Render for ArcPiShell {
                         cx.notify();
                         return;
                     }
+                }
+                if let Some(drag) = this.pane_drag.clone() {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        this.pane_drag = None;
+                        cx.notify();
+                        return;
+                    }
+                    let idx = drag.splitter_idx;
+                    if idx + 1 < drag.start_ratios.len() && idx + 1 < this.fm.pane_ratios.len() {
+                        let avail = (drag.stage_w
+                            - 8.0 * (drag.start_ratios.len().saturating_sub(1)) as f32)
+                            .max(100.0);
+                        let total_pair = drag.start_ratios[idx] + drag.start_ratios[idx + 1];
+                        let min_ratio = (120.0 / avail).min(total_pair * 0.45);
+                        let delta = f32::from(ev.position.x) - drag.start_x;
+                        let left = (drag.start_ratios[idx] + delta / avail)
+                            .clamp(min_ratio, total_pair - min_ratio);
+                        this.fm.pane_ratios[idx] = left;
+                        this.fm.pane_ratios[idx + 1] = total_pair - left;
+                        cx.notify();
+                    }
+                    return;
                 }
                 if let Some((start_x, start_w)) = this.sidebar_drag {
                     if ev.pressed_button != Some(MouseButton::Left) {
@@ -5492,6 +5860,7 @@ impl Render for ArcPiShell {
                 cx.listener(|this, _, _, cx| {
                     let cleared_rp = this.right_panel_drag.take().is_some();
                     let cleared_sb = this.sidebar_drag.take().is_some();
+                    let cleared_pane = this.pane_drag.take().is_some();
                     let cleared_text = if let Some(field) = this.active_text_field_mut() {
                         let was = field.dragging;
                         field.dragging = false;
@@ -5499,7 +5868,7 @@ impl Render for ArcPiShell {
                     } else {
                         false
                     };
-                    if cleared_rp || cleared_sb || cleared_text {
+                    if cleared_rp || cleared_sb || cleared_pane || cleared_text {
                         cx.notify();
                     }
                 }),
@@ -5509,6 +5878,7 @@ impl Render for ArcPiShell {
                 cx.listener(|this, _, _, cx| {
                     let cleared_rp = this.right_panel_drag.take().is_some();
                     let cleared_sb = this.sidebar_drag.take().is_some();
+                    let cleared_pane = this.pane_drag.take().is_some();
                     let cleared_text = if let Some(field) = this.active_text_field_mut() {
                         let was = field.dragging;
                         field.dragging = false;
@@ -5516,7 +5886,7 @@ impl Render for ArcPiShell {
                     } else {
                         false
                     };
-                    if cleared_rp || cleared_sb || cleared_text {
+                    if cleared_rp || cleared_sb || cleared_pane || cleared_text {
                         cx.notify();
                     }
                 }),
@@ -5649,6 +6019,7 @@ impl Render for ArcPiShell {
                 this.text_menu = None;
                 this.right_panel_drag = None;
                 this.sidebar_drag = None;
+                this.pane_drag = None;
                 cx.notify();
             }))
             .on_key_down(cx.listener(Self::on_key_down))
@@ -5688,8 +6059,24 @@ impl Render for ArcPiShell {
                                     &self.fm, self.theme, window, palette, cx,
                                 ))
                             })
+                            .when(!self.fm.settings_open && self.fm.is_split_active(), |el| {
+                                el.child(self.render_split_stage(
+                                    window,
+                                    palette,
+                                    show_right_panel,
+                                    splitter_w,
+                                    right_panel_w,
+                                    rp_fixed_inner_w,
+                                    nav_wave_center,
+                                    nav_open_t,
+                                    &changes_anim,
+                                    &trace_anim,
+                                    cx,
+                                ))
+                            })
                             .when(
                                 !self.fm.settings_open
+                                    && !self.fm.is_split_active()
                                     && self.fm.active_tab().kind == TabKind::NewChat,
                                 |el| {
                                     el.child(
@@ -5728,6 +6115,7 @@ impl Render for ArcPiShell {
                             )
                             .when(
                                 !self.fm.settings_open
+                                    && !self.fm.is_split_active()
                                     && self.fm.active_tab().kind == TabKind::Workspace
                                     && self.fm.active_tab().agent.is_some(),
                                 |el| {
@@ -5742,6 +6130,8 @@ impl Render for ArcPiShell {
                                             .pb(px(PAPER_GAP))
                                             .child(render_active_chat_page(
                                                 &self.fm,
+                                                self.fm.active_tab().chat_key(),
+                                                true,
                                                 &self.chat_scroll,
                                                 self.composer_probes.clone(),
                                                 ChatAnimFrame {
@@ -5774,6 +6164,7 @@ impl Render for ArcPiShell {
                             )
                             .when(
                                 !self.fm.settings_open
+                                    && !self.fm.is_split_active()
                                     && self.fm.active_tab().kind != TabKind::NewChat
                                     && self.fm.active_tab().agent.is_none(),
                                 |el| el.child(self.render_workspace(palette, cx)),

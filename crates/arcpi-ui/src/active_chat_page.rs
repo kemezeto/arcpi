@@ -41,8 +41,11 @@ fn copy_toast(this: &mut ArcPiShell, msg: &'static str) {
 }
 
 /// 正在使用中的对话界面（大字号可读排版 + 零依赖弹簧磁吸鱼眼导航条 + 真实 ScrollHandle 跳转 + 图 2~10 完整细节）。
+#[allow(clippy::too_many_arguments)]
 pub fn render_active_chat_page(
     fm: &FmState,
+    tab_key: &str,
+    pane_focused: bool,
     chat_scroll: &ScrollHandle,
     probes: ComposerProbes,
     anim: ChatAnimFrame<'_>,
@@ -54,12 +57,12 @@ pub fn render_active_chat_page(
     let nav_open_t = anim.nav_open_t;
     let changes_anim = anim.changes;
     let trace_anim = anim.traces;
-    let tab_key = fm.active_tab().chat_key().to_owned();
+    let tab_key = tab_key.to_owned();
     let thread = fm.ensure_chat_thread(&tab_key);
     let draft = &fm.new_chat;
     let reply_value = &fm.chat_reply_input.value;
     let has_text = !reply_value.trim().is_empty();
-    let input_focused = fm.chat_reply_focused;
+    let input_focused = fm.chat_reply_focused && pane_focused;
     let send_lit = has_text;
     fm.chat_reply_input.prepare_layout(15.0);
     let reply_layout_paint = fm.chat_reply_input.layout_cell();
@@ -722,7 +725,7 @@ pub fn render_active_chat_page(
                 }),
         )
         // 底部一体式「回复...」托盘区（顶部叠加 Codex 风格三段柔化渐隐遮罩，消除正文与输入框之间的硬切边界）
-        .child({
+        .when(pane_focused, |el| el.child({
             let surf = palette.surface();
             let stop_0 = surf.alpha(0.0);
             let stop_1 = surf.alpha(0.28);
@@ -949,7 +952,7 @@ pub fn render_active_chat_page(
                                 .rounded(px(16.0))
                                 .bg(palette.segment_track())
                                 .border_1()
-                                .border_color(if fm.chat_reply_focused {
+                                .border_color(if input_focused {
                                     palette.line_strong()
                                 } else {
                                     palette.line()
@@ -1637,5 +1640,5 @@ pub fn render_active_chat_page(
                             },
                         ),
                 )
-        })
+        }))
 }

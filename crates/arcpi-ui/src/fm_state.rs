@@ -1523,6 +1523,12 @@ pub struct FmState {
     pub tabs: Vec<PaneTab>,
     pub active_tab_idx: usize,
     pub last_chat_tab_id: Option<u64>,
+    /// 左右并排显示的标签 id（从左到右）；长度 ≥ 2 时进入分屏模式。
+    pub tiled_panes: Vec<u64>,
+    /// 与 `tiled_panes` 等长的宽度权重。
+    pub pane_ratios: Vec<f32>,
+    /// 当前最大化（专注）的标签 id；仅分屏模式下有效。
+    pub maximized_pane: Option<u64>,
     pub dual_pane_enabled: bool,
     pub secondary_path: String,
     pub secondary_selected: Option<String>,
@@ -1601,6 +1607,9 @@ impl FmState {
             tabs,
             active_tab_idx: 0,
             last_chat_tab_id: None,
+            tiled_panes: Vec::new(),
+            pane_ratios: Vec::new(),
+            maximized_pane: None,
             dual_pane_enabled: false,
             secondary_path: "项目1".to_owned(),
             secondary_selected: None,
@@ -1696,10 +1705,192 @@ impl FmState {
         }
     }
 
+    pub fn tab_index_by_id(&self, tab_id: u64) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == tab_id)
+    }
+
+    pub fn is_split_active(&self) -> bool {
+        self.tiled_panes.len() >= 2
+    }
+
+    pub fn clear_split(&mut self) {
+        self.tiled_panes.clear();
+        self.pane_ratios.clear();
+        self.maximized_pane = None;
+    }
+
+    pub fn normalize_pane_ratios(&mut self) {
+        while self.pane_ratios.len() < self.tiled_panes.len() {
+            self.pane_ratios.push(1.0);
+        }
+        self.pane_ratios.truncate(self.tiled_panes.len());
+        for weight in &mut self.pane_ratios {
+            if !weight.is_finite() || *weight <= 0.0 {
+                *weight = 1.0;
+            }
+        }
+        let sum: f32 = self.pane_ratios.iter().sum();
+        if sum > 0.0 {
+            for weight in &mut self.pane_ratios {
+                *weight /= sum;
+            }
+        }
+    }
+
+    /// 清理已不存在标签的分屏槽位；不足 2 栏时退出分屏。
+    pub fn prune_split_panes(&mut self) {
+        let old_panes = self.tiled_panes.clone();
+        let old_ratios = self.pane_ratios.clone();
+        let mut panes = Vec::new();
+        let mut ratios = Vec::new();
+        for (idx, tab_id) in old_panes.iter().enumerate() {
+            if self.tabs.iter().any(|tab| tab.id == *tab_id) {
+                panes.push(*tab_id);
+                ratios.push(old_ratios.get(idx).copied().unwrap_or(1.0));
+            }
+        }
+        if panes.len() < 2 {
+            self.clear_split();
+            return;
+        }
+        self.tiled_panes = panes;
+        self.pane_ratios = ratios;
+        self.normalize_pane_ratios();
+        if let Some(max_id) = self.maximized_pane {
+            if !self.tiled_panes.contains(&max_id) {
+                self.maximized_pane = None;
+            }
+        }
+    }
+
+    pub fn focus_pane_tab(&mut self, tab_id: u64) {
+        if let Some(idx) = self.tab_index_by_id(tab_id) {
+            self.active_tab_idx = idx;
+            self.focused_secondary = false;
+            self.sync_settings_flag();
+        }
+    }
+
+    /// 将标签加入左右分屏：未分屏时与当前标签组成 2 栏；最多 4 栏，超出时提示并替换当前聚焦栏。
+    pub fn add_pane_tab(&mut self, tab_id: u64) -> bool {
+        self.prune_split_panes();
+        if self.tiled_panes.contains(&tab_id) {
+            self.focus_pane_tab(tab_id);
+            return true;
+        }
+        if !self.is_split_active() {
+            let current = self.active_tab().id;
+            if current == tab_id {
+                return true;
+            }
+            self.tiled_panes = vec![current, tab_id];
+            self.pane_ratios = vec![1.0, 1.0];
+            self.normalize_pane_ratios();
+            self.maximized_pane = None;
+            self.focus_pane_tab(tab_id);
+            return true;
+        }
+        if self.tiled_panes.len() >= 4 {
+            self.toast = Some(ToastNotice {
+                message: "最多支持 4 栏并排".to_owned(),
+                can_undo: false,
+            });
+            if self.tab_index_by_id(tab_id).is_some() {
+                let active_id = self.active_tab().id;
+                let slot = self
+                    .tiled_panes
+                    .iter()
+                    .position(|id| *id == active_id)
+                    .unwrap_or(0);
+                self.tiled_panes[slot] = tab_id;
+                self.focus_pane_tab(tab_id);
+            }
+            return false;
+        }
+        self.tiled_panes.push(tab_id);
+        self.pane_ratios.push(1.0);
+        self.normalize_pane_ratios();
+        self.maximized_pane = None;
+        self.focus_pane_tab(tab_id);
+        true
+    }
+
+    pub fn start_split_with(&mut self, left_tab_id: u64, right_tab_id: u64) {
+        if left_tab_id == right_tab_id {
+            self.focus_pane_tab(right_tab_id);
+            return;
+        }
+        if self.tab_index_by_id(left_tab_id).is_none()
+            || self.tab_index_by_id(right_tab_id).is_none()
+        {
+            return;
+        }
+        if self.is_split_active() {
+            self.add_pane_tab(right_tab_id);
+            return;
+        }
+        self.tiled_panes = vec![left_tab_id, right_tab_id];
+        self.pane_ratios = vec![1.0, 1.0];
+        self.normalize_pane_ratios();
+        self.maximized_pane = None;
+        self.focus_pane_tab(right_tab_id);
+    }
+
+    pub fn close_pane_tab(&mut self, tab_id: u64) {
+        if let Some(pos) = self.tiled_panes.iter().position(|id| *id == tab_id) {
+            self.tiled_panes.remove(pos);
+            if pos < self.pane_ratios.len() {
+                self.pane_ratios.remove(pos);
+            }
+            if self.maximized_pane == Some(tab_id) {
+                self.maximized_pane = None;
+            }
+            if self.tiled_panes.len() < 2 {
+                self.clear_split();
+            } else {
+                self.normalize_pane_ratios();
+                if !self.tiled_panes.contains(&self.active_tab().id) {
+                    if let Some(first) = self.tiled_panes.first().copied() {
+                        self.focus_pane_tab(first);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn toggle_maximized_pane(&mut self, tab_id: u64) {
+        if !self.tiled_panes.contains(&tab_id) {
+            return;
+        }
+        if self.maximized_pane == Some(tab_id) {
+            self.maximized_pane = None;
+        } else {
+            self.maximized_pane = Some(tab_id);
+            self.focus_pane_tab(tab_id);
+        }
+    }
+
+    /// 当前可渲染的分屏标签索引（从左到右）；未分屏时为空。
+    pub fn tiled_pane_indices(&self) -> Vec<(usize, u64)> {
+        if !self.is_split_active() {
+            return Vec::new();
+        }
+        self.tiled_panes
+            .iter()
+            .filter_map(|id| self.tab_index_by_id(*id).map(|idx| (idx, *id)))
+            .collect()
+    }
+
     pub fn select_tab(&mut self, idx: usize) {
         if idx >= self.tabs.len() {
             return;
         }
+        let tab_id = self.tabs[idx].id;
+        if self.is_split_active() && self.tiled_panes.contains(&tab_id) {
+            self.focus_pane_tab(tab_id);
+            return;
+        }
+        self.clear_split();
         self.active_tab_idx = idx;
         self.focused_secondary = false;
         self.sync_settings_flag();
@@ -1714,6 +1905,7 @@ impl FmState {
             self.tabs.push(PaneTab::new_settings(id));
             self.active_tab_idx = self.tabs.len() - 1;
         }
+        self.clear_split();
         self.focused_secondary = false;
         self.settings_open = true;
         self.overlay = None;
@@ -1739,6 +1931,7 @@ impl FmState {
         self.tabs.push(PaneTab::new_chat(id));
         self.active_tab_idx = self.tabs.len() - 1;
         self.last_chat_tab_id = Some(id);
+        self.clear_split();
         self.focused_secondary = false;
         self.settings_open = false;
         self.settings.search_focused = false;
@@ -1850,7 +2043,13 @@ impl FmState {
             .iter()
             .position(|t| t.kind == TabKind::Workspace && t.chat_key() == thread_key)
         {
-            self.active_tab_idx = idx;
+            let tab_id = self.tabs[idx].id;
+            if self.is_split_active() && self.tiled_panes.contains(&tab_id) {
+                self.focus_pane_tab(tab_id);
+            } else {
+                self.clear_split();
+                self.active_tab_idx = idx;
+            }
         } else {
             let id = self.next_id;
             self.next_id += 1;
@@ -1859,6 +2058,7 @@ impl FmState {
                     .with_thread_key(thread_key.to_owned()),
             );
             self.active_tab_idx = self.tabs.len() - 1;
+            self.clear_split();
         }
         self.focused_secondary = false;
         self.search_query.clear();
@@ -2888,13 +3088,20 @@ impl FmState {
             .iter()
             .position(|t| t.kind == TabKind::Workspace && t.chat_key() == target)
         {
-            self.active_tab_idx = idx;
+            let tab_id = self.tabs[idx].id;
+            if self.is_split_active() && self.tiled_panes.contains(&tab_id) {
+                self.focus_pane_tab(tab_id);
+            } else {
+                self.clear_split();
+                self.active_tab_idx = idx;
+            }
         } else {
             let id = self.next_id;
             self.next_id += 1;
             self.tabs
                 .push(PaneTab::new_session(id, project_name, session_title, agent));
             self.active_tab_idx = self.tabs.len() - 1;
+            self.clear_split();
         }
         self.focused_secondary = false;
         self.search_query.clear();
@@ -2951,9 +3158,17 @@ impl FmState {
         if self.tabs.len() <= 1 || idx >= self.tabs.len() {
             return;
         }
-        self.tabs.remove(idx);
+        let removed_id = self.tabs.remove(idx).id;
+        self.close_pane_tab(removed_id);
         if self.active_tab_idx >= self.tabs.len() {
             self.active_tab_idx = self.tabs.len() - 1;
+        } else if idx < self.active_tab_idx {
+            self.active_tab_idx -= 1;
+        }
+        if self.is_split_active() && !self.tiled_panes.contains(&self.active_tab().id) {
+            if let Some(first) = self.tiled_panes.first().copied() {
+                self.focus_pane_tab(first);
+            }
         }
         self.sync_settings_flag();
     }
@@ -4541,6 +4756,54 @@ mod tests {
             .as_deref()
             .is_some_and(|e| e.contains("登录")));
         assert!(exited.stream_started_at.is_none());
+    }
+
+    #[test]
+    fn split_pane_layout_limits_ratios_and_cleanup() {
+        let mut state = FmState::new();
+        let mut ids = Vec::new();
+        for idx in 0..4 {
+            state.open_session_tab("arcpi", &format!("会话{idx}"), "Claude Code");
+            ids.push(state.active_tab().id);
+        }
+        state.start_split_with(ids[0], ids[1]);
+        assert!(state.is_split_active());
+        assert_eq!(state.tiled_panes, vec![ids[0], ids[1]]);
+        assert_eq!(state.active_tab().id, ids[1]);
+        state.add_pane_tab(ids[2]);
+        state.add_pane_tab(ids[3]);
+        assert_eq!(state.tiled_panes.len(), 4);
+        assert_eq!(state.active_tab().id, ids[3]);
+        let sum: f32 = state.pane_ratios.iter().sum();
+        assert!((sum - 1.0).abs() < 0.001);
+
+        // 第 5 栏：提示并替换当前聚焦栏，不产生第 5 栏
+        state
+            .tabs
+            .push(PaneTab::new_session(990, "arcpi", "第5会话", "Claude Code"));
+        state.active_tab_idx = state.tabs.len() - 1;
+        assert!(!state.add_pane_tab(990));
+        assert_eq!(state.tiled_panes.len(), 4);
+        assert!(state.tiled_panes.contains(&990));
+        assert!(state
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.message.contains("最多支持 4 栏并排")));
+
+        // 最大化 / 还原
+        state.toggle_maximized_pane(990);
+        assert_eq!(state.maximized_pane, Some(990));
+        state.toggle_maximized_pane(990);
+        assert_eq!(state.maximized_pane, None);
+
+        // 关闭栏位直至退出分屏
+        state.close_pane_tab(990);
+        assert_eq!(state.tiled_panes.len(), 3);
+        state.close_pane_tab(ids[2]);
+        state.close_pane_tab(ids[1]);
+        assert!(!state.is_split_active());
+        assert!(state.tiled_panes.is_empty());
+        assert!(state.pane_ratios.is_empty());
     }
 
     #[test]
