@@ -620,6 +620,19 @@ fn render_terminal_panel(
                         .gap(px(S_4))
                         .child(
                             button(
+                                format!("rp-term-restart-{tab_id}"),
+                                "重启",
+                                None,
+                                ButtonVariant::Quiet,
+                                ButtonSize::Small,
+                                palette,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.restart_active_right_terminal(cx);
+                            })),
+                        )
+                        .child(
+                            button(
                                 format!("rp-term-clear-{tab_id}"),
                                 "清空",
                                 None,

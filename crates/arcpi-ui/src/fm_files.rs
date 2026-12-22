@@ -117,6 +117,8 @@ pub struct RightPanelTab {
     pub term_output: String,
     pub term_started: bool,
     pub term_running: bool,
+    pub term_history: Vec<String>,
+    pub term_history_idx: Option<usize>,
 }
 
 impl RightPanelTab {
@@ -131,6 +133,8 @@ impl RightPanelTab {
             term_output: String::new(),
             term_started: false,
             term_running: false,
+            term_history: Vec::new(),
+            term_history_idx: None,
         }
     }
 

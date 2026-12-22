@@ -235,6 +235,7 @@ pub fn render_active_chat_page(
                             timestamp,
                         } => {
                             let grp: SharedString = format!("user-msg-{mi}").into();
+                            let forward_text_base = text.clone();
                             div()
                                 .w_full()
                                 .group(grp.clone())
@@ -291,6 +292,28 @@ pub fn render_active_chat_page(
                                                 copy_toast(this, "Mock：已复制用户输入");
                                                 cx.notify();
                                             })),
+                                        )
+                                        .child(
+                                            icon_button(
+                                                format!("usr-forward-{mi}"),
+                                                LucideIcon::MessageSquare,
+                                                IconButtonSize::Compact,
+                                                false,
+                                                true,
+                                                &palette,
+                                            )
+                                            .on_click({
+                                                let forward_text = forward_text_base.clone();
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.fm.overlay = Some(
+                                                        crate::fm_state::FmOverlay::ForwardToSessionMenu {
+                                                            text: forward_text.clone(),
+                                                        },
+                                                    );
+                                                    this.fm.menu_anchor = None;
+                                                    cx.notify();
+                                                })
+                                            }),
                                         ),
                                 )
                                 .into_any_element()

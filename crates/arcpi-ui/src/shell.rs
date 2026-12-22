@@ -995,6 +995,22 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    pub(crate) fn restart_active_right_terminal(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+            if tab.mode != RightPanelMode::Terminal {
+                return;
+            }
+            let term_id = format!("right-term-{}", tab.id);
+            self.runtime.terminal_stop(&term_id);
+            tab.term_running = false;
+            tab.term_started = false;
+            tab.term_history_idx = None;
+            tab.term_output
+                .push_str("\n[终端已重启，下一次命令将启动新会话]\n");
+        }
+        cx.notify();
+    }
+
     pub(crate) fn clear_active_right_terminal(&mut self, cx: &mut Context<Self>) {
         if let Some(tab) = self.fm.right_panel.active_tab_mut() {
             if tab.mode == RightPanelMode::Terminal {
@@ -1067,6 +1083,13 @@ impl ArcPiShell {
             .find(|tab| tab.id == tab_id)
         {
             tab.term_input.clear();
+            if tab.term_history.last().map(String::as_str) != Some(line.as_str()) {
+                tab.term_history.push(line.clone());
+                if tab.term_history.len() > 200 {
+                    tab.term_history.remove(0);
+                }
+            }
+            tab.term_history_idx = None;
             tab.term_output.push_str(&format!("> {line}\n"));
             if tab.term_output.len() > 200_000 {
                 let mut cut = tab.term_output.len() - 200_000;
@@ -1831,7 +1854,12 @@ impl ArcPiShell {
         if entry.is_dir {
             self.fm.navigate_current(entry.full_path());
         } else {
-            self.fm.overlay = Some(FmOverlay::QuickPreview { entry });
+            let preview = if entry.is_dir {
+                None
+            } else {
+                crate::fm_state::read_text_preview(&entry.full_path(), 64 * 1024)
+            };
+            self.fm.overlay = Some(FmOverlay::QuickPreview { entry, preview });
         }
         cx.notify();
     }
@@ -2473,6 +2501,30 @@ impl ArcPiShell {
         {
             if key == "enter" {
                 self.run_right_terminal_command(cx);
+            } else if (key == "up" || key == "down") && !shift && !ctrl && !alt {
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    let len = tab.term_history.len();
+                    if len > 0 {
+                        let next = match key {
+                            "up" => match tab.term_history_idx {
+                                None => len - 1,
+                                Some(idx) => idx.saturating_sub(1),
+                            },
+                            _ => match tab.term_history_idx {
+                                None => len,
+                                Some(idx) => (idx + 1).min(len),
+                            },
+                        };
+                        if next >= len {
+                            tab.term_history_idx = None;
+                            tab.term_input.clear();
+                        } else {
+                            tab.term_history_idx = Some(next);
+                            tab.term_input.set_value(tab.term_history[next].clone());
+                        }
+                    }
+                    cx.notify();
+                }
             } else if let Some(tab) = self.fm.right_panel.active_tab_mut() {
                 Self::handle_text_key(&mut tab.term_input, key, shift, ctrl, alt, window, cx);
                 cx.notify();
@@ -3564,6 +3616,11 @@ impl ArcPiShell {
                                 );
                                 let is_sess_active = !self.fm.settings_open
                                     && self.fm.active_tab().chat_key() == target;
+                                let waiting_approval = self
+                                    .fm
+                                    .chat_threads
+                                    .get(&target)
+                                    .is_some_and(|t| !t.pending_approvals.is_empty());
                                 let proj_name_tab = proj.name.clone();
                                 let sess_title_tab = sess.title.clone();
                                 let sess_agent_tab = sess.agent.clone();
@@ -3643,6 +3700,15 @@ impl ArcPiShell {
                                             .items_center()
                                             .gap(px(S_6))
                                             .overflow_hidden()
+                                            .when(waiting_approval, |el| {
+                                                el.child(
+                                                    div()
+                                                        .size(px(6.0))
+                                                        .rounded_full()
+                                                        .flex_none()
+                                                        .bg(palette.signal()),
+                                                )
+                                            })
                                             .child(
                                                 svg()
                                                     .path(agent_icon_path(&sess.agent))
@@ -5926,7 +5992,7 @@ impl ArcPiShell {
                     )
                     .into_any_element()
             }
-            FmOverlay::QuickPreview { entry } => dialog_surface(DIALOG_W, &palette)
+            FmOverlay::QuickPreview { entry, preview } => dialog_surface(DIALOG_W, &palette)
                 .p(px(S_20))
                 .gap(px(S_16))
                 .child(
@@ -5974,6 +6040,33 @@ impl ArcPiShell {
                         .text_color(palette.text_muted())
                         .child(entry.summary.clone()),
                 )
+                .when_some(preview.clone(), |el, text| {
+                    el.child(
+                        div()
+                            .id("quick-preview-scroll")
+                            .max_h(px(260.0))
+                            .w_full()
+                            .overflow_y_scroll()
+                            .p(px(S_12))
+                            .rounded(px(R_8))
+                            .bg(palette.wash())
+                            .border_1()
+                            .border_color(palette.line())
+                            .mono_font()
+                            .text_size(px(FS_12))
+                            .line_height(px(18.0))
+                            .text_color(palette.text())
+                            .child(text),
+                    )
+                })
+                .when(preview.is_none() && !entry.is_dir, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_subtle())
+                            .child("二进制文件或超过 64KB，不提供文本预览"),
+                    )
+                })
                 .into_any_element(),
             FmOverlay::NewFolderModal { input } => dialog_surface(380.0, &palette)
                 .p(px(S_20))
@@ -6677,7 +6770,12 @@ impl Render for ArcPiShell {
                 }
                 if !this.fm.search_focused && this.fm.overlay.is_none() {
                     if let Some(entry) = this.fm.selected_entry() {
-                        this.fm.overlay = Some(FmOverlay::QuickPreview { entry });
+                        let preview = if entry.is_dir {
+                            None
+                        } else {
+                            crate::fm_state::read_text_preview(&entry.full_path(), 64 * 1024)
+                        };
+                        this.fm.overlay = Some(FmOverlay::QuickPreview { entry, preview });
                         cx.notify();
                     }
                 }

@@ -1490,6 +1490,7 @@ pub enum FmOverlay {
     },
     QuickPreview {
         entry: MockEntry,
+        preview: Option<String>,
     },
     NewFolderModal {
         input: TextFieldState,
@@ -1579,6 +1580,8 @@ pub struct FmState {
     pub right_terminal_focused: bool,
     /// 正在异步检测的 Agent 模板。
     pub probing_profile: Option<ProfileId>,
+    /// 分屏/会话切换时按会话线程键保存的输入草稿。
+    pub chat_drafts: HashMap<String, TextFieldState>,
     dir_cache: Rc<RefCell<HashMap<String, CachedDir>>>,
     pub new_folder_counter: usize,
     /// 从 SQLite `agent_profiles` 恢复的真实 Agent 模板。
@@ -1708,6 +1711,20 @@ fn windows_hidden(meta: Option<&std::fs::Metadata>) -> bool {
         let _ = meta;
         false
     }
+}
+
+/// 读取小型文本文件预览（限制字节数，二进制或超限返回 None）。
+pub fn read_text_preview(path: &str, max_bytes: usize) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() as usize > max_bytes {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    Some(text)
 }
 
 /// 读取真实本地目录并转换为工作区展示条目（目录不存在/不可读时返回 None）。
@@ -1841,6 +1858,7 @@ impl FmState {
             chat_reply_focused: false,
             right_terminal_focused: false,
             probing_profile: None,
+            chat_drafts: HashMap::new(),
             dir_cache: Rc::new(RefCell::new(HashMap::new())),
             new_folder_counter: 1,
             profiles: Vec::new(),
@@ -1897,7 +1915,9 @@ impl FmState {
             .or_else(|| self.tabs.iter().rposition(PaneTab::is_chat_tab));
 
         if let Some(idx) = target_idx {
+            let old_key = self.active_tab().chat_key().to_owned();
             self.active_tab_idx = idx;
+            self.switch_chat_draft(Some(&old_key), idx);
             self.focused_secondary = false;
             self.overlay = None;
             self.menu_anchor = None;
@@ -1966,9 +1986,43 @@ impl FmState {
         }
     }
 
+    fn switch_chat_draft(&mut self, old_key: Option<&str>, new_tab_idx: usize) {
+        let new_key = self
+            .tabs
+            .get(new_tab_idx)
+            .map(|tab| tab.chat_key().to_owned())
+            .unwrap_or_default();
+        let new_is_chat = self
+            .tabs
+            .get(new_tab_idx)
+            .is_some_and(|tab| tab.kind == TabKind::Workspace && tab.agent.is_some());
+        let same_key = old_key == Some(new_key.as_str());
+        if let Some(old_key) = old_key {
+            if !same_key {
+                let draft = std::mem::replace(
+                    &mut self.chat_reply_input,
+                    TextFieldState::new_multiline("回复..."),
+                );
+                self.chat_drafts.insert(old_key.to_owned(), draft);
+            }
+        }
+        if new_is_chat {
+            if !same_key {
+                self.chat_reply_input = self
+                    .chat_drafts
+                    .remove(&new_key)
+                    .unwrap_or_else(|| TextFieldState::new_multiline("回复..."));
+            }
+        } else if !same_key {
+            self.chat_reply_input = TextFieldState::new_multiline("回复...");
+        }
+    }
+
     pub fn focus_pane_tab(&mut self, tab_id: u64) {
         if let Some(idx) = self.tab_index_by_id(tab_id) {
+            let old_key = self.active_tab().chat_key().to_owned();
             self.active_tab_idx = idx;
+            self.switch_chat_draft(Some(&old_key), idx);
             self.focused_secondary = false;
             self.sync_settings_flag();
         }
@@ -2093,13 +2147,16 @@ impl FmState {
             self.focus_pane_tab(tab_id);
             return;
         }
+        let old_key = self.active_tab().chat_key().to_owned();
         self.clear_split();
         self.active_tab_idx = idx;
+        self.switch_chat_draft(Some(&old_key), idx);
         self.focused_secondary = false;
         self.sync_settings_flag();
     }
 
     pub fn open_settings_page(&mut self) {
+        let old_key = self.active_tab().chat_key().to_owned();
         if let Some(idx) = self.tabs.iter().position(|t| t.kind == TabKind::Settings) {
             self.active_tab_idx = idx;
         } else {
@@ -2109,6 +2166,8 @@ impl FmState {
             self.active_tab_idx = self.tabs.len() - 1;
         }
         self.clear_split();
+        let active_idx = self.active_tab_idx;
+        self.switch_chat_draft(Some(&old_key), active_idx);
         self.focused_secondary = false;
         self.settings_open = true;
         self.overlay = None;
@@ -2140,6 +2199,7 @@ impl FmState {
     }
 
     pub fn open_new_chat_tab(&mut self, project_id: Option<u64>) {
+        let old_key = self.active_tab().chat_key().to_owned();
         match project_id {
             Some(pid) => {
                 if let Some(proj) = self.host_project_by_id(pid).cloned() {
@@ -2156,6 +2216,7 @@ impl FmState {
         self.next_id += 1;
         self.tabs.push(PaneTab::new_chat(id));
         self.active_tab_idx = self.tabs.len() - 1;
+        self.switch_chat_draft(Some(&old_key), self.active_tab_idx);
         self.last_chat_tab_id = Some(id);
         self.clear_split();
         self.focused_secondary = false;
@@ -2264,6 +2325,7 @@ impl FmState {
         agent: &str,
         thread_key: &str,
     ) {
+        let old_key = self.active_tab().chat_key().to_owned();
         if let Some(idx) = self
             .tabs
             .iter()
@@ -2286,6 +2348,8 @@ impl FmState {
             self.active_tab_idx = self.tabs.len() - 1;
             self.clear_split();
         }
+        let active_idx = self.active_tab_idx;
+        self.switch_chat_draft(Some(&old_key), active_idx);
         self.focused_secondary = false;
         self.search_query.clear();
         self.sync_settings_flag();
@@ -3319,6 +3383,7 @@ impl FmState {
     }
 
     pub fn open_session_tab(&mut self, project_name: &str, session_title: &str, agent: &str) {
+        let old_key = self.active_tab().chat_key().to_owned();
         let target = format!("{project_name}/{session_title}");
         if let Some(idx) = self
             .tabs
@@ -3340,6 +3405,8 @@ impl FmState {
             self.active_tab_idx = self.tabs.len() - 1;
             self.clear_split();
         }
+        let active_idx = self.active_tab_idx;
+        self.switch_chat_draft(Some(&old_key), active_idx);
         self.focused_secondary = false;
         self.search_query.clear();
         self.sync_settings_flag();
@@ -3353,6 +3420,7 @@ impl FmState {
     }
 
     pub fn navigate_current(&mut self, target: impl Into<String>) {
+        let old_key = self.active_tab().chat_key().to_owned();
         let t = target.into();
         if matches!(self.active_tab().kind, TabKind::Settings | TabKind::NewChat) {
             if let Some(idx) = self
@@ -3382,6 +3450,8 @@ impl FmState {
         }
         self.search_query.clear();
         self.invalidate_dir_cache(Some(cache_key.as_str()));
+        let active_idx = self.active_tab_idx;
+        self.switch_chat_draft(Some(&old_key), active_idx);
     }
 
     pub fn open_new_tab(&mut self, path: impl Into<String>) {
@@ -3397,7 +3467,10 @@ impl FmState {
         if self.tabs.len() <= 1 || idx >= self.tabs.len() {
             return;
         }
-        let removed_id = self.tabs.remove(idx).id;
+        let old_key = self.active_tab().chat_key().to_owned();
+        let removed = self.tabs.remove(idx);
+        let removed_id = removed.id;
+        self.chat_drafts.remove(removed.chat_key());
         self.close_pane_tab(removed_id);
         if self.active_tab_idx >= self.tabs.len() {
             self.active_tab_idx = self.tabs.len() - 1;
@@ -3409,6 +3482,8 @@ impl FmState {
                 self.focus_pane_tab(first);
             }
         }
+        let active_idx = self.active_tab_idx;
+        self.switch_chat_draft(Some(&old_key), active_idx);
         self.sync_settings_flag();
     }
 
@@ -5218,6 +5293,42 @@ mod tests {
         assert!(!state.is_split_active());
         assert!(state.tiled_panes.is_empty());
         assert!(state.pane_ratios.is_empty());
+    }
+
+    #[test]
+    fn chat_drafts_are_preserved_when_switching_session_tabs() {
+        let mut state = FmState::new();
+        state.open_session_tab("arcpi", "会话A", "Claude Code");
+        let tab_a = state.active_tab_idx;
+        state.chat_reply_input.set_value("草稿 A");
+        state.open_session_tab("arcpi", "会话B", "Claude Code");
+        let tab_b = state.active_tab_idx;
+        assert!(state.chat_reply_input.value.is_empty());
+        state.chat_reply_input.set_value("草稿 B");
+        state.select_tab(tab_a);
+        assert_eq!(state.chat_reply_input.value, "草稿 A");
+        state.select_tab(tab_b);
+        assert_eq!(state.chat_reply_input.value, "草稿 B");
+    }
+
+    #[test]
+    fn text_preview_reads_small_utf8_and_rejects_binary_or_large() {
+        let tmp = std::env::temp_dir().join(format!("arcpi-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("dir");
+        let text_path = tmp.join("note.txt");
+        let bin_path = tmp.join("data.bin");
+        let big_path = tmp.join("big.txt");
+        std::fs::write(&text_path, "你好 ArcPi").expect("text");
+        std::fs::write(&bin_path, [0u8, 1, 2, 3]).expect("bin");
+        std::fs::write(&big_path, vec![b'a'; 2048]).expect("big");
+        assert_eq!(
+            read_text_preview(&text_path.to_string_lossy(), 64 * 1024).as_deref(),
+            Some("你好 ArcPi")
+        );
+        assert!(read_text_preview(&bin_path.to_string_lossy(), 64 * 1024).is_none());
+        assert!(read_text_preview(&big_path.to_string_lossy(), 1024).is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
