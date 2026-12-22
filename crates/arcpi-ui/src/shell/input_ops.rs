@@ -1,0 +1,572 @@
+//! `shell.rs` 拆分模块：input_ops（由 ADR-012 记录）。
+
+use super::*;
+
+impl ArcPiShell {
+    pub(crate) fn handle_text_key(
+        field: &mut TextFieldState,
+        key: &str,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) {
+        // Windows 经典键位
+        if ctrl && !alt && key == "insert" {
+            if let Some(text) = field.selected_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+            }
+            return;
+        }
+        if shift && !ctrl && !alt && key == "insert" {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                field.replace_text_in_range(None, &text);
+            }
+            return;
+        }
+        if shift && !ctrl && !alt && key == "delete" {
+            if let Some(text) = field.cut_selection() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            return;
+        }
+        if ctrl && !alt {
+            match key {
+                "c" => {
+                    if let Some(text) = field.selected_text() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                    }
+                    return;
+                }
+                "x" => {
+                    if let Some(text) = field.cut_selection() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    return;
+                }
+                "v" => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        field.replace_text_in_range(None, &text);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if field.handle_layout_key(window, key, shift, alt) {
+            return;
+        }
+        if field.handle_edit_key(key, shift, ctrl, alt) {
+            return;
+        }
+        field.apply_ime_keystroke(key, ctrl, alt);
+    }
+    pub(crate) fn on_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = ev.keystroke.key.as_str();
+        let shift = ev.keystroke.modifiers.shift;
+        let ctrl = ev.keystroke.modifiers.control;
+        let alt = ev.keystroke.modifiers.alt;
+
+        if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
+            if let Some(FmOverlay::PathMentionMenu {
+                target,
+                query,
+                entries,
+                selected,
+                start_byte,
+            }) = self.fm.overlay.take()
+            {
+                match key {
+                    "down" => {
+                        let next = (selected + 1).min(entries.len().saturating_sub(1));
+                        self.fm.overlay = Some(FmOverlay::PathMentionMenu {
+                            target,
+                            query,
+                            entries,
+                            selected: next,
+                            start_byte,
+                        });
+                        cx.notify();
+                        return;
+                    }
+                    "up" => {
+                        let next = selected.saturating_sub(1);
+                        self.fm.overlay = Some(FmOverlay::PathMentionMenu {
+                            target,
+                            query,
+                            entries,
+                            selected: next,
+                            start_byte,
+                        });
+                        cx.notify();
+                        return;
+                    }
+                    "enter" | "tab" => {
+                        if let Some(entry) = entries.get(selected).cloned() {
+                            self.apply_mention(target, start_byte, &entry);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    "escape" => {
+                        cx.notify();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::CommandPalette { .. })) {
+            if let Some(FmOverlay::CommandPalette {
+                mut input,
+                mut selected,
+            }) = self.fm.overlay.take()
+            {
+                if key == "escape" {
+                    cx.notify();
+                    return;
+                }
+                let candidates = self.fm.palette_candidates(&input.value);
+                match key {
+                    "down" => {
+                        if !candidates.is_empty() {
+                            selected = (selected + 1).min(candidates.len() - 1);
+                        }
+                        self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected });
+                        cx.notify();
+                    }
+                    "up" => {
+                        selected = selected.saturating_sub(1);
+                        self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected });
+                        cx.notify();
+                    }
+                    "enter" => {
+                        if let Some(item) = candidates.get(selected) {
+                            self.run_palette_target(item.target.clone(), cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                    _ => {
+                        Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                        self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected: 0 });
+                        cx.notify();
+                    }
+                }
+                return;
+            }
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::AddProjectModal { .. })) {
+            if let Some(FmOverlay::AddProjectModal { host, mut input }) = self.fm.overlay.take() {
+                if key == "escape" {
+                    cx.notify();
+                    return;
+                }
+                if key == "enter" {
+                    self.add_project_persisted(host, input.value);
+                    cx.notify();
+                    return;
+                }
+                Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                self.fm.overlay = Some(FmOverlay::AddProjectModal { host, input });
+                cx.notify();
+                return;
+            }
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::RenameProjectModal { .. })) {
+            if let Some(FmOverlay::RenameProjectModal {
+                project_id,
+                mut input,
+            }) = self.fm.overlay.take()
+            {
+                if key == "escape" {
+                    cx.notify();
+                    return;
+                }
+                if key == "enter" {
+                    self.rename_project_persisted(project_id, input.value);
+                    cx.notify();
+                    return;
+                }
+                Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                self.fm.overlay = Some(FmOverlay::RenameProjectModal { project_id, input });
+                cx.notify();
+                return;
+            }
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::RenameSessionModal { .. })) {
+            if let Some(FmOverlay::RenameSessionModal {
+                project_id,
+                session_id,
+                mut input,
+            }) = self.fm.overlay.take()
+            {
+                if key == "escape" {
+                    cx.notify();
+                    return;
+                }
+                if key == "enter" {
+                    self.rename_session_persisted(project_id, session_id, input.value);
+                    cx.notify();
+                    return;
+                }
+                Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                self.fm.overlay = Some(FmOverlay::RenameSessionModal {
+                    project_id,
+                    session_id,
+                    input,
+                });
+                cx.notify();
+                return;
+            }
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::ProfileEditorModal(_))) {
+            if let Some(FmOverlay::ProfileEditorModal(mut state)) = self.fm.overlay.take() {
+                if key == "escape" {
+                    self.fm.overlay = None;
+                    cx.notify();
+                    return;
+                }
+                if key == "enter" {
+                    state.error = None;
+                    self.fm.overlay = Some(FmOverlay::ProfileEditorModal(state));
+                    self.save_profile_editor(cx);
+                    return;
+                }
+                if key == "tab" {
+                    state.focus = if shift {
+                        (state.focus + 3) % 4
+                    } else {
+                        (state.focus + 1) % 4
+                    };
+                } else {
+                    let field = match state.focus {
+                        0 => &mut state.name,
+                        1 => &mut state.executable,
+                        2 => &mut state.model,
+                        _ => &mut state.extra_args,
+                    };
+                    Self::handle_text_key(field, key, shift, ctrl, alt, window, cx);
+                    state.error = None;
+                }
+                self.fm.overlay = Some(FmOverlay::ProfileEditorModal(state));
+                cx.notify();
+                return;
+            }
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::NewFolderModal { .. })) {
+            if let Some(FmOverlay::NewFolderModal { mut input }) = self.fm.overlay.take() {
+                if key == "escape" {
+                    cx.notify();
+                    return;
+                }
+                if key == "enter" {
+                    let name = input.value;
+                    self.fm.create_folder(Some(name));
+                    cx.notify();
+                    return;
+                }
+                Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                self.fm.overlay = Some(FmOverlay::NewFolderModal { input });
+                cx.notify();
+                return;
+            }
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::ChatGitMenu)) {
+            let key_path = self.fm.active_tab().chat_key().to_owned();
+            if self
+                .fm
+                .chat_threads
+                .get(&key_path)
+                .is_some_and(|t| t.git_search_focused)
+            {
+                if let Some(t) = self.fm.chat_threads.get_mut(&key_path) {
+                    Self::handle_text_key(&mut t.git_search, key, shift, ctrl, alt, window, cx);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::NewChatProjectMenu))
+            && self.fm.new_chat.project_search_focused
+        {
+            Self::handle_text_key(
+                &mut self.fm.new_chat.project_search,
+                key,
+                shift,
+                ctrl,
+                alt,
+                window,
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+
+        if self.fm.active_tab().kind == TabKind::Workspace
+            && self.fm.active_tab().agent.is_some()
+            && self.fm.chat_reply_focused
+        {
+            if key == "tab" && ev.keystroke.modifiers.shift {
+                self.fm.new_chat.approval = self.fm.new_chat.approval.next_safe();
+                cx.notify();
+                return;
+            }
+            if key == "enter" && !ev.keystroke.modifiers.alt {
+                let broadcast = ctrl && self.fm.is_split_active();
+                if broadcast
+                    || enter_sends_message(self.fm.settings.enter_to_send, shift, ctrl, alt)
+                {
+                    self.submit_active_chat_reply_with_broadcast(broadcast, cx);
+                } else {
+                    self.fm.chat_reply_input.insert_newline();
+                }
+            } else {
+                Self::handle_text_key(
+                    &mut self.fm.chat_reply_input,
+                    key,
+                    shift,
+                    ctrl,
+                    alt,
+                    window,
+                    cx,
+                );
+                self.update_mention_overlay(MentionTarget::Chat);
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.fm.active_tab().kind == TabKind::NewChat && self.fm.new_chat.focused {
+            if self.fm.new_chat.project_id.is_none() {
+                self.fm.new_chat.focused = false;
+                self.fm.toast = Some(ToastNotice {
+                    message: "请先选择项目后再输入".to_owned(),
+                    can_undo: false,
+                });
+                cx.notify();
+                return;
+            }
+            if key == "tab" && ev.keystroke.modifiers.shift {
+                self.fm.new_chat.approval = self.fm.new_chat.approval.next_safe();
+                cx.notify();
+                return;
+            }
+            if key == "enter" && !ev.keystroke.modifiers.alt {
+                if enter_sends_message(self.fm.settings.enter_to_send, shift, ctrl, alt) {
+                    self.submit_new_chat_and_dispatch(cx);
+                } else {
+                    self.fm.new_chat.input.insert_newline();
+                }
+            } else {
+                Self::handle_text_key(
+                    &mut self.fm.new_chat.input,
+                    key,
+                    shift,
+                    ctrl,
+                    alt,
+                    window,
+                    cx,
+                );
+                self.update_mention_overlay(MentionTarget::NewChat);
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.fm.settings_open && self.fm.settings.search_focused {
+            if key == "enter" {
+                self.fm.settings.search_focused = false;
+            } else {
+                Self::handle_text_key(
+                    &mut self.fm.settings.search,
+                    key,
+                    shift,
+                    ctrl,
+                    alt,
+                    window,
+                    cx,
+                );
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.fm.search_focused {
+            if key == "enter" {
+                self.fm.search_focused = false;
+            } else {
+                Self::handle_text_key(&mut self.fm.search_query, key, shift, ctrl, alt, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.fm.path_input_focused {
+            if key == "escape" {
+                self.fm.path_input_focused = false;
+            } else if key == "enter" {
+                let target = self.fm.path_input.value.trim().to_owned();
+                self.fm.path_input_focused = false;
+                if !target.is_empty() {
+                    let virtual_place =
+                        matches!(target.as_str(), "主页" | "此电脑" | "WSL" | "bot")
+                            || target.contains('/');
+                    if virtual_place || PathBuf::from(&target).is_dir() {
+                        self.fm.navigate_current(target.clone());
+                        self.fm.toast = Some(ToastNotice {
+                            message: format!("已前往：{target}"),
+                            can_undo: false,
+                        });
+                    } else {
+                        self.fm.toast = Some(ToastNotice {
+                            message: format!("目录不存在：{target}"),
+                            can_undo: false,
+                        });
+                    }
+                }
+            } else {
+                Self::handle_text_key(&mut self.fm.path_input, key, shift, ctrl, alt, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Files
+            && self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.file_search_focused)
+        {
+            if key == "escape" {
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    tab.file_search_focused = false;
+                    tab.file_search.clear();
+                }
+            } else if key == "enter" {
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    tab.file_search_focused = false;
+                }
+            } else if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                Self::handle_text_key(&mut tab.file_search, key, shift, ctrl, alt, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        // 文件工作区：Enter 打开当前选中项（目录进入，文件快速预览）。
+        if key == "enter"
+            && self.fm.overlay.is_none()
+            && self.fm.active_tab().kind == TabKind::Workspace
+            && self.fm.active_tab().agent.is_none()
+            && !self.fm.settings_open
+        {
+            if let Some(entry) = self.fm.selected_entry() {
+                self.open_entry(entry, cx);
+                cx.notify();
+                return;
+            }
+        }
+
+        if self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Terminal
+            && self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.term_search_focused)
+        {
+            if key == "escape" {
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    tab.term_search_focused = false;
+                    tab.term_search_open = false;
+                    tab.term_search.clear();
+                }
+            } else if key == "enter" {
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    tab.term_search_focused = false;
+                }
+            } else if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                Self::handle_text_key(&mut tab.term_search, key, shift, ctrl, alt, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.fm.right_terminal_focused
+            && self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Terminal
+        {
+            if key == "enter" {
+                self.run_right_terminal_command(cx);
+            } else if (key == "up" || key == "down") && !shift && !ctrl && !alt {
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    let len = tab.term_history.len();
+                    if len > 0 {
+                        let next = match key {
+                            "up" => match tab.term_history_idx {
+                                None => len - 1,
+                                Some(idx) => idx.saturating_sub(1),
+                            },
+                            _ => match tab.term_history_idx {
+                                None => len,
+                                Some(idx) => (idx + 1).min(len),
+                            },
+                        };
+                        if next >= len {
+                            tab.term_history_idx = None;
+                            tab.term_input.clear();
+                        } else {
+                            tab.term_history_idx = Some(next);
+                            tab.term_input.set_value(tab.term_history[next].clone());
+                        }
+                    }
+                    cx.notify();
+                }
+            } else if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                Self::handle_text_key(&mut tab.term_input, key, shift, ctrl, alt, window, cx);
+                cx.notify();
+            }
+        }
+    }
+    pub(crate) fn text_menu_action(&mut self, action: TextMenuAction, cx: &mut Context<Self>) {
+        if let Some(field) = self.active_text_field_mut() {
+            match action {
+                TextMenuAction::Cut => {
+                    if let Some(text) = field.cut_selection() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                }
+                TextMenuAction::Copy => {
+                    if let Some(text) = field.selected_text() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                    }
+                }
+                TextMenuAction::Paste => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        field.replace_text_in_range(None, &text);
+                    }
+                }
+                TextMenuAction::SelectAll => field.select_all(),
+            }
+        }
+        self.text_menu = None;
+        cx.notify();
+    }
+}

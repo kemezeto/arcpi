@@ -1,0 +1,566 @@
+//! `shell.rs` 拆分模块：commands（由 ADR-012 记录）。
+
+use super::*;
+
+impl ArcPiShell {
+    pub(crate) fn handle_platform_events(
+        &mut self,
+        events: Vec<PlatformEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        for event in events {
+            match event {
+                PlatformEvent::ShowMainWindow => {
+                    self.activate_requested = true;
+                    changed = true;
+                }
+                PlatformEvent::ShowSettings => {
+                    self.fm.open_settings_page();
+                    self.activate_requested = true;
+                    changed = true;
+                }
+                PlatformEvent::OpenSession(key) => {
+                    if !self.open_chat_key(&key, cx) {
+                        self.fm.toast = Some(ToastNotice {
+                            message: "目标会话不存在或已删除".to_owned(),
+                            can_undo: false,
+                        });
+                    }
+                    self.activate_requested = true;
+                    changed = true;
+                }
+                PlatformEvent::QuitRequested => {
+                    self.quit_application(cx);
+                    return;
+                }
+                PlatformEvent::Error(message) => {
+                    self.fm.toast = Some(ToastNotice {
+                        message,
+                        can_undo: false,
+                    });
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+    /// 提交新对话：本机真实目录 + Claude 自动接入 `claude` CLI 流式进程，其余平滑走 Mock。
+    pub(crate) fn submit_new_chat_and_dispatch(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
+            self.fm.overlay = None;
+        }
+        let prompt = self.fm.new_chat.input.value.trim().to_owned();
+        if prompt.is_empty() {
+            return;
+        }
+        let Some(pid) = self.fm.new_chat.project_id else {
+            self.fm.toast = Some(ToastNotice {
+                message: "请先选择项目后再输入".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        };
+        let agent = self.fm.new_chat.agent.clone();
+        let kind = agent_kind_from_label(&agent);
+        let project_opt = self.fm.host_project_by_id(pid).cloned();
+        let can_run_live = project_opt.as_ref().is_some_and(|p| {
+            p.host == HostKind::ThisPc && !p.archived && PathBuf::from(&p.path).is_dir()
+        });
+
+        if can_run_live {
+            let Some(proj) = project_opt else {
+                return;
+            };
+            let title: String = prompt.chars().take(24).collect();
+            let preferred_profile = self.fm.new_chat.profile_id.clone().filter(|id| {
+                self.core
+                    .get_profile(id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|profile| profile.kind == kind)
+            });
+            let record = match self.live_store.create_agent_session_with_profile(
+                &mut self.core,
+                kind,
+                preferred_profile.as_ref(),
+                &proj.path,
+                &proj.name,
+                &title,
+            ) {
+                Ok(record) => record,
+                Err(err) => {
+                    self.fm.record_live_error(
+                        &format!("{}/{}", proj.name, title),
+                        format!("创建本地会话失败：{}", err.message),
+                    );
+                    cx.notify();
+                    return;
+                }
+            };
+            let Some((_, _, tab_key)) =
+                self.fm
+                    .create_live_chat_session(pid, &agent, &prompt, record.id.clone())
+            else {
+                let _ = self.live_store.fail_session(
+                    &mut self.core,
+                    &record.id,
+                    "创建 UI 会话标签失败",
+                );
+                return;
+            };
+            // 启动快照：用户本次选择 > Profile 默认模型 > 内置默认；权限以 Profile 为准。
+            let profile_for_new = self.core.get_profile(&record.profile_id).ok().flatten();
+            let explicit_model = if self.fm.new_chat.model_explicit {
+                match kind {
+                    AgentKind::Claude => real_claude_model_arg(&self.fm.new_chat.model_name),
+                    _ => {
+                        let trimmed = self.fm.new_chat.model_name.trim();
+                        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                    }
+                }
+            } else {
+                None
+            };
+            let launch_model = explicit_model.or_else(|| {
+                profile_for_new
+                    .as_ref()
+                    .and_then(|profile| profile.default_model.clone())
+                    .filter(|model| !model.trim().is_empty())
+            });
+            let launch_permission = profile_for_new
+                .as_ref()
+                .map(|profile| profile.permission_mode)
+                .unwrap_or_else(|| map_approval_to_permission(self.fm.new_chat.approval));
+            self.fm.set_session_launch_snapshot(
+                &tab_key,
+                crate::fm_state::SessionLaunchSnapshot {
+                    profile_id: Some(record.profile_id.clone()),
+                    model: launch_model,
+                    permission: Some(launch_permission),
+                },
+            );
+            self.nav_open_spring.snap_to(0.0);
+            self.spawn_git_probe_if_needed(cx);
+            self.dispatch_live_agent_message(tab_key, PathBuf::from(&proj.path), prompt, cx);
+            cx.notify();
+            return;
+        }
+
+        self.fm.toast = Some(ToastNotice {
+            message: "无法启动会话：当前仅支持本机存在的真实项目目录，请检查项目路径或重新添加项目"
+                .to_owned(),
+            can_undo: false,
+        });
+        cx.notify();
+    }
+    pub(crate) fn submit_live_prompt_for_tab(
+        &mut self,
+        tab_key: &str,
+        prompt: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session_id) = self.fm.active_thread_db_session(tab_key) else {
+            return;
+        };
+        self.fm.start_live_user_turn(tab_key, prompt);
+        let proj_dir = self
+            .core
+            .get_session(&session_id)
+            .ok()
+            .flatten()
+            .map(|session| PathBuf::from(session.cwd))
+            .or_else(|| {
+                self.fm
+                    .project_path_for_chat_key(tab_key)
+                    .map(PathBuf::from)
+            })
+            .or_else(|| self.fm.active_project_path().map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."));
+        self.dispatch_live_agent_message(tab_key.to_owned(), proj_dir, prompt.to_owned(), cx);
+    }
+    /// 提交当前对话页追加回复；`broadcast` 为真且处于分屏时，将同一指令分发到所有分屏会话。
+    pub(crate) fn submit_active_chat_reply(&mut self, cx: &mut Context<Self>) {
+        self.submit_active_chat_reply_with_broadcast(false, cx);
+    }
+    pub(crate) fn submit_active_chat_reply_with_broadcast(
+        &mut self,
+        broadcast: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
+            self.fm.overlay = None;
+        }
+        let tab_key = self.fm.active_tab().chat_key().to_owned();
+        let prompt = self.fm.chat_reply_input.value.trim().to_owned();
+        if prompt.is_empty() {
+            return;
+        }
+        if broadcast && self.fm.is_split_active() {
+            let keys: Vec<String> = self
+                .fm
+                .tiled_pane_indices()
+                .into_iter()
+                .filter_map(|(idx, _)| {
+                    self.fm
+                        .tabs
+                        .get(idx)
+                        .and_then(|tab| tab.agent.as_ref().map(|_| tab.chat_key().to_owned()))
+                })
+                .collect();
+            let mut sent = 0usize;
+            for key in keys {
+                if self.fm.active_thread_db_session(&key).is_some() {
+                    self.submit_live_prompt_for_tab(&key, &prompt, cx);
+                    sent += 1;
+                }
+            }
+            if sent > 0 {
+                self.fm.chat_reply_input.clear();
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("已将指令广播到 {sent} 个分屏会话"),
+                    can_undo: false,
+                });
+                cx.notify();
+                return;
+            }
+        }
+        if self.fm.active_thread_db_session(&tab_key).is_none() {
+            if self.fm.submit_chat_reply() {
+                cx.notify();
+            }
+            return;
+        }
+        self.fm.chat_reply_input.clear();
+        self.submit_live_prompt_for_tab(&tab_key, &prompt, cx);
+        cx.notify();
+    }
+    pub(crate) fn ensure_runtime_poller(&mut self, cx: &mut Context<Self>) {
+        if self.runtime_poll_active {
+            return;
+        }
+        self.runtime_poll_active = true;
+        cx.spawn(async move |this, cx| {
+            let mut last_tick_notify = std::time::Instant::now();
+            loop {
+                // 流式生成期 16ms 批刷新（对齐 C10），空闲等待期降频至 120ms
+                let (delay_ms, any_streaming) = this
+                    .read_with(cx, |shell, _| {
+                        let streaming = shell.fm.chat_threads.values().any(|t| t.is_streaming);
+                        let terminal_active = shell
+                            .fm
+                            .right_panel
+                            .tabs
+                            .iter()
+                            .any(|t| t.mode == RightPanelMode::Terminal && t.term_started);
+                        let active = streaming || terminal_active;
+                        (
+                            if streaming {
+                                16
+                            } else if terminal_active {
+                                80
+                            } else {
+                                180
+                            },
+                            active,
+                        )
+                    })
+                    .unwrap_or((120, false));
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay_ms))
+                    .await;
+                let keep_polling = this
+                    .update(cx, |shell, cx| {
+                        let events = shell.runtime.drain_events();
+                        let had_events = !events.is_empty();
+                        let active_key = shell.fm.active_tab().chat_key().to_owned();
+                        let mut active_updated = false;
+                        let now = std::time::Instant::now();
+                        for env in events {
+                            if let Some(tab_key) =
+                                shell.session_to_tab.get(&env.session_id).cloned()
+                            {
+                                if tab_key == active_key {
+                                    active_updated = true;
+                                }
+                                let exited = matches!(
+                                    env.event,
+                                    arcpi_contract::AgentEvent::ProcessExited { .. }
+                                );
+                                if let Err(err) = shell.live_store.on_agent_event(
+                                    &mut shell.core,
+                                    &env.session_id,
+                                    &env.event,
+                                    now,
+                                ) {
+                                    tracing::warn!(
+                                        error = %err.message,
+                                        session = %env.session_id,
+                                        "persist claude agent event failed"
+                                    );
+                                }
+                                shell.fm.apply_agent_event(&tab_key, &env.event);
+                                if tab_key != active_key {
+                                    match &env.event {
+                                        arcpi_contract::AgentEvent::ApprovalRequested {
+                                            summary,
+                                            ..
+                                        } if shell.fm.settings.notify_on_approval => {
+                                            shell.fm.toast = Some(ToastNotice {
+                                                message: format!("会话等待审批：{summary}"),
+                                                can_undo: false,
+                                            });
+                                            shell.runtime.show_system_notification(
+                                                &SystemNotification {
+                                                    title: "ArcPi · 等待审批".to_owned(),
+                                                    body: summary.clone(),
+                                                    session_key: tab_key.clone(),
+                                                },
+                                            );
+                                        }
+                                        arcpi_contract::AgentEvent::TurnCompleted { .. }
+                                            if shell.fm.settings.notify_on_complete =>
+                                        {
+                                            shell.fm.toast = Some(ToastNotice {
+                                                message: "后台会话已完成回复".to_owned(),
+                                                can_undo: false,
+                                            });
+                                            shell.runtime.show_system_notification(
+                                                &SystemNotification {
+                                                    title: "ArcPi · 回复完成".to_owned(),
+                                                    body: "后台会话已完成回复".to_owned(),
+                                                    session_key: tab_key.clone(),
+                                                },
+                                            );
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                if exited {
+                                    shell.live_sessions.remove(&tab_key);
+                                    shell.session_to_tab.remove(&env.session_id);
+                                }
+                            }
+                        }
+                        if let Err(err) = shell.live_store.flush_due(&mut shell.core, now) {
+                            tracing::warn!(
+                                error = %err.message,
+                                "flush claude assistant draft failed"
+                            );
+                        }
+                        let probe_results = shell.runtime.take_probe_results();
+                        let mut probe_updated = false;
+                        for (profile_id, result) in probe_results {
+                            let target_id = ProfileId::from_raw(profile_id);
+                            match result {
+                                Ok(version) => match shell
+                                    .core
+                                    .mark_profile_verified(&target_id, &version)
+                                {
+                                    Ok(profile) => {
+                                        shell.fm.toast = Some(ToastNotice {
+                                            message: format!(
+                                                "{} 检测通过：{}",
+                                                profile.name, version
+                                            ),
+                                            can_undo: false,
+                                        });
+                                    }
+                                    Err(err) => {
+                                        shell.fm.toast = Some(ToastNotice {
+                                            message: format!("保存检测结果失败：{}", err.message),
+                                            can_undo: false,
+                                        });
+                                    }
+                                },
+                                Err(err) => {
+                                    shell.fm.toast = Some(ToastNotice {
+                                        message: err.message,
+                                        can_undo: false,
+                                    });
+                                }
+                            }
+                            shell.refresh_profiles();
+                            if shell.fm.probing_profile.as_ref() == Some(&target_id) {
+                                shell.fm.probing_profile = None;
+                            }
+                            probe_updated = true;
+                        }
+                        if probe_updated {
+                            cx.notify();
+                        }
+                        let mut terminal_updated = false;
+                        for tab in &mut shell.fm.right_panel.tabs {
+                            if tab.mode != RightPanelMode::Terminal || !tab.term_started {
+                                continue;
+                            }
+                            let term_id = format!("right-term-{}", tab.id);
+                            let chunk = shell.runtime.terminal_drain(&term_id);
+                            if !chunk.is_empty() {
+                                tab.term_output.push_str(&normalize_terminal_output(&chunk));
+                                if tab.term_output.len() > 200_000 {
+                                    let mut cut = tab.term_output.len() - 200_000;
+                                    while cut < tab.term_output.len()
+                                        && !tab.term_output.is_char_boundary(cut)
+                                    {
+                                        cut += 1;
+                                    }
+                                    tab.term_output.drain(..cut);
+                                }
+                                terminal_updated = true;
+                            }
+                            let running = shell.runtime.terminal_is_running(&term_id);
+                            if tab.term_running != running {
+                                tab.term_running = running;
+                                terminal_updated = true;
+                            }
+                            let exit_code = if running {
+                                None
+                            } else {
+                                shell.runtime.terminal_exit_code(&term_id)
+                            };
+                            if tab.term_exit_code != exit_code {
+                                tab.term_exit_code = exit_code;
+                                terminal_updated = true;
+                            }
+                            if !running && !tab.term_running && tab.term_started {
+                                tab.term_started = false;
+                                terminal_updated = true;
+                            }
+                        }
+                        if terminal_updated {
+                            cx.notify();
+                        }
+                        // 若用户停留在当前流式会话底部附近（160px 内），平滑自动跟随最新输出
+                        if active_updated {
+                            let max_y = f32::from(shell.chat_scroll.max_offset().y).max(0.0);
+                            let cur_y = f32::from(shell.chat_scroll.offset().y);
+                            if max_y > 0.0 && (cur_y - (-max_y)).abs() <= 160.0 {
+                                shell.chat_scroll_spring.set_target(-max_y);
+                            }
+                        }
+                        let platform_events = shell.runtime.take_platform_events();
+                        if !platform_events.is_empty() {
+                            shell.handle_platform_events(platform_events, cx);
+                        }
+                        let tick_due = any_streaming
+                            && last_tick_notify.elapsed() >= Duration::from_millis(100);
+                        if had_events || tick_due {
+                            last_tick_notify = std::time::Instant::now();
+                            cx.notify();
+                        }
+                        // 轮询器常驻以消费托盘/通知点击等平台事件；无活动任务时已降频到 180ms。
+                        let _ = (&shell.live_sessions, &shell.fm.probing_profile);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_polling {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+    pub(crate) fn run_palette_target(&mut self, target: PaletteTarget, cx: &mut Context<Self>) {
+        self.fm.overlay = None;
+        match target {
+            PaletteTarget::Navigate(path) => self.fm.navigate_current(path),
+            PaletteTarget::Command("new_folder") => self.fm.create_folder(None),
+            PaletteTarget::Command("toggle_dual") => {
+                self.fm.dual_pane_enabled = !self.fm.dual_pane_enabled;
+                if !self.fm.dual_pane_enabled {
+                    self.fm.focused_secondary = false;
+                }
+            }
+            PaletteTarget::Command("toggle_preview") => {
+                self.toggle_aux_panel(AuxiliaryPanel::Preview, cx);
+                return;
+            }
+            PaletteTarget::Command("toggle_ops") => {
+                self.toggle_aux_panel(AuxiliaryPanel::Operations, cx);
+                return;
+            }
+            PaletteTarget::Command("toggle_hidden") => {
+                self.fm.show_hidden = !self.fm.show_hidden;
+            }
+            PaletteTarget::Command("toggle_sidebar") => {
+                self.fm.sidebar_collapsed = !self.fm.sidebar_collapsed;
+            }
+            PaletteTarget::Command("open_settings") => {
+                self.fm.open_settings_page();
+            }
+            PaletteTarget::Command("open_terminal") => {
+                self.fm.set_right_panel_mode(RightPanelMode::Terminal);
+                self.fm.right_terminal_focused = true;
+                self.fm.overlay = None;
+                cx.notify();
+                return;
+            }
+            PaletteTarget::Command("show_shortcuts") => {
+                self.fm.overlay = Some(FmOverlay::ShortcutsHelp);
+                cx.notify();
+                return;
+            }
+            PaletteTarget::Command("toggle_reduce_motion") => {
+                self.fm.settings.reduce_motion = !self.fm.settings.reduce_motion;
+                crate::motion::set_reduce_motion(self.fm.settings.reduce_motion);
+                self.fm.toast = Some(ToastNotice {
+                    message: if self.fm.settings.reduce_motion {
+                        "已开启减少动画".to_owned()
+                    } else {
+                        "已关闭减少动画".to_owned()
+                    },
+                    can_undo: false,
+                });
+            }
+            PaletteTarget::Command("theme_dark") => {
+                self.set_arke_theme(ArkeTheme::Dark, cx);
+                return;
+            }
+            PaletteTarget::Command("theme_gray") => {
+                self.set_arke_theme(ArkeTheme::Gray, cx);
+                return;
+            }
+            PaletteTarget::Command("theme_light") => {
+                self.set_arke_theme(ArkeTheme::Light, cx);
+                return;
+            }
+            PaletteTarget::Command(_) => {}
+            PaletteTarget::OpenSession {
+                project_id,
+                session_id,
+            } => {
+                let info = self.fm.host_project_by_id(project_id).and_then(|project| {
+                    project
+                        .sessions
+                        .iter()
+                        .find(|session| session.id == session_id)
+                        .map(|session| {
+                            (
+                                project.name.clone(),
+                                session.title.clone(),
+                                session.agent.clone(),
+                                session.db_session_id.clone(),
+                            )
+                        })
+                });
+                if let Some((project_name, title, agent, db_session_id)) = info {
+                    if let Some(db_id) = db_session_id {
+                        self.open_persisted_session(&project_name, &title, &agent, &db_id, cx);
+                    } else {
+                        self.fm.open_session_tab(&project_name, &title, &agent);
+                        self.spawn_git_probe_if_needed(cx);
+                    }
+                }
+            }
+            PaletteTarget::NewChatInProject { project_id } => {
+                self.fm.open_new_chat_tab(Some(project_id));
+                self.nav_open_spring.snap_to(0.0);
+            }
+        }
+        cx.notify();
+    }
+}
