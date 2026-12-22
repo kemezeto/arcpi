@@ -114,6 +114,9 @@ pub struct RightPanelTab {
     pub browse_path: Option<String>,
     pub entries: Vec<LocalDirEntry>,
     pub load_error: Option<String>,
+    /// 右侧文件面板搜索框与聚焦状态。
+    pub file_search: TextFieldState,
+    pub file_search_focused: bool,
     /// 右侧终端：输入框、累积输出与运行状态。
     pub term_input: TextFieldState,
     pub term_output: String,
@@ -138,6 +141,8 @@ impl RightPanelTab {
             browse_path: None,
             entries: Vec::new(),
             load_error: None,
+            file_search: TextFieldState::new("搜索当前目录…"),
+            file_search_focused: false,
             term_input: TextFieldState::new("输入命令后按 Enter 执行…"),
             term_output: String::new(),
             term_started: false,

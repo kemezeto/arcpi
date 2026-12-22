@@ -993,14 +993,18 @@ mod tests {
     #[test]
     fn terminal_shell_setting_roundtrips_and_normalizes_unknown_values() {
         let mut settings = SettingsState::default();
-        let mut persisted = PersistedSettings::default();
-        persisted.terminal_shell = "powershell".to_owned();
+        let persisted = PersistedSettings {
+            terminal_shell: "powershell".to_owned(),
+            ..Default::default()
+        };
         apply_settings(&mut settings, &persisted);
         assert_eq!(settings.terminal_shell, "powershell");
         assert_eq!(snapshot_settings(&settings).terminal_shell, "powershell");
 
-        let mut bad = PersistedSettings::default();
-        bad.terminal_shell = "cmd.exe & calc".to_owned();
+        let bad = PersistedSettings {
+            terminal_shell: "cmd.exe & calc".to_owned(),
+            ..Default::default()
+        };
         apply_settings(&mut settings, &bad);
         assert_eq!(settings.terminal_shell, "cmd");
     }

@@ -18,8 +18,8 @@ use std::time::Duration;
 use crate::active_chat_page::{render_active_chat_page, ChatAnimFrame};
 use crate::active_chat_popovers::{render_context_menu, render_git_menu, render_speed_menu};
 use crate::components::{
-    button, dialog_surface, icon, icon_button, keycap, menu_row, menu_surface, segment_item,
-    segmented_track, side_rule, ButtonSize, ButtonVariant, IconButtonSize,
+    blinking_caret, button, dialog_surface, icon, icon_button, keycap, menu_row, menu_surface,
+    segment_item, segmented_track, side_rule, ButtonSize, ButtonVariant, IconButtonSize,
 };
 use crate::file_changes_view::ChangeAnimState;
 use crate::fm_state::{
@@ -34,7 +34,7 @@ use crate::fm_views::{
     render_folder_open_icon, render_home_view, render_operations_panel, render_preview_panel,
 };
 use crate::icons::{agent_icon_path, LucideIcon};
-use crate::input::{utf8_to_utf16_offset, TextFieldState};
+use crate::input::{render_field_text_content, utf8_to_utf16_offset, TextFieldState};
 use crate::live_session::ClaudeLiveStore;
 use crate::motion::{fade_in, SpringSpec, SpringValue, MENU};
 use crate::new_chat_page::render_new_chat_page;
@@ -70,6 +70,7 @@ actions!(
         UndoActionCmd,
         QuickPreviewCmd,
         DeleteSelectedCmd,
+        RefreshFiles,
         CloseOverlay,
     ]
 );
@@ -128,6 +129,7 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-z", UndoActionCmd, None),
         KeyBinding::new("space", QuickPreviewCmd, None),
         KeyBinding::new("delete", DeleteSelectedCmd, None),
+        KeyBinding::new("f5", RefreshFiles, None),
         KeyBinding::new("escape", CloseOverlay, None),
     ]
 }
@@ -2107,6 +2109,81 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    pub(crate) fn refresh_active_file_workspace(&mut self, cx: &mut Context<Self>) {
+        let path = self.fm.current_path();
+        self.fm.invalidate_dir_cache(Some(&path));
+        self.fm.toast = Some(ToastNotice {
+            message: "已刷新当前目录".to_owned(),
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn copy_path_to_clipboard(&mut self, path: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+        self.fm.toast = Some(ToastNotice {
+            message: format!("已复制路径：{path}"),
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_path_in_right_files(&mut self, path: String, cx: &mut Context<Self>) {
+        let path_buf = PathBuf::from(&path);
+        let dir = if path_buf.is_dir() {
+            path
+        } else {
+            path_buf
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or(path)
+        };
+        self.fm.set_right_panel_mode(RightPanelMode::Files);
+        self.fm.refresh_right_panel_files(Some(dir.clone()));
+        self.fm.toast = Some(ToastNotice {
+            message: format!("已在右侧文件面板打开：{dir}"),
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_path_in_right_terminal(&mut self, dir: String, cx: &mut Context<Self>) {
+        self.fm.set_right_panel_mode(RightPanelMode::Terminal);
+        let target = if PathBuf::from(&dir).is_dir() {
+            dir
+        } else {
+            PathBuf::from(&dir)
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or(dir)
+        };
+        let tab_id = self.fm.right_panel.active_tab().map(|tab| tab.id);
+        if let Some(id) = tab_id {
+            let started = self
+                .fm
+                .right_panel
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .is_some_and(|tab| tab.term_started);
+            if started {
+                self.stop_right_terminal_tab(id);
+            }
+            if let Some(tab) = self.fm.right_panel.tabs.iter_mut().find(|tab| tab.id == id) {
+                tab.term_cwd = Some(target.clone());
+                tab.term_exit_code = None;
+                tab.term_output
+                    .push_str(&format!("[工作目录已切换到 {target}]\n"));
+            }
+        }
+        self.fm.right_terminal_focused = true;
+        self.fm.toast = Some(ToastNotice {
+            message: format!("右侧终端工作目录：{target}"),
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
     fn open_palette(&mut self, command_mode: bool, cx: &mut Context<Self>) {
         let mut input = TextFieldState::new(if command_mode {
             "输入命令…"
@@ -2346,6 +2423,16 @@ impl ArcPiShell {
         if self.fm.search_focused {
             return Some(&self.fm.search_query);
         }
+        if self.fm.path_input_focused {
+            return Some(&self.fm.path_input);
+        }
+        if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Files {
+            if let Some(tab) = self.fm.right_panel.active_tab() {
+                if tab.file_search_focused {
+                    return Some(&tab.file_search);
+                }
+            }
+        }
         if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Terminal
         {
             if let Some(tab) = self.fm.right_panel.active_tab() {
@@ -2430,6 +2517,24 @@ impl ArcPiShell {
         }
         if self.fm.search_focused {
             return Some(&mut self.fm.search_query);
+        }
+        if self.fm.path_input_focused {
+            return Some(&mut self.fm.path_input);
+        }
+        let files_panel =
+            self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Files;
+        let file_search_focused = files_panel
+            && self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.file_search_focused);
+        if file_search_focused {
+            return self
+                .fm
+                .right_panel
+                .active_tab_mut()
+                .map(|tab| &mut tab.file_search);
         }
         let terminal_panel = self.fm.right_panel.open
             && self.fm.right_panel.active_mode() == RightPanelMode::Terminal;
@@ -2801,6 +2906,74 @@ impl ArcPiShell {
             }
             cx.notify();
             return;
+        }
+
+        if self.fm.path_input_focused {
+            if key == "escape" {
+                self.fm.path_input_focused = false;
+            } else if key == "enter" {
+                let target = self.fm.path_input.value.trim().to_owned();
+                self.fm.path_input_focused = false;
+                if !target.is_empty() {
+                    let virtual_place =
+                        matches!(target.as_str(), "主页" | "此电脑" | "WSL" | "bot")
+                            || target.contains('/');
+                    if virtual_place || PathBuf::from(&target).is_dir() {
+                        self.fm.navigate_current(target.clone());
+                        self.fm.toast = Some(ToastNotice {
+                            message: format!("已前往：{target}"),
+                            can_undo: false,
+                        });
+                    } else {
+                        self.fm.toast = Some(ToastNotice {
+                            message: format!("目录不存在：{target}"),
+                            can_undo: false,
+                        });
+                    }
+                }
+            } else {
+                Self::handle_text_key(&mut self.fm.path_input, key, shift, ctrl, alt, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Files
+            && self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.file_search_focused)
+        {
+            if key == "escape" {
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    tab.file_search_focused = false;
+                    tab.file_search.clear();
+                }
+            } else if key == "enter" {
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    tab.file_search_focused = false;
+                }
+            } else if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                Self::handle_text_key(&mut tab.file_search, key, shift, ctrl, alt, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        // 文件工作区：Enter 打开当前选中项（目录进入，文件快速预览）。
+        if key == "enter"
+            && self.fm.overlay.is_none()
+            && self.fm.active_tab().kind == TabKind::Workspace
+            && self.fm.active_tab().agent.is_none()
+            && !self.fm.settings_open
+        {
+            if let Some(entry) = self.fm.selected_entry() {
+                self.open_entry(entry, cx);
+                cx.notify();
+                return;
+            }
         }
 
         if self.fm.right_panel.open
@@ -3391,7 +3564,7 @@ impl ArcPiShell {
                     .items_center()
                     .gap(px(S_4))
                     .child(rail_btn("rail-home", LucideIcon::House, "主页"))
-                    .child(rail_btn("rail-fav", LucideIcon::FolderCode, "项目1"))
+                    .child(rail_btn("rail-fav", LucideIcon::FolderCode, "主页"))
                     .child(rail_btn("rail-bot", LucideIcon::Bot, "bot"))
                     .child(rail_btn("rail-pc", LucideIcon::Laptop, "此电脑"))
                     .child(rail_btn("rail-wsl", LucideIcon::Terminal, "WSL")),
@@ -4621,7 +4794,12 @@ impl ArcPiShell {
     }
 
     /// 右侧工作区纸面区域（标签栏已在主布局中统一置于对话页与设置页上方或标题栏内）。
-    fn render_workspace(&self, palette: FmPalette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_workspace(
+        &self,
+        palette: FmPalette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let entries_primary = self.fm.visible_entries_for(&self.fm.active_tab().path);
         let active_path = self.fm.active_tab().path.clone();
 
@@ -4642,6 +4820,7 @@ impl ArcPiShell {
                 !self.fm.focused_secondary,
                 false,
                 palette,
+                window,
                 cx,
             ))
             .when(self.fm.dual_pane_enabled, |el| {
@@ -4654,6 +4833,7 @@ impl ArcPiShell {
                     self.fm.focused_secondary,
                     true,
                     palette,
+                    window,
                     cx,
                 ))
             })
@@ -4677,6 +4857,7 @@ impl ArcPiShell {
         focused: bool,
         is_secondary: bool,
         palette: FmPalette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let prefs = self.fm.prefs_for(path);
@@ -4698,7 +4879,7 @@ impl ArcPiShell {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(self.render_toolbar(path, &prefs, palette, cx))
+            .child(self.render_toolbar(path, &prefs, palette, window, cx))
             .child(self.render_pane_canvas(
                 id_prefix,
                 path,
@@ -4893,6 +5074,7 @@ impl ArcPiShell {
         cur_path: &str,
         prefs: &crate::fm_state::FolderPrefs,
         palette: FmPalette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let crumb = cur_path.trim_end_matches('\\');
@@ -4902,6 +5084,174 @@ impl ArcPiShell {
             .map(str::to_owned)
             .collect();
         let hover_bg = palette.wash();
+        let path_focused = self.fm.path_input_focused;
+        let path_for_edit = cur_path.to_owned();
+        let can_back = self
+            .fm
+            .tabs
+            .get(self.fm.active_tab_idx)
+            .is_some_and(|tab| tab.can_back());
+        let can_forward = self
+            .fm
+            .tabs
+            .get(self.fm.active_tab_idx)
+            .is_some_and(|tab| tab.can_forward());
+        self.fm.path_input.prepare_layout(14.0);
+        let path_layout_paint = self.fm.path_input.layout_cell();
+        let path_empty = self.fm.path_input.value.is_empty();
+        let path_edit_inner: AnyElement = if path_empty {
+            let mut row = div().flex().items_center().gap(px(1.0));
+            if path_focused {
+                row = row.child(blinking_caret("path-empty-caret", 16.0, palette.signal()));
+            }
+            row.child(self.fm.path_input.placeholder.clone())
+                .into_any_element()
+        } else {
+            render_field_text_content(
+                &self.fm.path_input,
+                &palette,
+                path_focused,
+                "path-caret",
+                16.0,
+                14.0,
+                window,
+            )
+            .into_any_element()
+        };
+        let address_bar: AnyElement = if path_focused {
+            div()
+                .id("path-editor")
+                .role(gpui::Role::TextInput)
+                .aria_label("工作区地址栏")
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h(px(H_CTL))
+                .px(px(S_8))
+                .rounded(px(R_8))
+                .bg(palette.wash())
+                .border_1()
+                .border_color(palette.signal_line())
+                .flex()
+                .items_center()
+                .text_size(px(FS_14))
+                .text_color(if path_empty {
+                    palette.text_subtle()
+                } else {
+                    palette.text()
+                })
+                .child(
+                    canvas(
+                        move |bounds, _w, _cx| {
+                            let l = f32::from(bounds.origin.x) + 8.0;
+                            let t = f32::from(bounds.origin.y);
+                            let w = (f32::from(bounds.size.width) - 16.0).max(0.0);
+                            let h = f32::from(bounds.size.height);
+                            let mut info = path_layout_paint.get().unwrap_or_default();
+                            info.left = l;
+                            info.top = t;
+                            info.width = w;
+                            info.height = h;
+                            path_layout_paint.set(Some(info));
+                        },
+                        |_bounds, (), _w, _cx| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+                .child(div().flex_1().min_w_0().child(path_edit_inner))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.fm.path_input_focused = true;
+                        this.fm.search_focused = false;
+                        this.fm.chat_reply_focused = false;
+                        this.fm.new_chat.focused = false;
+                        let byte = this
+                            .fm
+                            .path_input
+                            .byte_at_point(
+                                window,
+                                f32::from(ev.position.x),
+                                f32::from(ev.position.y),
+                            )
+                            .unwrap_or(this.fm.path_input.value.len());
+                        if ev.click_count >= 3 {
+                            this.fm.path_input.select_all();
+                        } else if ev.click_count == 2 {
+                            this.fm.path_input.select_word_at_byte(byte);
+                        } else {
+                            this.fm.path_input.set_caret_byte(byte, ev.modifiers.shift);
+                        }
+                        this.fm.path_input.dragging = true;
+                        cx.notify();
+                    }),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .id("path-crumbs")
+                .flex_1()
+                .min_w_0()
+                .h(px(H_CTL))
+                .px(px(S_8))
+                .rounded(px(R_8))
+                .bg(palette.wash())
+                .border_1()
+                .border_color(palette.line())
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_text()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.fm.path_input_focused = true;
+                    this.fm.path_input.set_value(path_for_edit.clone());
+                    this.fm.path_input.focus_end();
+                    this.fm.search_focused = false;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(S_2))
+                        .text_size(px(FS_14))
+                        .text_color(palette.text())
+                        .overflow_hidden()
+                        .child(icon(LucideIcon::ChevronRight, 12.0, palette.text_subtle()))
+                        .children(segments.iter().enumerate().map(|(i, seg)| {
+                            let target = if i == 0 && seg.ends_with(':') {
+                                format!("{seg}\\")
+                            } else {
+                                segments[..=i].join("\\")
+                            };
+                            div()
+                                .id(SharedString::from(format!("crumb-{i}")))
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(S_4))
+                                .px(px(S_6))
+                                .py(px(S_2))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(hover_bg))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.fm.navigate_current(target.clone());
+                                    cx.notify();
+                                }))
+                                .child(seg.clone())
+                                .child(icon(LucideIcon::ChevronRight, 12.0, palette.text_subtle()))
+                        })),
+                )
+                .child(icon(LucideIcon::Pencil, 12.0, palette.text_subtle()))
+                .into_any_element()
+        };
 
         div()
             .h(px(44.0))
@@ -4920,7 +5270,39 @@ impl ArcPiShell {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(S_6))
+                    .gap(px(S_4))
+                    .child(
+                        button(
+                            "path-back",
+                            "←",
+                            None,
+                            ButtonVariant::Quiet,
+                            ButtonSize::Small,
+                            &palette,
+                        )
+                        .when(!can_back, |el| el.opacity(0.4))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.fm.active_tab_mut().go_back() {
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .child(
+                        button(
+                            "path-forward",
+                            "→",
+                            None,
+                            ButtonVariant::Quiet,
+                            ButtonSize::Small,
+                            &palette,
+                        )
+                        .when(!can_forward, |el| el.opacity(0.4))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.fm.active_tab_mut().go_forward() {
+                                cx.notify();
+                            }
+                        })),
+                    )
                     .child(
                         icon_button(
                             "path-up",
@@ -4935,61 +5317,19 @@ impl ArcPiShell {
                             cx.notify();
                         })),
                     )
+                    .child(address_bar)
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(H_CTL))
-                            .px(px(S_8))
-                            .rounded(px(R_8))
-                            .bg(palette.wash())
-                            .border_1()
-                            .border_color(palette.line())
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(S_2))
-                                    .text_size(px(FS_14))
-                                    .text_color(palette.text())
-                                    .overflow_hidden()
-                                    .child(icon(
-                                        LucideIcon::ChevronRight,
-                                        12.0,
-                                        palette.text_subtle(),
-                                    ))
-                                    .children(segments.iter().enumerate().map(|(i, seg)| {
-                                        let target = if i == 0 && seg.ends_with(':') {
-                                            format!("{seg}\\")
-                                        } else {
-                                            segments[..=i].join("\\")
-                                        };
-                                        div()
-                                            .id(SharedString::from(format!("crumb-{i}")))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(S_4))
-                                            .px(px(S_6))
-                                            .py(px(S_2))
-                                            .rounded(px(4.0))
-                                            .cursor_pointer()
-                                            .hover(move |s| s.bg(hover_bg))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.fm.navigate_current(target.clone());
-                                                cx.notify();
-                                            }))
-                                            .child(seg.clone())
-                                            .child(icon(
-                                                LucideIcon::ChevronRight,
-                                                12.0,
-                                                palette.text_subtle(),
-                                            ))
-                                    })),
-                            )
-                            .child(icon(LucideIcon::ChevronDown, 13.0, palette.text_subtle())),
+                        icon_button(
+                            "path-refresh",
+                            LucideIcon::RefreshCw,
+                            IconButtonSize::Medium,
+                            false,
+                            true,
+                            &palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.refresh_active_file_workspace(cx);
+                        })),
                     ),
             )
             .child(
@@ -5156,6 +5496,7 @@ impl ArcPiShell {
         let prefs = self.fm.prefs_for(path);
         let entity_sel = cx.entity().clone();
         let entity_open = cx.entity().clone();
+        let entity_context = cx.entity().clone();
         let entity_sort = cx.entity().clone();
         let entity_nav = cx.entity().clone();
 
@@ -5189,6 +5530,20 @@ impl ArcPiShell {
                 cx.notify();
             });
         };
+        let on_context =
+            move |entry: MockEntry, x: f32, y: f32, _: &mut Window, cx: &mut gpui::App| {
+                entity_context.update(cx, |this, cx| {
+                    this.fm.focused_secondary = is_secondary;
+                    if is_secondary {
+                        this.fm.secondary_selected = Some(entry.name.clone());
+                    } else {
+                        this.fm.active_tab_mut().selected = Some(entry.name.clone());
+                    }
+                    this.fm.menu_anchor = Some((x, y));
+                    this.fm.overlay = Some(FmOverlay::FileEntryMenu { entry, x, y });
+                    cx.notify();
+                });
+            };
 
         let is_home = path == "主页" && self.fm.search_query.value.trim().is_empty();
 
@@ -5212,7 +5567,20 @@ impl ArcPiShell {
                 }),
             )
             .when(is_home, |el| {
-                el.child(render_home_view(id_prefix, &palette, on_nav))
+                let home_projects: Vec<(String, String)> = self
+                    .fm
+                    .host_projects
+                    .iter()
+                    .filter(|p| !p.archived && p.host == HostKind::ThisPc)
+                    .take(6)
+                    .map(|p| (p.name.clone(), p.path.clone()))
+                    .collect();
+                el.child(render_home_view(
+                    id_prefix,
+                    &home_projects,
+                    &palette,
+                    on_nav,
+                ))
             })
             .when(!is_home && prefs.view == ViewMode::Details, |el| {
                 el.child(render_details_view(
@@ -5224,12 +5592,14 @@ impl ArcPiShell {
                     &palette,
                     on_select.clone(),
                     on_open.clone(),
+                    on_context.clone(),
                     on_sort,
                 ))
             })
             .when(!is_home && prefs.view != ViewMode::Details, |el| {
                 el.child(render_alt_view(
-                    id_prefix, prefs.view, entries, selected, focused, &palette, on_select, on_open,
+                    id_prefix, prefs.view, entries, selected, focused, &palette, on_select,
+                    on_open, on_context,
                 ))
             })
     }
@@ -6414,6 +6784,107 @@ impl ArcPiShell {
                     })),
                 )
                 .into_any_element(),
+            FmOverlay::FileEntryMenu { entry, .. } => {
+                let entry = entry.clone();
+                let entry_name = entry.name.clone();
+                let full_path = entry.full_path();
+                let open_label = if entry.is_dir {
+                    "打开目录"
+                } else {
+                    "快速预览"
+                };
+                let entry_for_open = entry.clone();
+                let path_for_copy = full_path.clone();
+                let path_for_files = full_path.clone();
+                let path_for_term = full_path.clone();
+                menu_surface(244.0, &palette)
+                    .child(
+                        div()
+                            .px(px(S_8))
+                            .py(px(S_4))
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_subtle())
+                            .truncate()
+                            .child(entry_name),
+                    )
+                    .child(
+                        menu_row(
+                            "fctx-open",
+                            open_label,
+                            Some(LucideIcon::FileText),
+                            false,
+                            Some("Enter"),
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            this.open_entry(entry_for_open.clone(), cx);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        menu_row(
+                            "fctx-copy",
+                            "复制路径",
+                            Some(LucideIcon::ClipboardPaste),
+                            false,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            this.copy_path_to_clipboard(path_for_copy.clone(), cx);
+                        })),
+                    )
+                    .child(
+                        menu_row(
+                            "fctx-right-files",
+                            "在右侧文件面板打开",
+                            Some(LucideIcon::PanelRight),
+                            false,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            this.open_path_in_right_files(path_for_files.clone(), cx);
+                        })),
+                    )
+                    .child(
+                        menu_row(
+                            "fctx-right-term",
+                            "在右侧终端打开目录",
+                            Some(LucideIcon::Terminal),
+                            false,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            this.open_path_in_right_terminal(path_for_term.clone(), cx);
+                        })),
+                    )
+                    .child(
+                        menu_row(
+                            "fctx-refresh",
+                            "刷新",
+                            Some(LucideIcon::RefreshCw),
+                            false,
+                            Some("F5"),
+                            &palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            this.refresh_active_file_workspace(cx);
+                        })),
+                    )
+                    .into_any_element()
+            }
             FmOverlay::CommandPalette { input, selected } => {
                 let candidates = self.fm.palette_candidates(&input.value);
                 let is_cmd = input.value.trim_start().starts_with('>');
@@ -6468,82 +6939,116 @@ impl ArcPiShell {
                     )
                     .into_any_element()
             }
-            FmOverlay::QuickPreview { entry, preview } => dialog_surface(DIALOG_W, &palette)
-                .p(px(S_20))
-                .gap(px(S_16))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(FS_15))
-                                .font_weight(FW_STRONG)
-                                .text_color(palette.text())
-                                .child(format!("快速预览 · {}", entry.name)),
+            FmOverlay::QuickPreview { entry, preview } => {
+                let is_image = entry
+                    .name
+                    .rsplit_once('.')
+                    .map(|(_, ext)| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
                         )
-                        .child(
-                            icon_button(
-                                "qp-close",
-                                LucideIcon::X,
-                                IconButtonSize::Compact,
-                                false,
-                                true,
-                                &palette,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.fm.overlay = None;
-                                cx.notify();
-                            })),
-                        ),
-                )
-                .child(
-                    div()
-                        .py(px(S_20))
-                        .rounded(px(R_8))
-                        .bg(palette.surface())
-                        .border_1()
-                        .border_color(palette.line())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(render_entry_icon(entry, &palette, 64.0)),
-                )
-                .child(
-                    div()
-                        .text_size(px(FS_14))
-                        .text_color(palette.text_muted())
-                        .child(entry.summary.clone()),
-                )
-                .when_some(preview.clone(), |el, text| {
-                    el.child(
+                    })
+                    .unwrap_or(false);
+                let image_path = PathBuf::from(entry.full_path());
+                dialog_surface(DIALOG_W, &palette)
+                    .p(px(S_20))
+                    .gap(px(S_16))
+                    .child(
                         div()
-                            .id("quick-preview-scroll")
-                            .max_h(px(260.0))
-                            .w_full()
-                            .overflow_y_scroll()
-                            .p(px(S_12))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(FS_15))
+                                    .font_weight(FW_STRONG)
+                                    .text_color(palette.text())
+                                    .child(format!("快速预览 · {}", entry.name)),
+                            )
+                            .child(
+                                icon_button(
+                                    "qp-close",
+                                    LucideIcon::X,
+                                    IconButtonSize::Compact,
+                                    false,
+                                    true,
+                                    &palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.fm.overlay = None;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .py(px(S_20))
                             .rounded(px(R_8))
-                            .bg(palette.wash())
+                            .bg(palette.surface())
                             .border_1()
                             .border_color(palette.line())
-                            .mono_font()
-                            .text_size(px(FS_12))
-                            .line_height(px(18.0))
-                            .text_color(palette.text())
-                            .child(text),
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(render_entry_icon(entry, &palette, 64.0)),
                     )
-                })
-                .when(preview.is_none() && !entry.is_dir, |el| {
-                    el.child(
+                    .child(
                         div()
-                            .text_size(px(FS_12))
-                            .text_color(palette.text_subtle())
-                            .child("二进制文件或超过 64KB，不提供文本预览"),
+                            .text_size(px(FS_14))
+                            .text_color(palette.text_muted())
+                            .child(entry.summary.clone()),
                     )
-                })
-                .into_any_element(),
+                    .when(is_image, |el| {
+                        el.child(
+                            div()
+                                .w_full()
+                                .max_h(px(300.0))
+                                .rounded(px(R_8))
+                                .bg(palette.surface())
+                                .border_1()
+                                .border_color(palette.line())
+                                .p(px(S_8))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .overflow_hidden()
+                                .child(img(image_path.clone()).max_w(px(440.0)).max_h(px(280.0))),
+                        )
+                    })
+                    .when(!is_image, |el| {
+                        el.when_some(preview.clone(), |el, text| {
+                            el.child(
+                                div()
+                                    .id("quick-preview-scroll")
+                                    .max_h(px(260.0))
+                                    .w_full()
+                                    .overflow_y_scroll()
+                                    .p(px(S_12))
+                                    .rounded(px(R_8))
+                                    .bg(palette.wash())
+                                    .border_1()
+                                    .border_color(palette.line())
+                                    .mono_font()
+                                    .text_size(px(FS_12))
+                                    .line_height(px(18.0))
+                                    .text_color(palette.text())
+                                    .child(text),
+                            )
+                        })
+                        .when(preview.is_none() && !entry.is_dir, |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(FS_12))
+                                    .text_color(palette.text_subtle())
+                                    .child("二进制文件或超过 64KB，不提供文本预览"),
+                            )
+                        })
+                    })
+                    .into_any_element()
+            }
             FmOverlay::NewFolderModal { input } => dialog_surface(380.0, &palette)
                 .p(px(S_20))
                 .gap(px(S_16))
@@ -6628,6 +7133,7 @@ impl ArcPiShell {
                 Some((348.0, if detail_open { 422.0 } else { 306.0 }))
             }
             FmOverlay::SearchOptions => Some((256.0, 98.0)),
+            FmOverlay::FileEntryMenu { .. } => Some((244.0, 214.0)),
             _ => None,
         };
 
@@ -7226,6 +7732,11 @@ impl Render for ArcPiShell {
                             this.fm.settings.search_focused = false;
                             this.fm.new_chat.project_search_focused = false;
                             this.fm.right_terminal_focused = false;
+                            this.fm.path_input_focused = false;
+                            if let Some(tab) = this.fm.right_panel.active_tab_mut() {
+                                tab.file_search_focused = false;
+                                tab.term_search_focused = false;
+                            }
                             for thread in this.fm.chat_threads.values_mut() {
                                 thread.git_search_focused = false;
                             }
@@ -7318,6 +7829,13 @@ impl Render for ArcPiShell {
                     cx.notify();
                 }
             }))
+            .on_action(cx.listener(|this, _: &RefreshFiles, _, cx| {
+                if this.active_text_field().is_some() {
+                    cx.propagate();
+                    return;
+                }
+                this.refresh_active_file_workspace(cx);
+            }))
             .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
                 this.fm.overlay = None;
                 this.fm.search_focused = false;
@@ -7326,6 +7844,11 @@ impl Render for ArcPiShell {
                 this.fm.chat_reply_focused = false;
                 this.fm.new_chat.focused = false;
                 this.fm.right_terminal_focused = false;
+                this.fm.path_input_focused = false;
+                if let Some(tab) = this.fm.right_panel.active_tab_mut() {
+                    tab.file_search_focused = false;
+                    tab.term_search_focused = false;
+                }
                 this.text_menu = None;
                 this.right_panel_drag = None;
                 this.sidebar_drag = None;
@@ -7479,7 +8002,7 @@ impl Render for ArcPiShell {
                                     && !self.fm.is_split_active()
                                     && self.fm.active_tab().kind != TabKind::NewChat
                                     && self.fm.active_tab().agent.is_none(),
-                                |el| el.child(self.render_workspace(palette, cx)),
+                                |el| el.child(self.render_workspace(palette, window, cx)),
                             ),
                     ),
             )

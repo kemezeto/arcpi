@@ -5,7 +5,9 @@ use crate::components::{
     IconButtonSize,
 };
 use crate::file_icons::render_file_icon_for_name;
-use crate::fm_state::{format_file_size, FmOverlay, FmState, RightPanelMode, ToastNotice};
+use crate::fm_state::{
+    format_file_size, FmOverlay, FmState, LocalDirEntry, RightPanelMode, ToastNotice,
+};
 use crate::fm_views::render_folder_icon;
 use crate::icons::LucideIcon;
 use crate::input::render_field_text_content;
@@ -324,16 +326,61 @@ fn tab_mode_icon(mode: RightPanelMode) -> LucideIcon {
 
 fn render_files_browser(
     fm: &FmState,
+    window: &Window,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let active_tab = fm.right_panel.active_tab();
-    let browse_label = active_tab
-        .and_then(|t| t.browse_path.clone())
+    let Some(tab) = fm.right_panel.active_tab() else {
+        return div().into_any_element();
+    };
+    let tab_id = tab.id;
+    let browse_label = tab
+        .browse_path
+        .clone()
         .unwrap_or_else(|| "未选择项目目录".to_owned());
-    let entries = active_tab.map(|t| t.entries.clone()).unwrap_or_default();
-    let error = active_tab.and_then(|t| t.load_error.clone());
+    let has_dir = tab.browse_path.is_some();
+    let raw_entries = tab.entries.clone();
+    let error = tab.load_error.clone();
     let has_error = error.is_some();
+    let query = tab.file_search.value.trim().to_lowercase();
+    let entries: Vec<LocalDirEntry> = if query.is_empty() {
+        raw_entries
+    } else {
+        raw_entries
+            .into_iter()
+            .filter(|entry| entry.name.to_lowercase().contains(&query))
+            .collect()
+    };
+    let search_focused = tab.file_search_focused;
+    tab.file_search.prepare_layout(13.0);
+    let search_layout_paint = tab.file_search.layout_cell();
+    let search_empty = tab.file_search.value.is_empty();
+    let search_inner: AnyElement = if search_empty {
+        let mut row = div().flex().items_center().gap(px(1.0));
+        if search_focused {
+            row = row.child(blinking_caret(
+                "rp-files-search-empty-caret",
+                15.0,
+                palette.signal(),
+            ));
+        }
+        row.child(tab.file_search.placeholder.clone())
+            .into_any_element()
+    } else {
+        render_field_text_content(
+            &tab.file_search,
+            palette,
+            search_focused,
+            "rp-files-search-caret",
+            15.0,
+            13.0,
+            window,
+        )
+        .into_any_element()
+    };
+    let path_for_copy = browse_label.clone();
+    let path_for_main = browse_label.clone();
+    let path_for_term = browse_label.clone();
 
     div()
         .flex_1()
@@ -392,8 +439,195 @@ fn render_files_browser(
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.fm.refresh_right_panel_files(None);
+                        this.fm.toast = Some(ToastNotice {
+                            message: "已刷新文件列表".to_owned(),
+                            can_undo: false,
+                        });
                         cx.notify();
                     })),
+                ),
+        )
+        // 搜索框
+        .child(
+            div()
+                .w_full()
+                .px(px(S_8))
+                .py(px(S_6))
+                .border_b_1()
+                .border_color(palette.line())
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap(px(S_6))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("rp-files-search-box-{tab_id}")))
+                        .role(gpui::Role::TextInput)
+                        .aria_label("搜索当前目录")
+                        .relative()
+                        .h(px(30.0))
+                        .w_full()
+                        .px(px(S_8))
+                        .rounded(px(R_8))
+                        .bg(palette.wash())
+                        .border_1()
+                        .border_color(if search_focused {
+                            palette.signal_line()
+                        } else {
+                            palette.line()
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(S_6))
+                        .text_size(px(FS_13))
+                        .text_color(if search_empty {
+                            palette.text_subtle()
+                        } else {
+                            palette.text()
+                        })
+                        .child(icon(LucideIcon::Search, 13.0, palette.text_subtle()))
+                        .child(
+                            canvas(
+                                move |bounds, _w, _cx| {
+                                    let l = f32::from(bounds.origin.x) + 8.0;
+                                    let t = f32::from(bounds.origin.y);
+                                    let w = (f32::from(bounds.size.width) - 16.0).max(0.0);
+                                    let h = f32::from(bounds.size.height);
+                                    let mut info = search_layout_paint.get().unwrap_or_default();
+                                    info.left = l;
+                                    info.top = t;
+                                    info.width = w;
+                                    info.height = h;
+                                    search_layout_paint.set(Some(info));
+                                },
+                                |_bounds, (), _w, _cx| {},
+                            )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                        )
+                        .child(div().flex_1().min_w_0().child(search_inner))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.fm.right_terminal_focused = false;
+                                this.fm.path_input_focused = false;
+                                this.fm.chat_reply_focused = false;
+                                this.fm.new_chat.focused = false;
+                                this.fm.search_focused = false;
+                                this.fm.settings.search_focused = false;
+                                this.fm.overlay = None;
+                                this.text_menu = None;
+                                if let Some(tab) = this
+                                    .fm
+                                    .right_panel
+                                    .tabs
+                                    .iter_mut()
+                                    .find(|tab| tab.id == tab_id)
+                                {
+                                    tab.file_search_focused = true;
+                                    let byte = tab
+                                        .file_search
+                                        .byte_at_point(
+                                            window,
+                                            f32::from(ev.position.x),
+                                            f32::from(ev.position.y),
+                                        )
+                                        .unwrap_or(tab.file_search.value.len());
+                                    if ev.click_count >= 3 {
+                                        tab.file_search.select_all();
+                                    } else if ev.click_count == 2 {
+                                        tab.file_search.select_word_at_byte(byte);
+                                    } else {
+                                        tab.file_search.set_caret_byte(byte, ev.modifiers.shift);
+                                    }
+                                    tab.file_search.dragging = true;
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(tab) = this
+                                    .fm
+                                    .right_panel
+                                    .tabs
+                                    .iter_mut()
+                                    .find(|tab| tab.id == tab_id)
+                                {
+                                    tab.file_search_focused = true;
+                                }
+                                this.fm.right_terminal_focused = false;
+                                this.fm.path_input_focused = false;
+                                this.fm.overlay = None;
+                                this.text_menu =
+                                    Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(S_4))
+                        .when(has_dir, |el| {
+                            el.child(
+                                button(
+                                    "rp-files-copy",
+                                    "复制路径",
+                                    None,
+                                    ButtonVariant::Quiet,
+                                    ButtonSize::Small,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.copy_path_to_clipboard(path_for_copy.clone(), cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                button(
+                                    "rp-files-open-main",
+                                    "主区打开",
+                                    None,
+                                    ButtonVariant::Quiet,
+                                    ButtonSize::Small,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        let target = path_for_main.clone();
+                                        this.fm.open_folder_tab(target.clone());
+                                        this.fm.toast = Some(ToastNotice {
+                                            message: format!("已在主工作区打开：{target}"),
+                                            can_undo: false,
+                                        });
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                button(
+                                    "rp-files-open-term",
+                                    "终端打开",
+                                    None,
+                                    ButtonVariant::Quiet,
+                                    ButtonSize::Small,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.open_path_in_right_terminal(path_for_term.clone(), cx);
+                                    },
+                                )),
+                            )
+                        }),
                 ),
         )
         // 真实目录内容列表
@@ -419,18 +653,32 @@ fn render_files_browser(
                             .child(msg),
                     )
                 })
-                .when(entries.is_empty() && !has_error, |el| {
+                .when(!has_dir && !has_error, |el| {
                     el.child(
                         div()
                             .p(px(S_16))
                             .text_size(px(FS_13))
                             .text_color(palette.text_subtle())
-                            .child("此目录为空"),
+                            .child("当前会话未关联本地项目目录；可在主工作区打开目录后重试。"),
+                    )
+                })
+                .when(entries.is_empty() && !has_error && has_dir, |el| {
+                    el.child(
+                        div()
+                            .p(px(S_16))
+                            .text_size(px(FS_13))
+                            .text_color(palette.text_subtle())
+                            .child(if query.is_empty() {
+                                "此目录为空".to_owned()
+                            } else {
+                                format!("没有匹配“{}”的文件", query)
+                            }),
                     )
                 })
                 .children(entries.into_iter().enumerate().map(|(idx, item)| {
                     let is_dir = item.is_dir;
                     let next_path = item.path.clone();
+                    let copy_path = item.path.clone();
                     div()
                         .id(SharedString::from(format!("rp-entry-{idx}")))
                         .w_full()
@@ -450,6 +698,13 @@ fn render_files_browser(
                                 cx.notify();
                             }))
                         })
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.copy_path_to_clipboard(copy_path.clone(), cx);
+                            }),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -1441,7 +1696,7 @@ pub fn render_right_panel(
         .collect();
     let body = match mode {
         RightPanelMode::Launcher => render_launcher(palette, cx),
-        RightPanelMode::Files => render_files_browser(fm, palette, cx),
+        RightPanelMode::Files => render_files_browser(fm, window, palette, cx),
         RightPanelMode::Terminal => render_terminal_panel(fm, window, palette, cx),
         RightPanelMode::Git => render_git_panel(fm, palette, cx),
         RightPanelMode::Web => render_web_panel(fm, palette, cx),

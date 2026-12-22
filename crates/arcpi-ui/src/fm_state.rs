@@ -1539,6 +1539,11 @@ pub enum FmOverlay {
         entry: MockEntry,
         preview: Option<String>,
     },
+    FileEntryMenu {
+        entry: MockEntry,
+        x: f32,
+        y: f32,
+    },
     NewFolderModal {
         input: TextFieldState,
     },
@@ -1609,6 +1614,9 @@ pub struct FmState {
     pub show_hidden: bool,
     pub search_query: TextFieldState,
     pub search_focused: bool,
+    /// 主工作区可编辑地址栏。
+    pub path_input: TextFieldState,
+    pub path_input_focused: bool,
     pub search_include_subfolders: bool,
     pub search_folders_only: bool,
     pub folder_prefs: HashMap<String, FolderPrefs>,
@@ -1705,6 +1713,8 @@ impl FmState {
             show_hidden: false,
             search_query: TextFieldState::new(""),
             search_focused: false,
+            path_input: TextFieldState::new("输入本地目录路径，如 D:\\projects"),
+            path_input_focused: false,
             search_include_subfolders: false,
             search_folders_only: false,
             folder_prefs: prefs,
@@ -4113,7 +4123,7 @@ impl FmState {
                 continue;
             }
             let new_chat_label = format!("新建对话 · {}", project.name);
-            if matches(&new_chat_label) || matches(&project.path) {
+            if matches(&new_chat_label) || matches(&project.path) || matches("项目") {
                 out.push(PaletteCandidate {
                     label: new_chat_label,
                     hint: "项目",
@@ -4150,17 +4160,9 @@ impl FmState {
             }
         }
 
-        // 保留原有常用位置入口（兼容旧布局演示路径）
+        // 常用位置入口（真实项目已在上面按 host_projects 列出，不再保留占位项目）
         let places = [
-            ("主页", "首页卡片"),
-            ("D:\\", "数据盘"),
-            ("项目1", "常用项目"),
-            ("项目2", "常用项目"),
-            ("项目3", "常用项目"),
-            ("项目4", "常用项目"),
-            ("项目5", "常用项目"),
-            ("项目6", "常用项目"),
-            ("bot", "Agent 列表"),
+            ("主页", "首页"),
             ("此电脑", "设备与驱动器"),
             ("WSL", "Linux 子系统"),
         ];
@@ -4471,8 +4473,14 @@ mod tests {
     fn palette_candidates_switch_between_places_and_commands() {
         let state = FmState::new();
         let places = state.palette_candidates("项目");
-        assert_eq!(places.len(), 6);
-        assert!(matches!(places[0].target, PaletteTarget::Navigate(_)));
+        assert_eq!(places.len(), 4);
+        assert!(places
+            .iter()
+            .all(|c| matches!(c.target, PaletteTarget::NewChatInProject { .. })));
+        let home = state.palette_candidates("主页");
+        assert!(home
+            .iter()
+            .any(|c| matches!(&c.target, PaletteTarget::Navigate(p) if p == "主页")));
 
         let cmds = state.palette_candidates(">主题");
         assert_eq!(cmds.len(), 3);
@@ -5377,5 +5385,25 @@ mod tests {
         assert!(thread.git_repo_path.is_none());
         assert!(thread.git_changes.is_empty());
         assert_eq!(thread.git_behind, 0);
+    }
+
+    #[test]
+    fn pane_tab_history_back_and_forward_navigation_work() {
+        let mut tab = PaneTab::new(1, r"C:\tmp\a");
+        assert!(!tab.can_back());
+        assert!(!tab.can_forward());
+        tab.navigate(r"C:\tmp\b".to_owned());
+        tab.navigate(r"C:\tmp\c".to_owned());
+        assert!(tab.can_back());
+        assert!(tab.go_back());
+        assert_eq!(tab.path, r"C:\tmp\b");
+        assert!(tab.go_back());
+        assert_eq!(tab.path, r"C:\tmp\a");
+        assert!(!tab.go_back());
+        assert!(tab.go_forward());
+        assert_eq!(tab.path, r"C:\tmp\b");
+        tab.navigate(r"C:\tmp\d".to_owned());
+        assert!(!tab.can_forward());
+        assert_eq!(tab.path, r"C:\tmp\d");
     }
 }
