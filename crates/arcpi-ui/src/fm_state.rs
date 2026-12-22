@@ -4606,6 +4606,14 @@ mod tests {
         let cmds = state.palette_candidates(">主题");
         assert_eq!(cmds.len(), 3);
         assert!(matches!(cmds[0].target, PaletteTarget::Command(_)));
+        assert!(state
+            .palette_candidates(">终端")
+            .iter()
+            .any(|c| matches!(c.target, PaletteTarget::Command("open_terminal"))));
+        assert!(state
+            .palette_candidates(">快捷键")
+            .iter()
+            .any(|c| matches!(c.target, PaletteTarget::Command("show_shortcuts"))));
     }
 
     #[test]

@@ -696,6 +696,7 @@ mod tests {
             .expect("open session tab");
 
         fm.settings.stream_markdown = false;
+        fm.settings.reduce_motion = true;
         fm.settings.tab_strip_place = TabStripPlace::OwnRow;
         fm.dual_pane_enabled = true;
         fm.sidebar_collapsed = true;
@@ -723,6 +724,7 @@ mod tests {
         let restored = restore_ui_state(&core, &mut fm2);
         assert_eq!(restored.sidebar_width, Some(321.0));
         assert!(!fm2.settings.stream_markdown);
+        assert!(fm2.settings.reduce_motion);
         assert_eq!(fm2.settings.tab_strip_place, TabStripPlace::OwnRow);
         assert!(fm2.dual_pane_enabled);
         assert!(fm2.sidebar_collapsed);

@@ -708,6 +708,43 @@ fn footer_tag_color(tag: &str, palette: &FmPalette) -> gpui::Rgba {
     }
 }
 
+/// 关闭“流式 Markdown 排版”时的纯文本降级渲染。
+pub fn render_assistant_plain(
+    id_prefix: String,
+    parts: &[(bool, String)],
+    show_reply_dot: bool,
+    palette: &FmPalette,
+    cx: &mut Context<ArcPiShell>,
+) -> AnyElement {
+    let _ = cx;
+    let text = parts
+        .iter()
+        .map(|(is_code, text)| {
+            if *is_code {
+                format!("```\n{text}\n```")
+            } else {
+                text.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut root = div()
+        .w_full()
+        .min_w_0()
+        .text_size(px(FS_14))
+        .line_height(px(22.5))
+        .text_color(palette.text().alpha(0.88))
+        .child(text);
+    if show_reply_dot {
+        root = root.child(animated_typing_cursor(
+            SharedString::from(format!("{id_prefix}-plain-dot")),
+            16.0,
+            palette.text().alpha(0.6),
+        ));
+    }
+    root.into_any_element()
+}
+
 /// 方案 A（Codex 桌面端风）：克制字号、柔化正文、组内紧组间松、真实表格、可复制代码块与安静脚注。
 pub fn render_assistant_markdown(
     id_prefix: String,

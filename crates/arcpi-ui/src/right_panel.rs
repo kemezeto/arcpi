@@ -913,11 +913,18 @@ pub fn render_right_panel(
 ) -> impl IntoElement {
     let mode = fm.right_panel.active_mode();
     let active_idx = fm.right_panel.active_tab_idx;
-    let tabs_meta: Vec<(u64, RightPanelMode, String)> = fm
+    let tabs_meta: Vec<(u64, RightPanelMode, String, bool)> = fm
         .right_panel
         .tabs
         .iter()
-        .map(|t| (t.id, t.mode, t.title()))
+        .map(|t| {
+            (
+                t.id,
+                t.mode,
+                t.title(),
+                t.mode == RightPanelMode::Terminal && t.term_running,
+            )
+        })
         .collect();
     let body = match mode {
         RightPanelMode::Launcher => render_launcher(palette, cx),
@@ -999,7 +1006,7 @@ pub fn render_right_panel(
                                 .items_center()
                                 .gap(px(S_4))
                                 .children(tabs_meta.into_iter().enumerate().map(
-                                    |(idx, (tab_id, tab_mode, title))| {
+                                    |(idx, (tab_id, tab_mode, title, running))| {
                                         let is_active = idx == active_idx;
                                         let grp: SharedString =
                                             format!("rp-tab-grp-{tab_id}").into();
@@ -1050,6 +1057,15 @@ pub fn render_right_panel(
                                                 cx.notify();
                                             }))
                                             .child(icon(tab_mode_icon(tab_mode), 13.0, icon_color))
+                                            .when(running, |el| {
+                                                el.child(
+                                                    div()
+                                                        .size(px(6.0))
+                                                        .rounded_full()
+                                                        .flex_none()
+                                                        .bg(palette.signal()),
+                                                )
+                                            })
                                             .child(div().min_w_0().truncate().child(title))
                                             .child(
                                                 div()

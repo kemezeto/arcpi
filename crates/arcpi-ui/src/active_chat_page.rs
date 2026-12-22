@@ -15,7 +15,7 @@ use crate::fm_state::{
 use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::render_field_text_content;
-use crate::markdown_view::render_assistant_markdown;
+use crate::markdown_view::{render_assistant_markdown, render_assistant_plain};
 use crate::motion::{fade_in, fisheye_weight, MENU};
 use crate::right_panel::render_chat_corner_actions;
 use crate::shell::ArcPiShell;
@@ -368,6 +368,23 @@ pub fn render_active_chat_page(
                                 && is_last_turn
                                 && is_streaming
                                 && live_phase == LivePhase::Replying;
+                            let assistant_body = if fm.settings.stream_markdown {
+                                render_assistant_markdown(
+                                    format!("md-{asst_mi}"),
+                                    &parts,
+                                    show_reply_dot,
+                                    &palette,
+                                    cx,
+                                )
+                            } else {
+                                render_assistant_plain(
+                                    format!("md-{asst_mi}"),
+                                    &parts,
+                                    show_reply_dot,
+                                    &palette,
+                                    cx,
+                                )
+                            };
                             div()
                                 .w_full()
                                 .group(grp.clone())
@@ -375,13 +392,7 @@ pub fn render_active_chat_page(
                                 .flex_col()
                                 .gap(px(S_12))
                                 .when_some(trace_elem, |el, te| el.child(te))
-                                .child(render_assistant_markdown(
-                                    format!("md-{asst_mi}"),
-                                    &parts,
-                                    show_reply_dot,
-                                    &palette,
-                                    cx,
-                                ))
+                                .child(assistant_body)
                                 .when_some(
                                     changes.as_ref().filter(|s| !s.files.is_empty()),
                                     |el, set| {

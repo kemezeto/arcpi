@@ -50,8 +50,8 @@ use crate::runtime::SessionRuntime;
 use crate::settings_page::{render_settings_page, render_tab_strip_layout_choices};
 use crate::theme::{
     ArkeTheme, FmPalette, UiFont as _, DIALOG_W, DIALOG_W_WIDE, FS_12, FS_13, FS_14, FS_15,
-    FW_STRONG, H_BAR, H_CTL, H_ROW_SIDE, PAPER_GAP, RAIL_W, R_12, R_8, R_PAPER, R_ROW, SIDEBAR_W,
-    S_12, S_16, S_2, S_20, S_4, S_6, S_8, TILE_H, TILE_ICON,
+    FW_STRONG, H_BAR, H_CTL, H_CTL_SM, H_ROW_SIDE, PAPER_GAP, RAIL_W, R_12, R_8, R_FULL, R_PAPER,
+    R_ROW, SIDEBAR_W, S_12, S_16, S_2, S_20, S_4, S_6, S_8, TILE_H, TILE_ICON,
 };
 use crate::trace_view::TraceAnimState;
 use crate::ui_store;
@@ -1978,6 +1978,57 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    fn jump_to_first_pending_approval(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self
+            .fm
+            .chat_threads
+            .iter()
+            .find(|(_, thread)| !thread.pending_approvals.is_empty())
+            .map(|(key, _)| key.clone())
+        else {
+            return;
+        };
+        if let Some(idx) = self
+            .fm
+            .tabs
+            .iter()
+            .position(|tab| tab.chat_key() == key.as_str())
+        {
+            self.fm.select_tab(idx);
+            self.fm.overlay = None;
+            cx.notify();
+            return;
+        }
+        let mut target = None;
+        'outer: for project in &self.fm.host_projects {
+            for session in &project.sessions {
+                let session_key = FmState::session_chat_key(
+                    &project.name,
+                    &session.title,
+                    session.db_session_id.as_ref(),
+                );
+                if session_key == key {
+                    target = Some((
+                        project.name.clone(),
+                        session.title.clone(),
+                        session.agent.clone(),
+                        session.db_session_id.clone(),
+                    ));
+                    break 'outer;
+                }
+            }
+        }
+        if let Some((project_name, title, agent, Some(db_id))) = target {
+            self.open_persisted_session(&project_name, &title, &agent, &db_id, cx);
+        } else {
+            self.fm.toast = Some(ToastNotice {
+                message: "存在等待审批的会话，请从侧栏打开".to_owned(),
+                can_undo: false,
+            });
+        }
+        cx.notify();
+    }
+
     fn handle_text_key(
         field: &mut TextFieldState,
         key: &str,
@@ -2663,6 +2714,12 @@ impl ArcPiShell {
 
         let layout_menu_open = matches!(self.fm.overlay, Some(FmOverlay::LayoutMenu));
         let lead_w = self.effective_sidebar_w(window);
+        let pending_approvals = self
+            .fm
+            .chat_threads
+            .values()
+            .filter(|thread| !thread.pending_approvals.is_empty())
+            .count();
 
         div()
             .h(px(H_BAR))
@@ -2877,6 +2934,35 @@ impl ArcPiShell {
                         .flex_1()
                         .h_full()
                         .window_control_area(WindowControlArea::Drag),
+                )
+            })
+            .when(pending_approvals > 0, |el| {
+                el.child(
+                    div()
+                        .id("title-pending-approvals")
+                        .h(px(H_CTL_SM))
+                        .px(px(S_8))
+                        .mr(px(S_6))
+                        .rounded(px(R_FULL))
+                        .bg(palette.signal_wash())
+                        .border_1()
+                        .border_color(palette.signal_line())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(S_4))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(palette.signal_wash()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.jump_to_first_pending_approval(cx);
+                        }))
+                        .child(icon(LucideIcon::Shield, 12.0, palette.signal()))
+                        .child(
+                            div()
+                                .text_size(px(FS_12))
+                                .text_color(palette.signal())
+                                .child(format!("待审批 {pending_approvals}")),
+                        ),
                 )
             })
             .child(
