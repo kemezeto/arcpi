@@ -1,9 +1,10 @@
 use gpui::{canvas, div, prelude::*, px, rgb, svg, Context};
 
-use crate::components::{icon, icon_button, IconButtonSize};
-use crate::fm_state::{AuxiliaryPanel, ComposerProbes, FmOverlay, FmState, HostKind};
+use crate::components::{blinking_caret, icon, icon_button, IconButtonSize};
+use crate::fm_state::{ComposerProbes, FmOverlay, FmState, HostKind};
 use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
+use crate::right_panel::render_chat_corner_actions;
 use crate::shell::ArcPiShell;
 use crate::theme::{
     FmPalette, FS_12, FS_13, FS_14, FW_STRONG, R_8, R_FULL, R_PAPER, S_12, S_16, S_20, S_24, S_4,
@@ -19,13 +20,8 @@ pub fn render_new_chat_page(
 ) -> impl IntoElement {
     let draft = &fm.new_chat;
     let has_text = !draft.input.value.trim().is_empty();
-    let input_text = if draft.input.value.is_empty() {
-        "描述一个任务...".to_owned()
-    } else if draft.focused {
-        format!("{}|", draft.input.value)
-    } else {
-        draft.input.value.clone()
-    };
+    let input_focused = draft.focused;
+    let send_lit = has_text;
 
     let lower_agent = draft.agent.to_lowercase();
     let agent_color = if lower_agent.contains("claude") {
@@ -64,7 +60,7 @@ pub fn render_new_chat_page(
         .overflow_hidden()
         .flex()
         .flex_col()
-        // 右上角极简图标区
+        // 右上角三个拓展按钮（网格预留 / 项目文件目录 / 侧边面板启动器）
         .child(
             div()
                 .w_full()
@@ -74,50 +70,7 @@ pub fn render_new_chat_page(
                 .flex_none()
                 .items_center()
                 .justify_end()
-                .gap(px(S_4))
-                .child(icon_button(
-                    "nc-top-grid",
-                    LucideIcon::LayoutGrid,
-                    IconButtonSize::Medium,
-                    false,
-                    true,
-                    &palette,
-                ))
-                .child(
-                    icon_button(
-                        "nc-top-folder",
-                        LucideIcon::Folder,
-                        IconButtonSize::Medium,
-                        false,
-                        true,
-                        &palette,
-                    )
-                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        let pos = ev.position();
-                        this.fm.menu_anchor = Some((f32::from(pos.x), f32::from(pos.y)));
-                        this.fm.overlay = Some(FmOverlay::NewChatProjectMenu);
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    icon_button(
-                        "nc-top-panel",
-                        LucideIcon::PanelRight,
-                        IconButtonSize::Medium,
-                        fm.aux_panel == AuxiliaryPanel::Preview,
-                        true,
-                        &palette,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.fm.aux_panel = if this.fm.aux_panel == AuxiliaryPanel::Preview {
-                            AuxiliaryPanel::None
-                        } else {
-                            AuxiliaryPanel::Preview
-                        };
-                        cx.notify();
-                    })),
-                ),
+                .child(render_chat_corner_actions(fm, "nc", &palette, cx)),
         )
         // 中央垂直居中：问候语 + 任务输入卡 + 精简元信息栏（仅左侧主机与项目）
         .child(
@@ -223,11 +176,8 @@ pub fn render_new_chat_page(
                                                 .w_full()
                                                 .min_h(px(58.0))
                                                 .text_size(px(FS_14))
-                                                .text_color(if has_text {
-                                                    palette.text()
-                                                } else {
-                                                    palette.text_subtle()
-                                                })
+                                                .flex()
+                                                .items_start()
                                                 .cursor_text()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.fm.new_chat.focused = true;
@@ -236,7 +186,45 @@ pub fn render_new_chat_page(
                                                     this.fm.overlay = None;
                                                     cx.notify();
                                                 }))
-                                                .child(input_text),
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_wrap()
+                                                        .items_center()
+                                                        .gap(px(1.0))
+                                                        .when(draft.input.value.is_empty(), |el| {
+                                                            el.when(input_focused, |d| {
+                                                                d.child(blinking_caret(
+                                                                    "nc-caret-empty",
+                                                                    16.0,
+                                                                    palette.signal(),
+                                                                ))
+                                                            })
+                                                            .child(
+                                                                div()
+                                                                    .text_color(
+                                                                        palette.text_subtle(),
+                                                                    )
+                                                                    .child("描述一个任务..."),
+                                                            )
+                                                        })
+                                                        .when(!draft.input.value.is_empty(), |el| {
+                                                            el.child(
+                                                                div()
+                                                                    .text_color(palette.text())
+                                                                    .child(
+                                                                        draft.input.value.clone(),
+                                                                    ),
+                                                            )
+                                                            .when(input_focused, |d| {
+                                                                d.child(blinking_caret(
+                                                                    "nc-caret-text",
+                                                                    16.0,
+                                                                    palette.signal(),
+                                                                ))
+                                                            })
+                                                        }),
+                                                ),
                                         )
                                         // 卡片底部操作栏：左（+ / 审批模式）· 右（Agent 模型 / 发送按钮）
                                         .child(
@@ -408,7 +396,7 @@ pub fn render_new_chat_page(
                                                                 .id("nc-send-btn")
                                                                 .size(px(28.0))
                                                                 .rounded(px(R_FULL))
-                                                                .bg(if has_text {
+                                                                .bg(if send_lit {
                                                                     palette.signal()
                                                                 } else {
                                                                     palette.wash_strong()
@@ -416,8 +404,9 @@ pub fn render_new_chat_page(
                                                                 .flex()
                                                                 .items_center()
                                                                 .justify_center()
-                                                                .when(has_text, |el| {
+                                                                .when(send_lit, |el| {
                                                                     el.cursor_pointer()
+                                                                        .hover(|s| s.opacity(0.9))
                                                                 })
                                                                 .on_click(cx.listener(
                                                                     |this, _, _, cx| {
@@ -438,7 +427,7 @@ pub fn render_new_chat_page(
                                                                 .child(icon(
                                                                     LucideIcon::ArrowUp,
                                                                     14.0,
-                                                                    if has_text {
+                                                                    if send_lit {
                                                                         palette.on_accent
                                                                     } else {
                                                                         palette.text_disabled()

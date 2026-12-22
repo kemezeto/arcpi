@@ -1,6 +1,7 @@
 pub mod active_chat_page;
 pub mod active_chat_popovers;
 pub mod components;
+pub mod file_changes_view;
 pub mod fm_state;
 pub mod fm_views;
 pub mod icons;
@@ -8,6 +9,7 @@ pub mod input;
 pub mod motion;
 pub mod new_chat_page;
 pub mod new_chat_popovers;
+pub mod right_panel;
 pub mod runtime;
 pub mod settings_page;
 pub mod shell;

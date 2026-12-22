@@ -63,6 +63,115 @@ pub enum AuxiliaryPanel {
     Operations,
 }
 
+/// 聊天右侧拓展面板当前视图模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightPanelMode {
+    /// 启动页（「在侧边面板里打开」）
+    Launcher,
+    /// 当前项目目录真实文件浏览器
+    Files,
+    /// 右上角首个网格按钮预留视图
+    Apps,
+    Terminal,
+    Web,
+    Git,
+    Artifacts,
+    SideChat,
+    Requests,
+}
+
+impl RightPanelMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Launcher => "新建面板",
+            Self::Files => "文件",
+            Self::Apps => "看板",
+            Self::Terminal => "终端",
+            Self::Web => "网页",
+            Self::Git => "Git",
+            Self::Artifacts => "产物",
+            Self::SideChat => "侧聊",
+            Self::Requests => "请求",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalDirEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct RightPanelState {
+    pub open: bool,
+    pub expanded: bool,
+    pub mode: RightPanelMode,
+    pub browse_path: Option<String>,
+    pub entries: Vec<LocalDirEntry>,
+    pub load_error: Option<String>,
+}
+
+impl Default for RightPanelState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            expanded: false,
+            mode: RightPanelMode::Launcher,
+            browse_path: None,
+            entries: Vec::new(),
+            load_error: None,
+        }
+    }
+}
+
+/// 只读扫描指定本地目录（文件夹在前、名称不区分大小写排序，最多返回 250 项防卡顿）。
+pub fn read_local_dir(dir: &std::path::Path) -> Result<Vec<LocalDirEntry>, String> {
+    if !dir.exists() {
+        return Err(format!("目录不存在：{}", dir.display()));
+    }
+    let read = std::fs::read_dir(dir).map_err(|e| format!("无法读取目录：{e}"))?;
+    let mut items = Vec::new();
+    for entry in read.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let path = entry.path();
+        let meta = entry.metadata().ok();
+        let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+        let size_bytes = if is_dir {
+            0
+        } else {
+            meta.as_ref().map_or(0, |m| m.len())
+        };
+        items.push(LocalDirEntry {
+            name,
+            path: path.to_string_lossy().to_string(),
+            is_dir,
+            size_bytes,
+        });
+    }
+    items.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    items.truncate(250);
+    Ok(items)
+}
+
+pub fn format_file_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarSectionId {
     Home,
@@ -408,6 +517,37 @@ pub struct TraceGroup {
     pub steps: Vec<TraceStep>,
 }
 
+/// 助手回复末尾单个已修改文件（三级展开的 L2 文件行 + L3 内联 Diff）。
+#[derive(Debug, Clone)]
+pub struct ChangedFileEntry {
+    pub id: u64,
+    pub path: String,
+    pub additions: usize,
+    pub deletions: usize,
+    pub expanded: bool,
+    pub lines: Vec<(Option<usize>, String, DiffLineKind)>,
+    pub note: Option<String>,
+}
+
+/// 助手回复末尾的文件修改区（L1 汇总条 → L2 文件列表 → L3 内联 Diff）。
+#[derive(Debug, Clone)]
+pub struct FileChangeSet {
+    pub id: u64,
+    pub expanded: bool,
+    pub reverted: bool,
+    pub files: Vec<ChangedFileEntry>,
+}
+
+impl FileChangeSet {
+    pub fn total_additions(&self) -> usize {
+        self.files.iter().map(|f| f.additions).sum()
+    }
+
+    pub fn total_deletions(&self) -> usize {
+        self.files.iter().map(|f| f.deletions).sum()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ChatMessageItem {
     User {
@@ -419,6 +559,7 @@ pub enum ChatMessageItem {
     Assistant {
         parts: Vec<(bool, String)>, // (is_code, text)
         meta: String,
+        changes: Option<FileChangeSet>,
     },
 }
 
@@ -626,6 +767,91 @@ impl ChatThread {
                         (false, " 与 Diff 预览）。".to_owned()),
                     ],
                     meta: "20 小时前 · 用时 41 秒 · 103.6万 token".to_owned(),
+                    changes: Some(FileChangeSet {
+                        id: 1,
+                        expanded: false,
+                        reverted: false,
+                        files: vec![
+                            ChangedFileEntry {
+                                id: 101,
+                                path: "wms-mobile/src/styles/base.css".to_owned(),
+                                additions: 1,
+                                deletions: 0,
+                                expanded: false,
+                                lines: vec![
+                                    (
+                                        Some(1),
+                                        ".setting-group .van-cell {".to_owned(),
+                                        DiffLineKind::Context,
+                                    ),
+                                    (
+                                        Some(2),
+                                        "  padding: 13px 14px;".to_owned(),
+                                        DiffLineKind::Context,
+                                    ),
+                                    (
+                                        Some(3),
+                                        "  align-items: center;".to_owned(),
+                                        DiffLineKind::Added,
+                                    ),
+                                    (
+                                        Some(4),
+                                        "  font-size: 14px;".to_owned(),
+                                        DiffLineKind::Context,
+                                    ),
+                                    (
+                                        Some(5),
+                                        "  background: var(--surface);".to_owned(),
+                                        DiffLineKind::Context,
+                                    ),
+                                    (Some(6), "}".to_owned(), DiffLineKind::Context),
+                                ],
+                                note: Some("No newline at end of file".to_owned()),
+                            },
+                            ChangedFileEntry {
+                                id: 102,
+                                path: "wms-mobile/src/i18n/index.ts".to_owned(),
+                                additions: 4,
+                                deletions: 1,
+                                expanded: false,
+                                lines: vec![
+                                    (
+                                        Some(1),
+                                        "import { zhCN } from './zh-CN';".to_owned(),
+                                        DiffLineKind::Context,
+                                    ),
+                                    (
+                                        Some(2),
+                                        "import { en } from './en';".to_owned(),
+                                        DiffLineKind::Context,
+                                    ),
+                                    (
+                                        Some(3),
+                                        "import { hi } from './hi';".to_owned(),
+                                        DiffLineKind::Added,
+                                    ),
+                                    (Some(4), String::new(), DiffLineKind::Context),
+                                    (
+                                        Some(5),
+                                        "export const messages = { zhCN, en };".to_owned(),
+                                        DiffLineKind::Removed,
+                                    ),
+                                    (
+                                        Some(5),
+                                        "export const messages = {".to_owned(),
+                                        DiffLineKind::Added,
+                                    ),
+                                    (
+                                        Some(6),
+                                        "  zhCN, en, hi,".to_owned(),
+                                        DiffLineKind::Added,
+                                    ),
+                                    (Some(7), "};".to_owned(), DiffLineKind::Added),
+                                ],
+                                note: None,
+                            },
+                        ],
+                    }),
                 },
             ],
             tok_per_sec: 23,
@@ -1440,6 +1666,7 @@ pub struct FmState {
     pub secondary_selected: Option<String>,
     pub focused_secondary: bool,
     pub aux_panel: AuxiliaryPanel,
+    pub right_panel: RightPanelState,
     pub show_hidden: bool,
     pub search_query: TextFieldState,
     pub search_focused: bool,
@@ -1514,6 +1741,7 @@ impl FmState {
             secondary_selected: None,
             focused_secondary: false,
             aux_panel: AuxiliaryPanel::None,
+            right_panel: RightPanelState::default(),
             show_hidden: false,
             search_query: TextFieldState::new(""),
             search_focused: false,
@@ -1827,6 +2055,150 @@ impl FmState {
         thread.context_detail_open = !thread.context_detail_open;
     }
 
+    pub fn toggle_change_set(&mut self, key: &str, msg_idx: usize) {
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
+        if let Some(ChatMessageItem::Assistant {
+            changes: Some(set), ..
+        }) = thread.items.get_mut(msg_idx)
+        {
+            set.expanded = !set.expanded;
+        }
+    }
+
+    pub fn toggle_changed_file(&mut self, key: &str, msg_idx: usize, file_id: u64) {
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
+        if let Some(ChatMessageItem::Assistant {
+            changes: Some(set), ..
+        }) = thread.items.get_mut(msg_idx)
+        {
+            if let Some(file) = set.files.iter_mut().find(|f| f.id == file_id) {
+                file.expanded = !file.expanded;
+            }
+        }
+    }
+
+    pub fn expand_all_changed_files(&mut self, key: &str, msg_idx: usize) {
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
+        if let Some(ChatMessageItem::Assistant {
+            changes: Some(set), ..
+        }) = thread.items.get_mut(msg_idx)
+        {
+            let all_open = set.expanded && set.files.iter().all(|f| f.expanded);
+            if all_open {
+                for f in &mut set.files {
+                    f.expanded = false;
+                }
+            } else {
+                set.expanded = true;
+                for f in &mut set.files {
+                    f.expanded = true;
+                }
+            }
+        }
+    }
+
+    pub fn toggle_revert_change_set(&mut self, key: &str, msg_idx: usize) {
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
+        if let Some(ChatMessageItem::Assistant {
+            changes: Some(set), ..
+        }) = thread.items.get_mut(msg_idx)
+        {
+            set.reverted = !set.reverted;
+        }
+    }
+
+    pub fn active_project_path(&self) -> Option<String> {
+        self.new_chat
+            .project_id
+            .and_then(|pid| self.host_project_by_id(pid))
+            .map(|p| p.path.clone())
+    }
+
+    /// 切换右侧拓展面板；若已在同一模式则收起，切到 `Files` 时自动读取真实项目目录。
+    pub fn toggle_right_panel_mode(&mut self, mode: RightPanelMode) {
+        if self.right_panel.open && self.right_panel.mode == mode {
+            self.right_panel.open = false;
+            return;
+        }
+        self.right_panel.open = true;
+        self.right_panel.mode = mode;
+        if mode == RightPanelMode::Files {
+            let root = self.active_project_path();
+            self.refresh_right_panel_files(root);
+        }
+    }
+
+    pub fn close_right_panel(&mut self) {
+        self.right_panel.open = false;
+    }
+
+    pub fn toggle_right_panel_expand(&mut self) {
+        self.right_panel.expanded = !self.right_panel.expanded;
+    }
+
+    pub fn set_right_panel_mode(&mut self, mode: RightPanelMode) {
+        self.right_panel.open = true;
+        self.right_panel.mode = mode;
+        if mode == RightPanelMode::Files {
+            let dir = self
+                .right_panel
+                .browse_path
+                .clone()
+                .or_else(|| self.active_project_path());
+            self.refresh_right_panel_files(dir);
+        }
+    }
+
+    pub fn refresh_right_panel_files(&mut self, target_dir: Option<String>) {
+        let Some(dir_str) = target_dir
+            .or_else(|| self.right_panel.browse_path.clone())
+            .or_else(|| self.active_project_path())
+        else {
+            self.right_panel.browse_path = None;
+            self.right_panel.entries.clear();
+            self.right_panel.load_error = Some("当前未关联本地项目目录".to_owned());
+            return;
+        };
+        let path = std::path::Path::new(&dir_str);
+        match read_local_dir(path) {
+            Ok(entries) => {
+                self.right_panel.browse_path = Some(dir_str);
+                self.right_panel.entries = entries;
+                self.right_panel.load_error = None;
+            }
+            Err(err) => {
+                self.right_panel.browse_path = Some(dir_str);
+                self.right_panel.entries.clear();
+                self.right_panel.load_error = Some(err);
+            }
+        }
+    }
+
+    pub fn navigate_right_panel_parent(&mut self) {
+        let Some(cur) = self.right_panel.browse_path.clone() else {
+            return;
+        };
+        let path = std::path::Path::new(&cur);
+        if let Some(parent) = path.parent() {
+            let parent_str = parent.to_string_lossy().to_string();
+            if !parent_str.is_empty() && parent_str != cur {
+                self.refresh_right_panel_files(Some(parent_str));
+            }
+        }
+    }
+
     /// 切换或新建真实本地 Git 分支（通过 `arcpi_core::checkout_or_create_branch` 安全执行）。
     pub fn switch_or_create_chat_branch(&mut self, key: &str, raw_name: &str, create: bool) {
         let repo_path = self
@@ -1910,6 +2282,7 @@ impl FmState {
                 (false, "（Mock 响应，尚未接真实 Agent 进程）。".to_owned()),
             ],
             meta: "刚刚 · 用时 1.2 秒 · 1.4k token".to_owned(),
+            changes: None,
         });
         thread.context_pct = (thread.context_pct + 2).min(95);
         thread.sync_nav_items();
@@ -3297,5 +3670,72 @@ mod tests {
         );
         assert!(cx >= comp[0] && cx + 300.0 <= comp[2]);
         assert_eq!(cb, rb2);
+
+        // 文件修改区三级展开、全展开、撤销/恢复状态流转
+        if let ChatMessageItem::Assistant {
+            changes: Some(set), ..
+        } = &state.ensure_chat_thread(&key).items[2]
+        {
+            assert!(!set.expanded);
+            assert_eq!(set.total_additions(), 5);
+            assert_eq!(set.total_deletions(), 1);
+            assert!(!set.files[0].expanded);
+        } else {
+            panic!("expected sample file change set");
+        }
+        state.toggle_change_set(&key, 2);
+        if let ChatMessageItem::Assistant {
+            changes: Some(set), ..
+        } = &state.ensure_chat_thread(&key).items[2]
+        {
+            assert!(set.expanded);
+        }
+        state.toggle_changed_file(&key, 2, 101);
+        if let ChatMessageItem::Assistant {
+            changes: Some(set), ..
+        } = &state.ensure_chat_thread(&key).items[2]
+        {
+            assert!(set.files[0].expanded);
+            assert!(!set.files[1].expanded);
+        }
+        state.expand_all_changed_files(&key, 2);
+        if let ChatMessageItem::Assistant {
+            changes: Some(set), ..
+        } = &state.ensure_chat_thread(&key).items[2]
+        {
+            assert!(set.files.iter().all(|f| f.expanded));
+        }
+        state.toggle_revert_change_set(&key, 2);
+        if let ChatMessageItem::Assistant {
+            changes: Some(set), ..
+        } = &state.ensure_chat_thread(&key).items[2]
+        {
+            assert!(set.reverted);
+        }
+
+        // 右侧拓展面板模式切换与真实目录只读读取
+        let tmp = std::env::temp_dir().join(format!("arcpi-rp-test-{}", std::process::id()));
+        let sub = tmp.join("alpha_dir");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&sub).expect("create temp sub dir");
+        std::fs::write(tmp.join("z_file.txt"), b"hello").expect("write temp file");
+        let entries = read_local_dir(&tmp).expect("read temp dir");
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].is_dir);
+        assert_eq!(entries[0].name, "alpha_dir");
+        assert!(!entries[1].is_dir);
+        assert_eq!(entries[1].name, "z_file.txt");
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(read_local_dir(std::path::Path::new("__arcpi_missing_dir__")).is_err());
+
+        state.toggle_right_panel_mode(RightPanelMode::Launcher);
+        assert!(state.right_panel.open);
+        assert_eq!(state.right_panel.mode, RightPanelMode::Launcher);
+        state.toggle_right_panel_mode(RightPanelMode::Launcher);
+        assert!(!state.right_panel.open);
+        state.toggle_right_panel_mode(RightPanelMode::Apps);
+        assert!(state.right_panel.open && state.right_panel.mode == RightPanelMode::Apps);
+        state.toggle_right_panel_expand();
+        assert!(state.right_panel.expanded);
     }
 }

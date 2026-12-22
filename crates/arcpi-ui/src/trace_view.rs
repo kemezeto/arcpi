@@ -1,14 +1,71 @@
 use gpui::{div, prelude::*, px, rgb, rgba, Context, Rgba, SharedString};
 
-use crate::components::{icon, icon_button, IconButtonSize};
+use crate::components::{animated_chevron, icon, icon_button, IconButtonSize};
 use crate::fm_state::{DiffLineKind, ToastNotice, TraceGroup, TraceKind, TraceStep};
 use crate::icons::LucideIcon;
-use crate::motion::{fade_in_slide, BASE, FAST};
 use crate::shell::ArcPiShell;
 use crate::theme::{
     FmPalette, UiFont as _, FS_12, FS_13, FS_14, FW_STRONG, R_12, R_4, R_8, R_FULL, S_12, S_2, S_4,
     S_6, S_8,
 };
+
+/// 单个「执行过程」容器及其各步骤的实时双向弹簧展开进度（`0.0` 收起，`1.0` 展开）。
+#[derive(Clone, Debug)]
+pub struct TraceAnimState {
+    pub group_t: f32,
+    pub step_ts: Vec<(u64, f32)>,
+}
+
+impl TraceAnimState {
+    pub fn step_t(&self, step_id: u64) -> f32 {
+        self.step_ts
+            .iter()
+            .find(|(id, _)| *id == step_id)
+            .map(|(_, t)| *t)
+            .unwrap_or(0.0)
+    }
+}
+
+/// 估算单个步骤展开内容区高度，确保弹簧 `t == 1.0` 时不裁切任何文本。
+fn est_step_drawer_height(step: &TraceStep) -> f32 {
+    match step.kind {
+        TraceKind::Thought => {
+            let total = if step.show_translation && !step.thought_translated.is_empty() {
+                step.thought_translated.len()
+            } else {
+                step.thought_body.len()
+            };
+            let visible = if step.body_expanded || total <= 5 {
+                total
+            } else {
+                5
+            };
+            let has_more = total > 5;
+            // 顶部「推理记录/原文译文」栏 + 段落（按换行余量估算）+ 展开全部链接
+            52.0 + (visible as f32 * 40.0) + if has_more { 28.0 } else { 0.0 } + 24.0
+        }
+        TraceKind::ReadFile => {
+            let extra = if step.extra_lines_note.is_some() {
+                30.0
+            } else {
+                0.0
+            };
+            44.0 + (step.lines.len() as f32 * 24.0) + extra + 16.0
+        }
+        TraceKind::RunCommand => {
+            let cmd_lines = step
+                .command_text
+                .as_deref()
+                .unwrap_or(&step.detail)
+                .lines()
+                .count()
+                .max(1);
+            88.0 + (cmd_lines as f32 * 22.0) + (step.lines.len() as f32 * 22.0) + 32.0
+        }
+        TraceKind::EditFile => (step.lines.len() as f32 * 23.0) + 18.0,
+        TraceKind::CallTool | TraceKind::SearchFiles | TraceKind::WebFetch => 56.0,
+    }
+}
 
 struct KindStyle {
     glyph: LucideIcon,
@@ -163,13 +220,15 @@ fn render_trace_step(
     thread_key: String,
     group_id: u64,
     step: TraceStep,
-    is_first: bool,
-    is_last: bool,
+    step_t: f32,
+    pos: (bool, bool),
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
+    let (is_first, is_last) = pos;
     let sid = step.id;
-    let expanded = step.expanded;
+    let clamped_t = step_t.clamp(0.0, 1.0);
+    let expanded = clamped_t > 0.005;
     let st = kind_style(step.kind, palette);
     let is_mono_hdr = !matches!(step.kind, TraceKind::Thought | TraceKind::CallTool);
     let row_group: SharedString = format!("arcpi-tstep-{group_id}-{sid}").into();
@@ -288,19 +347,12 @@ fn render_trace_step(
                         .when(!expanded, |el| {
                             el.invisible().group_hover(row_group, |s| s.visible())
                         })
-                        .child(icon(
-                            if expanded {
-                                LucideIcon::ChevronDown
-                            } else {
-                                LucideIcon::ChevronRight
-                            },
-                            12.0,
-                            palette.text_subtle(),
-                        )),
+                        .child(animated_chevron(clamped_t, 12.0, palette.text_subtle())),
                 ),
         );
 
-    // 展开时直接挂在原标题行下方的内联内容区（无左侧竖色条）
+    // 展开与收回均使用双向弹簧高度 + 透明度裁剪，与文件修改区手感完全一致
+    let est_drawer_h = est_step_drawer_height(&step);
     let drawer = if expanded {
         let inner = match step.kind {
             TraceKind::Thought => {
@@ -699,19 +751,20 @@ fn render_trace_step(
                 .into_any_element(),
         };
 
-        let anim_id = SharedString::from(format!("tstep-drawer-{group_id}-{sid}"));
-        Some(fade_in_slide(
+        Some(
             div()
-                .relative()
                 .w_full()
-                .border_t_1()
-                .border_color(palette.line())
-                .child(inner),
-            anim_id,
-            0.0,
-            4.0,
-            FAST,
-        ))
+                .overflow_hidden()
+                .max_h(px((est_drawer_h * clamped_t).max(0.0)))
+                .opacity(clamped_t)
+                .child(
+                    div()
+                        .w_full()
+                        .border_t_1()
+                        .border_color(palette.line())
+                        .child(inner),
+                ),
+        )
     } else {
         None
     };
@@ -778,19 +831,30 @@ fn render_trace_step(
         .child(div().flex_1().min_w_0().child(step_container))
 }
 
-/// ArcPi 自研统一风格的「模型执行过程」容器卡片（原条就地展开、无割裂卡片、无侧边色条）。
+/// ArcPi 自研统一风格的「模型执行过程」容器卡片（原条就地展开、无割裂卡片、无侧边色条、双向弹簧动画）。
 pub fn render_trace_group(
     thread_key: String,
     group: TraceGroup,
+    anim: &TraceAnimState,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
     let gid = group.id;
-    let expanded = group.expanded;
+    let group_t = anim.group_t.clamp(0.0, 1.0);
+    let expanded = group_t > 0.005;
     let step_count = group.steps.len();
     let total_duration = format_total_duration(&group.steps);
     let toggle_key_top = thread_key.clone();
     let toggle_key_bottom = thread_key.clone();
+
+    let mut est_group_h: f32 = 56.0;
+    for s in &group.steps {
+        est_group_h += 38.0;
+        let st = anim.step_t(s.id).clamp(0.0, 1.0);
+        if st > 0.005 {
+            est_group_h += est_step_drawer_height(s) * st + 4.0;
+        }
+    }
 
     let mut pills: Vec<(TraceKind, usize)> = Vec::new();
     for k in [
@@ -825,12 +889,13 @@ pub fn render_trace_group(
                     .flex_col()
                     .gap(px(S_2))
                     .children(group.steps.into_iter().enumerate().map(|(si, step)| {
+                        let st = anim.step_t(step.id);
                         render_trace_step(
                             thread_key.clone(),
                             gid,
                             step,
-                            si == 0,
-                            si + 1 == step_count,
+                            st,
+                            (si == 0, si + 1 == step_count),
                             palette,
                             cx,
                         )
@@ -860,13 +925,14 @@ pub fn render_trace_group(
                     .child(icon(LucideIcon::ChevronUp, 12.0, palette.text_subtle()))
                     .child(format!("收起执行过程 · 共 {step_count} 步")),
             );
-        Some(fade_in_slide(
-            inner,
-            SharedString::from(format!("trace-group-anim-{gid}")),
-            0.0,
-            5.0,
-            BASE,
-        ))
+        Some(
+            div()
+                .w_full()
+                .overflow_hidden()
+                .max_h(px((est_group_h * group_t).max(0.0)))
+                .opacity(group_t)
+                .child(inner),
+        )
     } else {
         None
     };
@@ -905,15 +971,7 @@ pub fn render_trace_group(
                         .flex_wrap()
                         .items_center()
                         .gap(px(S_6))
-                        .child(icon(
-                            if expanded {
-                                LucideIcon::ChevronDown
-                            } else {
-                                LucideIcon::ChevronRight
-                            },
-                            14.0,
-                            palette.text_subtle(),
-                        ))
+                        .child(animated_chevron(group_t, 14.0, palette.text_subtle()))
                         .child(
                             div()
                                 .text_size(px(FS_14))

@@ -1,20 +1,23 @@
 use arcpi_core::{AppCore, ThemeMode};
 use gpui::{
-    actions, div, img, prelude::*, px, rgb, svg, Context, FocusHandle, Focusable, KeyBinding,
-    KeyDownEvent, MouseButton, Rgba, ScrollHandle, SharedString, Window, WindowControlArea,
+    actions, div, img, point, prelude::*, px, rgb, svg, Context, FocusHandle, Focusable,
+    KeyBinding, KeyDownEvent, MouseButton, Rgba, ScrollEvent, ScrollHandle, SharedString, Window,
+    WindowControlArea,
 };
+use std::collections::HashMap;
 
-use crate::active_chat_page::render_active_chat_page;
+use crate::active_chat_page::{render_active_chat_page, ChatAnimFrame};
 use crate::active_chat_popovers::{render_context_menu, render_git_menu, render_speed_menu};
 use crate::components::{
     button, dialog_surface, icon, icon_button, keycap, menu_row, menu_surface, segment_item,
     segmented_track, side_rule, ButtonSize, ButtonVariant, IconButtonSize,
 };
+use crate::file_changes_view::ChangeAnimState;
 use crate::fm_state::{
     clamp_menu_pos, clamp_menu_pos_above, clamp_menu_pos_above_right, composer_popover_pos,
-    AuxiliaryPanel, ComposerProbes, FmOverlay, FmState, HostKind, MockEntry, PaletteTarget,
-    PopoverAlign, PopoverBaseline, ProjectSortMode, SessionSortMode, SidebarSectionConfig,
-    SidebarSectionId, SortDir, SortField, TabKind, TabStripPlace, ViewMode,
+    AuxiliaryPanel, ChatMessageItem, ComposerProbes, FmOverlay, FmState, HostKind, MockEntry,
+    PaletteTarget, PopoverAlign, PopoverBaseline, ProjectSortMode, SessionSortMode,
+    SidebarSectionConfig, SidebarSectionId, SortDir, SortField, TabKind, TabStripPlace, ViewMode,
 };
 use crate::fm_views::{
     render_alt_view, render_details_view, render_entry_icon, render_folder_icon,
@@ -28,6 +31,7 @@ use crate::new_chat_popovers::{
     render_approval_menu, render_attach_menu, render_host_menu, render_model_menu,
     render_project_menu,
 };
+use crate::right_panel::{render_right_panel, RIGHT_PANEL_WIDTH, RIGHT_PANEL_WIDTH_WIDE};
 use crate::runtime::SessionRuntime;
 use crate::settings_page::{render_settings_page, render_tab_strip_layout_choices};
 use crate::theme::{
@@ -35,6 +39,7 @@ use crate::theme::{
     FW_STRONG, H_BAR, H_CTL, H_ROW_SIDE, PAPER_GAP, RAIL_W, R_12, R_8, R_PAPER, R_ROW, SIDEBAR_W,
     S_12, S_16, S_2, S_20, S_4, S_6, S_8, TILE_H, TILE_ICON,
 };
+use crate::trace_view::TraceAnimState;
 
 actions!(
     arcpi_fm,
@@ -103,8 +108,13 @@ pub struct ArcPiShell {
     theme: ArkeTheme,
     pub(crate) fm: FmState,
     pub(crate) chat_scroll: ScrollHandle,
+    pub(crate) chat_scroll_spring: SpringValue,
+    pub(crate) chat_scroll_tab_key: String,
     pub(crate) nav_wave_spring: SpringValue,
     pub(crate) nav_open_spring: SpringValue,
+    pub(crate) changes_springs: HashMap<String, SpringValue>,
+    pub(crate) trace_springs: HashMap<String, SpringValue>,
+    pub(crate) right_panel_spring: SpringValue,
     pub(crate) composer_probes: ComposerProbes,
 }
 
@@ -131,10 +141,185 @@ impl ArcPiShell {
             theme: ArkeTheme::from_mode(mode),
             fm,
             chat_scroll: ScrollHandle::new(),
+            chat_scroll_spring: SpringValue::new(0.0, SpringSpec::SCROLL),
+            chat_scroll_tab_key: String::new(),
             nav_wave_spring: SpringValue::new(0.0, SpringSpec::SNAPPY),
             nav_open_spring: SpringValue::new(0.0, SpringSpec::SMOOTH),
+            changes_springs: HashMap::new(),
+            trace_springs: HashMap::new(),
+            right_panel_spring: SpringValue::new(0.0, SpringSpec::SMOOTH),
             composer_probes: ComposerProbes::default(),
         }
+    }
+
+    /// 推进当前会话所有文件修改卡片（L2 文件列表与 L3 Diff 抽屉）的双向弹簧动画。
+    fn tick_changes_animations(
+        &mut self,
+        tab_key: &str,
+        window: &mut Window,
+    ) -> Vec<(usize, ChangeAnimState)> {
+        struct ChangeSpec {
+            msg_idx: usize,
+            group_open: bool,
+            files: Vec<(u64, bool)>,
+        }
+        let specs: Vec<ChangeSpec> = self
+            .fm
+            .chat_threads
+            .get(tab_key)
+            .map(|thread| {
+                thread
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(mi, item)| match item {
+                        ChatMessageItem::Assistant {
+                            changes: Some(set), ..
+                        } if !set.files.is_empty() => Some(ChangeSpec {
+                            msg_idx: mi,
+                            group_open: set.expanded,
+                            files: set.files.iter().map(|f| (f.id, f.expanded)).collect(),
+                        }),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut out = Vec::with_capacity(specs.len());
+        for ChangeSpec {
+            msg_idx: mi,
+            group_open,
+            files,
+        } in specs
+        {
+            let gkey = format!("{tab_key}#chg-{mi}");
+            let g_target = if group_open { 1.0 } else { 0.0 };
+            let g_spring = self
+                .changes_springs
+                .entry(gkey)
+                .or_insert_with(|| SpringValue::new(g_target, SpringSpec::SMOOTH));
+            g_spring.set_target(g_target);
+            let group_t = g_spring.tick(window);
+
+            let mut file_ts = Vec::with_capacity(files.len());
+            for (fid, open) in files {
+                let fkey = format!("{tab_key}#chg-{mi}-f-{fid}");
+                let f_target = if open { 1.0 } else { 0.0 };
+                let f_spring = self
+                    .changes_springs
+                    .entry(fkey)
+                    .or_insert_with(|| SpringValue::new(f_target, SpringSpec::SMOOTH));
+                f_spring.set_target(f_target);
+                file_ts.push((fid, f_spring.tick(window)));
+            }
+            out.push((mi, ChangeAnimState { group_t, file_ts }));
+        }
+        out
+    }
+
+    /// 推进当前会话所有「执行过程」容器及各步骤的双向弹簧动画。
+    fn tick_trace_animations(
+        &mut self,
+        tab_key: &str,
+        window: &mut Window,
+    ) -> Vec<(u64, TraceAnimState)> {
+        struct TraceSpec {
+            gid: u64,
+            group_open: bool,
+            steps: Vec<(u64, bool)>,
+        }
+        let specs: Vec<TraceSpec> = self
+            .fm
+            .chat_threads
+            .get(tab_key)
+            .map(|thread| {
+                thread
+                    .items
+                    .iter()
+                    .filter_map(|item| match item {
+                        ChatMessageItem::Trace(group) => Some(TraceSpec {
+                            gid: group.id,
+                            group_open: group.expanded,
+                            steps: group.steps.iter().map(|s| (s.id, s.expanded)).collect(),
+                        }),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut out = Vec::with_capacity(specs.len());
+        for TraceSpec {
+            gid,
+            group_open,
+            steps,
+        } in specs
+        {
+            let gkey = format!("{tab_key}#trc-{gid}");
+            let g_target = if group_open { 1.0 } else { 0.0 };
+            let g_spring = self
+                .trace_springs
+                .entry(gkey)
+                .or_insert_with(|| SpringValue::new(g_target, SpringSpec::SMOOTH));
+            g_spring.set_target(g_target);
+            let group_t = g_spring.tick(window);
+
+            let mut step_ts = Vec::with_capacity(steps.len());
+            for (sid, open) in steps {
+                let skey = format!("{tab_key}#trc-{gid}-s-{sid}");
+                let s_target = if open { 1.0 } else { 0.0 };
+                let s_spring = self
+                    .trace_springs
+                    .entry(skey)
+                    .or_insert_with(|| SpringValue::new(s_target, SpringSpec::SMOOTH));
+                s_spring.set_target(s_target);
+                step_ts.push((sid, s_spring.tick(window)));
+            }
+            out.push((gid, TraceAnimState { group_t, step_ts }));
+        }
+        out
+    }
+
+    /// 接管正文滚轮事件：触控板保持 1:1 跟手，鼠标阶梯滚轮通过 `SpringValue` 临界阻尼平滑滑行。
+    pub(crate) fn on_chat_scroll(
+        &mut self,
+        ev: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let delta = ev.delta.pixel_delta(window.line_height());
+        let dy = f32::from(delta.y);
+        let dx = f32::from(delta.x);
+        // 仅在纵向主导滚动时接管，横向滚动（如宽代码块）交给原生逻辑
+        if dy.abs() < 0.01 || dx.abs() > dy.abs() {
+            return;
+        }
+        let max_y = f32::from(self.chat_scroll.max_offset().y).max(0.0);
+        if max_y <= 0.0 {
+            return;
+        }
+
+        if ev.delta.precise() {
+            // 高精度触控板：直接 1:1 跟手并保持弹簧状态同步
+            let cur_y = f32::from(self.chat_scroll.offset().y);
+            let next_y = (cur_y + dy).clamp(-max_y, 0.0);
+            self.chat_scroll_spring.snap_to(next_y);
+            self.chat_scroll.set_offset(point(px(0.0), px(next_y)));
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        // 普通鼠标滚轮：阻止 GPUI 默认整格跳变，改由弹簧驱动顺滑惯性滚动
+        cx.stop_propagation();
+        if !self.chat_scroll_spring.is_animating() {
+            let cur_y = f32::from(self.chat_scroll.offset().y).clamp(-max_y, 0.0);
+            self.chat_scroll_spring.snap_to(cur_y);
+        }
+        let next_target = (self.chat_scroll_spring.target + dy * 1.15).clamp(-max_y, 0.0);
+        self.chat_scroll_spring.set_target(next_target);
+        cx.notify();
     }
 
     fn set_arke_theme(&mut self, next: ArkeTheme, cx: &mut Context<Self>) {
@@ -561,6 +746,7 @@ impl ArcPiShell {
             self.fm.search_focused
         };
 
+        let layout_menu_open = matches!(self.fm.overlay, Some(FmOverlay::LayoutMenu));
         let lead_w = if self.fm.sidebar_collapsed {
             RAIL_W
         } else {
@@ -603,18 +789,57 @@ impl ArcPiShell {
                         )
                     })
                     .child(
-                        icon_button(
-                            "nav-sidebar-toggle",
-                            LucideIcon::PanelLeft,
-                            IconButtonSize::Large,
-                            self.fm.sidebar_collapsed,
-                            false,
-                            &palette,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fm.sidebar_collapsed = !this.fm.sidebar_collapsed;
-                            cx.notify();
-                        })),
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(S_4))
+                            .when(!self.fm.sidebar_collapsed, |el| {
+                                el.child(
+                                    icon_button(
+                                        "tab-layout-btn",
+                                        LucideIcon::Pencil,
+                                        IconButtonSize::Large,
+                                        layout_menu_open,
+                                        false,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, ev: &gpui::ClickEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            let pos = ev.position();
+                                            this.fm.overlay = match this.fm.overlay {
+                                                Some(FmOverlay::LayoutMenu) => {
+                                                    this.fm.menu_anchor = None;
+                                                    None
+                                                }
+                                                _ => {
+                                                    this.fm.menu_anchor =
+                                                        Some((f32::from(pos.x), f32::from(pos.y)));
+                                                    Some(FmOverlay::LayoutMenu)
+                                                }
+                                            };
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(
+                                icon_button(
+                                    "nav-sidebar-toggle",
+                                    LucideIcon::PanelLeft,
+                                    IconButtonSize::Large,
+                                    self.fm.sidebar_collapsed,
+                                    false,
+                                    &palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.fm.sidebar_collapsed = !this.fm.sidebar_collapsed;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
                     ),
             )
             .when(tabs_in_title, |el| {
@@ -1877,8 +2102,6 @@ impl ArcPiShell {
         let hover_bg = palette.wash();
         let tab_h = if in_title { 30.0 } else { 32.0 };
         let tab_min_w = if in_title { 104.0 } else { 148.0 };
-        let layout_menu_open = matches!(self.fm.overlay, Some(FmOverlay::LayoutMenu));
-        let in_settings = self.fm.settings_open;
 
         div()
             .w_full()
@@ -2043,73 +2266,6 @@ impl ArcPiShell {
                         .window_control_area(WindowControlArea::Drag),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(S_4))
-                    .child(
-                        icon_button(
-                            "tab-layout-btn",
-                            LucideIcon::Pencil,
-                            IconButtonSize::Medium,
-                            layout_menu_open,
-                            true,
-                            &palette,
-                        )
-                        .on_click(cx.listener(
-                            |this, ev: &gpui::ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                let pos = ev.position();
-                                this.fm.overlay = match this.fm.overlay {
-                                    Some(FmOverlay::LayoutMenu) => {
-                                        this.fm.menu_anchor = None;
-                                        None
-                                    }
-                                    _ => {
-                                        this.fm.menu_anchor =
-                                            Some((f32::from(pos.x), f32::from(pos.y)));
-                                        Some(FmOverlay::LayoutMenu)
-                                    }
-                                };
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .when(!in_settings, |el| {
-                        el.child(
-                            icon_button(
-                                "tab-dual-pane",
-                                LucideIcon::Columns2,
-                                IconButtonSize::Medium,
-                                self.fm.dual_pane_enabled,
-                                true,
-                                &palette,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.fm.dual_pane_enabled = !this.fm.dual_pane_enabled;
-                                if !this.fm.dual_pane_enabled {
-                                    this.fm.focused_secondary = false;
-                                }
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            icon_button(
-                                "tab-preview-toggle",
-                                LucideIcon::PanelRight,
-                                IconButtonSize::Medium,
-                                self.fm.aux_panel == AuxiliaryPanel::Preview,
-                                true,
-                                &palette,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_aux_panel(AuxiliaryPanel::Preview, cx);
-                            })),
-                        )
-                    }),
-            )
     }
 
     /// 纸面内工具栏（44px Arke `h_ctx`，含地址栏 + Quiet 操作 + 凹陷轨道分段视图切换器）。
@@ -3486,11 +3642,47 @@ impl ArcPiShell {
 impl Render for ArcPiShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = FmPalette::for_arke_theme(self.theme);
-        let (nav_wave_center, nav_open_t) = if !self.fm.settings_open
+        let in_chat_view = !self.fm.settings_open
+            && (self.fm.active_tab().kind == TabKind::NewChat
+                || (self.fm.active_tab().kind == TabKind::Workspace
+                    && self.fm.active_tab().agent.is_some()));
+        let right_panel_target = if in_chat_view && self.fm.right_panel.open {
+            if self.fm.right_panel.expanded {
+                RIGHT_PANEL_WIDTH_WIDE
+            } else {
+                RIGHT_PANEL_WIDTH
+            }
+        } else {
+            0.0
+        };
+        self.right_panel_spring.set_target(right_panel_target);
+        let right_panel_w = self.right_panel_spring.tick(window);
+        let show_right_panel = in_chat_view && right_panel_w > 1.0;
+
+        let (nav_wave_center, nav_open_t, changes_anim, trace_anim) = if !self.fm.settings_open
             && self.fm.active_tab().kind == TabKind::Workspace
             && self.fm.active_tab().agent.is_some()
         {
             let key = self.fm.active_tab().path.clone();
+            if self.chat_scroll_tab_key != key {
+                self.chat_scroll_tab_key = key.clone();
+                let cur_y = f32::from(self.chat_scroll.offset().y);
+                self.chat_scroll_spring.snap_to(cur_y);
+            }
+            let max_y = f32::from(self.chat_scroll.max_offset().y).max(0.0);
+            if max_y <= 0.0 {
+                self.chat_scroll_spring.snap_to(0.0);
+            } else if self.chat_scroll_spring.is_animating() {
+                let clamped_target = self.chat_scroll_spring.target.clamp(-max_y, 0.0);
+                self.chat_scroll_spring.target = clamped_target;
+                let next_y = self.chat_scroll_spring.tick(window).clamp(-max_y, 0.0);
+                self.chat_scroll.set_offset(point(px(0.0), px(next_y)));
+            } else {
+                let cur_y = f32::from(self.chat_scroll.offset().y).clamp(-max_y, 0.0);
+                self.chat_scroll_spring.snap_to(cur_y);
+            }
+            let changes_anim = self.tick_changes_animations(&key, window);
+            let trace_anim = self.tick_trace_animations(&key, window);
             let (nav_active_idx, count, nav_hover_tick, nav_open) = self.fm.chat_nav_metrics(&key);
             let active_tick = nav_active_idx.min(count.saturating_sub(1));
             let target_wave = nav_hover_tick
@@ -3502,9 +3694,11 @@ impl Render for ArcPiShell {
             (
                 self.nav_wave_spring.tick(window),
                 self.nav_open_spring.tick(window),
+                changes_anim,
+                trace_anim,
             )
         } else {
-            (12.0, 0.0)
+            (12.0, 0.0, Vec::new(), Vec::new())
         };
 
         div()
@@ -3630,16 +3824,14 @@ impl Render for ArcPiShell {
                                                 palette,
                                                 cx,
                                             ))
-                                            .when(
-                                                self.fm.aux_panel == AuxiliaryPanel::Preview,
-                                                |el| {
-                                                    let sel = self.fm.selected_entry();
-                                                    el.child(render_preview_panel(
-                                                        sel.as_ref(),
-                                                        &palette,
-                                                    ))
-                                                },
-                                            ),
+                                            .when(show_right_panel, |el| {
+                                                el.child(render_right_panel(
+                                                    &self.fm,
+                                                    right_panel_w,
+                                                    &palette,
+                                                    cx,
+                                                ))
+                                            }),
                                     )
                                 },
                             )
@@ -3662,21 +3854,23 @@ impl Render for ArcPiShell {
                                                 &self.fm,
                                                 &self.chat_scroll,
                                                 self.composer_probes.clone(),
-                                                nav_wave_center,
-                                                nav_open_t,
+                                                ChatAnimFrame {
+                                                    nav_wave_center,
+                                                    nav_open_t,
+                                                    changes: &changes_anim,
+                                                    traces: &trace_anim,
+                                                },
                                                 palette,
                                                 cx,
                                             ))
-                                            .when(
-                                                self.fm.aux_panel == AuxiliaryPanel::Preview,
-                                                |el| {
-                                                    let sel = self.fm.selected_entry();
-                                                    el.child(render_preview_panel(
-                                                        sel.as_ref(),
-                                                        &palette,
-                                                    ))
-                                                },
-                                            ),
+                                            .when(show_right_panel, |el| {
+                                                el.child(render_right_panel(
+                                                    &self.fm,
+                                                    right_panel_w,
+                                                    &palette,
+                                                    cx,
+                                                ))
+                                            }),
                                     )
                                 },
                             )

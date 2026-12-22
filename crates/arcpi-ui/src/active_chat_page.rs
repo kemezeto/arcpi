@@ -3,17 +3,29 @@ use gpui::{
     ScrollHandle, SharedString,
 };
 
-use crate::components::{circular_progress_ring, icon, icon_button, IconButtonSize};
+use crate::components::{
+    blinking_caret, circular_progress_ring, icon, icon_button, IconButtonSize,
+};
+use crate::file_changes_view::{render_file_changes_card, ChangeAnimState};
 use crate::fm_state::{ChatMessageItem, ComposerProbes, FmOverlay, FmState, HostKind, ToastNotice};
 use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::motion::fisheye_weight;
+use crate::right_panel::render_chat_corner_actions;
 use crate::shell::ArcPiShell;
 use crate::theme::{
     FmPalette, UiFont as _, FS_12, FS_13, FS_14, FS_15, R_4, R_8, R_FULL, R_PAPER, S_12, S_16, S_2,
     S_20, S_24, S_4, S_6, S_8,
 };
-use crate::trace_view::render_trace_group;
+use crate::trace_view::{render_trace_group, TraceAnimState};
+
+/// 正式对话页当帧动画快照（保持 `render_active_chat_page` 参数精简）。
+pub struct ChatAnimFrame<'a> {
+    pub nav_wave_center: f32,
+    pub nav_open_t: f32,
+    pub changes: &'a [(usize, ChangeAnimState)],
+    pub traces: &'a [(u64, TraceAnimState)],
+}
 
 fn copy_toast(this: &mut ArcPiShell, msg: &'static str) {
     this.fm.toast = Some(ToastNotice {
@@ -27,23 +39,21 @@ pub fn render_active_chat_page(
     fm: &FmState,
     chat_scroll: &ScrollHandle,
     probes: ComposerProbes,
-    nav_wave_center: f32,
-    nav_open_t: f32,
+    anim: ChatAnimFrame<'_>,
     palette: FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
+    let nav_wave_center = anim.nav_wave_center;
+    let nav_open_t = anim.nav_open_t;
+    let changes_anim = anim.changes;
+    let trace_anim = anim.traces;
     let tab_key = fm.active_tab().path.clone();
     let thread = fm.ensure_chat_thread(&tab_key);
     let draft = &fm.new_chat;
     let reply_value = &fm.chat_reply_input.value;
     let has_text = !reply_value.trim().is_empty();
-    let input_text = if reply_value.is_empty() {
-        "回复...".to_owned()
-    } else if fm.chat_reply_focused {
-        format!("{reply_value}|")
-    } else {
-        reply_value.clone()
-    };
+    let input_focused = fm.chat_reply_focused;
+    let send_lit = has_text;
 
     let lower_agent = draft.agent.to_lowercase();
     let agent_color = if lower_agent.contains("claude") {
@@ -69,13 +79,87 @@ pub fn render_active_chat_page(
         HostKind::Wsl => LucideIcon::Terminal,
     };
 
+    // 将连续的 (Trace, Assistant) 合并为同一显示块：执行过程 → 输出正文 → 文件改动 → 悬浮操作/元信息条
+    enum DisplayItem {
+        User {
+            mi: usize,
+            text: String,
+            source: String,
+            timestamp: String,
+        },
+        AssistantTurn {
+            trace: Option<crate::fm_state::TraceGroup>,
+            asst_mi: usize,
+            parts: Vec<(bool, String)>,
+            meta: String,
+            changes: Option<crate::fm_state::FileChangeSet>,
+        },
+        TraceOnly(crate::fm_state::TraceGroup),
+    }
+
+    let raw_count = thread.items.len();
+    let mut item_to_display_idx = vec![0usize; raw_count];
+    let mut display_items: Vec<DisplayItem> = Vec::with_capacity(raw_count);
+    let mut iter = thread.items.into_iter().enumerate().peekable();
+    while let Some((mi, item)) = iter.next() {
+        let disp_idx = display_items.len();
+        item_to_display_idx[mi] = disp_idx;
+        match item {
+            ChatMessageItem::User {
+                text,
+                source,
+                timestamp,
+            } => display_items.push(DisplayItem::User {
+                mi,
+                text,
+                source,
+                timestamp,
+            }),
+            ChatMessageItem::Trace(group) => {
+                if matches!(iter.peek(), Some((_, ChatMessageItem::Assistant { .. }))) {
+                    if let Some((
+                        asst_mi,
+                        ChatMessageItem::Assistant {
+                            parts,
+                            meta,
+                            changes,
+                        },
+                    )) = iter.next()
+                    {
+                        item_to_display_idx[asst_mi] = disp_idx;
+                        display_items.push(DisplayItem::AssistantTurn {
+                            trace: Some(group),
+                            asst_mi,
+                            parts,
+                            meta,
+                            changes,
+                        });
+                    }
+                } else {
+                    display_items.push(DisplayItem::TraceOnly(group));
+                }
+            }
+            ChatMessageItem::Assistant {
+                parts,
+                meta,
+                changes,
+            } => display_items.push(DisplayItem::AssistantTurn {
+                trace: None,
+                asst_mi: mi,
+                parts,
+                meta,
+                changes,
+            }),
+        }
+    }
+
     let nav_key_leave = tab_key.clone();
     let nav_open = thread.nav_open;
     let nav_active = thread.nav_active_idx;
     let nav_hover = thread.nav_hover_tick;
     let nav_items = thread.nav_items.clone();
     let nav_item_count = nav_items.len();
-    let last_msg_idx = thread.items.len().saturating_sub(1);
+    let last_msg_idx = display_items.len().saturating_sub(1);
     let git_branch_opt = thread.git_branch.clone();
     let git_ahead = thread.git_ahead;
 
@@ -109,166 +193,227 @@ pub fn render_active_chat_page(
             div()
                 .id("active-chat-scroll")
                 .track_scroll(chat_scroll)
+                .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, window, cx| {
+                    this.on_chat_scroll(ev, window, cx);
+                }))
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .overflow_y_scroll()
                 .pl(px(40.0))
                 .pr(px(S_24))
-                .pt(px(S_24))
+                .pt(px(36.0))
                 .pb(px(52.0))
                 .flex()
                 .flex_col()
-                .children(thread.items.into_iter().enumerate().map(|(mi, item)| {
-                    let inner = match item {
-                                // 图 6：用户气泡悬浮显示来源、时间、编辑与复制图标
-                                ChatMessageItem::User {
-                                    text,
-                                    source,
-                                    timestamp,
-                                } => {
-                                    let grp: SharedString = format!("user-msg-{mi}").into();
+                .children(display_items.into_iter().map(|block| {
+                    let inner = match block {
+                        // 图 6：用户气泡悬浮显示来源、时间、编辑与复制图标
+                        DisplayItem::User {
+                            mi,
+                            text,
+                            source,
+                            timestamp,
+                        } => {
+                            let grp: SharedString = format!("user-msg-{mi}").into();
+                            div()
+                                .w_full()
+                                .group(grp.clone())
+                                .flex()
+                                .flex_col()
+                                .items_end()
+                                .gap(px(S_4))
+                                .child(
                                     div()
-                                        .w_full()
-                                        .group(grp.clone())
-                                        .flex()
-                                        .flex_col()
-                                        .items_end()
-                                        .gap(px(S_4))
-                                        .child(
-                                            div()
-                                                .max_w(px(560.0))
-                                                .px(px(16.0))
-                                                .py(px(10.0))
-                                                .rounded(px(14.0))
-                                                .bg(palette.wash_strong())
-                                                .text_size(px(FS_15))
-                                                .text_color(palette.text())
-                                                .child(text),
-                                        )
-                                        .child(
-                                            div()
-                                                .invisible()
-                                                .group_hover(grp, |s| s.visible())
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(S_8))
-                                                .text_size(px(FS_13))
-                                                .text_color(palette.text_subtle())
-                                                .child(format!("从 {source} 发送 · {timestamp}"))
-                                                .child(
-                                                    icon_button(
-                                                        format!("usr-edit-{mi}"),
-                                                        LucideIcon::Pencil,
-                                                        IconButtonSize::Compact,
-                                                        false,
-                                                        true,
-                                                        &palette,
-                                                    )
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.fm.chat_reply_focused = true;
-                                                        copy_toast(this, "Mock：编辑历史输入占位");
-                                                        cx.notify();
-                                                    })),
-                                                )
-                                                .child(
-                                                    icon_button(
-                                                        format!("usr-copy-{mi}"),
-                                                        LucideIcon::ClipboardPaste,
-                                                        IconButtonSize::Compact,
-                                                        false,
-                                                        true,
-                                                        &palette,
-                                                    )
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        copy_toast(this, "Mock：已复制用户输入");
-                                                        cx.notify();
-                                                    })),
-                                                ),
-                                        )
-                                        .into_any_element()
-                                }
-                                ChatMessageItem::Trace(group) => {
-                                    render_trace_group(tab_key.clone(), group, &palette, cx)
-                                        .into_any_element()
-                                }
-                                // 图 7：输出正文悬浮时下方显示复制、分支、时间/用时/token 信息
-                                ChatMessageItem::Assistant { parts, meta } => {
-                                    let grp: SharedString = format!("asst-msg-{mi}").into();
+                                        .max_w(px(560.0))
+                                        .px(px(16.0))
+                                        .py(px(10.0))
+                                        .rounded(px(14.0))
+                                        .bg(palette.wash_strong())
+                                        .text_size(px(FS_15))
+                                        .text_color(palette.text())
+                                        .child(text),
+                                )
+                                .child(
                                     div()
-                                        .w_full()
-                                        .group(grp.clone())
+                                        .invisible()
+                                        .group_hover(grp, |s| s.visible())
                                         .flex()
-                                        .flex_col()
+                                        .items_center()
                                         .gap(px(S_8))
+                                        .text_size(px(FS_13))
+                                        .text_color(palette.text_subtle())
+                                        .child(format!("从 {source} 发送 · {timestamp}"))
                                         .child(
-                                            div()
-                                                .w_full()
-                                                .flex()
-                                                .flex_wrap()
-                                                .items_center()
-                                                .gap(px(S_2))
-                                                .text_size(px(FS_15))
-                                                .text_color(palette.text())
-                                                .children(parts.into_iter().map(|(is_code, seg)| {
-                                                    if is_code {
-                                                        div()
-                                                            .px(px(6.0))
-                                                            .py(px(1.0))
-                                                            .rounded(px(R_4))
-                                                            .bg(palette.wash_strong())
-                                                            .text_size(px(FS_13))
-                                                            .mono_font()
-                                                            .text_color(palette.text())
-                                                            .child(seg)
-                                                            .into_any_element()
-                                                    } else {
-                                                        div().child(seg).into_any_element()
-                                                    }
-                                                })),
+                                            icon_button(
+                                                format!("usr-edit-{mi}"),
+                                                LucideIcon::Pencil,
+                                                IconButtonSize::Compact,
+                                                false,
+                                                true,
+                                                &palette,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.fm.chat_reply_focused = true;
+                                                copy_toast(this, "Mock：编辑历史输入占位");
+                                                cx.notify();
+                                            })),
                                         )
                                         .child(
-                                            div()
-                                                .invisible()
-                                                .group_hover(grp, |s| s.visible())
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(S_8))
-                                                .text_size(px(FS_13))
-                                                .text_color(palette.text_subtle())
-                                                .child(
-                                                    icon_button(
-                                                        format!("asst-copy-{mi}"),
-                                                        LucideIcon::ClipboardPaste,
-                                                        IconButtonSize::Compact,
-                                                        false,
-                                                        true,
-                                                        &palette,
-                                                    )
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        copy_toast(this, "Mock：已复制输出内容");
-                                                        cx.notify();
-                                                    })),
-                                                )
-                                                .child(
-                                                    icon_button(
-                                                        format!("asst-fork-{mi}"),
-                                                        LucideIcon::ArrowUpDown,
-                                                        IconButtonSize::Compact,
-                                                        false,
-                                                        true,
-                                                        &palette,
-                                                    )
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        copy_toast(this, "Mock：分叉对话占位");
-                                                        cx.notify();
-                                                    })),
-                                                )
-                                                .child(meta),
-                                        )
-                                        .into_any_element()
-                                }
+                                            icon_button(
+                                                format!("usr-copy-{mi}"),
+                                                LucideIcon::ClipboardPaste,
+                                                IconButtonSize::Compact,
+                                                false,
+                                                true,
+                                                &palette,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                copy_toast(this, "Mock：已复制用户输入");
+                                                cx.notify();
+                                            })),
+                                        ),
+                                )
+                                .into_any_element()
+                        }
+                        DisplayItem::TraceOnly(group) => {
+                            let fallback_trace = TraceAnimState {
+                                group_t: if group.expanded { 1.0 } else { 0.0 },
+                                step_ts: group
+                                    .steps
+                                    .iter()
+                                    .map(|s| (s.id, if s.expanded { 1.0 } else { 0.0 }))
+                                    .collect(),
                             };
+                            let t_anim = trace_anim
+                                .iter()
+                                .find(|(gid, _)| *gid == group.id)
+                                .map(|(_, a)| a)
+                                .unwrap_or(&fallback_trace);
+                            render_trace_group(tab_key.clone(), group, t_anim, &palette, cx)
+                                .into_any_element()
+                        }
+                        // 统一回答块：执行过程 → 输出正文 → 文件改动 → 悬浮操作/元信息条
+                        DisplayItem::AssistantTurn {
+                            trace,
+                            asst_mi,
+                            parts,
+                            meta,
+                            changes,
+                        } => {
+                            let grp: SharedString = format!("asst-msg-{asst_mi}").into();
+                            let trace_elem = trace.map(|group| {
+                                let fallback_trace = TraceAnimState {
+                                    group_t: if group.expanded { 1.0 } else { 0.0 },
+                                    step_ts: group
+                                        .steps
+                                        .iter()
+                                        .map(|s| (s.id, if s.expanded { 1.0 } else { 0.0 }))
+                                        .collect(),
+                                };
+                                let t_anim = trace_anim
+                                    .iter()
+                                    .find(|(gid, _)| *gid == group.id)
+                                    .map(|(_, a)| a)
+                                    .unwrap_or(&fallback_trace);
+                                render_trace_group(tab_key.clone(), group, t_anim, &palette, cx)
+                            });
+                            div()
+                                .w_full()
+                                .group(grp.clone())
+                                .flex()
+                                .flex_col()
+                                .gap(px(S_12))
+                                .when_some(trace_elem, |el, te| el.child(te))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(S_2))
+                                        .text_size(px(FS_15))
+                                        .text_color(palette.text())
+                                        .children(parts.into_iter().map(|(is_code, seg)| {
+                                            if is_code {
+                                                div()
+                                                    .px(px(6.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(R_4))
+                                                    .bg(palette.wash_strong())
+                                                    .text_size(px(FS_13))
+                                                    .mono_font()
+                                                    .text_color(palette.text())
+                                                    .child(seg)
+                                                    .into_any_element()
+                                            } else {
+                                                div().child(seg).into_any_element()
+                                            }
+                                        })),
+                                )
+                                .when_some(
+                                    changes.as_ref().filter(|s| !s.files.is_empty()),
+                                    |el, set| {
+                                        let fallback_anim = ChangeAnimState {
+                                            group_t: if set.expanded { 1.0 } else { 0.0 },
+                                            file_ts: set
+                                                .files
+                                                .iter()
+                                                .map(|f| (f.id, if f.expanded { 1.0 } else { 0.0 }))
+                                                .collect(),
+                                        };
+                                        let anim = changes_anim
+                                            .iter()
+                                            .find(|(idx, _)| *idx == asst_mi)
+                                            .map(|(_, a)| a)
+                                            .unwrap_or(&fallback_anim);
+                                        el.child(render_file_changes_card(
+                                            &tab_key, asst_mi, set, anim, &palette, cx,
+                                        ))
+                                    },
+                                )
+                                .child(
+                                    div()
+                                        .invisible()
+                                        .group_hover(grp, |s| s.visible())
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(S_8))
+                                        .text_size(px(FS_13))
+                                        .text_color(palette.text_subtle())
+                                        .child(
+                                            icon_button(
+                                                format!("asst-copy-{asst_mi}"),
+                                                LucideIcon::ClipboardPaste,
+                                                IconButtonSize::Compact,
+                                                false,
+                                                true,
+                                                &palette,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                copy_toast(this, "Mock：已复制输出内容");
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .child(
+                                            icon_button(
+                                                format!("asst-fork-{asst_mi}"),
+                                                LucideIcon::ArrowUpDown,
+                                                IconButtonSize::Compact,
+                                                false,
+                                                true,
+                                                &palette,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                copy_toast(this, "Mock：分叉对话占位");
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .child(meta),
+                                )
+                                .into_any_element()
+                        }
+                    };
                     div()
                         .w_full()
                         .flex()
@@ -276,6 +421,63 @@ pub fn render_active_chat_page(
                         .pb(px(S_20))
                         .child(div().w_full().max_w(px(820.0)).child(inner))
                 })),
+        )
+        // 顶部三段式柔化渐隐遮罩（与底部输入框上方呼应；左避开磁吸导航刻度轨，滚轮与点击完全穿透）
+        .child({
+            let surf = palette.surface();
+            let stop_top = surf.alpha(1.0);
+            let stop_1 = surf.alpha(0.72);
+            let stop_2 = surf.alpha(0.28);
+            let stop_0 = surf.alpha(0.0);
+            div()
+                .absolute()
+                .left(px(34.0))
+                .right_0()
+                .top_0()
+                .h(px(32.0))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(8.0))
+                        .bg(linear_gradient(
+                            180.0,
+                            linear_color_stop(stop_top, 0.0),
+                            linear_color_stop(stop_1, 1.0),
+                        )),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(11.0))
+                        .bg(linear_gradient(
+                            180.0,
+                            linear_color_stop(stop_1, 0.0),
+                            linear_color_stop(stop_2, 1.0),
+                        )),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(13.0))
+                        .bg(linear_gradient(
+                            180.0,
+                            linear_color_stop(stop_2, 0.0),
+                            linear_color_stop(stop_0, 1.0),
+                        )),
+                )
+        })
+        // 右上角三个拓展按钮（与新建对话页完全一致，点击从右侧弹簧滑出并缩小主内容区）
+        .child(
+            div()
+                .absolute()
+                .top(px(S_12))
+                .right(px(S_16))
+                .p(px(2.0))
+                .rounded(px(R_8))
+                .bg(palette.surface().alpha(0.88))
+                .child(render_chat_corner_actions(fm, "ac", &palette, cx)),
         )
         // Codex 风格磁吸鱼眼左侧对话导航栏（悬浮展开曲线 + 实时预览卡片 + 点击精准滚动跳转）
         .child(
@@ -322,9 +524,13 @@ pub fn render_active_chat_page(
                                 palette.line_strong()
                             };
                             let mapped_turn = i;
-                            let jump_idx = nav_items
+                            let raw_jump = nav_items
                                 .get(mapped_turn)
                                 .map(|c| c.item_idx)
+                                .unwrap_or(0);
+                            let jump_idx = item_to_display_idx
+                                .get(raw_jump)
+                                .copied()
                                 .unwrap_or(0);
                             let key_hov = tab_key.clone();
                             let key_clk = tab_key.clone();
@@ -380,7 +586,10 @@ pub fn render_active_chat_page(
                                 .children(nav_items.into_iter().enumerate().map(|(idx, item)| {
                                     let highlighted = hover_turn.unwrap_or(nav_active) == idx;
                                     let pick_key = tab_key.clone();
-                                    let jump_idx = item.item_idx;
+                                    let jump_idx = item_to_display_idx
+                                        .get(item.item_idx)
+                                        .copied()
+                                        .unwrap_or(0);
                                     div()
                                         .id(SharedString::from(format!("chat-nav-item-{idx}")))
                                         .h(px(34.0))
@@ -572,11 +781,8 @@ pub fn render_active_chat_page(
                                         .w_full()
                                         .min_h(px(42.0))
                                         .text_size(px(FS_15))
-                                        .text_color(if has_text {
-                                            palette.text()
-                                        } else {
-                                            palette.text_subtle()
-                                        })
+                                        .flex()
+                                        .items_start()
                                         .cursor_text()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.fm.chat_reply_focused = true;
@@ -586,7 +792,41 @@ pub fn render_active_chat_page(
                                             this.fm.overlay = None;
                                             cx.notify();
                                         }))
-                                        .child(input_text),
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap(px(1.0))
+                                                .when(reply_value.is_empty(), |el| {
+                                                    el.when(input_focused, |d| {
+                                                        d.child(blinking_caret(
+                                                            "ac-caret-empty",
+                                                            17.0,
+                                                            palette.signal(),
+                                                        ))
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .text_color(palette.text_subtle())
+                                                            .child("回复..."),
+                                                    )
+                                                })
+                                                .when(!reply_value.is_empty(), |el| {
+                                                    el.child(
+                                                        div()
+                                                            .text_color(palette.text())
+                                                            .child(reply_value.clone()),
+                                                    )
+                                                    .when(input_focused, |d| {
+                                                        d.child(blinking_caret(
+                                                            "ac-caret-text",
+                                                            17.0,
+                                                            palette.signal(),
+                                                        ))
+                                                    })
+                                                }),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -763,7 +1003,7 @@ pub fn render_active_chat_page(
                                                         .id("ac-send-btn")
                                                         .size(px(30.0))
                                                         .rounded(px(R_FULL))
-                                                        .bg(if has_text {
+                                                        .bg(if send_lit {
                                                             palette.signal()
                                                         } else {
                                                             palette.wash_strong()
@@ -771,7 +1011,10 @@ pub fn render_active_chat_page(
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
-                                                        .when(has_text, |el| el.cursor_pointer())
+                                                        .when(send_lit, |el| {
+                                                            el.cursor_pointer()
+                                                                .hover(|s| s.opacity(0.9))
+                                                        })
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             if this.fm.submit_chat_reply() {
                                                                 cx.notify();
@@ -780,7 +1023,7 @@ pub fn render_active_chat_page(
                                                         .child(icon(
                                                             LucideIcon::ArrowUp,
                                                             15.0,
-                                                            if has_text {
+                                                            if send_lit {
                                                                 palette.on_accent
                                                             } else {
                                                                 palette.text_disabled()
@@ -1048,7 +1291,18 @@ pub fn render_active_chat_page(
                                         .cursor_pointer()
                                         .hover(|s| s.bg(palette.wash_strong()))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.chat_scroll.scroll_to_item(last_msg_idx);
+                                            let max_y =
+                                                f32::from(this.chat_scroll.max_offset().y).max(0.0);
+                                            if max_y > 0.0 {
+                                                let cur_y = f32::from(this.chat_scroll.offset().y)
+                                                    .clamp(-max_y, 0.0);
+                                                if !this.chat_scroll_spring.is_animating() {
+                                                    this.chat_scroll_spring.snap_to(cur_y);
+                                                }
+                                                this.chat_scroll_spring.set_target(-max_y);
+                                            } else {
+                                                this.chat_scroll.scroll_to_item(last_msg_idx);
+                                            }
                                             cx.notify();
                                         }))
                                         .child(icon(

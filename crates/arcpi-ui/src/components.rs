@@ -1,5 +1,9 @@
-use gpui::{canvas, div, point, prelude::*, px, Div, PathBuilder, Rgba, SharedString, Stateful};
+use gpui::{
+    canvas, div, point, prelude::*, px, Animation, AnimationExt as _, Div, PathBuilder, Rgba,
+    SharedString, Stateful,
+};
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::time::Duration;
 
 use crate::icons::{lucide, LucideIcon};
 use crate::theme::{
@@ -446,6 +450,56 @@ pub fn check_mark(size_px: f32, color: Rgba) -> impl IntoElement {
             path.move_to(point(px(ox + w * 0.16), px(oy + h * 0.52)));
             path.line_to(point(px(ox + w * 0.40), px(oy + h * 0.76)));
             path.line_to(point(px(ox + w * 0.84), px(oy + h * 0.24)));
+            if let Ok(built) = path.build() {
+                window.paint_path(built, color);
+            }
+        },
+    )
+    .size(px(size_px))
+    .flex_none()
+}
+
+/// 输入框聚焦时的原生闪烁光标（基于 GPUI `Animation::repeat()`，失焦卸载后 0% 空闲 CPU）。
+pub fn blinking_caret(
+    id: impl Into<SharedString>,
+    height_px: f32,
+    color: Rgba,
+) -> impl IntoElement {
+    div()
+        .w(px(1.5))
+        .h(px(height_px))
+        .rounded(px(R_FULL))
+        .bg(color)
+        .flex_none()
+        .with_animation(
+            id.into(),
+            Animation::new(Duration::from_millis(1060)).repeat(),
+            |el, t| el.opacity(if t < 0.55 { 1.0 } else { 0.0 }),
+        )
+}
+
+/// 连续旋转矢量箭头（`t = 0.0` 指向右 `>`，`t = 1.0` 指向下 `⌄`），与手风琴弹簧高度完全同步。
+pub fn animated_chevron(t: f32, size_px: f32, color: Rgba) -> impl IntoElement {
+    let progress = t.clamp(0.0, 1.0);
+    canvas(
+        move |_b, _w, _cx| progress,
+        move |bounds, p, window, _cx| {
+            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let half = f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.24;
+            let angle = p * FRAC_PI_2;
+            let (sin_a, cos_a) = angle.sin_cos();
+            let rot = |dx: f32, dy: f32| {
+                point(
+                    px(cx + dx * cos_a - dy * sin_a),
+                    px(cy + dx * sin_a + dy * cos_a),
+                )
+            };
+
+            let mut path = PathBuilder::stroke(px(1.5));
+            path.move_to(rot(-half * 0.55, -half));
+            path.line_to(rot(half * 0.65, 0.0));
+            path.line_to(rot(-half * 0.55, half));
             if let Ok(built) = path.build() {
                 window.paint_path(built, color);
             }

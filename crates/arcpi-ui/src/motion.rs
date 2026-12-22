@@ -45,6 +45,14 @@ impl SpringSpec {
         epsilon: 0.003,
         vel_epsilon: 0.015,
     };
+
+    /// 临界阻尼惯性滚动（适合正文消息流鼠标滚轮顺滑过渡，几乎无回弹、收敛后 0% CPU）。
+    pub const SCROLL: Self = Self {
+        stiffness: 220.0,
+        damping: 30.0,
+        epsilon: 0.35,
+        vel_epsilon: 1.0,
+    };
 }
 
 /// 状态驱动弹簧值：中途切换目标时保留当前位置与速度，避免生硬跳变。
@@ -222,6 +230,21 @@ mod tests {
         s.set_target(2.0);
         assert_eq!(s.value, mid_val);
         assert_eq!(s.velocity, mid_vel);
+    }
+
+    #[test]
+    fn scroll_spring_glides_smoothly_without_overshoot() {
+        let mut s = SpringValue::new(0.0, SpringSpec::SCROLL);
+        let t0 = Instant::now();
+        s.set_target(-240.0);
+        let mut min_val = 0.0_f32;
+        for step in 1..=80 {
+            s.advance_at(t0 + Duration::from_millis(step * 16));
+            min_val = min_val.min(s.value);
+        }
+        assert!(min_val >= -242.0, "unexpected overshoot: {min_val}");
+        assert!(!s.is_animating());
+        assert_eq!(s.value, -240.0);
     }
 
     #[test]
