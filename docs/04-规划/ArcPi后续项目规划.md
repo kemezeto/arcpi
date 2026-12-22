@@ -1,6 +1,6 @@
 # ArcPi 后续项目完整规划
 
-> 文档状态：规划草案（待确认）
+> 文档状态：已实施（M1~M6 完成，外部阻塞与人工验收项见第 15 节）
 > 适用分支：`feat/roadmap-p0`（远端最新提交以仓库记录为准）
 > 编写日期：2026-12-22
 > 关联文档：`docs/01-需求/PRD.md`、`docs/02-架构/架构设计.md`、`docs/03-详细设计/`、`docs/decisions/ADR-001 ~ ADR-008`
@@ -430,3 +430,20 @@
 - 应用入口：`crates/arcpi-app/src/main.rs`、`runtime.rs`
 - 构建与安装：`installer/arcpi.iss`、`installer/build-installer.ps1`、`crates/arcpi-app/build.rs`
 - 文档与决策：`docs/01-需求/`、`docs/02-架构/`、`docs/03-详细设计/`、`docs/decisions/`
+
+
+---
+
+## 15. 实施状态（2026-12-22）
+
+- **M1 平台与设置**：Windows 托盘/菜单、系统通知点击定位会话、后台常驻、开机启动项、http/https 外链打开、未接入设置禁用标注（ADR-009）。
+- **M2 多 Agent**：Codex/Pi 完整 JSONL fixture、伪 CLI 进程级握手/工具/审批测试、多 Agent 文案统一（`docs/03-详细设计/多Agent协议与实机验收.md`）。本机仅安装 Claude Code 2.1.332；Codex/Pi CLI 未安装，实机端到端验收仍为外部阻塞项。
+- **M3 右侧栏/终端/文件**：只读 Git 状态面板（分支、ahead/behind、变更、刷新）；占位入口收敛；网页外链面板；终端 Shell/cwd/退出码/搜索/复制/ANSI；可编辑地址栏/历史/F5/右键菜单/图片预览；右侧文件搜索与联动；真实项目主页（ADR-010）。
+- **M4 分屏/性能/数据**：分屏广播、Ctrl+1~4、侧栏拖拽会话分屏；最近 80 条消息窗口、长回复折叠、Markdown/高亮缓存；Profile 选择、模型优先级与启动快照持久化；SQLite 备份/完整性检查/WAL checkpoint、日志脱敏、panic 记录、性能基线脚本与旧 Mock 清理（ADR-011）。
+- **M5 工程/无障碍**：`shell.rs` 拆分为 6 个子模块、ARIA 语义与 Esc 行为、快捷键同步、手工验收清单（ADR-012）。
+- **M6 发布/文档**：用户手册、发布与签名说明、版本一致性/冒烟脚本、release 构建与 Inno Setup 安装包、README 入口更新。
+- **外部前置条件**：
+  1. Codex / Pi 实机 CLI 未安装，待可用后按验收矩阵补实机记录；
+  2. 代码签名证书由发布方提供，当前安装包未签名（存在 SmartScreen 提示）；
+  3. 真实 GUI 流式帧率、三主题/DPI、托盘通知与安装包安装/卸载已提供手工清单与脚本，最终视觉确认需用户在桌面环境执行；
+  4. 按 `specs/ai-collab.md` R8 未修改现有 CI 配置（当前 CI 覆盖 main push 与 PR），如需全分支/tag 发布流水线需用户明确授权。

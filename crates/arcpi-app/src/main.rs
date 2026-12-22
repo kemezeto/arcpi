@@ -535,4 +535,18 @@ mod tests {
         assert!(!line.contains("secret-value"));
         assert!(line.contains("[REDACTED]"));
     }
+
+    #[test]
+    fn installer_manifest_version_matches_cargo_package_version() {
+        let iss = include_str!("../../../installer/arcpi.iss");
+        let version = env!("CARGO_PKG_VERSION");
+        assert!(iss.contains(&format!("#define AppVersion \"{version}\"")));
+        assert!(iss.contains(&format!("VersionInfoProductVersion={version}")));
+        let rc = include_str!("../arcpi.rc");
+        assert!(rc.contains("VERSIONINFO"));
+        assert!(
+            rc.contains(&format!("VALUE \"ProductVersion\", \"{version}\"")),
+            "rc: {rc}"
+        );
+    }
 }
