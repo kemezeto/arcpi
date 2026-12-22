@@ -2548,7 +2548,15 @@ impl FmState {
         }
     }
 
+    /// 当前对话关联的项目目录：优先按激活会话标签的线程键解析所属项目，
+    /// 新建对话页或未匹配时回退到新对话草稿所选项目。
     pub fn active_project_path(&self) -> Option<String> {
+        let tab = self.active_tab();
+        if tab.is_chat_tab() {
+            if let Some(path) = self.project_path_for_chat_key(tab.chat_key()) {
+                return Some(path);
+            }
+        }
         self.new_chat
             .project_id
             .and_then(|pid| self.host_project_by_id(pid))
@@ -4358,6 +4366,35 @@ mod tests {
             .as_deref()
             .is_some_and(|e| e.contains("登录")));
         assert!(exited.stream_started_at.is_none());
+    }
+
+    #[test]
+    fn active_project_path_resolves_from_active_session_tab() {
+        let mut state = FmState::new();
+        state.open_new_chat_tab(None);
+        assert_eq!(state.active_project_path(), None);
+
+        // 不经过新建对话页选择项目，直接打开既有会话标签时也应解析到会话所属项目目录
+        state.open_session_tab("arcpi", "实现会话流", "Claude Code");
+        assert_eq!(state.new_chat.project_id, None);
+        assert_eq!(
+            state.active_project_path().as_deref(),
+            Some("E:\\bio_inf\\arcpi")
+        );
+
+        // 新建对话页仍使用草稿所选项目
+        state.open_new_chat_tab(None);
+        let pid = state
+            .host_projects
+            .iter()
+            .find(|p| p.name == "arcpi")
+            .map(|p| p.id)
+            .expect("mock project");
+        state.new_chat.project_id = Some(pid);
+        assert_eq!(
+            state.active_project_path().as_deref(),
+            Some("E:\\bio_inf\\arcpi")
+        );
     }
 
     #[test]

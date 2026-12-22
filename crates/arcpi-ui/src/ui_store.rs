@@ -6,7 +6,8 @@ use arcpi_core::{AppCore, LayoutStateRecord};
 use serde::{Deserialize, Serialize};
 
 use crate::fm_state::{
-    FmState, HostKind, SessionSortMode, SettingsState, TabKind, TabStripPlace, UndoAction,
+    FmState, HostKind, RightPanelMode, RightPanelTab, SessionSortMode, SettingsState, TabKind,
+    TabStripPlace, UndoAction,
 };
 use crate::live_session::ensure_space_and_profile;
 
@@ -126,6 +127,51 @@ impl Default for ProjectUiPrefs {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PersistedRightPanelTab {
+    pub mode: String,
+    pub browse_path: Option<String>,
+}
+
+impl Default for PersistedRightPanelTab {
+    fn default() -> Self {
+        Self {
+            mode: right_panel_mode_str(RightPanelMode::Launcher).to_owned(),
+            browse_path: None,
+        }
+    }
+}
+
+fn right_panel_mode_str(mode: RightPanelMode) -> &'static str {
+    match mode {
+        RightPanelMode::Launcher => "launcher",
+        RightPanelMode::Files => "files",
+        RightPanelMode::Apps => "apps",
+        RightPanelMode::Terminal => "terminal",
+        RightPanelMode::Web => "web",
+        RightPanelMode::Git => "git",
+        RightPanelMode::Artifacts => "artifacts",
+        RightPanelMode::SideChat => "side_chat",
+        RightPanelMode::Requests => "requests",
+    }
+}
+
+fn parse_right_panel_mode(raw: &str) -> Option<RightPanelMode> {
+    match raw {
+        "launcher" => Some(RightPanelMode::Launcher),
+        "files" => Some(RightPanelMode::Files),
+        "apps" => Some(RightPanelMode::Apps),
+        "terminal" => Some(RightPanelMode::Terminal),
+        "web" => Some(RightPanelMode::Web),
+        "git" => Some(RightPanelMode::Git),
+        "artifacts" => Some(RightPanelMode::Artifacts),
+        "side_chat" => Some(RightPanelMode::SideChat),
+        "requests" => Some(RightPanelMode::Requests),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PersistedUiState {
@@ -134,6 +180,8 @@ pub struct PersistedUiState {
     pub dual_pane_enabled: bool,
     pub right_panel_open: bool,
     pub right_panel_width: Option<f32>,
+    pub right_panel_tabs: Vec<PersistedRightPanelTab>,
+    pub right_panel_active_tab: usize,
     pub project_prefs: HashMap<String, ProjectUiPrefs>,
 }
 
@@ -157,6 +205,16 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
         dual_pane_enabled: fm.dual_pane_enabled,
         right_panel_open: fm.right_panel.open,
         right_panel_width: fm.right_panel.custom_width,
+        right_panel_tabs: fm
+            .right_panel
+            .tabs
+            .iter()
+            .map(|tab| PersistedRightPanelTab {
+                mode: right_panel_mode_str(tab.mode).to_owned(),
+                browse_path: tab.browse_path.clone(),
+            })
+            .collect(),
+        right_panel_active_tab: fm.right_panel.active_tab_idx,
         project_prefs,
     }
 }
@@ -268,6 +326,35 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
                     }
                 }
             }
+        }
+    }
+
+    // 右侧拓展栏标签在激活会话恢复之后再重建，确保 Files 标签能从当前项目目录读取内容
+    if !loaded.ui.right_panel_tabs.is_empty() {
+        let mut tabs = Vec::new();
+        for persisted in &loaded.ui.right_panel_tabs {
+            let Some(mode) = parse_right_panel_mode(&persisted.mode) else {
+                continue;
+            };
+            let mut tab = RightPanelTab::new(tabs.len() as u64 + 1, mode);
+            tab.browse_path = persisted.browse_path.clone();
+            tabs.push(tab);
+        }
+        if !tabs.is_empty() {
+            let active = loaded.ui.right_panel_active_tab.min(tabs.len() - 1);
+            fm.right_panel.next_tab_id = tabs.len() as u64 + 1;
+            fm.right_panel.tabs = tabs;
+            for idx in 0..fm.right_panel.tabs.len() {
+                fm.right_panel.active_tab_idx = idx;
+                if fm.right_panel.active_mode() == RightPanelMode::Files {
+                    let target = fm
+                        .right_panel
+                        .active_tab()
+                        .and_then(|tab| tab.browse_path.clone());
+                    fm.refresh_right_panel_files(target);
+                }
+            }
+            fm.right_panel.active_tab_idx = active;
         }
     }
 
@@ -541,6 +628,11 @@ mod tests {
         fm.sidebar_collapsed = true;
         fm.right_panel.open = true;
         fm.right_panel.custom_width = Some(512.0);
+        fm.right_panel.tabs = vec![
+            RightPanelTab::new(1, RightPanelMode::Files),
+            RightPanelTab::new(2, RightPanelMode::Git),
+        ];
+        fm.right_panel.active_tab_idx = 1;
         if let Some(project) = fm.host_projects.iter_mut().find(|p| p.id == pid) {
             project.archived = true;
             project.pinned_local = true;
@@ -563,6 +655,13 @@ mod tests {
         assert!(fm2.sidebar_collapsed);
         assert!(fm2.right_panel.open);
         assert_eq!(fm2.right_panel.custom_width, Some(512.0));
+        let modes: Vec<RightPanelMode> = fm2.right_panel.tabs.iter().map(|tab| tab.mode).collect();
+        assert_eq!(modes, vec![RightPanelMode::Files, RightPanelMode::Git]);
+        assert_eq!(fm2.right_panel.active_tab_idx, 1);
+        // 文件标签页从会话所属项目目录恢复并重新列出内容
+        let files_tab = &fm2.right_panel.tabs[0];
+        assert_eq!(files_tab.browse_path.as_deref(), Some(cwd.as_str()));
+        assert!(files_tab.load_error.is_none());
         let restored_project = fm2
             .host_projects
             .iter()
