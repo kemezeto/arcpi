@@ -212,14 +212,37 @@ pub fn render_new_chat_page(
                                                         .flex()
                                                         .items_center()
                                                         .gap(px(S_4))
-                                                        .child(icon_button(
-                                                            "nc-attach-btn",
-                                                            LucideIcon::Plus,
-                                                            IconButtonSize::Medium,
-                                                            false,
-                                                            true,
-                                                            &palette,
-                                                        ))
+                                                        .child(
+                                                            icon_button(
+                                                                "nc-attach-btn",
+                                                                LucideIcon::Plus,
+                                                                IconButtonSize::Medium,
+                                                                matches!(
+                                                                    fm.overlay,
+                                                                    Some(FmOverlay::NewChatAttachMenu)
+                                                                ),
+                                                                true,
+                                                                &palette,
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                |this,
+                                                                 ev: &gpui::ClickEvent,
+                                                                 _,
+                                                                 cx| {
+                                                                    cx.stop_propagation();
+                                                                    let pos = ev.position();
+                                                                    this.fm.menu_anchor = Some((
+                                                                        f32::from(pos.x),
+                                                                        f32::from(pos.y),
+                                                                    ));
+                                                                    this.fm.overlay = match this.fm.overlay {
+                                                                        Some(FmOverlay::NewChatAttachMenu) => None,
+                                                                        _ => Some(FmOverlay::NewChatAttachMenu),
+                                                                    };
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                        )
                                                         .child(
                                                             div()
                                                                 .id("nc-approval-btn")
@@ -307,7 +330,7 @@ pub fn render_new_chat_page(
                                                                         .flex_none()
                                                                         .text_color(agent_color),
                                                                 )
-                                                                .child(draft.model_label.clone())
+                                                                .child(draft.model_button_label())
                                                                 .child(icon(
                                                                     LucideIcon::ChevronDown,
                                                                     12.0,
@@ -423,9 +446,13 @@ pub fn render_new_chat_page(
                                                         ));
                                                         this.fm.overlay = match this.fm.overlay {
                                                             Some(FmOverlay::NewChatProjectMenu) => {
+                                                                this.fm.new_chat.project_search_focused = false;
                                                                 None
                                                             }
                                                             _ => {
+                                                                this.fm.new_chat.project_search.value.clear();
+                                                                this.fm.new_chat.project_search_focused = true;
+                                                                this.fm.new_chat.focused = false;
                                                                 Some(FmOverlay::NewChatProjectMenu)
                                                             }
                                                         };

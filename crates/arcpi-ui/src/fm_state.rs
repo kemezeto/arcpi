@@ -177,36 +177,164 @@ pub enum TabKind {
 pub enum ApprovalMode {
     /// 默认手动审批（遵守 P8：严禁默认跳过审批）。
     #[default]
-    Manual,
+    AskBeforeEdit,
+    AcceptEdits,
+    PlanOnly,
     Auto,
-    ReadOnly,
+    /// 仅作为用户显式选择的非默认危险选项展示，绝不默认启用。
+    FullAccess,
 }
 
 impl ApprovalMode {
-    pub const ALL: [Self; 3] = [Self::Manual, Self::Auto, Self::ReadOnly];
+    pub const ALL: [Self; 5] = [
+        Self::AskBeforeEdit,
+        Self::AcceptEdits,
+        Self::PlanOnly,
+        Self::Auto,
+        Self::FullAccess,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Manual => "手动审批",
+            Self::AskBeforeEdit => "编辑前询问",
+            Self::AcceptEdits => "接受编辑",
+            Self::PlanOnly => "仅计划",
             Self::Auto => "自动",
-            Self::ReadOnly => "只读",
+            Self::FullAccess => "完全访问",
         }
     }
 
-    pub fn description(self) -> &'static str {
+    pub fn shortcut_num(self) -> Option<&'static str> {
         match self {
-            Self::Manual => "写入与命令执行前询问确认",
-            Self::Auto => "低风险操作自动继续，高风险仍拦截",
-            Self::ReadOnly => "仅分析与规划，不修改文件",
+            Self::AskBeforeEdit => Some("1"),
+            Self::AcceptEdits => Some("2"),
+            Self::PlanOnly => Some("3"),
+            Self::Auto => None,
+            Self::FullAccess => Some("5"),
+        }
+    }
+
+    pub fn description(self, agent_name: &str) -> String {
+        match self {
+            Self::AskBeforeEdit => "修改文件、运行命令前先询问".to_owned(),
+            Self::AcceptEdits => "可直接修改文件；运行命令前仍会询问".to_owned(),
+            Self::PlanOnly => "只读取和做计划，不做任何修改".to_owned(),
+            Self::Auto => format!("由 {agent_name} 决定是否授权"),
+            Self::FullAccess => "从不询问。请在沙箱或工作树里使用".to_owned(),
+        }
+    }
+
+    pub fn is_dangerous(self) -> bool {
+        matches!(self, Self::FullAccess)
+    }
+
+    pub fn next_safe(self) -> Self {
+        match self {
+            Self::AskBeforeEdit => Self::AcceptEdits,
+            Self::AcceptEdits => Self::PlanOnly,
+            Self::PlanOnly => Self::Auto,
+            Self::Auto | Self::FullAccess => Self::AskBeforeEdit,
         }
     }
 }
 
-pub const AGENT_MODEL_PRESETS: [(&str, &str); 4] = [
-    ("Claude", "claude-opus-5.5 Medium"),
-    ("Claude", "claude-sonnet-4.5"),
-    ("Codex", "gpt-5.3-codex Medium"),
-    ("Pi", "pi-coder Default"),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EffortLevel {
+    Low,
+    #[default]
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl EffortLevel {
+    pub const ALL: [Self; 5] = [Self::Low, Self::Medium, Self::High, Self::Xhigh, Self::Max];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::Xhigh => "Xhigh",
+            Self::Max => "Max",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ModelPreset {
+    pub agent: &'static str,
+    pub model_name: &'static str,
+    pub desc: &'static str,
+    pub speed: u8,
+    pub quality: u8,
+    pub cost: u8,
+}
+
+pub const AGENT_TABS: [(&str, &str); 3] = [
+    ("Claude", "Claude Code"),
+    ("Codex", "Codex CLI"),
+    ("Pi", "Pi Agent"),
+];
+
+pub const MODEL_PRESETS: [ModelPreset; 7] = [
+    ModelPreset {
+        agent: "Claude",
+        model_name: "claude-opus-5.5",
+        desc: "Custom Opus model",
+        speed: 2,
+        quality: 5,
+        cost: 4,
+    },
+    ModelPreset {
+        agent: "Claude",
+        model_name: "claude-sonnet-4.5",
+        desc: "Balanced Sonnet model",
+        speed: 4,
+        quality: 4,
+        cost: 3,
+    },
+    ModelPreset {
+        agent: "Claude",
+        model_name: "claude-haiku-4.5",
+        desc: "Fast Haiku model",
+        speed: 5,
+        quality: 3,
+        cost: 1,
+    },
+    ModelPreset {
+        agent: "Codex",
+        model_name: "gpt-5.3-codex",
+        desc: "Default Codex model",
+        speed: 4,
+        quality: 5,
+        cost: 3,
+    },
+    ModelPreset {
+        agent: "Codex",
+        model_name: "gpt-5.1-codex-mini",
+        desc: "Fast Codex model",
+        speed: 5,
+        quality: 3,
+        cost: 1,
+    },
+    ModelPreset {
+        agent: "Pi",
+        model_name: "pi-coder",
+        desc: "Local RPC coder",
+        speed: 4,
+        quality: 4,
+        cost: 2,
+    },
+    ModelPreset {
+        agent: "Pi",
+        model_name: "pi-reasoner",
+        desc: "Deep reasoning preset",
+        speed: 2,
+        quality: 5,
+        cost: 4,
+    },
 ];
 
 #[derive(Debug, Clone)]
@@ -215,9 +343,14 @@ pub struct NewChatDraft {
     pub focused: bool,
     pub host: HostKind,
     pub project_id: Option<u64>,
+    pub project_search: TextFieldState,
+    pub project_search_focused: bool,
     pub approval: ApprovalMode,
     pub agent: String,
-    pub model_label: String,
+    pub model_name: String,
+    pub effort: EffortLevel,
+    pub fast_mode: bool,
+    pub ultracode: bool,
 }
 
 impl Default for NewChatDraft {
@@ -227,10 +360,29 @@ impl Default for NewChatDraft {
             focused: false,
             host: HostKind::ThisPc,
             project_id: Some(101),
-            approval: ApprovalMode::Manual,
+            project_search: TextFieldState::new("搜索项目..."),
+            project_search_focused: false,
+            approval: ApprovalMode::AskBeforeEdit,
             agent: "Claude".to_owned(),
-            model_label: "claude-opus-5.5 Medium".to_owned(),
+            model_name: "claude-opus-5.5".to_owned(),
+            effort: EffortLevel::Medium,
+            fast_mode: false,
+            ultracode: false,
         }
+    }
+}
+
+impl NewChatDraft {
+    pub fn model_button_label(&self) -> String {
+        format!("{} {}", self.model_name, self.effort.label())
+    }
+
+    pub fn active_model_desc(&self) -> &'static str {
+        MODEL_PRESETS
+            .iter()
+            .find(|p| p.agent == self.agent && p.model_name == self.model_name)
+            .map(|p| p.desc)
+            .unwrap_or("Custom model")
     }
 }
 
@@ -865,6 +1017,7 @@ pub enum FmOverlay {
     ViewMenu,
     SearchOptions,
     LayoutMenu,
+    NewChatAttachMenu,
     NewChatApprovalMenu,
     NewChatModelMenu,
     NewChatHostMenu,
@@ -2020,6 +2173,27 @@ pub fn clamp_menu_pos(
     )
 }
 
+/// 优先在锚点上方弹出菜单（贴近底部输入卡片按钮，参考图 1~5），空间不足时自动翻向下方。
+pub fn clamp_menu_pos_above(
+    anchor: (f32, f32),
+    menu_size: (f32, f32),
+    viewport: (f32, f32),
+) -> (f32, f32) {
+    let margin = 8.0;
+    let mut x = anchor.0 - 8.0;
+    if x + menu_size.0 + margin > viewport.0 {
+        x = (anchor.0 - menu_size.0 + 16.0).max(margin);
+    }
+    let mut y = anchor.1 - menu_size.1 - 14.0;
+    if y < margin {
+        y = (anchor.1 + 14.0).min((viewport.1 - menu_size.1 - margin).max(margin));
+    }
+    (
+        x.clamp(margin, (viewport.0 - menu_size.0 - margin).max(margin)),
+        y.clamp(margin, (viewport.1 - menu_size.1 - margin).max(margin)),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2301,7 +2475,16 @@ mod tests {
     #[test]
     fn new_chat_draft_defaults_manual_and_submits_into_session_tab() {
         let mut state = FmState::new();
-        assert_eq!(state.new_chat.approval, ApprovalMode::Manual);
+        assert_eq!(state.new_chat.approval, ApprovalMode::AskBeforeEdit);
+        assert_eq!(
+            state.new_chat.model_button_label(),
+            "claude-opus-5.5 Medium"
+        );
+        assert_eq!(
+            state.new_chat.approval.next_safe(),
+            ApprovalMode::AcceptEdits
+        );
+        assert!(ApprovalMode::FullAccess.is_dangerous());
         assert!(state.submit_new_chat_draft().is_none());
 
         state.open_new_chat_tab(Some(101));
@@ -2316,5 +2499,9 @@ mod tests {
         assert_eq!(state.active_tab().display_title(), "分析 ArcPi 启动流程");
         assert_eq!(state.active_tab().agent.as_deref(), Some("Claude"));
         assert!(state.new_chat.input.value.is_empty());
+
+        let (x, y) = clamp_menu_pos_above((300.0, 500.0), (360.0, 240.0), (1240.0, 780.0));
+        assert!(y < 500.0);
+        assert!(x >= 8.0);
     }
 }
