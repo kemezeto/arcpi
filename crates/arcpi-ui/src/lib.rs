@@ -18,6 +18,7 @@ pub mod right_panel;
 pub mod runtime;
 pub mod settings_page;
 pub mod shell;
+pub mod terminal_text;
 pub mod theme;
 pub mod trace_util;
 pub mod trace_view;

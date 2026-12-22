@@ -1,15 +1,16 @@
-use gpui::{canvas, div, prelude::*, px, AnyElement, Context, SharedString, Window};
+use gpui::{canvas, div, prelude::*, px, AnyElement, Context, MouseButton, SharedString, Window};
 
 use crate::components::{
     blinking_caret, button, icon, icon_button, keycap, menu_surface, ButtonSize, ButtonVariant,
     IconButtonSize,
 };
 use crate::file_icons::render_file_icon_for_name;
-use crate::fm_state::{format_file_size, FmOverlay, FmState, RightPanelMode};
+use crate::fm_state::{format_file_size, FmOverlay, FmState, RightPanelMode, ToastNotice};
 use crate::fm_views::render_folder_icon;
 use crate::icons::LucideIcon;
 use crate::input::render_field_text_content;
 use crate::shell::ArcPiShell;
+use crate::terminal_text::filter_terminal_output;
 use crate::theme::{
     FmPalette, UiFont as _, FS_11, FS_12, FS_13, FS_14, FS_15, FW_STRONG, R_12, R_8, R_PAPER, S_12,
     S_16, S_2, S_20, S_4, S_6, S_8,
@@ -501,7 +502,12 @@ fn render_terminal_panel(
     let output = tab.term_output.clone();
     let running = tab.term_running;
     let started = tab.term_started;
+    let exit_code = tab.term_exit_code;
     let input_focused = fm.right_terminal_focused;
+    let search_open = tab.term_search_open;
+    let search_focused = tab.term_search_focused;
+    let search_query = tab.term_search.value.clone();
+    let workdir = tab.term_cwd.clone().or_else(|| fm.active_project_path());
     tab.term_input.prepare_layout(13.0);
     let layout_paint = tab.term_input.layout_cell();
     let input_empty = tab.term_input.value.is_empty();
@@ -528,12 +534,50 @@ fn render_terminal_panel(
         )
         .into_any_element()
     };
-    let status_text = if running {
-        "终端 · 运行中"
+    let status_text: String = if running {
+        "终端 · 运行中".to_owned()
     } else if started {
-        "终端 · 已停止"
+        "终端 · 已停止".to_owned()
+    } else if let Some(code) = exit_code {
+        format!("终端 · 已退出（{code}）")
+    } else if !output.is_empty() {
+        "终端 · 已退出".to_owned()
     } else {
-        "终端 · 未启动"
+        "终端 · 未启动".to_owned()
+    };
+
+    // 输出搜索栏（按需展开）
+    tab.term_search.prepare_layout(13.0);
+    let search_layout_paint = tab.term_search.layout_cell();
+    let search_empty = tab.term_search.value.is_empty();
+    let search_inner: AnyElement = if search_empty {
+        let mut row = div().flex().items_center().gap(px(1.0));
+        if search_focused {
+            row = row.child(blinking_caret(
+                "rp-term-search-empty-caret",
+                15.0,
+                palette.signal(),
+            ));
+        }
+        row.child(tab.term_search.placeholder.clone())
+            .into_any_element()
+    } else {
+        render_field_text_content(
+            &tab.term_search,
+            palette,
+            search_focused,
+            "rp-term-search-caret",
+            15.0,
+            13.0,
+            window,
+        )
+        .into_any_element()
+    };
+    let show_search = search_open || !search_query.trim().is_empty();
+    let display_output = if search_query.trim().is_empty() {
+        output.clone()
+    } else {
+        filter_terminal_output(&output, &search_query)
     };
 
     div()
@@ -544,33 +588,88 @@ fn render_terminal_panel(
         .flex_col()
         .child(
             div()
-                .h(px(36.0))
+                .h(px(40.0))
                 .w_full()
                 .flex_none()
                 .px(px(S_8))
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(S_4))
                 .border_b_1()
                 .border_color(palette.line())
                 .child(
                     div()
-                        .text_size(px(FS_12))
-                        .text_color(palette.text_muted())
-                        .child(status_text),
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(px(FS_12))
+                                .text_color(palette.text_muted())
+                                .child(status_text),
+                        )
+                        .child(
+                            div()
+                                .mono_font()
+                                .text_size(px(FS_11))
+                                .text_color(palette.text_subtle())
+                                .truncate()
+                                .child(workdir.unwrap_or_else(|| "默认工作目录".to_owned())),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
+                        .flex_none()
                         .items_center()
-                        .gap(px(S_4))
+                        .gap(px(2.0))
+                        .child(
+                            icon_button(
+                                format!("rp-term-search-{tab_id}"),
+                                LucideIcon::Search,
+                                IconButtonSize::Compact,
+                                search_focused,
+                                true,
+                                palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(tab) = this.fm.right_panel.active_tab_mut() {
+                                        tab.term_search_open = !tab.term_search_open;
+                                        tab.term_search_focused = tab.term_search_open;
+                                        if !tab.term_search_open {
+                                            tab.term_search.clear();
+                                        }
+                                        if tab.term_search_open {
+                                            this.fm.right_terminal_focused = false;
+                                        }
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
                         .child(
                             button(
-                                format!("rp-term-restart-{tab_id}"),
-                                "重启",
+                                format!("rp-term-copy-{tab_id}"),
+                                "复制",
                                 None,
                                 ButtonVariant::Quiet,
                                 ButtonSize::Small,
+                                palette,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.copy_active_right_terminal_output(cx);
+                            })),
+                        )
+                        .child(
+                            icon_button(
+                                format!("rp-term-restart-{tab_id}"),
+                                LucideIcon::RefreshCw,
+                                IconButtonSize::Compact,
+                                false,
+                                true,
                                 palette,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -605,6 +704,129 @@ fn render_terminal_panel(
                         ),
                 ),
         )
+        .when(show_search, |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .px(px(S_8))
+                    .py(px(S_6))
+                    .border_b_1()
+                    .border_color(palette.line())
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("rp-term-search-box-{tab_id}")))
+                            .role(gpui::Role::TextInput)
+                            .aria_label("筛选终端输出")
+                            .relative()
+                            .h(px(30.0))
+                            .w_full()
+                            .px(px(S_8))
+                            .rounded(px(R_8))
+                            .bg(palette.wash())
+                            .border_1()
+                            .border_color(if search_focused {
+                                palette.signal_line()
+                            } else {
+                                palette.line()
+                            })
+                            .flex()
+                            .items_center()
+                            .gap(px(S_6))
+                            .text_size(px(FS_13))
+                            .text_color(if search_empty {
+                                palette.text_subtle()
+                            } else {
+                                palette.text()
+                            })
+                            .child(icon(LucideIcon::Search, 13.0, palette.text_subtle()))
+                            .child(
+                                canvas(
+                                    move |bounds, _w, _cx| {
+                                        let l = f32::from(bounds.origin.x) + 8.0;
+                                        let t = f32::from(bounds.origin.y);
+                                        let w = (f32::from(bounds.size.width) - 16.0).max(0.0);
+                                        let h = f32::from(bounds.size.height);
+                                        let mut info =
+                                            search_layout_paint.get().unwrap_or_default();
+                                        info.left = l;
+                                        info.top = t;
+                                        info.width = w;
+                                        info.height = h;
+                                        search_layout_paint.set(Some(info));
+                                    },
+                                    |_bounds, (), _w, _cx| {},
+                                )
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                            )
+                            .child(div().flex_1().min_w_0().child(search_inner))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.fm.right_terminal_focused = false;
+                                    this.fm.chat_reply_focused = false;
+                                    this.fm.new_chat.focused = false;
+                                    this.fm.search_focused = false;
+                                    this.fm.settings.search_focused = false;
+                                    this.fm.overlay = None;
+                                    this.text_menu = None;
+                                    if let Some(tab) = this
+                                        .fm
+                                        .right_panel
+                                        .tabs
+                                        .iter_mut()
+                                        .find(|tab| tab.id == tab_id)
+                                    {
+                                        tab.term_search_open = true;
+                                        tab.term_search_focused = true;
+                                        let byte = tab
+                                            .term_search
+                                            .byte_at_point(
+                                                window,
+                                                f32::from(ev.position.x),
+                                                f32::from(ev.position.y),
+                                            )
+                                            .unwrap_or(tab.term_search.value.len());
+                                        if ev.click_count >= 3 {
+                                            tab.term_search.select_all();
+                                        } else if ev.click_count == 2 {
+                                            tab.term_search.select_word_at_byte(byte);
+                                        } else {
+                                            tab.term_search
+                                                .set_caret_byte(byte, ev.modifiers.shift);
+                                        }
+                                        tab.term_search.dragging = true;
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(tab) = this
+                                        .fm
+                                        .right_panel
+                                        .tabs
+                                        .iter_mut()
+                                        .find(|tab| tab.id == tab_id)
+                                    {
+                                        tab.term_search_focused = true;
+                                    }
+                                    this.fm.right_terminal_focused = false;
+                                    this.fm.overlay = None;
+                                    this.text_menu =
+                                        Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                                    cx.notify();
+                                }),
+                            ),
+                    ),
+            )
+        })
         .child(
             div()
                 .id(SharedString::from(format!("rp-term-output-{tab_id}")))
@@ -617,14 +839,16 @@ fn render_terminal_panel(
                 .text_size(px(FS_12))
                 .line_height(px(18.0))
                 .text_color(palette.text())
-                .when(output.is_empty(), |el| {
+                .when(display_output.is_empty(), |el| {
                     el.child(
                         div()
                             .text_color(palette.text_subtle())
-                            .child("输入命令后按 Enter 执行（工作目录取当前会话项目）"),
+                            .child("输入命令后按 Enter 执行（工作目录取当前会话项目或上次 cd）"),
                     )
                 })
-                .when(!output.is_empty(), |el| el.child(output.clone())),
+                .when(!display_output.is_empty(), |el| {
+                    el.child(display_output.clone())
+                }),
         )
         .child(
             div()
@@ -681,7 +905,7 @@ fn render_terminal_panel(
                         )
                         .child(inner)
                         .on_mouse_down(
-                            gpui::MouseButton::Left,
+                            MouseButton::Left,
                             cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
                                 this.fm.right_terminal_focused = true;
@@ -699,6 +923,7 @@ fn render_terminal_panel(
                                     .iter_mut()
                                     .find(|tab| tab.id == tab_id)
                                 {
+                                    tab.term_search_focused = false;
                                     let byte = tab
                                         .term_input
                                         .byte_at_point(
@@ -720,10 +945,19 @@ fn render_terminal_panel(
                             }),
                         )
                         .on_mouse_down(
-                            gpui::MouseButton::Right,
+                            MouseButton::Right,
                             cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.fm.right_terminal_focused = true;
+                                if let Some(tab) = this
+                                    .fm
+                                    .right_panel
+                                    .tabs
+                                    .iter_mut()
+                                    .find(|tab| tab.id == tab_id)
+                                {
+                                    tab.term_search_focused = false;
+                                }
                                 this.fm.chat_reply_focused = false;
                                 this.fm.new_chat.focused = false;
                                 this.fm.overlay = None;
@@ -1374,9 +1608,15 @@ pub fn render_right_panel(
                                                         {
                                                             if tab.mode == RightPanelMode::Terminal
                                                             {
-                                                                this.stop_right_terminal_tab(
-                                                                    tab.id,
-                                                                );
+                                                                let was_running = tab.term_running;
+                                                                let tab_id = tab.id;
+                                                                this.stop_right_terminal_tab(tab_id);
+                                                                if was_running {
+                                                                    this.fm.toast = Some(ToastNotice {
+                                                                        message: "已停止运行中的终端并关闭标签".to_owned(),
+                                                                        can_undo: false,
+                                                                    });
+                                                                }
                                                             }
                                                         }
                                                         this.fm.close_right_panel_tab(idx);
@@ -1414,8 +1654,26 @@ pub fn render_right_panel(
                                             this.fm.overlay = None;
                                             this.fm.menu_anchor = None;
                                         }
+                                        let running_count = this
+                                            .fm
+                                            .right_panel
+                                            .tabs
+                                            .iter()
+                                            .filter(|tab| {
+                                                tab.mode == RightPanelMode::Terminal
+                                                    && tab.term_running
+                                            })
+                                            .count();
                                         this.stop_all_right_terminals();
                                         this.fm.close_right_panel();
+                                        if running_count > 0 {
+                                            this.fm.toast = Some(ToastNotice {
+                                                message: format!(
+                                                    "已停止 {running_count} 个运行中的终端并收起面板"
+                                                ),
+                                                can_undo: false,
+                                            });
+                                        }
                                         cx.notify();
                                     },
                                 )),

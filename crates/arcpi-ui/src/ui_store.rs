@@ -30,6 +30,7 @@ pub struct PersistedSettings {
     pub remember_memory_across_sessions: bool,
     pub auto_check_updates: bool,
     pub reduce_motion: bool,
+    pub terminal_shell: String,
 }
 
 impl Default for PersistedSettings {
@@ -87,6 +88,7 @@ pub fn snapshot_settings(settings: &SettingsState) -> PersistedSettings {
         remember_memory_across_sessions: settings.remember_memory_across_sessions,
         auto_check_updates: settings.auto_check_updates,
         reduce_motion: settings.reduce_motion,
+        terminal_shell: settings.terminal_shell.clone(),
     }
 }
 
@@ -106,6 +108,11 @@ pub fn apply_settings(settings: &mut SettingsState, persisted: &PersistedSetting
     settings.remember_memory_across_sessions = persisted.remember_memory_across_sessions;
     settings.auto_check_updates = persisted.auto_check_updates;
     settings.reduce_motion = persisted.reduce_motion;
+    settings.terminal_shell = if persisted.terminal_shell == "powershell" {
+        "powershell".to_owned()
+    } else {
+        "cmd".to_owned()
+    };
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -981,5 +988,40 @@ mod tests {
             .filter(|tab| tab.kind == TabKind::Workspace && tab.agent.is_some())
             .count();
         assert_eq!(session_tabs, 2);
+    }
+
+    #[test]
+    fn terminal_shell_setting_roundtrips_and_normalizes_unknown_values() {
+        let mut settings = SettingsState::default();
+        let mut persisted = PersistedSettings::default();
+        persisted.terminal_shell = "powershell".to_owned();
+        apply_settings(&mut settings, &persisted);
+        assert_eq!(settings.terminal_shell, "powershell");
+        assert_eq!(snapshot_settings(&settings).terminal_shell, "powershell");
+
+        let mut bad = PersistedSettings::default();
+        bad.terminal_shell = "cmd.exe & calc".to_owned();
+        apply_settings(&mut settings, &bad);
+        assert_eq!(settings.terminal_shell, "cmd");
+    }
+
+    #[test]
+    fn hidden_placeholder_right_panel_tabs_are_not_restored() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let mut fm = FmState::new();
+        fm.right_panel.open = true;
+        fm.right_panel.tabs = vec![
+            RightPanelTab::new(1, RightPanelMode::Apps),
+            RightPanelTab::new(2, RightPanelMode::Terminal),
+        ];
+        fm.right_panel.active_tab_idx = 1;
+        let ui = snapshot_ui_state(&fm, 300.0);
+        let layout = build_layout_record(&fm, 300.0);
+        persist_ui_state(&mut core, &ui, &layout).expect("persist");
+        let mut fm2 = FmState::new();
+        restore_ui_state(&core, &mut fm2);
+        let modes: Vec<RightPanelMode> = fm2.right_panel.tabs.iter().map(|t| t.mode).collect();
+        assert!(!modes.contains(&RightPanelMode::Apps));
+        assert!(modes.contains(&RightPanelMode::Terminal));
     }
 }

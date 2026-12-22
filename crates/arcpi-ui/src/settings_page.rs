@@ -911,16 +911,50 @@ fn render_category_body(
             )],
             palette,
         ),
-        SettingsCategory::DevTools => info_module_card(
-            "开发与诊断",
-            vec![(
-                LucideIcon::Wrench,
-                "结构化 JSON 日志",
-                "默认输出至 tracing-subscriber（可通过 RUST_LOG 调整）",
-                keycap("info", palette).into_any_element(),
-            )],
-            palette,
-        ),
+        SettingsCategory::DevTools => div()
+            .flex()
+            .flex_col()
+            .gap(px(S_20))
+            .child(settings_group_card(
+                Some("终端"),
+                vec![setting_row(
+                    LucideIcon::Terminal,
+                    "右侧终端 Shell",
+                    Some("逐行命令模式（不启用 ConPTY）；切换后对下一次启动的终端生效"),
+                    fm.settings.terminal_shell != "cmd",
+                    palette,
+                    segmented_track(palette).children(
+                        [("cmd", "cmd"), ("powershell", "PowerShell")].map(|(value, label)| {
+                            let selected = fm.settings.terminal_shell == value;
+                            segment_item(
+                                format!("st-term-shell-{value}"),
+                                None,
+                                Some(label),
+                                selected,
+                                palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.fm.settings.terminal_shell = value.to_owned();
+                                    cx.notify();
+                                },
+                            ))
+                        }),
+                    ),
+                )],
+                palette,
+            ))
+            .child(info_module_card(
+                "诊断",
+                vec![(
+                    LucideIcon::Wrench,
+                    "结构化 JSON 日志",
+                    "写入 %LOCALAPPDATA%\\ArcPi\\logs\\arcpi.log（5MB 轮转，可通过 RUST_LOG 调整）",
+                    keycap("JSON", palette).into_any_element(),
+                )],
+                palette,
+            ))
+            .into_any_element(),
         SettingsCategory::Account => info_module_card(
             "本地账号",
             vec![(

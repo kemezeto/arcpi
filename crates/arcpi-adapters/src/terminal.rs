@@ -15,20 +15,51 @@ pub struct TerminalSession {
     rx: Receiver<Vec<u8>>,
     pending: Vec<u8>,
     closed: Arc<AtomicBool>,
+    exit_code: Option<i32>,
+}
+
+/// 规范化终端 shell 名称；未知值回退到 cmd，避免任意可执行文件注入。
+pub fn normalize_shell_name(raw: &str) -> &'static str {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower == "powershell" || lower == "pwsh" || lower == "powershell.exe" {
+        "powershell"
+    } else {
+        "cmd"
+    }
 }
 
 impl TerminalSession {
     pub fn spawn(cwd: Option<&str>) -> AppResult<Self> {
+        Self::spawn_with_shell(cwd, "cmd")
+    }
+
+    /// 按配置启动持久 shell：`cmd`（默认）或 `powershell`；仅逐行命令，不启用 ConPTY（P6）。
+    pub fn spawn_with_shell(cwd: Option<&str>, shell: &str) -> AppResult<Self> {
+        let shell_kind = normalize_shell_name(shell);
         #[cfg(windows)]
         let mut command = {
-            let mut cmd = Command::new("cmd.exe");
-            cmd.args(["/Q", "/K", "chcp 65001 >nul"]);
             use std::os::windows::process::CommandExt as _;
-            cmd.creation_flags(0x0800_0000);
-            cmd
+            if shell_kind == "powershell" {
+                let mut cmd = Command::new("powershell.exe");
+                cmd.args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NoExit",
+                    "-Command",
+                    "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; while ($null -ne ($line = [Console]::In.ReadLine())) { try { Invoke-Expression $line } catch { Write-Output $_.Exception.Message } }",
+                ]);
+                cmd.creation_flags(0x0800_0000);
+                cmd
+            } else {
+                let mut cmd = Command::new("cmd.exe");
+                cmd.args(["/Q", "/K", "chcp 65001 >nul"]);
+                cmd.creation_flags(0x0800_0000);
+                cmd
+            }
         };
         #[cfg(not(windows))]
         let mut command = {
+            let _ = shell_kind;
             let mut cmd = Command::new("sh");
             cmd.arg("-i");
             cmd
@@ -88,6 +119,7 @@ impl TerminalSession {
             rx,
             pending: Vec::new(),
             closed,
+            exit_code: None,
         })
     }
 
@@ -119,7 +151,18 @@ impl TerminalSession {
         if self.closed.load(Ordering::SeqCst) {
             return false;
         }
-        matches!(self.child.try_wait(), Ok(None))
+        match self.child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(status)) => {
+                self.exit_code = status.code();
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub fn exit_code(&self) -> Option<i32> {
+        self.exit_code
     }
 
     pub fn terminate(&mut self) {
@@ -185,6 +228,15 @@ mod tests {
     }
 
     #[test]
+    fn normalize_shell_name_falls_back_to_cmd() {
+        assert_eq!(normalize_shell_name("PowerShell"), "powershell");
+        assert_eq!(normalize_shell_name("pwsh"), "powershell");
+        assert_eq!(normalize_shell_name("cmd"), "cmd");
+        assert_eq!(normalize_shell_name("evil.exe"), "cmd");
+        assert_eq!(normalize_shell_name(""), "cmd");
+    }
+
+    #[test]
     fn terminal_runs_command_and_reads_output() {
         let mut session = TerminalSession::spawn(None).expect("spawn terminal");
         session.send_line("echo arcpi_terminal_ok").expect("send");
@@ -199,6 +251,37 @@ mod tests {
         assert!(
             output.contains("arcpi_terminal_ok"),
             "terminal output missing marker: {output:?}"
+        );
+        session.terminate();
+    }
+
+    #[test]
+    fn terminal_runs_powershell_shell_commands() {
+        if Command::new("powershell.exe")
+            .arg("-NoLogo")
+            .arg("-Command")
+            .arg("exit 0")
+            .status()
+            .is_err()
+        {
+            return;
+        }
+        let mut session =
+            TerminalSession::spawn_with_shell(None, "powershell").expect("spawn powershell shell");
+        session
+            .send_line("Write-Output arcpi_ps_shell_ok")
+            .expect("send powershell line");
+        let mut output = String::new();
+        for _ in 0..100 {
+            output.push_str(&session.drain_output());
+            if output.contains("arcpi_ps_shell_ok") {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            output.contains("arcpi_ps_shell_ok"),
+            "powershell output missing marker: {output:?}"
         );
         session.terminate();
     }

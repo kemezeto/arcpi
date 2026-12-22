@@ -104,13 +104,22 @@ impl SessionRuntime for ProcessRuntimeBridge {
     }
 
     fn terminal_start(&mut self, terminal_id: &str, cwd: Option<&str>) -> AppResult<()> {
+        self.terminal_start_with_shell(terminal_id, cwd, "cmd")
+    }
+
+    fn terminal_start_with_shell(
+        &mut self,
+        terminal_id: &str,
+        cwd: Option<&str>,
+        shell: &str,
+    ) -> AppResult<()> {
         if let Some(session) = self.terminals.get_mut(terminal_id) {
             if session.is_running() {
                 return Ok(());
             }
             self.terminals.remove(terminal_id);
         }
-        let session = TerminalSession::spawn(cwd)?;
+        let session = TerminalSession::spawn_with_shell(cwd, shell)?;
         self.terminals.insert(terminal_id.to_owned(), session);
         Ok(())
     }
@@ -139,6 +148,12 @@ impl SessionRuntime for ProcessRuntimeBridge {
         self.terminals
             .get_mut(terminal_id)
             .is_some_and(TerminalSession::is_running)
+    }
+
+    fn terminal_exit_code(&mut self, terminal_id: &str) -> Option<i32> {
+        self.terminals
+            .get(terminal_id)
+            .and_then(TerminalSession::exit_code)
     }
 
     fn sync_platform_settings(&mut self, settings: &PlatformSettings) {

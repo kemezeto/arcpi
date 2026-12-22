@@ -1384,6 +1384,8 @@ pub struct SettingsState {
     pub remember_memory_across_sessions: bool,
     pub auto_check_updates: bool,
     pub reduce_motion: bool,
+    /// 右侧终端使用的 shell：`cmd` 或 `powershell`。
+    pub terminal_shell: String,
 }
 
 impl Default for SettingsState {
@@ -1405,6 +1407,7 @@ impl Default for SettingsState {
             remember_memory_across_sessions: true,
             auto_check_updates: true,
             reduce_motion: false,
+            terminal_shell: "cmd".to_owned(),
         }
     }
 }
@@ -1477,6 +1480,7 @@ impl SettingsState {
                 self.remember_memory_across_sessions = def.remember_memory_across_sessions;
             }
             SettingsCategory::Updates => self.auto_check_updates = def.auto_check_updates,
+            SettingsCategory::DevTools => self.terminal_shell = def.terminal_shell,
             _ => {}
         }
     }

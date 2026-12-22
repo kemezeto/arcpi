@@ -121,6 +121,13 @@ pub struct RightPanelTab {
     pub term_running: bool,
     pub term_history: Vec<String>,
     pub term_history_idx: Option<usize>,
+    pub term_exit_code: Option<i32>,
+    /// 终端当前工作目录（随启动目录与成功 `cd` 更新）。
+    pub term_cwd: Option<String>,
+    /// 终端输出搜索框与聚焦状态。
+    pub term_search: TextFieldState,
+    pub term_search_open: bool,
+    pub term_search_focused: bool,
 }
 
 impl RightPanelTab {
@@ -137,11 +144,27 @@ impl RightPanelTab {
             term_running: false,
             term_history: Vec::new(),
             term_history_idx: None,
+            term_exit_code: None,
+            term_cwd: None,
+            term_search: TextFieldState::new("查找终端输出…"),
+            term_search_open: false,
+            term_search_focused: false,
         }
     }
 
-    /// 标签短标题；`Files` 动态显示当前目录名（未关联时显示「文件」）。
+    /// 标签短标题；`Files` 动态显示当前目录名，`Terminal` 追加当前工作目录名。
     pub fn title(&self) -> String {
+        if self.mode == RightPanelMode::Terminal {
+            if let Some(ref cwd) = self.term_cwd {
+                if let Some(name) = std::path::Path::new(cwd)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+                {
+                    return format!("终端 · {name}");
+                }
+            }
+        }
         if self.mode == RightPanelMode::Files {
             if let Some(ref p) = self.browse_path {
                 let name = std::path::Path::new(p)

@@ -61,6 +61,17 @@ pub trait SessionRuntime: Send {
         ))
     }
 
+    /// 按用户设置的 shell（cmd / powershell）启动终端；默认退化为 `terminal_start`。
+    fn terminal_start_with_shell(
+        &mut self,
+        terminal_id: &str,
+        cwd: Option<&str>,
+        shell: &str,
+    ) -> AppResult<()> {
+        let _ = shell;
+        self.terminal_start(terminal_id, cwd)
+    }
+
     fn terminal_send_line(&mut self, terminal_id: &str, line: &str) -> AppResult<()> {
         let _ = (terminal_id, line);
         Err(arcpi_contract::AppError::new(
@@ -81,6 +92,11 @@ pub trait SessionRuntime: Send {
     fn terminal_is_running(&mut self, terminal_id: &str) -> bool {
         let _ = terminal_id;
         false
+    }
+
+    fn terminal_exit_code(&mut self, terminal_id: &str) -> Option<i32> {
+        let _ = terminal_id;
+        None
     }
 
     /// 把设置页中的平台相关偏好同步到宿主（启动项/托盘/后台常驻）。
