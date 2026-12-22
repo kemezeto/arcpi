@@ -863,7 +863,7 @@ pub struct NewChatDraft {
 impl Default for NewChatDraft {
     fn default() -> Self {
         Self {
-            input: TextFieldState::new("描述一个任务..."),
+            input: TextFieldState::new_multiline("描述一个任务..."),
             focused: false,
             host: HostKind::ThisPc,
             project_id: None,
@@ -1595,7 +1595,7 @@ impl FmState {
             settings: SettingsState::default(),
             new_chat: NewChatDraft::default(),
             chat_threads: HashMap::new(),
-            chat_reply_input: TextFieldState::new("回复..."),
+            chat_reply_input: TextFieldState::new_multiline("回复..."),
             chat_reply_focused: false,
             new_folder_counter: 1,
             profiles: Vec::new(),
@@ -1734,7 +1734,7 @@ impl FmState {
         let mut thread = ChatThread::sample_for(&prompt);
         thread.sync_nav_items();
         self.chat_threads.insert(thread_key, thread);
-        self.new_chat.input.value.clear();
+        self.new_chat.input.clear();
         self.new_chat.focused = false;
         self.chat_reply_focused = true;
 
@@ -1788,7 +1788,7 @@ impl FmState {
         let mut thread = ChatThread::live_for(&trimmed);
         thread.db_session_id = Some(db_session_id);
         self.chat_threads.insert(tab_key.clone(), thread);
-        self.new_chat.input.value.clear();
+        self.new_chat.input.clear();
         self.new_chat.focused = false;
         self.chat_reply_focused = true;
 
@@ -1828,7 +1828,7 @@ impl FmState {
             self.active_tab_idx = self.tabs.len() - 1;
         }
         self.focused_secondary = false;
-        self.search_query.value.clear();
+        self.search_query.clear();
         self.sync_settings_flag();
     }
 
@@ -2472,7 +2472,7 @@ impl FmState {
             .entry(key.to_owned())
             .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
         thread.git_branch = Some(branch);
-        thread.git_search.value.clear();
+        thread.git_search.clear();
         thread.git_search_focused = false;
     }
 
@@ -2747,7 +2747,7 @@ impl FmState {
                 let info = arcpi_core::detect_git_repo(dir);
                 if let Some(t) = self.chat_threads.get_mut(key) {
                     t.apply_git_info(&dir_str, info);
-                    t.git_search.value.clear();
+                    t.git_search.clear();
                     t.git_search_focused = false;
                 }
                 let action = if create {
@@ -2822,7 +2822,7 @@ impl FmState {
         thread.context_pct = (thread.context_pct + 2).min(95);
         thread.sync_nav_items();
         thread.nav_active_idx = thread.nav_items.len().saturating_sub(1);
-        self.chat_reply_input.value.clear();
+        self.chat_reply_input.clear();
         true
     }
 
@@ -2842,7 +2842,7 @@ impl FmState {
             self.active_tab_idx = self.tabs.len() - 1;
         }
         self.focused_secondary = false;
-        self.search_query.value.clear();
+        self.search_query.clear();
         self.sync_settings_flag();
 
         // 打开会话标签时仅做内存初始化，绝不在 UI 主线程同步 spawn git.exe
@@ -2880,7 +2880,7 @@ impl FmState {
             tab.agent = None;
             tab.navigate(t);
         }
-        self.search_query.value.clear();
+        self.search_query.clear();
     }
 
     pub fn open_new_tab(&mut self, path: impl Into<String>) {
@@ -3641,6 +3641,10 @@ pub struct ComposerProbes {
     pub tray: Rc<Cell<Option<[f32; 4]>>>,
     pub card_bottom: Rc<Cell<Option<f32>>>,
     pub inner_bar_top: Rc<Cell<Option<f32>>>,
+    /// 活跃对话回复输入区域（文本起点）窗口坐标，用于鼠标点击定位光标。
+    pub reply_input: Rc<Cell<Option<[f32; 4]>>>,
+    /// 新建对话输入区域窗口坐标，用于鼠标点击定位光标。
+    pub new_chat_input: Rc<Cell<Option<[f32; 4]>>>,
 }
 
 /// 底部输入框弹窗水平对齐策略。

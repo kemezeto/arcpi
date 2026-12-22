@@ -1,5 +1,6 @@
-use gpui::{div, prelude::*, px, rgb, svg, AnyElement, Context, SharedString};
+use gpui::{canvas, div, prelude::*, px, rgb, svg, AnyElement, Context, SharedString, Window};
 
+use crate::components::blinking_caret;
 use crate::components::{check_mark, icon, keycap, menu_surface, switch};
 use crate::fm_state::{
     ApprovalMode, EffortLevel, FmState, HostKind, SettingsCategory, ToastNotice, AGENT_TABS,
@@ -7,6 +8,7 @@ use crate::fm_state::{
 };
 use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
+use crate::input::render_field_text_content;
 use crate::shell::ArcPiShell;
 use crate::theme::{
     FmPalette, UiFont as _, FS_11, FS_12, FS_13, FW_STRONG, R_12, R_8, R_FULL, SEGMENT_RADIUS,
@@ -182,10 +184,10 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             false,
             Box::new(|this| {
                 if this.fm.active_tab().agent.is_some() {
-                    this.fm.chat_reply_input.value.push('@');
+                    this.fm.chat_reply_input.append_text("@");
                     this.fm.chat_reply_focused = true;
                 } else {
-                    this.fm.new_chat.input.value.push('@');
+                    this.fm.new_chat.input.append_text("@");
                     this.fm.new_chat.focused = true;
                 }
             }),
@@ -198,10 +200,10 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             false,
             Box::new(|this| {
                 if this.fm.active_tab().agent.is_some() {
-                    this.fm.chat_reply_input.value.push('/');
+                    this.fm.chat_reply_input.append_text("/");
                     this.fm.chat_reply_focused = true;
                 } else {
-                    this.fm.new_chat.input.value.push('/');
+                    this.fm.new_chat.input.append_text("/");
                     this.fm.new_chat.focused = true;
                 }
             }),
@@ -894,6 +896,7 @@ pub(crate) fn render_host_menu(
 /// 图 5：项目文件夹按钮弹窗（按要求去掉「无项目」行，保留搜索框、「最近」分组与「打开项目... Ctrl+O」）。
 pub(crate) fn render_project_menu(
     fm: &FmState,
+    window: &Window,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
@@ -905,13 +908,9 @@ pub(crate) fn render_project_menu(
         .filter(|p| q.is_empty() || p.name.to_lowercase().contains(&q))
         .map(|p| (p.id, p.name.clone(), p.host))
         .collect();
-    let search_text = if fm.new_chat.project_search.value.is_empty() {
-        "搜索项目...".to_owned()
-    } else if fm.new_chat.project_search_focused {
-        format!("{}|", fm.new_chat.project_search.value)
-    } else {
-        fm.new_chat.project_search.value.clone()
-    };
+    fm.new_chat.project_search.prepare_layout(13.0);
+    let project_layout_paint = fm.new_chat.project_search.layout_cell();
+    let project_search_focused = fm.new_chat.project_search_focused;
 
     div()
         .w(px(296.0))
@@ -926,6 +925,9 @@ pub(crate) fn render_project_menu(
         .child(
             div()
                 .id("nc-proj-search")
+                .role(gpui::Role::TextInput)
+                .aria_label("搜索项目")
+                .relative()
                 .px(px(S_12))
                 .py(px(9.0))
                 .border_b_1()
@@ -934,24 +936,101 @@ pub(crate) fn render_project_menu(
                 .items_center()
                 .gap(px(S_8))
                 .cursor_text()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.fm.new_chat.project_search_focused = true;
-                    this.fm.new_chat.focused = false;
-                    cx.notify();
-                }))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.fm.new_chat.project_search_focused = true;
+                        this.fm.new_chat.focused = false;
+                        this.text_menu = None;
+                        let byte = this
+                            .fm
+                            .new_chat
+                            .project_search
+                            .byte_at_point(
+                                window,
+                                f32::from(ev.position.x),
+                                f32::from(ev.position.y),
+                            )
+                            .unwrap_or(this.fm.new_chat.project_search.value.len());
+                        if ev.click_count >= 3 {
+                            this.fm.new_chat.project_search.select_all();
+                        } else if ev.click_count == 2 {
+                            this.fm.new_chat.project_search.select_word_at_byte(byte);
+                        } else {
+                            this.fm
+                                .new_chat
+                                .project_search
+                                .set_caret_byte(byte, ev.modifiers.shift);
+                        }
+                        this.fm.new_chat.project_search.dragging = true;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.fm.new_chat.project_search_focused = true;
+                        this.text_menu = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    canvas(
+                        move |bounds, _w, _cx| {
+                            let l = f32::from(bounds.origin.x) + 30.0;
+                            let t = f32::from(bounds.origin.y);
+                            let w = (f32::from(bounds.size.width) - 42.0).max(0.0);
+                            let h = f32::from(bounds.size.height);
+                            let mut info = project_layout_paint.get().unwrap_or_default();
+                            info.left = l;
+                            info.top = t;
+                            info.width = w;
+                            info.height = h;
+                            project_layout_paint.set(Some(info));
+                        },
+                        |_bounds, (), _w, _cx| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
                 .child(icon(LucideIcon::Search, 14.0, palette.text_subtle()))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(FS_13))
-                        .text_color(if fm.new_chat.project_search.value.is_empty() {
-                            palette.text_subtle()
-                        } else {
-                            palette.text()
+                        .when(fm.new_chat.project_search.value.is_empty(), |d| {
+                            d.flex()
+                                .items_center()
+                                .gap(px(1.0))
+                                .when(project_search_focused, |d| {
+                                    d.child(blinking_caret(
+                                        "proj-caret-empty",
+                                        15.0,
+                                        palette.signal(),
+                                    ))
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(FS_13))
+                                        .text_color(palette.text_subtle())
+                                        .child("搜索项目..."),
+                                )
                         })
-                        .truncate()
-                        .child(search_text),
+                        .when(!fm.new_chat.project_search.value.is_empty(), |d| {
+                            d.child(render_field_text_content(
+                                &fm.new_chat.project_search,
+                                palette,
+                                project_search_focused,
+                                "proj-caret",
+                                15.0,
+                                13.0,
+                                window,
+                            ))
+                        }),
                 ),
         )
         // 最近分组（无「无项目」行）

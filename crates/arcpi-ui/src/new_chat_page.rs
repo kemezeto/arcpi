@@ -1,9 +1,10 @@
-use gpui::{canvas, div, prelude::*, px, rgb, svg, Context};
+use gpui::{canvas, div, prelude::*, px, rgb, svg, Context, Window};
 
 use crate::components::{blinking_caret, icon, icon_button, IconButtonSize};
 use crate::fm_state::{ComposerProbes, FmOverlay, FmState, HostKind, ToastNotice};
 use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
+use crate::input::render_field_text_content;
 use crate::right_panel::render_chat_corner_actions;
 use crate::shell::ArcPiShell;
 use crate::theme::{
@@ -15,6 +16,7 @@ use crate::theme::{
 pub fn render_new_chat_page(
     fm: &FmState,
     probes: ComposerProbes,
+    window: &Window,
     palette: FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
@@ -23,6 +25,8 @@ pub fn render_new_chat_page(
     let has_text = !draft.input.value.trim().is_empty();
     let input_focused = has_project && draft.focused;
     let send_lit = has_project && has_text;
+    fm.new_chat.input.prepare_layout(14.0);
+    let input_layout_paint = fm.new_chat.input.layout_cell();
 
     let lower_agent = draft.agent.to_lowercase();
     let agent_color = if lower_agent.contains("claude") {
@@ -174,6 +178,8 @@ pub fn render_new_chat_page(
                                         .child(
                                             div()
                                                 .id("nc-prompt-input")
+                                                .role(gpui::Role::TextInput)
+                                                .aria_label("任务描述输入框")
                                                 .w_full()
                                                 .min_h(px(58.0))
                                                 .text_size(px(FS_14))
@@ -181,38 +187,109 @@ pub fn render_new_chat_page(
                                                 .items_start()
                                                 .when(has_project, |el| el.cursor_text())
                                                 .when(!has_project, |el| el.cursor_pointer())
-                                                .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.fm.search_focused = false;
-                                                    this.fm.settings.search_focused = false;
-                                                    if this.fm.new_chat.project_id.is_none() {
-                                                        let pos = ev.position();
-                                                        this.fm.menu_anchor = Some((
-                                                            f32::from(pos.x),
-                                                            f32::from(pos.y),
-                                                        ));
-                                                        this.fm.new_chat.focused = false;
-                                                        this.fm.new_chat.project_search.value.clear();
-                                                        this.fm.new_chat.project_search_focused = true;
-                                                        this.fm.overlay = Some(FmOverlay::NewChatProjectMenu);
-                                                        this.fm.toast = Some(ToastNotice {
-                                                            message: "请先选择项目后再输入".to_owned(),
-                                                            can_undo: false,
-                                                        });
-                                                    } else {
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                                                        cx.stop_propagation();
+                                                        this.fm.search_focused = false;
+                                                        this.fm.settings.search_focused = false;
+                                                        if this.fm.new_chat.project_id.is_none() {
+                                                            let pos = ev.position;
+                                                            this.fm.menu_anchor = Some((
+                                                                f32::from(pos.x),
+                                                                f32::from(pos.y),
+                                                            ));
+                                                            this.fm.new_chat.focused = false;
+                                                            this.fm.new_chat.project_search.clear();
+                                                            this.fm.new_chat.project_search_focused = true;
+                                                            this.fm.overlay =
+                                                                Some(FmOverlay::NewChatProjectMenu);
+                                                            this.fm.toast = Some(ToastNotice {
+                                                                message: "请先选择项目后再输入"
+                                                                    .to_owned(),
+                                                                can_undo: false,
+                                                            });
+                                                            cx.notify();
+                                                            return;
+                                                        }
                                                         this.fm.new_chat.focused = true;
                                                         this.fm.overlay = None;
-                                                    }
-                                                    cx.notify();
-                                                }))
+                                                        this.text_menu = None;
+                                                        let byte = this
+                                                            .fm
+                                                            .new_chat
+                                                            .input
+                                                            .byte_at_point(
+                                                                window,
+                                                                f32::from(ev.position.x),
+                                                                f32::from(ev.position.y),
+                                                            )
+                                                            .unwrap_or(this.fm.new_chat.input.value.len());
+                                                        if ev.click_count >= 3 {
+                                                            this.fm.new_chat.input.select_all();
+                                                        } else if ev.click_count == 2 {
+                                                            this.fm
+                                                                .new_chat
+                                                                .input
+                                                                .select_word_at_byte(byte);
+                                                        } else {
+                                                            this.fm.new_chat.input.set_caret_byte(
+                                                                byte,
+                                                                ev.modifiers.shift,
+                                                            );
+                                                        }
+                                                        this.fm.new_chat.input.dragging = true;
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Right,
+                                                    cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                                                        if this.fm.new_chat.project_id.is_none() {
+                                                            return;
+                                                        }
+                                                        cx.stop_propagation();
+                                                        this.fm.search_focused = false;
+                                                        this.fm.settings.search_focused = false;
+                                                        this.fm.new_chat.focused = true;
+                                                        this.fm.overlay = None;
+                                                        this.text_menu = Some((
+                                                            f32::from(ev.position.x),
+                                                            f32::from(ev.position.y),
+                                                        ));
+                                                        cx.notify();
+                                                    }),
+                                                )
                                                 .child(
                                                     div()
-                                                        .flex()
-                                                        .flex_wrap()
-                                                        .items_center()
-                                                        .gap(px(1.0))
+                                                        .relative()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .child(
+                                                            canvas(
+                                                                move |bounds, _w, _cx| {
+                                                                    let l = f32::from(bounds.origin.x);
+                                                                    let t = f32::from(bounds.origin.y);
+                                                                    let w = f32::from(bounds.size.width);
+                                                                    let h = f32::from(bounds.size.height);
+                                                                    let mut info = input_layout_paint
+                                                                        .get()
+                                                                        .unwrap_or_default();
+                                                                    info.left = l;
+                                                                    info.top = t;
+                                                                    info.width = w;
+                                                                    info.height = h;
+                                                                    input_layout_paint.set(Some(info));
+                                                                },
+                                                                |_bounds, (), _w, _cx| {},
+                                                            )
+                                                            .absolute()
+                                                            .top_0()
+                                                            .left_0()
+                                                            .size_full(),
+                                                        )
                                                         .when(draft.input.value.is_empty(), |el| {
-                                                            el.when(input_focused, |d| {
+                                                            el.flex().items_center().when(input_focused, |d| {
                                                                 d.child(blinking_caret(
                                                                     "nc-caret-empty",
                                                                     16.0,
@@ -232,20 +309,15 @@ pub fn render_new_chat_page(
                                                             )
                                                         })
                                                         .when(!draft.input.value.is_empty(), |el| {
-                                                            el.child(
-                                                                div()
-                                                                    .text_color(palette.text())
-                                                                    .child(
-                                                                        draft.input.value.clone(),
-                                                                    ),
-                                                            )
-                                                            .when(input_focused, |d| {
-                                                                d.child(blinking_caret(
-                                                                    "nc-caret-text",
-                                                                    16.0,
-                                                                    palette.signal(),
-                                                                ))
-                                                            })
+                                                            el.child(render_field_text_content(
+                                                                &draft.input,
+                                                                &palette,
+                                                                input_focused,
+                                                                "nc-caret-text",
+                                                                16.0,
+                                                                14.0,
+                                                                window,
+                                                            ))
                                                         }),
                                                 ),
                                         )
@@ -531,7 +603,7 @@ pub fn render_new_chat_page(
                                                                 None
                                                             }
                                                             _ => {
-                                                                this.fm.new_chat.project_search.value.clear();
+                                                                this.fm.new_chat.project_search.clear();
                                                                 this.fm.new_chat.project_search_focused = true;
                                                                 this.fm.new_chat.focused = false;
                                                                 Some(FmOverlay::NewChatProjectMenu)

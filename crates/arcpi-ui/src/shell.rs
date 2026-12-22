@@ -3,10 +3,11 @@ use arcpi_contract::{
 };
 use arcpi_core::{AppCore, ThemeMode};
 use gpui::{
-    actions, canvas, div, img, point, prelude::*, px, rgb, size, svg, Bounds, Context,
-    ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, Rgba,
-    ScrollEvent, ScrollHandle, SharedString, UTF16Selection, Window, WindowControlArea,
+    actions, canvas, div, img, point, prelude::*, px, rgb, size, svg, AnyElement, Bounds,
+    ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle, Focusable,
+    KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions,
+    Pixels, Point, Rgba, ScrollEvent, ScrollHandle, SharedString, UTF16Selection, Window,
+    WindowControlArea,
 };
 use std::collections::HashMap;
 use std::ops::Range;
@@ -32,7 +33,7 @@ use crate::fm_views::{
     render_folder_open_icon, render_home_view, render_operations_panel, render_preview_panel,
 };
 use crate::icons::{agent_icon_path, LucideIcon};
-use crate::input::TextFieldState;
+use crate::input::{utf8_to_utf16_offset, TextFieldState};
 use crate::live_session::ClaudeLiveStore;
 use crate::motion::{fade_in, SpringSpec, SpringValue, MENU};
 use crate::new_chat_page::render_new_chat_page;
@@ -70,6 +71,14 @@ actions!(
         CloseOverlay,
     ]
 );
+
+#[derive(Clone, Copy)]
+enum TextMenuAction {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
 
 #[derive(Clone, Debug)]
 struct DraggedHostProject {
@@ -187,6 +196,8 @@ pub struct ArcPiShell {
     pub(crate) sidebar_drag: Option<(f32, f32)>,
     pub(crate) composer_probes: ComposerProbes,
     last_persisted_snapshot: String,
+    /// 文本输入框右键菜单锚点（窗口坐标）。
+    pub(crate) text_menu: Option<(f32, f32)>,
 }
 
 fn ui_snapshot_key(fm: &FmState, sidebar_width: f32) -> String {
@@ -243,6 +254,7 @@ impl ArcPiShell {
             sidebar_drag: None,
             composer_probes: ComposerProbes::default(),
             last_persisted_snapshot,
+            text_menu: None,
         }
     }
 
@@ -570,7 +582,7 @@ impl ArcPiShell {
         if prompt.is_empty() {
             return;
         }
-        self.fm.chat_reply_input.value.clear();
+        self.fm.chat_reply_input.clear();
         self.fm.start_live_user_turn(&tab_key, &prompt);
         let proj_dir = self
             .core
@@ -885,6 +897,9 @@ impl ArcPiShell {
                     if shell.fm.active_tab().kind == TabKind::NewChat {
                         shell.fm.new_chat.host = HostKind::ThisPc;
                         shell.fm.new_chat.project_id = Some(pid);
+                        if !shell.fm.new_chat.focused {
+                            shell.fm.new_chat.input.focus_end();
+                        }
                         shell.fm.new_chat.focused = true;
                     }
                 }
@@ -989,7 +1004,7 @@ impl ArcPiShell {
                     (Ok(()), info) => {
                         if let Some(t) = this.fm.chat_threads.get_mut(&thread_key) {
                             t.apply_git_info(&dir_str, info);
-                            t.git_search.value.clear();
+                            t.git_search.clear();
                             t.git_search_focused = false;
                         }
                         let action = if create {
@@ -1061,7 +1076,7 @@ impl ArcPiShell {
             "前往位置，或输入 > 搜索命令…"
         });
         if command_mode {
-            input.value = ">".to_owned();
+            input.set_value(">");
         }
         self.fm.search_focused = false;
         self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected: 0 });
@@ -1116,14 +1131,58 @@ impl ArcPiShell {
     fn handle_text_key(
         field: &mut TextFieldState,
         key: &str,
+        shift: bool,
         ctrl: bool,
         alt: bool,
+        window: &Window,
         cx: &Context<Self>,
     ) {
-        if ctrl && !alt && key == "v" {
+        // Windows 经典键位
+        if ctrl && !alt && key == "insert" {
+            if let Some(text) = field.selected_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+            }
+            return;
+        }
+        if shift && !ctrl && !alt && key == "insert" {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 field.replace_text_in_range(None, &text);
             }
+            return;
+        }
+        if shift && !ctrl && !alt && key == "delete" {
+            if let Some(text) = field.cut_selection() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            return;
+        }
+        if ctrl && !alt {
+            match key {
+                "c" => {
+                    if let Some(text) = field.selected_text() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                    }
+                    return;
+                }
+                "x" => {
+                    if let Some(text) = field.cut_selection() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    return;
+                }
+                "v" => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        field.replace_text_in_range(None, &text);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if field.handle_layout_key(window, key, shift, alt) {
+            return;
+        }
+        if field.handle_edit_key(key, shift, ctrl, alt) {
             return;
         }
         field.apply_ime_keystroke(key, ctrl, alt);
@@ -1170,7 +1229,7 @@ impl ArcPiShell {
         None
     }
 
-    fn active_text_field_mut(&mut self) -> Option<&mut TextFieldState> {
+    pub(crate) fn active_text_field_mut(&mut self) -> Option<&mut TextFieldState> {
         let has_modal_input = matches!(
             self.fm.overlay,
             Some(
@@ -1233,6 +1292,9 @@ impl ArcPiShell {
     }
 
     fn active_ime_bounds(&self) -> Bounds<Pixels> {
+        if let Some([x, y, w, h]) = self.active_text_field().and_then(|f| f.ime_bounds()) {
+            return Bounds::new(point(px(x), px(y)), size(px(w.max(1.5)), px(h.max(16.0))));
+        }
         if let Some([l, t, r, _b]) = self.composer_probes.tray.get() {
             if self.fm.active_tab().kind == TabKind::NewChat
                 || (self.fm.active_tab().kind == TabKind::Workspace
@@ -1247,106 +1309,117 @@ impl ArcPiShell {
         Bounds::new(point(px(320.0), px(520.0)), size(px(260.0), px(24.0)))
     }
 
-    fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
+        let shift = ev.keystroke.modifiers.shift;
         let ctrl = ev.keystroke.modifiers.control;
         let alt = ev.keystroke.modifiers.alt;
 
-        if let Some(FmOverlay::CommandPalette {
-            mut input,
-            mut selected,
-        }) = self.fm.overlay.take()
-        {
-            let candidates = self.fm.palette_candidates(&input.value);
-            match key {
-                "down" => {
-                    if !candidates.is_empty() {
-                        selected = (selected + 1).min(candidates.len() - 1);
+        if matches!(self.fm.overlay, Some(FmOverlay::CommandPalette { .. })) {
+            if let Some(FmOverlay::CommandPalette {
+                mut input,
+                mut selected,
+            }) = self.fm.overlay.take()
+            {
+                let candidates = self.fm.palette_candidates(&input.value);
+                match key {
+                    "down" => {
+                        if !candidates.is_empty() {
+                            selected = (selected + 1).min(candidates.len() - 1);
+                        }
+                        self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected });
+                        cx.notify();
                     }
-                    self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected });
-                    cx.notify();
-                }
-                "up" => {
-                    selected = selected.saturating_sub(1);
-                    self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected });
-                    cx.notify();
-                }
-                "enter" => {
-                    if let Some(item) = candidates.get(selected) {
-                        self.run_palette_target(item.target.clone(), cx);
-                    } else {
+                    "up" => {
+                        selected = selected.saturating_sub(1);
+                        self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected });
+                        cx.notify();
+                    }
+                    "enter" => {
+                        if let Some(item) = candidates.get(selected) {
+                            self.run_palette_target(item.target.clone(), cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                    _ => {
+                        Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                        self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected: 0 });
                         cx.notify();
                     }
                 }
-                _ => {
-                    Self::handle_text_key(&mut input, key, ctrl, alt, cx);
-                    self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected: 0 });
+                return;
+            }
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::AddProjectModal { .. })) {
+            if let Some(FmOverlay::AddProjectModal { host, mut input }) = self.fm.overlay.take() {
+                if key == "enter" {
+                    self.add_project_persisted(host, input.value);
                     cx.notify();
+                    return;
                 }
-            }
-            return;
-        }
-
-        if let Some(FmOverlay::AddProjectModal { host, mut input }) = self.fm.overlay.take() {
-            if key == "enter" {
-                self.add_project_persisted(host, input.value);
+                Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                self.fm.overlay = Some(FmOverlay::AddProjectModal { host, input });
                 cx.notify();
                 return;
             }
-            Self::handle_text_key(&mut input, key, ctrl, alt, cx);
-            self.fm.overlay = Some(FmOverlay::AddProjectModal { host, input });
-            cx.notify();
-            return;
         }
 
-        if let Some(FmOverlay::RenameProjectModal {
-            project_id,
-            mut input,
-        }) = self.fm.overlay.take()
-        {
-            if key == "enter" {
-                self.rename_project_persisted(project_id, input.value);
+        if matches!(self.fm.overlay, Some(FmOverlay::RenameProjectModal { .. })) {
+            if let Some(FmOverlay::RenameProjectModal {
+                project_id,
+                mut input,
+            }) = self.fm.overlay.take()
+            {
+                if key == "enter" {
+                    self.rename_project_persisted(project_id, input.value);
+                    cx.notify();
+                    return;
+                }
+                Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                self.fm.overlay = Some(FmOverlay::RenameProjectModal { project_id, input });
                 cx.notify();
                 return;
             }
-            Self::handle_text_key(&mut input, key, ctrl, alt, cx);
-            self.fm.overlay = Some(FmOverlay::RenameProjectModal { project_id, input });
-            cx.notify();
-            return;
         }
 
-        if let Some(FmOverlay::RenameSessionModal {
-            project_id,
-            session_id,
-            mut input,
-        }) = self.fm.overlay.take()
-        {
-            if key == "enter" {
-                self.rename_session_persisted(project_id, session_id, input.value);
-                cx.notify();
-                return;
-            }
-            Self::handle_text_key(&mut input, key, ctrl, alt, cx);
-            self.fm.overlay = Some(FmOverlay::RenameSessionModal {
+        if matches!(self.fm.overlay, Some(FmOverlay::RenameSessionModal { .. })) {
+            if let Some(FmOverlay::RenameSessionModal {
                 project_id,
                 session_id,
-                input,
-            });
-            cx.notify();
-            return;
-        }
-
-        if let Some(FmOverlay::NewFolderModal { mut input }) = self.fm.overlay.take() {
-            if key == "enter" {
-                let name = input.value;
-                self.fm.create_mock_folder(Some(name));
+                mut input,
+            }) = self.fm.overlay.take()
+            {
+                if key == "enter" {
+                    self.rename_session_persisted(project_id, session_id, input.value);
+                    cx.notify();
+                    return;
+                }
+                Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                self.fm.overlay = Some(FmOverlay::RenameSessionModal {
+                    project_id,
+                    session_id,
+                    input,
+                });
                 cx.notify();
                 return;
             }
-            Self::handle_text_key(&mut input, key, ctrl, alt, cx);
-            self.fm.overlay = Some(FmOverlay::NewFolderModal { input });
-            cx.notify();
-            return;
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::NewFolderModal { .. })) {
+            if let Some(FmOverlay::NewFolderModal { mut input }) = self.fm.overlay.take() {
+                if key == "enter" {
+                    let name = input.value;
+                    self.fm.create_mock_folder(Some(name));
+                    cx.notify();
+                    return;
+                }
+                Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                self.fm.overlay = Some(FmOverlay::NewFolderModal { input });
+                cx.notify();
+                return;
+            }
         }
 
         if matches!(self.fm.overlay, Some(FmOverlay::ChatGitMenu)) {
@@ -1357,15 +1430,8 @@ impl ArcPiShell {
                 .get(&key_path)
                 .is_some_and(|t| t.git_search_focused)
             {
-                let pasted = (ctrl && !alt && key == "v")
-                    .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
-                    .flatten();
                 if let Some(t) = self.fm.chat_threads.get_mut(&key_path) {
-                    if let Some(text) = pasted {
-                        t.git_search.replace_text_in_range(None, &text);
-                    } else {
-                        t.git_search.apply_ime_keystroke(key, ctrl, alt);
-                    }
+                    Self::handle_text_key(&mut t.git_search, key, shift, ctrl, alt, window, cx);
                     cx.notify();
                     return;
                 }
@@ -1375,20 +1441,15 @@ impl ArcPiShell {
         if matches!(self.fm.overlay, Some(FmOverlay::NewChatProjectMenu))
             && self.fm.new_chat.project_search_focused
         {
-            let pasted = (ctrl && !alt && key == "v")
-                .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
-                .flatten();
-            if let Some(text) = pasted {
-                self.fm
-                    .new_chat
-                    .project_search
-                    .replace_text_in_range(None, &text);
-            } else {
-                self.fm
-                    .new_chat
-                    .project_search
-                    .apply_ime_keystroke(key, ctrl, alt);
-            }
+            Self::handle_text_key(
+                &mut self.fm.new_chat.project_search,
+                key,
+                shift,
+                ctrl,
+                alt,
+                window,
+                cx,
+            );
             cx.notify();
             return;
         }
@@ -1402,14 +1463,20 @@ impl ArcPiShell {
                 cx.notify();
                 return;
             }
-            if key == "enter" && !ev.keystroke.modifiers.shift {
+            if key == "enter" && shift {
+                self.fm.chat_reply_input.insert_newline();
+            } else if key == "enter" && !ev.keystroke.modifiers.alt {
                 self.submit_active_chat_reply(cx);
-            } else if ctrl && !alt && key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.fm.chat_reply_input.replace_text_in_range(None, &text);
-                }
             } else {
-                self.fm.chat_reply_input.apply_ime_keystroke(key, ctrl, alt);
+                Self::handle_text_key(
+                    &mut self.fm.chat_reply_input,
+                    key,
+                    shift,
+                    ctrl,
+                    alt,
+                    window,
+                    cx,
+                );
             }
             cx.notify();
             return;
@@ -1430,14 +1497,20 @@ impl ArcPiShell {
                 cx.notify();
                 return;
             }
-            if key == "enter" && !ev.keystroke.modifiers.shift {
+            if key == "enter" && shift {
+                self.fm.new_chat.input.insert_newline();
+            } else if key == "enter" && !ev.keystroke.modifiers.alt {
                 self.submit_new_chat_and_dispatch(cx);
-            } else if ctrl && !alt && key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.fm.new_chat.input.replace_text_in_range(None, &text);
-                }
             } else {
-                self.fm.new_chat.input.apply_ime_keystroke(key, ctrl, alt);
+                Self::handle_text_key(
+                    &mut self.fm.new_chat.input,
+                    key,
+                    shift,
+                    ctrl,
+                    alt,
+                    window,
+                    cx,
+                );
             }
             cx.notify();
             return;
@@ -1446,12 +1519,16 @@ impl ArcPiShell {
         if self.fm.settings_open && self.fm.settings.search_focused {
             if key == "enter" {
                 self.fm.settings.search_focused = false;
-            } else if ctrl && !alt && key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.fm.settings.search.replace_text_in_range(None, &text);
-                }
             } else {
-                self.fm.settings.search.apply_ime_keystroke(key, ctrl, alt);
+                Self::handle_text_key(
+                    &mut self.fm.settings.search,
+                    key,
+                    shift,
+                    ctrl,
+                    alt,
+                    window,
+                    cx,
+                );
             }
             cx.notify();
             return;
@@ -1460,15 +1537,90 @@ impl ArcPiShell {
         if self.fm.search_focused {
             if key == "enter" {
                 self.fm.search_focused = false;
-            } else if ctrl && !alt && key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.fm.search_query.replace_text_in_range(None, &text);
-                }
             } else {
-                self.fm.search_query.apply_ime_keystroke(key, ctrl, alt);
+                Self::handle_text_key(&mut self.fm.search_query, key, shift, ctrl, alt, window, cx);
             }
             cx.notify();
         }
+    }
+
+    fn text_menu_action(&mut self, action: TextMenuAction, cx: &mut Context<Self>) {
+        if let Some(field) = self.active_text_field_mut() {
+            match action {
+                TextMenuAction::Cut => {
+                    if let Some(text) = field.cut_selection() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                }
+                TextMenuAction::Copy => {
+                    if let Some(text) = field.selected_text() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                    }
+                }
+                TextMenuAction::Paste => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        field.replace_text_in_range(None, &text);
+                    }
+                }
+                TextMenuAction::SelectAll => field.select_all(),
+            }
+        }
+        self.text_menu = None;
+        cx.notify();
+    }
+
+    fn render_text_menu(
+        &self,
+        window: &Window,
+        palette: &FmPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some((mx, my)) = self.text_menu else {
+            return div().into_any_element();
+        };
+        let has_selection = self
+            .active_text_field()
+            .is_some_and(|field| field.selected_text().is_some());
+        let vp = window.viewport_size();
+        let x = mx.clamp(8.0, (f32::from(vp.width) - 144.0).max(8.0));
+        let y = my.clamp(8.0, (f32::from(vp.height) - 148.0).max(8.0));
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .child(
+                menu_surface(136.0, palette)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        menu_row("tm-cut", "剪切", None, false, None, palette)
+                            .when(!has_selection, |el| el.opacity(0.45))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.text_menu_action(TextMenuAction::Cut, cx);
+                            })),
+                    )
+                    .child(
+                        menu_row("tm-copy", "复制", None, false, None, palette)
+                            .when(!has_selection, |el| el.opacity(0.45))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.text_menu_action(TextMenuAction::Copy, cx);
+                            })),
+                    )
+                    .child(
+                        menu_row("tm-paste", "粘贴", None, false, None, palette).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.text_menu_action(TextMenuAction::Paste, cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        menu_row("tm-select-all", "全选", None, false, None, palette).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.text_menu_action(TextMenuAction::SelectAll, cx);
+                            }),
+                        ),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// 顶部全局栏（48px Arke `h_bar`）：`TitleBar` 模式下直接承载标签栏，`OwnRow` 模式下承载搜索框与设置标题。
@@ -3457,8 +3609,8 @@ impl ArcPiShell {
             FmOverlay::NewChatApprovalMenu => render_approval_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatModelMenu => render_model_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatHostMenu => render_host_menu(&self.fm, &palette, cx),
-            FmOverlay::NewChatProjectMenu => render_project_menu(&self.fm, &palette, cx),
-            FmOverlay::ChatGitMenu => render_git_menu(&self.fm, &palette, cx),
+            FmOverlay::NewChatProjectMenu => render_project_menu(&self.fm, window, &palette, cx),
+            FmOverlay::ChatGitMenu => render_git_menu(&self.fm, window, &palette, cx),
             FmOverlay::ChatSpeedMenu => render_speed_menu(&self.fm, &palette),
             FmOverlay::ChatContextMenu => render_context_menu(&self.fm, &palette, cx),
             FmOverlay::RightPanelNewTabMenu => render_new_tab_menu(&palette, cx),
@@ -3566,7 +3718,8 @@ impl ArcPiShell {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let mut input = TextFieldState::new("输入新的项目名称");
-                            input.value = proj_name.clone();
+                            input.set_max_chars(32);
+                            input.set_value(proj_name.clone());
                             this.fm.overlay = Some(FmOverlay::RenameProjectModal {
                                 project_id: pid,
                                 input,
@@ -3768,7 +3921,7 @@ impl ArcPiShell {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let mut input = TextFieldState::new("输入新的会话标题");
-                            input.value = title.clone();
+                            input.set_value(title.clone());
                             this.fm.overlay = Some(FmOverlay::RenameSessionModal {
                                 project_id: pid,
                                 session_id: sid,
@@ -3825,7 +3978,7 @@ impl ArcPiShell {
                         .text_color(palette.text())
                         .child("重命名会话"),
                 )
-                .child(input.render_box(&palette, true))
+                .child(input.render_box(&palette, true, window, cx))
                 .child(
                     div()
                         .flex()
@@ -3882,7 +4035,7 @@ impl ArcPiShell {
                         .text_color(palette.text())
                         .child(format!("打开项目 · {}", host.label())),
                 )
-                .child(input.render_box(&palette, true))
+                .child(input.render_box(&palette, true, window, cx))
                 .child(
                     div()
                         .flex()
@@ -3932,7 +4085,7 @@ impl ArcPiShell {
                         .text_color(palette.text())
                         .child("重命名项目"),
                 )
-                .child(input.render_box(&palette, true))
+                .child(input.render_box(&palette, true, window, cx))
                 .child(
                     div()
                         .flex()
@@ -4079,7 +4232,7 @@ impl ArcPiShell {
                 dialog_surface(DIALOG_W_WIDE, &palette)
                     .p(px(S_12))
                     .gap(px(S_8))
-                    .child(input.render_box(&palette, true))
+                    .child(input.render_box(&palette, true, window, cx))
                     .child(div().flex().flex_col().gap(px(S_2)).children(
                         candidates.into_iter().enumerate().map(|(i, item)| {
                             let target = item.target.clone();
@@ -4186,7 +4339,7 @@ impl ArcPiShell {
                         .text_color(palette.text())
                         .child("新建文件夹"),
                 )
-                .child(input.render_box(&palette, true))
+                .child(input.render_box(&palette, true, window, cx))
                 .child(
                     div()
                         .flex()
@@ -4617,6 +4770,25 @@ impl Render for ArcPiShell {
                 el.cursor_col_resize()
             })
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    let mut dragged = false;
+                    if let Some(field) = this.active_text_field_mut() {
+                        if field.dragging {
+                            if let Some(byte) = field.byte_at_point(
+                                window,
+                                f32::from(ev.position.x),
+                                f32::from(ev.position.y),
+                            ) {
+                                field.set_caret_byte(byte, true);
+                                dragged = true;
+                            }
+                        }
+                    }
+                    if dragged {
+                        cx.notify();
+                        return;
+                    }
+                }
                 if let Some((start_x, start_w)) = this.sidebar_drag {
                     if ev.pressed_button != Some(MouseButton::Left) {
                         this.sidebar_drag = None;
@@ -4666,7 +4838,14 @@ impl Render for ArcPiShell {
                 cx.listener(|this, _, _, cx| {
                     let cleared_rp = this.right_panel_drag.take().is_some();
                     let cleared_sb = this.sidebar_drag.take().is_some();
-                    if cleared_rp || cleared_sb {
+                    let cleared_text = if let Some(field) = this.active_text_field_mut() {
+                        let was = field.dragging;
+                        field.dragging = false;
+                        was
+                    } else {
+                        false
+                    };
+                    if cleared_rp || cleared_sb || cleared_text {
                         cx.notify();
                     }
                 }),
@@ -4676,7 +4855,54 @@ impl Render for ArcPiShell {
                 cx.listener(|this, _, _, cx| {
                     let cleared_rp = this.right_panel_drag.take().is_some();
                     let cleared_sb = this.sidebar_drag.take().is_some();
-                    if cleared_rp || cleared_sb {
+                    let cleared_text = if let Some(field) = this.active_text_field_mut() {
+                        let was = field.dragging;
+                        field.dragging = false;
+                        was
+                    } else {
+                        false
+                    };
+                    if cleared_rp || cleared_sb || cleared_text {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    let mut changed = this.text_menu.take().is_some();
+                    let modal_overlay = matches!(
+                        this.fm.overlay,
+                        Some(
+                            FmOverlay::CommandPalette { .. }
+                                | FmOverlay::AddProjectModal { .. }
+                                | FmOverlay::RenameProjectModal { .. }
+                                | FmOverlay::RenameSessionModal { .. }
+                                | FmOverlay::NewFolderModal { .. }
+                        )
+                    );
+                    if !modal_overlay && this.active_text_field().is_some() {
+                        let inside = this
+                            .active_text_field()
+                            .and_then(|field| field.render_bounds())
+                            .is_some_and(|[l, t, w, h]| {
+                                let x = f32::from(ev.position.x);
+                                let y = f32::from(ev.position.y);
+                                x >= l - 4.0 && x <= l + w + 4.0 && y >= t - 4.0 && y <= t + h + 4.0
+                            });
+                        if !inside {
+                            this.fm.chat_reply_focused = false;
+                            this.fm.new_chat.focused = false;
+                            this.fm.search_focused = false;
+                            this.fm.settings.search_focused = false;
+                            this.fm.new_chat.project_search_focused = false;
+                            for thread in this.fm.chat_threads.values_mut() {
+                                thread.git_search_focused = false;
+                            }
+                            changed = true;
+                        }
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }),
@@ -4728,10 +4954,18 @@ impl Render for ArcPiShell {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &UndoActionCmd, _, cx| {
+                if this.active_text_field().is_some() {
+                    cx.propagate();
+                    return;
+                }
                 this.undo_last_persisted();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &QuickPreviewCmd, _, cx| {
+                if this.active_text_field().is_some() {
+                    cx.propagate();
+                    return;
+                }
                 if !this.fm.search_focused && this.fm.overlay.is_none() {
                     if let Some(entry) = this.fm.selected_entry() {
                         this.fm.overlay = Some(FmOverlay::QuickPreview { entry });
@@ -4740,6 +4974,10 @@ impl Render for ArcPiShell {
                 }
             }))
             .on_action(cx.listener(|this, _: &DeleteSelectedCmd, _, cx| {
+                if this.active_text_field().is_some() {
+                    cx.propagate();
+                    return;
+                }
                 if !this.fm.search_focused && this.fm.overlay.is_none() {
                     this.fm.delete_selected_to_recycle();
                     cx.notify();
@@ -4751,6 +4989,8 @@ impl Render for ArcPiShell {
                 this.fm.settings.search_focused = false;
                 this.fm.new_chat.project_search_focused = false;
                 this.fm.chat_reply_focused = false;
+                this.fm.new_chat.focused = false;
+                this.text_menu = None;
                 this.right_panel_drag = None;
                 this.sidebar_drag = None;
                 cx.notify();
@@ -4788,7 +5028,9 @@ impl Render for ArcPiShell {
                                 },
                             )
                             .when(self.fm.settings_open, |el| {
-                                el.child(render_settings_page(&self.fm, self.theme, palette, cx))
+                                el.child(render_settings_page(
+                                    &self.fm, self.theme, window, palette, cx,
+                                ))
                             })
                             .when(
                                 !self.fm.settings_open
@@ -4806,6 +5048,7 @@ impl Render for ArcPiShell {
                                             .child(render_new_chat_page(
                                                 &self.fm,
                                                 self.composer_probes.clone(),
+                                                window,
                                                 palette,
                                                 cx,
                                             ))
@@ -4851,6 +5094,7 @@ impl Render for ArcPiShell {
                                                     changes: &changes_anim,
                                                     traces: &trace_anim,
                                                 },
+                                                window,
                                                 palette,
                                                 cx,
                                             ))
@@ -4882,6 +5126,9 @@ impl Render for ArcPiShell {
             )
             .when_some(self.render_overlay(window, palette, cx), |el, ov| {
                 el.child(ov)
+            })
+            .when(self.text_menu.is_some(), |el| {
+                el.child(self.render_text_menu(window, &palette, cx))
             })
             .when(self.active_text_field().is_some(), |el| {
                 let fh = self.focus_handle.clone();
@@ -4928,10 +5175,8 @@ impl EntityInputHandler for ArcPiShell {
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         let field = self.active_text_field()?;
-        Some(UTF16Selection {
-            range: field.selected_utf16_end(),
-            reversed: false,
-        })
+        let (range, reversed) = field.selection_utf16();
+        Some(UTF16Selection { range, reversed })
     }
 
     fn marked_text_range(
@@ -4983,6 +5228,12 @@ impl EntityInputHandler for ArcPiShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if let Some([x, y, w, h]) = self.active_text_field().and_then(|f| f.ime_bounds()) {
+            return Some(Bounds::new(
+                point(px(x), px(y)),
+                size(px(w.max(1.0)), px(h.max(16.0))),
+            ));
+        }
         Some(Bounds::new(
             element_bounds.origin,
             size(px(1.0), element_bounds.size.height.max(px(18.0))),
@@ -4991,12 +5242,15 @@ impl EntityInputHandler for ArcPiShell {
 
     fn character_index_for_point(
         &mut self,
-        _point: Point<Pixels>,
-        _window: &mut Window,
+        point: Point<Pixels>,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        self.active_text_field()
-            .map(|f| f.value.encode_utf16().count())
+        let field = self.active_text_field()?;
+        let byte = field
+            .byte_at_point(window, f32::from(point.x), f32::from(point.y))
+            .unwrap_or(field.cursor);
+        Some(utf8_to_utf16_offset(&field.value, byte))
     }
 
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
