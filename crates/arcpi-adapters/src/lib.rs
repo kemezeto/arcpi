@@ -4,11 +4,13 @@ pub mod common;
 pub mod pi;
 pub mod probe;
 pub mod process;
+pub mod terminal;
 
 pub use claude::ClaudeAdapter;
 pub use codex::CodexAdapter;
 pub use probe::probe_executable_version;
 pub use process::ProcessSession;
+pub use terminal::TerminalSession;
 
 use arcpi_contract::{AgentCommand, AgentEvent, AgentKind, AppResult};
 

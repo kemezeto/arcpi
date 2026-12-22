@@ -26,8 +26,8 @@ use crate::fm_state::{
     clamp_menu_pos, clamp_menu_pos_above, clamp_menu_pos_above_right, composer_popover_pos,
     ApprovalMode, AuxiliaryPanel, ChatMessageItem, ComposerProbes, FmOverlay, FmState, HostKind,
     MockEntry, PaletteTarget, PopoverAlign, PopoverBaseline, ProfileEditorState, ProjectSortMode,
-    SessionConfirmAction, SessionSortMode, SidebarSectionConfig, SidebarSectionId, SortDir,
-    SortField, TabKind, TabStripPlace, ToastNotice, ViewMode,
+    RightPanelMode, SessionConfirmAction, SessionSortMode, SidebarSectionConfig, SidebarSectionId,
+    SortDir, SortField, TabKind, TabStripPlace, ToastNotice, ViewMode,
 };
 use crate::fm_views::{
     render_alt_view, render_details_view, render_entry_icon, render_folder_icon,
@@ -844,6 +844,142 @@ impl ArcPiShell {
         }
     }
 
+    pub(crate) fn stop_right_terminal_tab(&mut self, tab_id: u64) {
+        let term_id = format!("right-term-{tab_id}");
+        self.runtime.terminal_stop(&term_id);
+        if let Some(tab) = self.fm.right_panel.tabs.iter_mut().find(|t| t.id == tab_id) {
+            tab.term_running = false;
+            tab.term_started = false;
+        }
+    }
+
+    pub(crate) fn stop_all_right_terminals(&mut self) {
+        let ids: Vec<u64> = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .filter(|tab| tab.mode == RightPanelMode::Terminal)
+            .map(|tab| tab.id)
+            .collect();
+        for id in ids {
+            self.stop_right_terminal_tab(id);
+        }
+        self.fm.right_terminal_focused = false;
+    }
+
+    pub(crate) fn stop_active_right_terminal(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+            if tab.mode != RightPanelMode::Terminal {
+                return;
+            }
+            let term_id = format!("right-term-{}", tab.id);
+            self.runtime.terminal_stop(&term_id);
+            tab.term_running = false;
+            tab.term_started = false;
+            tab.term_output.push_str("\n[终端已停止]\n");
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn clear_active_right_terminal(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+            if tab.mode == RightPanelMode::Terminal {
+                tab.term_output.clear();
+                tab.term_input.clear();
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn run_right_terminal_command(&mut self, cx: &mut Context<Self>) {
+        let Some((tab_id, line)) = self
+            .fm
+            .right_panel
+            .active_tab()
+            .filter(|tab| tab.mode == RightPanelMode::Terminal)
+            .map(|tab| (tab.id, tab.term_input.value.trim().to_owned()))
+        else {
+            return;
+        };
+        if line.is_empty() {
+            return;
+        }
+        let term_id = format!("right-term-{tab_id}");
+        let cwd = self.fm.active_project_path();
+        let started = self
+            .fm
+            .right_panel
+            .active_tab()
+            .is_some_and(|tab| tab.term_started);
+        if !started {
+            match self.runtime.terminal_start(&term_id, cwd.as_deref()) {
+                Ok(()) => {
+                    if let Some(tab) = self
+                        .fm
+                        .right_panel
+                        .tabs
+                        .iter_mut()
+                        .find(|tab| tab.id == tab_id)
+                    {
+                        tab.term_started = true;
+                        tab.term_running = true;
+                        tab.term_output.push_str(&format!(
+                            "ArcPi 终端 · 工作目录：{}\n",
+                            cwd.as_deref().unwrap_or("默认")
+                        ));
+                    }
+                }
+                Err(err) => {
+                    if let Some(tab) = self
+                        .fm
+                        .right_panel
+                        .tabs
+                        .iter_mut()
+                        .find(|tab| tab.id == tab_id)
+                    {
+                        tab.term_output
+                            .push_str(&format!("启动终端失败：{}\n", err.message));
+                    }
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        if let Some(tab) = self
+            .fm
+            .right_panel
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.id == tab_id)
+        {
+            tab.term_input.clear();
+            tab.term_output.push_str(&format!("> {line}\n"));
+            if tab.term_output.len() > 200_000 {
+                let mut cut = tab.term_output.len() - 200_000;
+                while cut < tab.term_output.len() && !tab.term_output.is_char_boundary(cut) {
+                    cut += 1;
+                }
+                tab.term_output.drain(..cut);
+            }
+        }
+        if let Err(err) = self.runtime.terminal_send_line(&term_id, &line) {
+            if let Some(tab) = self
+                .fm
+                .right_panel
+                .tabs
+                .iter_mut()
+                .find(|tab| tab.id == tab_id)
+            {
+                tab.term_output
+                    .push_str(&format!("发送命令失败：{}\n", err.message));
+                tab.term_running = false;
+            }
+        }
+        self.ensure_runtime_poller(cx);
+        cx.notify();
+    }
+
     pub(crate) fn focus_profile_field(&mut self, idx: usize) {
         if let Some(FmOverlay::ProfileEditorModal(state)) = &mut self.fm.overlay {
             state.focus = idx.min(3);
@@ -1096,7 +1232,23 @@ impl ArcPiShell {
                 let (delay_ms, any_streaming) = this
                     .read_with(cx, |shell, _| {
                         let streaming = shell.fm.chat_threads.values().any(|t| t.is_streaming);
-                        (if streaming { 16 } else { 120 }, streaming)
+                        let terminal_active = shell
+                            .fm
+                            .right_panel
+                            .tabs
+                            .iter()
+                            .any(|t| t.mode == RightPanelMode::Terminal && t.term_started);
+                        let active = streaming || terminal_active;
+                        (
+                            if streaming {
+                                16
+                            } else if terminal_active {
+                                80
+                            } else {
+                                120
+                            },
+                            active,
+                        )
                     })
                     .unwrap_or((120, false));
                 cx.background_executor()
@@ -1145,6 +1297,39 @@ impl ArcPiShell {
                                 "flush claude assistant draft failed"
                             );
                         }
+                        let mut terminal_updated = false;
+                        for tab in &mut shell.fm.right_panel.tabs {
+                            if tab.mode != RightPanelMode::Terminal || !tab.term_started {
+                                continue;
+                            }
+                            let term_id = format!("right-term-{}", tab.id);
+                            let chunk = shell.runtime.terminal_drain(&term_id);
+                            if !chunk.is_empty() {
+                                tab.term_output.push_str(&chunk);
+                                if tab.term_output.len() > 200_000 {
+                                    let mut cut = tab.term_output.len() - 200_000;
+                                    while cut < tab.term_output.len()
+                                        && !tab.term_output.is_char_boundary(cut)
+                                    {
+                                        cut += 1;
+                                    }
+                                    tab.term_output.drain(..cut);
+                                }
+                                terminal_updated = true;
+                            }
+                            let running = shell.runtime.terminal_is_running(&term_id);
+                            if tab.term_running != running {
+                                tab.term_running = running;
+                                terminal_updated = true;
+                            }
+                            if !running && !tab.term_running && tab.term_started {
+                                tab.term_started = false;
+                                terminal_updated = true;
+                            }
+                        }
+                        if terminal_updated {
+                            cx.notify();
+                        }
                         // 若用户停留在当前流式会话底部附近（160px 内），平滑自动跟随最新输出
                         if active_updated {
                             let max_y = f32::from(shell.chat_scroll.max_offset().y).max(0.0);
@@ -1159,7 +1344,10 @@ impl ArcPiShell {
                             last_tick_notify = std::time::Instant::now();
                             cx.notify();
                         }
-                        let still_active = !shell.live_sessions.is_empty();
+                        let still_active = !shell.live_sessions.is_empty()
+                            || shell.fm.right_panel.tabs.iter().any(|tab| {
+                                tab.mode == RightPanelMode::Terminal && tab.term_started
+                            });
                         if !still_active {
                             shell.runtime_poll_active = false;
                         }
@@ -1571,6 +1759,14 @@ impl ArcPiShell {
         if self.fm.search_focused {
             return Some(&self.fm.search_query);
         }
+        if self.fm.right_terminal_focused
+            && self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Terminal
+        {
+            if let Some(tab) = self.fm.right_panel.active_tab() {
+                return Some(&tab.term_input);
+            }
+        }
         None
     }
 
@@ -1639,6 +1835,14 @@ impl ArcPiShell {
         }
         if self.fm.search_focused {
             return Some(&mut self.fm.search_query);
+        }
+        if self.fm.right_terminal_focused
+            && self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Terminal
+        {
+            if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                return Some(&mut tab.term_input);
+            }
         }
         None
     }
@@ -1932,6 +2136,19 @@ impl ArcPiShell {
                 Self::handle_text_key(&mut self.fm.search_query, key, shift, ctrl, alt, window, cx);
             }
             cx.notify();
+            return;
+        }
+
+        if self.fm.right_terminal_focused
+            && self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Terminal
+        {
+            if key == "enter" {
+                self.run_right_terminal_command(cx);
+            } else if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                Self::handle_text_key(&mut tab.term_input, key, shift, ctrl, alt, window, cx);
+                cx.notify();
+            }
         }
     }
 
@@ -3588,6 +3805,7 @@ impl ArcPiShell {
                     &self.fm,
                     right_panel_w,
                     rp_fixed_inner_w,
+                    window,
                     &palette,
                     cx,
                 ));
@@ -5945,6 +6163,7 @@ impl Render for ArcPiShell {
                             this.fm.search_focused = false;
                             this.fm.settings.search_focused = false;
                             this.fm.new_chat.project_search_focused = false;
+                            this.fm.right_terminal_focused = false;
                             for thread in this.fm.chat_threads.values_mut() {
                                 thread.git_search_focused = false;
                             }
@@ -6039,6 +6258,7 @@ impl Render for ArcPiShell {
                 this.fm.new_chat.project_search_focused = false;
                 this.fm.chat_reply_focused = false;
                 this.fm.new_chat.focused = false;
+                this.fm.right_terminal_focused = false;
                 this.text_menu = None;
                 this.right_panel_drag = None;
                 this.sidebar_drag = None;
@@ -6129,6 +6349,7 @@ impl Render for ArcPiShell {
                                                     &self.fm,
                                                     right_panel_w,
                                                     rp_fixed_inner_w,
+                                                    window,
                                                     &palette,
                                                     cx,
                                                 ))
@@ -6178,6 +6399,7 @@ impl Render for ArcPiShell {
                                                     &self.fm,
                                                     right_panel_w,
                                                     rp_fixed_inner_w,
+                                                    window,
                                                     &palette,
                                                     cx,
                                                 ))

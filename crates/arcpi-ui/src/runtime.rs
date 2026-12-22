@@ -14,6 +14,37 @@ pub trait SessionRuntime: Send {
             "当前运行时不支持可执行文件检测",
         ))
     }
+
+    /// 右侧拓展栏终端：启动、写入、读取与停止均通过运行时代理子进程（P3）。
+    fn terminal_start(&mut self, terminal_id: &str, cwd: Option<&str>) -> AppResult<()> {
+        let _ = (terminal_id, cwd);
+        Err(arcpi_contract::AppError::new(
+            arcpi_contract::AppErrorCode::AdapterProtocolError,
+            "当前运行时不支持终端",
+        ))
+    }
+
+    fn terminal_send_line(&mut self, terminal_id: &str, line: &str) -> AppResult<()> {
+        let _ = (terminal_id, line);
+        Err(arcpi_contract::AppError::new(
+            arcpi_contract::AppErrorCode::AdapterProtocolError,
+            "当前运行时不支持终端",
+        ))
+    }
+
+    fn terminal_drain(&mut self, terminal_id: &str) -> String {
+        let _ = terminal_id;
+        String::new()
+    }
+
+    fn terminal_stop(&mut self, terminal_id: &str) {
+        let _ = terminal_id;
+    }
+
+    fn terminal_is_running(&mut self, terminal_id: &str) -> bool {
+        let _ = terminal_id;
+        false
+    }
 }
 
 /// 测试/离线占位运行时。

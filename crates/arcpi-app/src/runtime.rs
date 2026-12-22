@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use arcpi_adapters::{
     pi::PiAdapter, AgentAdapter, ClaudeAdapter, CodexAdapter, ProcessSession, ProtocolCodec,
+    TerminalSession,
 };
 use arcpi_contract::{
     AgentCommand, AgentEventEnvelope, AgentKind, AppError, AppErrorCode, AppResult, SessionId,
@@ -12,6 +13,7 @@ use arcpi_ui::SessionRuntime;
 #[derive(Default)]
 pub struct ProcessRuntimeBridge {
     sessions: HashMap<SessionId, ProcessSession>,
+    terminals: HashMap<String, TerminalSession>,
 }
 
 impl ProcessRuntimeBridge {
@@ -69,11 +71,74 @@ impl SessionRuntime for ProcessRuntimeBridge {
     fn probe_executable(&mut self, executable: &str) -> AppResult<String> {
         arcpi_adapters::probe::probe_executable_version(executable)
     }
+
+    fn terminal_start(&mut self, terminal_id: &str, cwd: Option<&str>) -> AppResult<()> {
+        if let Some(session) = self.terminals.get_mut(terminal_id) {
+            if session.is_running() {
+                return Ok(());
+            }
+            self.terminals.remove(terminal_id);
+        }
+        let session = TerminalSession::spawn(cwd)?;
+        self.terminals.insert(terminal_id.to_owned(), session);
+        Ok(())
+    }
+
+    fn terminal_send_line(&mut self, terminal_id: &str, line: &str) -> AppResult<()> {
+        let session = self.terminals.get_mut(terminal_id).ok_or_else(|| {
+            AppError::new(AppErrorCode::AdapterProtocolError, "终端未启动或已退出")
+        })?;
+        session.send_line(line)
+    }
+
+    fn terminal_drain(&mut self, terminal_id: &str) -> String {
+        self.terminals
+            .get_mut(terminal_id)
+            .map(TerminalSession::drain_output)
+            .unwrap_or_default()
+    }
+
+    fn terminal_stop(&mut self, terminal_id: &str) {
+        if let Some(mut session) = self.terminals.remove(terminal_id) {
+            session.terminate();
+        }
+    }
+
+    fn terminal_is_running(&mut self, terminal_id: &str) -> bool {
+        self.terminals
+            .get_mut(terminal_id)
+            .is_some_and(TerminalSession::is_running)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_bridge_runs_command_and_drains_output() {
+        let mut bridge = ProcessRuntimeBridge::new();
+        let id = "test-terminal";
+        bridge.terminal_start(id, None).expect("start terminal");
+        bridge
+            .terminal_send_line(id, "echo arcpi_bridge_terminal_ok")
+            .expect("send line");
+        let mut output = String::new();
+        for _ in 0..80 {
+            output.push_str(&bridge.terminal_drain(id));
+            if output.contains("arcpi_bridge_terminal_ok") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            output.contains("arcpi_bridge_terminal_ok"),
+            "terminal output missing marker: {output:?}"
+        );
+        assert!(bridge.terminal_is_running(id));
+        bridge.terminal_stop(id);
+        assert!(!bridge.terminal_is_running(id));
+    }
 
     #[test]
     fn send_command_to_unknown_session_returns_error() {

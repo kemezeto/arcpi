@@ -1559,6 +1559,8 @@ pub struct FmState {
     pub chat_threads: HashMap<String, ChatThread>,
     pub chat_reply_input: TextFieldState,
     pub chat_reply_focused: bool,
+    /// 右侧拓展栏终端输入框是否持有焦点。
+    pub right_terminal_focused: bool,
     pub new_folder_counter: usize,
     /// 从 SQLite `agent_profiles` 恢复的真实 Agent 模板。
     pub profiles: Vec<AgentProfileRecord>,
@@ -1731,6 +1733,7 @@ impl FmState {
             chat_threads: HashMap::new(),
             chat_reply_input: TextFieldState::new_multiline("回复..."),
             chat_reply_focused: false,
+            right_terminal_focused: false,
             new_folder_counter: 1,
             profiles: Vec::new(),
         };
