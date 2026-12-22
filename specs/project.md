@@ -14,7 +14,7 @@ ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
 | P3 | `arcpi-ui` 禁止直接依赖 `arcpi-adapters` 或 `rusqlite`；禁止直接 spawn 子进程 | `checks/check-layering.ps1` |
 | P4 | `arcpi-adapters` 禁止直接依赖 `arcpi-core` 或 `rusqlite`；原始 CLI JSON 字段不得泄漏出适配器 crate | `checks/check-layering.ps1` + review |
 | P5 | `arcpi-contract` 禁止任何文件/网络/数据库/子进程 IO | `checks/check-layering.ps1` + review |
-| P6 | 禁止引入终端模拟器（ConPTY/alacritty）、Git 集成（Worktree/git2/分支 UI）、内置代码编辑器 | PR diff + review |
+| P6 | 禁止引入终端模拟器（ConPTY/alacritty）、内置代码编辑器；轻量本地 Git 分支集成按 ADR-003 仅允许在 `arcpi-core` 调用系统 `git` CLI（禁止 `git2` 与 UI 层 spawn） | PR diff + review |
 | P7 | 禁止新增第三方 crate 依赖，除非任务明确允许并说明理由（依赖须锁定版本，禁止 `*`） | PR diff 检查 |
 | P8 | 严禁默认启用跳过审批参数（如 `--dangerously-skip-permissions`） | 单测 + review |
 | P9 | 严禁读取、持久化或打印 API Key / Token 明文 | review + 日志脱敏单测 |
@@ -39,3 +39,4 @@ ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
 | --- | --- | --- |
 | 2026-12-21 | 初版建立（门禁 2 冻结后） | 阶段 3 初始化 |
 | 2026-12-21 | 补充 T-001 锁定依赖版本表 | `Cargo.lock` 首次生成 |
+| 2026-12-22 | 依据 ADR-003 修订 P6 允许轻量本地 Git 分支集成 | 用户显式确认增加 Git 集成 |

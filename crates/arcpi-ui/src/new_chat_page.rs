@@ -360,6 +360,11 @@ pub fn render_new_chat_page(
                                                                             .submit_new_chat_draft()
                                                                             .is_some()
                                                                         {
+                                                                            this.nav_open_spring
+                                                                                .snap_to(0.0);
+                                                                            this.spawn_git_probe_if_needed(
+                                                                                cx,
+                                                                            );
                                                                             cx.notify();
                                                                         }
                                                                     },

@@ -1,10 +1,11 @@
 use arcpi_core::{AppCore, ThemeMode};
 use gpui::{
     actions, div, img, prelude::*, px, rgb, svg, Context, FocusHandle, Focusable, KeyBinding,
-    KeyDownEvent, MouseButton, Rgba, SharedString, Window, WindowControlArea,
+    KeyDownEvent, MouseButton, Rgba, ScrollHandle, SharedString, Window, WindowControlArea,
 };
 
 use crate::active_chat_page::render_active_chat_page;
+use crate::active_chat_popovers::{render_context_menu, render_git_menu, render_speed_menu};
 use crate::components::{
     button, dialog_surface, icon, icon_button, keycap, menu_row, menu_surface, segment_item,
     segmented_track, side_rule, ButtonSize, ButtonVariant, IconButtonSize,
@@ -20,6 +21,7 @@ use crate::fm_views::{
 };
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::TextFieldState;
+use crate::motion::{fade_in, SpringSpec, SpringValue, MENU};
 use crate::new_chat_page::render_new_chat_page;
 use crate::new_chat_popovers::{
     render_approval_menu, render_attach_menu, render_host_menu, render_model_menu,
@@ -99,6 +101,9 @@ pub struct ArcPiShell {
     focus_handle: FocusHandle,
     theme: ArkeTheme,
     pub(crate) fm: FmState,
+    pub(crate) chat_scroll: ScrollHandle,
+    pub(crate) nav_wave_spring: SpringValue,
+    pub(crate) nav_open_spring: SpringValue,
 }
 
 impl Focusable for ArcPiShell {
@@ -123,6 +128,9 @@ impl ArcPiShell {
             focus_handle,
             theme: ArkeTheme::from_mode(mode),
             fm,
+            chat_scroll: ScrollHandle::new(),
+            nav_wave_spring: SpringValue::new(12.0, SpringSpec::SNAPPY),
+            nav_open_spring: SpringValue::new(0.0, SpringSpec::SMOOTH),
         }
     }
 
@@ -134,6 +142,98 @@ impl ArcPiShell {
 
     pub(crate) fn set_arke_theme_pub(&mut self, next: ArkeTheme, cx: &mut Context<Self>) {
         self.set_arke_theme(next, cx);
+    }
+
+    /// 异步探测当前会话关联项目的本地 Git 状态，彻底消除主线程 spawn `git.exe` 导致的打开会话卡顿。
+    pub(crate) fn spawn_git_probe_if_needed(&mut self, cx: &mut Context<Self>) {
+        let Some((thread_key, dir_str)) = self.fm.pending_git_probe_for_active() else {
+            return;
+        };
+        if let Some(t) = self.fm.chat_threads.get_mut(&thread_key) {
+            // 先标记已发起探测，避免连续点击或渲染重复触发
+            t.git_probed = true;
+        }
+        let dir_for_worker = dir_str.clone();
+        cx.spawn(async move |this, cx| {
+            let info =
+                cx.background_executor()
+                    .spawn(async move {
+                        arcpi_core::detect_git_repo(std::path::Path::new(&dir_for_worker))
+                    })
+                    .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(t) = this.fm.chat_threads.get_mut(&thread_key) {
+                    t.apply_git_info(&dir_str, info);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 异步切换或新建真实本地 Git 分支，避免阻塞 UI 渲染线程。
+    pub(crate) fn spawn_git_checkout(
+        &mut self,
+        thread_key: String,
+        raw_name: String,
+        create: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let repo_path = self
+            .fm
+            .chat_threads
+            .get(&thread_key)
+            .and_then(|t| t.git_repo_path.clone());
+        let Some(dir_str) = repo_path else {
+            self.fm
+                .set_chat_git_branch(&thread_key, raw_name.trim().to_owned());
+            cx.notify();
+            return;
+        };
+        let dir_for_worker = dir_str.clone();
+        let name_for_worker = raw_name.clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let dir = std::path::Path::new(&dir_for_worker);
+                    let res = arcpi_core::checkout_or_create_branch(dir, &name_for_worker, create);
+                    let info = res
+                        .is_ok()
+                        .then(|| arcpi_core::detect_git_repo(dir))
+                        .flatten();
+                    (res, info)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    (Ok(()), info) => {
+                        if let Some(t) = this.fm.chat_threads.get_mut(&thread_key) {
+                            t.apply_git_info(&dir_str, info);
+                            t.git_search.value.clear();
+                            t.git_search_focused = false;
+                        }
+                        let action = if create {
+                            "已创建并切换分支"
+                        } else {
+                            "已切换分支"
+                        };
+                        this.fm.toast = Some(crate::fm_state::ToastNotice {
+                            message: format!("{action}「{}」", raw_name.trim()),
+                            can_undo: false,
+                        });
+                    }
+                    (Err(err), _) => {
+                        this.fm.toast = Some(crate::fm_state::ToastNotice {
+                            message: err.message,
+                            can_undo: false,
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn toggle_sort(&mut self, field: SortField, cx: &mut Context<Self>) {
@@ -336,6 +436,18 @@ impl ArcPiShell {
             return;
         }
 
+        if matches!(self.fm.overlay, Some(FmOverlay::ChatGitMenu)) {
+            let key_path = self.fm.active_tab().path.clone();
+            if let Some(t) = self.fm.chat_threads.get_mut(&key_path) {
+                if t.git_search_focused {
+                    t.git_search
+                        .apply_keystroke(key, ev.keystroke.key_char.as_deref(), ctrl, alt);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
         if matches!(self.fm.overlay, Some(FmOverlay::NewChatProjectMenu))
             && self.fm.new_chat.project_search_focused
         {
@@ -379,7 +491,10 @@ impl ArcPiShell {
                 return;
             }
             if key == "enter" && !ev.keystroke.modifiers.shift {
-                self.fm.submit_new_chat_draft();
+                if self.fm.submit_new_chat_draft().is_some() {
+                    self.nav_open_spring.snap_to(0.0);
+                    self.spawn_git_probe_if_needed(cx);
+                }
             } else {
                 self.fm.new_chat.input.apply_keystroke(
                     key,
@@ -1368,6 +1483,8 @@ impl ArcPiShell {
                                             &sess_title_tab,
                                             &sess_agent_tab,
                                         );
+                                        this.nav_open_spring.snap_to(0.0);
+                                        this.spawn_git_probe_if_needed(cx);
                                         cx.notify();
                                     }))
                                     .child(
@@ -2346,6 +2463,9 @@ impl ArcPiShell {
             FmOverlay::NewChatModelMenu => render_model_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatHostMenu => render_host_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatProjectMenu => render_project_menu(&self.fm, &palette, cx),
+            FmOverlay::ChatGitMenu => render_git_menu(&self.fm, &palette, cx),
+            FmOverlay::ChatSpeedMenu => render_speed_menu(&self.fm, &palette),
+            FmOverlay::ChatContextMenu => render_context_menu(&self.fm, &palette),
             FmOverlay::LayoutMenu => menu_surface(204.0, &palette)
                 .child(
                     div()
@@ -3124,6 +3244,9 @@ impl ArcPiShell {
             FmOverlay::NewChatModelMenu => Some((436.0, 378.0)),
             FmOverlay::NewChatHostMenu => Some((272.0, 114.0)),
             FmOverlay::NewChatProjectMenu => Some((296.0, 260.0)),
+            FmOverlay::ChatGitMenu => Some((300.0, 290.0)),
+            FmOverlay::ChatSpeedMenu => Some((300.0, 300.0)),
+            FmOverlay::ChatContextMenu => Some((336.0, 300.0)),
             FmOverlay::SearchOptions => Some((256.0, 98.0)),
             _ => None,
         };
@@ -3137,6 +3260,9 @@ impl ArcPiShell {
                     | FmOverlay::NewChatApprovalMenu
                     | FmOverlay::NewChatModelMenu
                     | FmOverlay::NewChatHostMenu
+                    | FmOverlay::ChatGitMenu
+                    | FmOverlay::ChatSpeedMenu
+                    | FmOverlay::ChatContextMenu
             ) || (matches!(overlay, FmOverlay::NewChatProjectMenu)
                 && self.fm.active_tab().agent.is_some());
             let (mx, my) = if prefer_above {
@@ -3159,7 +3285,7 @@ impl ArcPiShell {
                             cx.notify();
                         }),
                     )
-                    .child(
+                    .child(fade_in(
                         div()
                             .absolute()
                             .left(px(mx))
@@ -3167,7 +3293,9 @@ impl ArcPiShell {
                             .rounded(px(R_12))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(content),
-                    ),
+                        "popover-fade-in",
+                        MENU,
+                    )),
             );
         }
 
@@ -3210,6 +3338,29 @@ impl ArcPiShell {
 impl Render for ArcPiShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = FmPalette::for_arke_theme(self.theme);
+        let (nav_wave_center, nav_open_t) = if !self.fm.settings_open
+            && self.fm.active_tab().kind == TabKind::Workspace
+            && self.fm.active_tab().agent.is_some()
+        {
+            let key = self.fm.active_tab().path.clone();
+            let (nav_active_idx, count, nav_hover_tick, nav_open) = self.fm.chat_nav_metrics(&key);
+            let tick_count = 24usize;
+            let active_tick = if count <= 1 {
+                tick_count / 2
+            } else {
+                (nav_active_idx * (tick_count - 1)) / (count - 1)
+            };
+            let target_wave = nav_hover_tick.unwrap_or(active_tick) as f32;
+            let target_open = if nav_open { 1.0 } else { 0.0 };
+            self.nav_wave_spring.set_target(target_wave);
+            self.nav_open_spring.set_target(target_open);
+            (
+                self.nav_wave_spring.tick(window),
+                self.nav_open_spring.tick(window),
+            )
+        } else {
+            (12.0, 0.0)
+        };
 
         div()
             .relative()
@@ -3357,7 +3508,14 @@ impl Render for ArcPiShell {
                                             .gap(px(PAPER_GAP))
                                             .pr(px(PAPER_GAP))
                                             .pb(px(PAPER_GAP))
-                                            .child(render_active_chat_page(&self.fm, palette, cx))
+                                            .child(render_active_chat_page(
+                                                &self.fm,
+                                                &self.chat_scroll,
+                                                nav_wave_center,
+                                                nav_open_t,
+                                                palette,
+                                                cx,
+                                            ))
                                             .when(
                                                 self.fm.aux_panel == AuxiliaryPanel::Preview,
                                                 |el| {

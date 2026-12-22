@@ -342,14 +342,60 @@ pub enum TraceKind {
     Thought,
     ReadFile,
     RunCommand,
+    CallTool,
+    EditFile,
+    SearchFiles,
+    WebFetch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffLineKind {
+    Context,
+    Removed,
+    Added,
 }
 
 #[derive(Debug, Clone)]
 pub struct TraceStep {
+    pub id: u64,
     pub kind: TraceKind,
     pub label: String,
     pub detail: String,
     pub duration: Option<String>,
+    pub expanded: bool,
+    pub body_expanded: bool,
+    pub show_translation: bool,
+    pub translated_detail: Option<String>,
+    pub thought_body: Vec<String>,
+    pub thought_translated: Vec<String>,
+    pub command_text: Option<String>,
+    pub lines: Vec<(Option<usize>, String, DiffLineKind)>,
+    pub extra_lines_note: Option<String>,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+impl TraceStep {
+    fn simple(id: u64, kind: TraceKind, label: &str, detail: &str, duration: Option<&str>) -> Self {
+        Self {
+            id,
+            kind,
+            label: label.to_owned(),
+            detail: detail.to_owned(),
+            duration: duration.map(str::to_owned),
+            expanded: false,
+            body_expanded: false,
+            show_translation: false,
+            translated_detail: None,
+            thought_body: Vec::new(),
+            thought_translated: Vec::new(),
+            command_text: None,
+            lines: Vec::new(),
+            extra_lines_note: None,
+            additions: 0,
+            deletions: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -364,11 +410,21 @@ pub struct TraceGroup {
 pub enum ChatMessageItem {
     User {
         text: String,
+        source: String,
+        timestamp: String,
     },
     Trace(TraceGroup),
     Assistant {
         parts: Vec<(bool, String)>, // (is_code, text)
+        meta: String,
     },
+}
+
+#[derive(Debug, Clone)]
+pub struct NavCheckpoint {
+    pub label: String,
+    pub date: String,
+    pub item_idx: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -376,6 +432,19 @@ pub struct ChatThread {
     pub items: Vec<ChatMessageItem>,
     pub tok_per_sec: u32,
     pub context_pct: u8,
+    pub context_used_label: String,
+    pub speed_bars: Vec<u8>,
+    pub nav_open: bool,
+    pub nav_active_idx: usize,
+    pub nav_hover_tick: Option<usize>,
+    pub nav_items: Vec<NavCheckpoint>,
+    pub git_repo_path: Option<String>,
+    pub git_branch: Option<String>,
+    pub git_ahead: usize,
+    pub git_branches: Vec<(String, String)>,
+    pub git_probed: bool,
+    pub git_search: TextFieldState,
+    pub git_search_focused: bool,
 }
 
 impl ChatThread {
@@ -385,89 +454,244 @@ impl ChatThread {
         } else {
             prompt.trim().to_owned()
         };
+
+        let mut thought = TraceStep::simple(
+            1,
+            TraceKind::Thought,
+            "思考",
+            "Implement Hindi.",
+            Some("1.1s"),
+        );
+        thought.expanded = true;
+        thought.thought_body = vec![
+            "Implement Hindi. Need plan via set_plan (2+ steps). Tasks:".to_owned(),
+            "1. Frontend: hi.ts translations ~680 keys, i18n/index.ts multi-language, Settings language picker 3 options, document title, isEnglish checks.".to_owned(),
+            "2. Backend: MessageTranslator multi-language support hi-IN, translate messages.".to_owned(),
+            "3. Layout audit Hindi in browser.".to_owned(),
+            "4. Build/verify.".to_owned(),
+            "Let me inspect files: en.ts full, index.ts already read, SettingsView, places using isEnglish/locale.".to_owned(),
+        ];
+        thought.thought_translated = vec![
+            "实现印地语支持。先制定分步计划（2 步以上）：".to_owned(),
+            "1. 前端：补全 hi.ts 约 680 条译文，接入多语言配置与设置页语言选择器。".to_owned(),
+            "2. 后端：扩展 MessageTranslator 支持 hi-IN 并同步翻译错误消息。".to_owned(),
+            "3. 浏览器核对印地语排版溢出情况。".to_owned(),
+            "4. 构建并完成全量验证。".to_owned(),
+            "先检查现有文件：完整读取 en.ts、index.ts、SettingsView 及语言判断位置。".to_owned(),
+        ];
+
+        let mut read_step = TraceStep::simple(
+            2,
+            TraceKind::ReadFile,
+            "读取了",
+            "wms-mobile/src/i18n/en.ts",
+            None,
+        );
+        read_step.expanded = false;
+        read_step.lines = vec![
+            (
+                Some(1),
+                "export const en: Record<string, string> = {".to_owned(),
+                DiffLineKind::Context,
+            ),
+            (
+                Some(2),
+                "  \"请求失败\": \"Request failed\",".to_owned(),
+                DiffLineKind::Context,
+            ),
+            (
+                Some(3),
+                "  \"网络异常\": \"Network error\",".to_owned(),
+                DiffLineKind::Context,
+            ),
+            (
+                Some(4),
+                "  \"返回\": \"Back\",".to_owned(),
+                DiffLineKind::Context,
+            ),
+            (
+                Some(5),
+                "  \"主导航\": \"Main navigation\",".to_owned(),
+                DiffLineKind::Context,
+            ),
+            (
+                Some(6),
+                "  \"工作台\": \"Workbench\",".to_owned(),
+                DiffLineKind::Context,
+            ),
+            (
+                Some(7),
+                "  \"任务\": \"Tasks\",".to_owned(),
+                DiffLineKind::Context,
+            ),
+        ];
+        read_step.extra_lines_note = Some("再显示 681 行".to_owned());
+
+        let mut run_step = TraceStep::simple(
+            3,
+            TraceKind::RunCommand,
+            "运行了",
+            "grep -rn \"MessageTranslator\\|isEnglish\\|\\.localize\\|translator\" wms-s...",
+            Some("297ms"),
+        );
+        run_step.command_text = Some(
+            "grep -rn \"MessageTranslator\\|isEnglish\\|\\.localize\\|translator\" wms-springboot/src/main/java --include=*.java | grep -v \"MessageTranslator.java:\"".to_owned(),
+        );
+        run_step.lines = vec![
+            (None, "wms-springboot/src/main/java/com/wms/common/MessageI18nAdvice.java:20:  private final".to_owned(), DiffLineKind::Context),
+            (None, "wms-springboot/src/main/java/com/wms/common/MessageI18nAdvice.java:32:  if (locale == null)".to_owned(), DiffLineKind::Context),
+            (None, "wms-springboot/src/main/java/com/wms/security/SecurityConfig.java:3:import com.wms.common".to_owned(), DiffLineKind::Context),
+            (None, "wms-springboot/src/main/java/com/wms/security/DynamicSecurityFilter.java:31:  private final".to_owned(), DiffLineKind::Context),
+        ];
+
+        let mut edit_step = TraceStep::simple(
+            4,
+            TraceKind::EditFile,
+            "编辑了",
+            "wms-mobile/src/views/SettingsView.vue",
+            None,
+        );
+        edit_step.additions = 7;
+        edit_step.deletions = 5;
+        edit_step.lines = vec![
+            (Some(1), "const languageLabel = computed(() => (locale.value === 'en-US' ? 'English' : '中文'))".to_owned(), DiffLineKind::Removed),
+            (Some(2), "const languageActions = computed(() => [".to_owned(), DiffLineKind::Removed),
+            (Some(3), "  { name: '中文', subname: locale.value === 'zh-CN' ? t('当前') : '' },".to_owned(), DiffLineKind::Removed),
+            (Some(4), "  { name: 'English', subname: locale.value === 'en-US' ? t('当前') : '' }".to_owned(), DiffLineKind::Removed),
+            (Some(5), "])".to_owned(), DiffLineKind::Removed),
+            (Some(1), "const languageLabel = computed(() => LOCALE_OPTIONS.find((item) => item.value === locale.value)?.label || '中文')".to_owned(), DiffLineKind::Added),
+            (Some(2), "const languageActions = computed(() =>".to_owned(), DiffLineKind::Added),
+            (Some(3), "  LOCALE_OPTIONS.map((item) => ({".to_owned(), DiffLineKind::Added),
+            (Some(4), "    name: item.label,".to_owned(), DiffLineKind::Added),
+            (Some(5), "    subname: locale.value === item.value ? t('当前') : ''".to_owned(), DiffLineKind::Added),
+            (Some(6), "  }))".to_owned(), DiffLineKind::Added),
+            (Some(7), ")".to_owned(), DiffLineKind::Added),
+        ];
+
+        let tool_step = TraceStep::simple(
+            5,
+            TraceKind::CallTool,
+            "调用工具",
+            "workspace_search · 查找语言选择器引用",
+            Some("148ms"),
+        );
+        let search_step = TraceStep::simple(
+            6,
+            TraceKind::SearchFiles,
+            "搜索了",
+            "LOCALE_OPTIONS / isEnglish (匹配 14 处)",
+            Some("92ms"),
+        );
+        let web_step = TraceStep::simple(
+            7,
+            TraceKind::WebFetch,
+            "联网检索",
+            "vant hi-IN locale pack documentation",
+            Some("610ms"),
+        );
+
         Self {
             items: vec![
-                ChatMessageItem::User { text: user_text },
+                ChatMessageItem::User {
+                    text: user_text,
+                    source: "DESKTOP-C0OPL7K".to_owned(),
+                    timestamp: "20 小时前".to_owned(),
+                },
                 ChatMessageItem::Trace(TraceGroup {
                     id: 1,
-                    summary:
-                        "读取了 en.ts、MessageTranslator.java 及另外 2 个文件 · 运行了 4 条命令"
-                            .to_owned(),
+                    summary: "思考 1 次 · 读取 1 个文件 · 运行 1 条命令 · 编辑 1 个文件 · 调用工具 1 次"
+                        .to_owned(),
                     expanded: true,
                     steps: vec![
-                        TraceStep {
-                            kind: TraceKind::Thought,
-                            label: "思考".to_owned(),
-                            detail: "Implement localized strings cleanly across layers.".to_owned(),
-                            duration: Some("1.1s".to_owned()),
-                        },
-                        TraceStep {
-                            kind: TraceKind::ReadFile,
-                            label: "读取了".to_owned(),
-                            detail: "crates/arcpi-ui/src/settings_page.rs".to_owned(),
-                            duration: None,
-                        },
-                        TraceStep {
-                            kind: TraceKind::RunCommand,
-                            label: "运行了".to_owned(),
-                            detail: "rg \"TabStripPlace\" crates/arcpi-ui/src".to_owned(),
-                            duration: Some("297ms".to_owned()),
-                        },
-                        TraceStep {
-                            kind: TraceKind::Thought,
-                            label: "思考".to_owned(),
-                            detail: "Keep timeline collapsible with mono paths and durations."
-                                .to_owned(),
-                            duration: Some("1.1s".to_owned()),
-                        },
-                        TraceStep {
-                            kind: TraceKind::ReadFile,
-                            label: "读取了".to_owned(),
-                            detail: "crates/arcpi-ui/src/new_chat_popovers.rs".to_owned(),
-                            duration: None,
-                        },
-                        TraceStep {
-                            kind: TraceKind::ReadFile,
-                            label: "读取了".to_owned(),
-                            detail: "crates/arcpi-ui/src/fm_state.rs".to_owned(),
-                            duration: None,
-                        },
-                        TraceStep {
-                            kind: TraceKind::Thought,
-                            label: "思考".to_owned(),
-                            detail: "Verify approval mode defaults and clean visual hierarchy."
-                                .to_owned(),
-                            duration: Some("643ms".to_owned()),
-                        },
-                        TraceStep {
-                            kind: TraceKind::RunCommand,
-                            label: "运行了".to_owned(),
-                            detail: "cargo test -p arcpi-ui --offline".to_owned(),
-                            duration: Some("239ms".to_owned()),
-                        },
-                        TraceStep {
-                            kind: TraceKind::Thought,
-                            label: "思考".to_owned(),
-                            detail: "Plan final UI composition and trace timeline styling:"
-                                .to_owned(),
-                            duration: Some("11.4s".to_owned()),
-                        },
+                        thought,
+                        read_step,
+                        run_step,
+                        edit_step,
+                        tool_step,
+                        search_step,
+                        web_step,
                     ],
                 }),
                 ChatMessageItem::Assistant {
                     parts: vec![
-                        (false, "接下来会先修改前端的会话视图层：在 ".to_owned()),
-                        (true, "src/active_chat_page.rs".to_owned()),
+                        (false, "接下来会先修改前端的语言层：在 ".to_owned()),
+                        (true, "src/i18n/index.ts".to_owned()),
                         (false, " 与 ".to_owned()),
-                        (true, "src/fm_state.rs".to_owned()),
-                        (false, " 中接入可折叠时间轴与 ".to_owned()),
-                        (true, "回复...".to_owned()),
-                        (false, " 一体式输入托盘。".to_owned()),
+                        (true, "SettingsView.vue".to_owned()),
+                        (false, " 中引入多语言字典和切换选项，点击上方任意步骤卡片可展开查看详情（支持 ".to_owned()),
+                        (true, "原文 / 译文".to_owned()),
+                        (false, " 与 Diff 预览）。".to_owned()),
                     ],
+                    meta: "20 小时前 · 用时 41 秒 · 103.6万 token".to_owned(),
                 },
             ],
             tok_per_sec: 23,
             context_pct: 20,
+            context_used_label: "19.9万 / 100万".to_owned(),
+            speed_bars: vec![2, 2, 1, 2, 2, 1, 8, 1, 1, 1, 1, 1],
+            nav_open: false,
+            nav_active_idx: 0,
+            nav_hover_tick: None,
+            nav_items: vec![NavCheckpoint {
+                label: prompt.trim().chars().take(24).collect::<String>(),
+                date: "刚刚".to_owned(),
+                item_idx: 0,
+            }],
+            git_repo_path: None,
+            git_branch: None,
+            git_ahead: 0,
+            git_branches: Vec::new(),
+            git_probed: false,
+            git_search: TextFieldState::new("查找或新建分支"),
+            git_search_focused: false,
+        }
+    }
+
+    /// 根据真实消息流同步生成可点击跳转的导航节点列表。
+    pub fn sync_nav_items(&mut self) {
+        let turns: Vec<NavCheckpoint> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| match item {
+                ChatMessageItem::User {
+                    text, timestamp, ..
+                } => Some(NavCheckpoint {
+                    label: text.chars().take(26).collect(),
+                    date: timestamp.clone(),
+                    item_idx: idx,
+                }),
+                _ => None,
+            })
+            .collect();
+        if !turns.is_empty() {
+            self.nav_items = turns;
+            if self.nav_active_idx >= self.nav_items.len() {
+                self.nav_active_idx = self.nav_items.len() - 1;
+            }
+        }
+    }
+
+    /// 从真实本地 Git 仓库探测结果刷新分支信息（非 Git 目录自动隐藏按钮）。
+    pub fn apply_git_info(&mut self, dir: &str, info: Option<arcpi_core::GitRepoInfo>) {
+        self.git_probed = true;
+        match info {
+            Some(repo) => {
+                self.git_repo_path = Some(dir.to_owned());
+                self.git_branch = Some(repo.branch);
+                self.git_ahead = repo.ahead;
+                self.git_branches = repo
+                    .branches
+                    .into_iter()
+                    .map(|b| (b.name, b.relative_time))
+                    .collect();
+            }
+            None => {
+                self.git_repo_path = None;
+                self.git_branch = None;
+                self.git_ahead = 0;
+                self.git_branches.clear();
+            }
         }
     }
 }
@@ -1157,6 +1381,9 @@ pub enum FmOverlay {
     NewChatModelMenu,
     NewChatHostMenu,
     NewChatProjectMenu,
+    ChatGitMenu,
+    ChatSpeedMenu,
+    ChatContextMenu,
     HostSortMenu {
         host: HostKind,
     },
@@ -1418,10 +1645,12 @@ impl FmState {
         let agent = self.new_chat.agent.clone();
         let sid = self.create_session_in_project(target_pid, &agent)?;
         self.rename_session(target_pid, sid, title.clone());
-        let proj_name = self.host_project_by_id(target_pid)?.name.clone();
+        let proj = self.host_project_by_id(target_pid)?.clone();
+        let proj_name = proj.name;
         let thread_key = format!("{proj_name}/{title}");
-        self.chat_threads
-            .insert(thread_key, ChatThread::sample_for(&prompt));
+        let mut thread = ChatThread::sample_for(&prompt);
+        thread.sync_nav_items();
+        self.chat_threads.insert(thread_key, thread);
         self.new_chat.input.value.clear();
         self.new_chat.focused = false;
         self.chat_reply_focused = true;
@@ -1448,6 +1677,36 @@ impl FmState {
             .unwrap_or_else(|| ChatThread::sample_for("开始实现吧"))
     }
 
+    /// 零拷贝读取左侧导航条所需的标量指标，避免在 `render()` 每帧深拷贝整条对话。
+    pub fn chat_nav_metrics(&self, key: &str) -> (usize, usize, Option<usize>, bool) {
+        if let Some(t) = self.chat_threads.get(key) {
+            (
+                t.nav_active_idx,
+                t.nav_items.len(),
+                t.nav_hover_tick,
+                t.nav_open,
+            )
+        } else {
+            (0, 1, None, false)
+        }
+    }
+
+    /// 若会话关联的项目尚未探测过本地 Git，则返回 `(thread_key, project_path)` 供异步后台探测。
+    pub fn pending_git_probe_for_active(&self) -> Option<(String, String)> {
+        let tab = self.active_tab();
+        if tab.kind != TabKind::Workspace || tab.agent.is_none() {
+            return None;
+        }
+        let key = tab.path.clone();
+        let already_probed = self.chat_threads.get(&key).is_some_and(|t| t.git_probed);
+        if already_probed {
+            return None;
+        }
+        let proj_name = key.split('/').next()?;
+        let proj = self.host_projects.iter().find(|p| p.name == proj_name)?;
+        Some((key, proj.path.clone()))
+    }
+
     pub fn toggle_trace_group(&mut self, key: &str, trace_id: u64) {
         let thread = self
             .chat_threads
@@ -1462,6 +1721,138 @@ impl FmState {
         }
     }
 
+    pub fn toggle_trace_step(&mut self, key: &str, group_id: u64, step_id: u64) {
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
+        for item in &mut thread.items {
+            if let ChatMessageItem::Trace(group) = item {
+                if group.id == group_id {
+                    if let Some(step) = group.steps.iter_mut().find(|s| s.id == step_id) {
+                        step.expanded = !step.expanded;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn set_trace_step_translation(
+        &mut self,
+        key: &str,
+        group_id: u64,
+        step_id: u64,
+        translated: bool,
+    ) {
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
+        for item in &mut thread.items {
+            if let ChatMessageItem::Trace(group) = item {
+                if group.id == group_id {
+                    if let Some(step) = group.steps.iter_mut().find(|s| s.id == step_id) {
+                        step.show_translation = translated;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn toggle_trace_step_body(&mut self, key: &str, group_id: u64, step_id: u64) {
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
+        for item in &mut thread.items {
+            if let ChatMessageItem::Trace(group) = item {
+                if group.id == group_id {
+                    if let Some(step) = group.steps.iter_mut().find(|s| s.id == step_id) {
+                        step.body_expanded = !step.body_expanded;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn toggle_chat_nav(&mut self, key: &str) {
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
+        thread.nav_open = !thread.nav_open;
+        if !thread.nav_open {
+            thread.nav_hover_tick = None;
+        }
+    }
+
+    pub fn set_chat_nav_hover(&mut self, key: &str, tick: Option<usize>, open: bool) {
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
+        thread.nav_hover_tick = tick;
+        thread.nav_open = open;
+    }
+
+    pub fn select_chat_nav_item(&mut self, key: &str, idx: usize) {
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
+        thread.nav_active_idx = idx;
+        thread.nav_open = false;
+        thread.nav_hover_tick = None;
+    }
+
+    pub fn set_chat_git_branch(&mut self, key: &str, branch: String) {
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
+        thread.git_branch = Some(branch);
+        thread.git_search.value.clear();
+        thread.git_search_focused = false;
+    }
+
+    /// 切换或新建真实本地 Git 分支（通过 `arcpi_core::checkout_or_create_branch` 安全执行）。
+    pub fn switch_or_create_chat_branch(&mut self, key: &str, raw_name: &str, create: bool) {
+        let repo_path = self
+            .chat_threads
+            .get(key)
+            .and_then(|t| t.git_repo_path.clone());
+        let Some(dir_str) = repo_path else {
+            self.set_chat_git_branch(key, raw_name.trim().to_owned());
+            return;
+        };
+        let dir = std::path::Path::new(&dir_str);
+        match arcpi_core::checkout_or_create_branch(dir, raw_name, create) {
+            Ok(()) => {
+                let info = arcpi_core::detect_git_repo(dir);
+                if let Some(t) = self.chat_threads.get_mut(key) {
+                    t.apply_git_info(&dir_str, info);
+                    t.git_search.value.clear();
+                    t.git_search_focused = false;
+                }
+                let action = if create {
+                    "已创建并切换分支"
+                } else {
+                    "已切换分支"
+                };
+                self.toast = Some(ToastNotice {
+                    message: format!("{action}「{}」", raw_name.trim()),
+                    can_undo: false,
+                });
+            }
+            Err(err) => {
+                self.toast = Some(ToastNotice {
+                    message: err.message,
+                    can_undo: false,
+                });
+            }
+        }
+    }
+
     pub fn submit_chat_reply(&mut self) -> bool {
         let text = self.chat_reply_input.value.trim().to_owned();
         if text.is_empty() || self.active_tab().agent.is_none() {
@@ -1469,31 +1860,35 @@ impl FmState {
         }
         let key = self.active_tab().path.clone();
         let trace_id = self.next_id;
-        self.next_id += 1;
+        self.next_id += 2;
         let thread = self
             .chat_threads
             .entry(key)
             .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
-        thread
-            .items
-            .push(ChatMessageItem::User { text: text.clone() });
+        thread.items.push(ChatMessageItem::User {
+            text: text.clone(),
+            source: "DESKTOP-C0OPL7K".to_owned(),
+            timestamp: "刚刚".to_owned(),
+        });
         thread.items.push(ChatMessageItem::Trace(TraceGroup {
             id: trace_id,
             summary: "思考 1 次 · 运行了 1 条命令".to_owned(),
             expanded: false,
             steps: vec![
-                TraceStep {
-                    kind: TraceKind::Thought,
-                    label: "思考".to_owned(),
-                    detail: format!("Processed follow-up: {text}"),
-                    duration: Some("0.8s".to_owned()),
-                },
-                TraceStep {
-                    kind: TraceKind::RunCommand,
-                    label: "运行了".to_owned(),
-                    detail: "cargo check --workspace --offline".to_owned(),
-                    duration: Some("420ms".to_owned()),
-                },
+                TraceStep::simple(
+                    trace_id + 100,
+                    TraceKind::Thought,
+                    "思考",
+                    &format!("Processed follow-up: {text}"),
+                    Some("0.8s"),
+                ),
+                TraceStep::simple(
+                    trace_id + 101,
+                    TraceKind::RunCommand,
+                    "运行了",
+                    "cargo check --workspace --offline",
+                    Some("420ms"),
+                ),
             ],
         }));
         thread.items.push(ChatMessageItem::Assistant {
@@ -1502,8 +1897,11 @@ impl FmState {
                 (true, text),
                 (false, "（Mock 响应，尚未接真实 Agent 进程）。".to_owned()),
             ],
+            meta: "刚刚 · 用时 1.2 秒 · 1.4k token".to_owned(),
         });
         thread.context_pct = (thread.context_pct + 2).min(95);
+        thread.sync_nav_items();
+        thread.nav_active_idx = thread.nav_items.len().saturating_sub(1);
         self.chat_reply_input.value.clear();
         true
     }
@@ -1526,6 +1924,13 @@ impl FmState {
         self.focused_secondary = false;
         self.search_query.value.clear();
         self.sync_settings_flag();
+
+        // 打开会话标签时仅做内存初始化，绝不在 UI 主线程同步 spawn git.exe
+        self.chat_threads.entry(target).or_insert_with(|| {
+            let mut thread = ChatThread::sample_for("开始实现吧");
+            thread.sync_nav_items();
+            thread
+        });
     }
 
     pub fn navigate_current(&mut self, target: impl Into<String>) {
@@ -2740,5 +3145,24 @@ mod tests {
         assert!(state.submit_chat_reply());
         assert!(state.chat_reply_input.value.is_empty());
         assert_eq!(state.ensure_chat_thread(&key).items.len(), 6);
+
+        // 思考卡片译文与导航抽屉、Git 分支 Mock 切换
+        state.set_trace_step_translation(&key, 1, 1, true);
+        if let ChatMessageItem::Trace(g) = &state.ensure_chat_thread(&key).items[1] {
+            assert!(g.steps[0].show_translation);
+        }
+        state.toggle_chat_nav(&key);
+        assert!(state.ensure_chat_thread(&key).nav_open);
+        state.set_chat_nav_hover(&key, Some(1), true);
+        assert_eq!(state.ensure_chat_thread(&key).nav_hover_tick, Some(1));
+        state.select_chat_nav_item(&key, 1);
+        assert!(!state.ensure_chat_thread(&key).nav_open);
+        assert_eq!(state.ensure_chat_thread(&key).nav_active_idx, 1);
+        assert_eq!(state.ensure_chat_thread(&key).nav_items.len(), 2);
+        state.set_chat_git_branch(&key, "main".to_owned());
+        assert_eq!(
+            state.ensure_chat_thread(&key).git_branch.as_deref(),
+            Some("main")
+        );
     }
 }
