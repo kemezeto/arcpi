@@ -4,6 +4,7 @@ use gpui::{
     KeyDownEvent, MouseButton, Rgba, SharedString, Window, WindowControlArea,
 };
 
+use crate::active_chat_page::render_active_chat_page;
 use crate::components::{
     button, dialog_surface, icon, icon_button, keycap, menu_row, menu_surface, segment_item,
     segmented_track, side_rule, ButtonSize, ButtonVariant, IconButtonSize,
@@ -344,6 +345,29 @@ impl ArcPiShell {
                 ctrl,
                 alt,
             );
+            cx.notify();
+            return;
+        }
+
+        if self.fm.active_tab().kind == TabKind::Workspace
+            && self.fm.active_tab().agent.is_some()
+            && self.fm.chat_reply_focused
+        {
+            if key == "tab" && ev.keystroke.modifiers.shift {
+                self.fm.new_chat.approval = self.fm.new_chat.approval.next_safe();
+                cx.notify();
+                return;
+            }
+            if key == "enter" && !ev.keystroke.modifiers.shift {
+                self.fm.submit_chat_reply();
+            } else {
+                self.fm.chat_reply_input.apply_keystroke(
+                    key,
+                    ev.keystroke.key_char.as_deref(),
+                    ctrl,
+                    alt,
+                );
+            }
             cx.notify();
             return;
         }
@@ -3113,7 +3137,8 @@ impl ArcPiShell {
                     | FmOverlay::NewChatApprovalMenu
                     | FmOverlay::NewChatModelMenu
                     | FmOverlay::NewChatHostMenu
-            );
+            ) || (matches!(overlay, FmOverlay::NewChatProjectMenu)
+                && self.fm.active_tab().agent.is_some());
             let (mx, my) = if prefer_above {
                 clamp_menu_pos_above(anchor, size, (f32::from(vp.width), f32::from(vp.height)))
             } else {
@@ -3251,6 +3276,7 @@ impl Render for ArcPiShell {
                 this.fm.search_focused = false;
                 this.fm.settings.search_focused = false;
                 this.fm.new_chat.project_search_focused = false;
+                this.fm.chat_reply_focused = false;
                 cx.notify();
             }))
             .on_key_down(cx.listener(Self::on_key_down))
@@ -3318,7 +3344,37 @@ impl Render for ArcPiShell {
                             )
                             .when(
                                 !self.fm.settings_open
-                                    && self.fm.active_tab().kind != TabKind::NewChat,
+                                    && self.fm.active_tab().kind == TabKind::Workspace
+                                    && self.fm.active_tab().agent.is_some(),
+                                |el| {
+                                    el.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .min_h_0()
+                                            .w_full()
+                                            .flex()
+                                            .gap(px(PAPER_GAP))
+                                            .pr(px(PAPER_GAP))
+                                            .pb(px(PAPER_GAP))
+                                            .child(render_active_chat_page(&self.fm, palette, cx))
+                                            .when(
+                                                self.fm.aux_panel == AuxiliaryPanel::Preview,
+                                                |el| {
+                                                    let sel = self.fm.selected_entry();
+                                                    el.child(render_preview_panel(
+                                                        sel.as_ref(),
+                                                        &palette,
+                                                    ))
+                                                },
+                                            ),
+                                    )
+                                },
+                            )
+                            .when(
+                                !self.fm.settings_open
+                                    && self.fm.active_tab().kind != TabKind::NewChat
+                                    && self.fm.active_tab().agent.is_none(),
                                 |el| el.child(self.render_workspace(palette, cx)),
                             ),
                     ),

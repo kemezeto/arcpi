@@ -1,3 +1,4 @@
+pub mod active_chat_page;
 pub mod components;
 pub mod fm_state;
 pub mod fm_views;

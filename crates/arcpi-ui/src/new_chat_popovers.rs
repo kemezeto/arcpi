@@ -182,8 +182,13 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             Some("@"),
             false,
             Box::new(|this| {
-                this.fm.new_chat.input.value.push('@');
-                this.fm.new_chat.focused = true;
+                if this.fm.active_tab().agent.is_some() {
+                    this.fm.chat_reply_input.value.push('@');
+                    this.fm.chat_reply_focused = true;
+                } else {
+                    this.fm.new_chat.input.value.push('@');
+                    this.fm.new_chat.focused = true;
+                }
             }),
         ))
         .child(row(
@@ -193,8 +198,13 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             Some("/"),
             false,
             Box::new(|this| {
-                this.fm.new_chat.input.value.push('/');
-                this.fm.new_chat.focused = true;
+                if this.fm.active_tab().agent.is_some() {
+                    this.fm.chat_reply_input.value.push('/');
+                    this.fm.chat_reply_focused = true;
+                } else {
+                    this.fm.new_chat.input.value.push('/');
+                    this.fm.new_chat.focused = true;
+                }
             }),
         ))
         .into_any_element()

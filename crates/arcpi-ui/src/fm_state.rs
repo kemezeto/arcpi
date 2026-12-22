@@ -337,6 +337,141 @@ pub const MODEL_PRESETS: [ModelPreset; 7] = [
     },
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TraceKind {
+    Thought,
+    ReadFile,
+    RunCommand,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraceStep {
+    pub kind: TraceKind,
+    pub label: String,
+    pub detail: String,
+    pub duration: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraceGroup {
+    pub id: u64,
+    pub summary: String,
+    pub expanded: bool,
+    pub steps: Vec<TraceStep>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ChatMessageItem {
+    User {
+        text: String,
+    },
+    Trace(TraceGroup),
+    Assistant {
+        parts: Vec<(bool, String)>, // (is_code, text)
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatThread {
+    pub items: Vec<ChatMessageItem>,
+    pub tok_per_sec: u32,
+    pub context_pct: u8,
+}
+
+impl ChatThread {
+    pub fn sample_for(prompt: &str) -> Self {
+        let user_text = if prompt.trim().is_empty() {
+            "开始实现吧".to_owned()
+        } else {
+            prompt.trim().to_owned()
+        };
+        Self {
+            items: vec![
+                ChatMessageItem::User { text: user_text },
+                ChatMessageItem::Trace(TraceGroup {
+                    id: 1,
+                    summary:
+                        "读取了 en.ts、MessageTranslator.java 及另外 2 个文件 · 运行了 4 条命令"
+                            .to_owned(),
+                    expanded: true,
+                    steps: vec![
+                        TraceStep {
+                            kind: TraceKind::Thought,
+                            label: "思考".to_owned(),
+                            detail: "Implement localized strings cleanly across layers.".to_owned(),
+                            duration: Some("1.1s".to_owned()),
+                        },
+                        TraceStep {
+                            kind: TraceKind::ReadFile,
+                            label: "读取了".to_owned(),
+                            detail: "crates/arcpi-ui/src/settings_page.rs".to_owned(),
+                            duration: None,
+                        },
+                        TraceStep {
+                            kind: TraceKind::RunCommand,
+                            label: "运行了".to_owned(),
+                            detail: "rg \"TabStripPlace\" crates/arcpi-ui/src".to_owned(),
+                            duration: Some("297ms".to_owned()),
+                        },
+                        TraceStep {
+                            kind: TraceKind::Thought,
+                            label: "思考".to_owned(),
+                            detail: "Keep timeline collapsible with mono paths and durations."
+                                .to_owned(),
+                            duration: Some("1.1s".to_owned()),
+                        },
+                        TraceStep {
+                            kind: TraceKind::ReadFile,
+                            label: "读取了".to_owned(),
+                            detail: "crates/arcpi-ui/src/new_chat_popovers.rs".to_owned(),
+                            duration: None,
+                        },
+                        TraceStep {
+                            kind: TraceKind::ReadFile,
+                            label: "读取了".to_owned(),
+                            detail: "crates/arcpi-ui/src/fm_state.rs".to_owned(),
+                            duration: None,
+                        },
+                        TraceStep {
+                            kind: TraceKind::Thought,
+                            label: "思考".to_owned(),
+                            detail: "Verify approval mode defaults and clean visual hierarchy."
+                                .to_owned(),
+                            duration: Some("643ms".to_owned()),
+                        },
+                        TraceStep {
+                            kind: TraceKind::RunCommand,
+                            label: "运行了".to_owned(),
+                            detail: "cargo test -p arcpi-ui --offline".to_owned(),
+                            duration: Some("239ms".to_owned()),
+                        },
+                        TraceStep {
+                            kind: TraceKind::Thought,
+                            label: "思考".to_owned(),
+                            detail: "Plan final UI composition and trace timeline styling:"
+                                .to_owned(),
+                            duration: Some("11.4s".to_owned()),
+                        },
+                    ],
+                }),
+                ChatMessageItem::Assistant {
+                    parts: vec![
+                        (false, "接下来会先修改前端的会话视图层：在 ".to_owned()),
+                        (true, "src/active_chat_page.rs".to_owned()),
+                        (false, " 与 ".to_owned()),
+                        (true, "src/fm_state.rs".to_owned()),
+                        (false, " 中接入可折叠时间轴与 ".to_owned()),
+                        (true, "回复...".to_owned()),
+                        (false, " 一体式输入托盘。".to_owned()),
+                    ],
+                },
+            ],
+            tok_per_sec: 23,
+            context_pct: 20,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NewChatDraft {
     pub input: TextFieldState,
@@ -1089,6 +1224,9 @@ pub struct FmState {
     pub settings_open: bool,
     pub settings: SettingsState,
     pub new_chat: NewChatDraft,
+    pub chat_threads: HashMap<String, ChatThread>,
+    pub chat_reply_input: TextFieldState,
+    pub chat_reply_focused: bool,
     pub new_folder_counter: usize,
 }
 
@@ -1165,6 +1303,9 @@ impl FmState {
             settings_open: false,
             settings: SettingsState::default(),
             new_chat: NewChatDraft::default(),
+            chat_threads: HashMap::new(),
+            chat_reply_input: TextFieldState::new("回复..."),
+            chat_reply_focused: false,
             new_folder_counter: 1,
         };
         // 默认选中 D:\ 的首条以演示预览面板
@@ -1278,8 +1419,12 @@ impl FmState {
         let sid = self.create_session_in_project(target_pid, &agent)?;
         self.rename_session(target_pid, sid, title.clone());
         let proj_name = self.host_project_by_id(target_pid)?.name.clone();
+        let thread_key = format!("{proj_name}/{title}");
+        self.chat_threads
+            .insert(thread_key, ChatThread::sample_for(&prompt));
         self.new_chat.input.value.clear();
         self.new_chat.focused = false;
+        self.chat_reply_focused = true;
 
         let active_idx = self.active_tab_idx.min(self.tabs.len() - 1);
         if self.tabs[active_idx].kind == TabKind::NewChat {
@@ -1294,6 +1439,73 @@ impl FmState {
             can_undo: false,
         });
         Some((target_pid, sid))
+    }
+
+    pub fn ensure_chat_thread(&self, key: &str) -> ChatThread {
+        self.chat_threads
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| ChatThread::sample_for("开始实现吧"))
+    }
+
+    pub fn toggle_trace_group(&mut self, key: &str, trace_id: u64) {
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
+        for item in &mut thread.items {
+            if let ChatMessageItem::Trace(group) = item {
+                if group.id == trace_id {
+                    group.expanded = !group.expanded;
+                }
+            }
+        }
+    }
+
+    pub fn submit_chat_reply(&mut self) -> bool {
+        let text = self.chat_reply_input.value.trim().to_owned();
+        if text.is_empty() || self.active_tab().agent.is_none() {
+            return false;
+        }
+        let key = self.active_tab().path.clone();
+        let trace_id = self.next_id;
+        self.next_id += 1;
+        let thread = self
+            .chat_threads
+            .entry(key)
+            .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
+        thread
+            .items
+            .push(ChatMessageItem::User { text: text.clone() });
+        thread.items.push(ChatMessageItem::Trace(TraceGroup {
+            id: trace_id,
+            summary: "思考 1 次 · 运行了 1 条命令".to_owned(),
+            expanded: false,
+            steps: vec![
+                TraceStep {
+                    kind: TraceKind::Thought,
+                    label: "思考".to_owned(),
+                    detail: format!("Processed follow-up: {text}"),
+                    duration: Some("0.8s".to_owned()),
+                },
+                TraceStep {
+                    kind: TraceKind::RunCommand,
+                    label: "运行了".to_owned(),
+                    detail: "cargo check --workspace --offline".to_owned(),
+                    duration: Some("420ms".to_owned()),
+                },
+            ],
+        }));
+        thread.items.push(ChatMessageItem::Assistant {
+            parts: vec![
+                (false, "已收到指令：".to_owned()),
+                (true, text),
+                (false, "（Mock 响应，尚未接真实 Agent 进程）。".to_owned()),
+            ],
+        });
+        thread.context_pct = (thread.context_pct + 2).min(95);
+        self.chat_reply_input.value.clear();
+        true
     }
 
     pub fn open_session_tab(&mut self, project_name: &str, session_title: &str, agent: &str) {
@@ -2503,5 +2715,30 @@ mod tests {
         let (x, y) = clamp_menu_pos_above((300.0, 500.0), (360.0, 240.0), (1240.0, 780.0));
         assert!(y < 500.0);
         assert!(x >= 8.0);
+    }
+
+    #[test]
+    fn active_chat_trace_toggle_and_reply_append_work() {
+        let mut state = FmState::new();
+        state.open_session_tab("arcpi-core", "实现会话流", "Claude");
+        let key = state.active_tab().path.clone();
+
+        let initial = state.ensure_chat_thread(&key);
+        assert_eq!(initial.items.len(), 3);
+        if let ChatMessageItem::Trace(g) = &initial.items[1] {
+            assert!(g.expanded);
+            let gid = g.id;
+            state.toggle_trace_group(&key, gid);
+        } else {
+            panic!("expected trace group");
+        }
+        if let ChatMessageItem::Trace(g) = &state.ensure_chat_thread(&key).items[1] {
+            assert!(!g.expanded);
+        }
+
+        state.chat_reply_input.value = "继续补充单测".to_owned();
+        assert!(state.submit_chat_reply());
+        assert!(state.chat_reply_input.value.is_empty());
+        assert_eq!(state.ensure_chat_thread(&key).items.len(), 6);
     }
 }
