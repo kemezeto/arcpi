@@ -203,11 +203,13 @@ pub fn render_active_chat_page(
         // 中央滚动消息流（每条消息直接挂在 track_scroll 下，确保 scroll_to_item 精准跳转）
         .child(
             div()
-                .id("active-chat-scroll")
+                .id(SharedString::from(format!("active-chat-scroll-{tab_key}")))
                 .track_scroll(chat_scroll)
-                .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, window, cx| {
-                    this.on_chat_scroll(ev, window, cx);
-                }))
+                .when(pane_focused, |el| {
+                    el.on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, window, cx| {
+                        this.on_chat_scroll(ev, window, cx);
+                    }))
+                })
                 .flex_1()
                 .min_h_0()
                 .w_full()
@@ -711,7 +713,7 @@ pub fn render_active_chat_page(
                                 }))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.fm.select_chat_nav_item(&key_clk, mapped_turn);
-                                    this.chat_scroll.scroll_to_item(jump_idx);
+                                    this.scroll_tab_to_item(&key_clk, jump_idx);
                                     cx.notify();
                                 }))
                                 .child(
@@ -771,7 +773,7 @@ pub fn render_active_chat_page(
                                         .when(!highlighted, |r| r.hover(|s| s.bg(palette.wash())))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.fm.select_chat_nav_item(&pick_key, idx);
-                                            this.chat_scroll.scroll_to_item(jump_idx);
+                                            this.scroll_tab_to_item(&pick_key, jump_idx);
                                             cx.notify();
                                         }))
                                         .child(
@@ -799,6 +801,22 @@ pub fn render_active_chat_page(
                     el.child(card)
                 }),
         )
+        // 非聚焦分屏栏保留底部操作提示（输入草稿按会话线程键独立保存）
+        .when(!pane_focused, |el| {
+            el.child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .px(px(S_16))
+                    .py(px(S_8))
+                    .border_t_1()
+                    .border_color(palette.line())
+                    .bg(palette.surface())
+                    .text_size(px(FS_12))
+                    .text_color(palette.text_subtle())
+                    .child("点击此栏聚焦后可输入；草稿按会话独立保存"),
+            )
+        })
         // 底部一体式「回复...」托盘区（顶部叠加 Codex 风格三段柔化渐隐遮罩，消除正文与输入框之间的硬切边界）
         .when(pane_focused, |el| el.child({
             let surf = palette.surface();

@@ -230,6 +230,9 @@ pub struct ArcPiShell {
     pub(crate) chat_scroll: ScrollHandle,
     pub(crate) chat_scroll_spring: SpringValue,
     pub(crate) chat_scroll_tab_key: String,
+    /// 非聚焦分屏会话各自的滚动句柄与弹簧状态。
+    pub(crate) pane_scroll_handles: HashMap<String, ScrollHandle>,
+    pub(crate) pane_scroll_springs: HashMap<String, SpringValue>,
     pub(crate) nav_wave_spring: SpringValue,
     pub(crate) nav_open_spring: SpringValue,
     pub(crate) changes_springs: HashMap<String, SpringValue>,
@@ -289,6 +292,8 @@ impl ArcPiShell {
             chat_scroll: ScrollHandle::new(),
             chat_scroll_spring: SpringValue::new(0.0, SpringSpec::SCROLL),
             chat_scroll_tab_key: String::new(),
+            pane_scroll_handles: HashMap::new(),
+            pane_scroll_springs: HashMap::new(),
             nav_wave_spring: SpringValue::new(0.0, SpringSpec::SNAPPY),
             nav_open_spring: SpringValue::new(0.0, SpringSpec::SMOOTH),
             changes_springs: HashMap::new(),
@@ -4137,23 +4142,33 @@ impl ArcPiShell {
                     cx,
                 )
                 .into_any_element(),
-                TabKind::Workspace if tab.agent.is_some() => render_active_chat_page(
-                    &self.fm,
-                    &tab_key,
-                    focused,
-                    &self.chat_scroll,
-                    self.composer_probes.clone(),
-                    ChatAnimFrame {
-                        nav_wave_center: wave,
-                        nav_open_t: open_t,
-                        changes,
-                        traces,
-                    },
-                    window,
-                    palette,
-                    cx,
-                )
-                .into_any_element(),
+                TabKind::Workspace if tab.agent.is_some() => {
+                    let pane_scroll = if focused {
+                        self.chat_scroll.clone()
+                    } else {
+                        self.pane_scroll_handles
+                            .get(&tab_key)
+                            .cloned()
+                            .unwrap_or_default()
+                    };
+                    render_active_chat_page(
+                        &self.fm,
+                        &tab_key,
+                        focused,
+                        &pane_scroll,
+                        self.composer_probes.clone(),
+                        ChatAnimFrame {
+                            nav_wave_center: wave,
+                            nav_open_t: open_t,
+                            changes,
+                            traces,
+                        },
+                        window,
+                        palette,
+                        cx,
+                    )
+                    .into_any_element()
+                }
                 _ => div()
                     .flex_1()
                     .min_h_0()
@@ -6518,6 +6533,37 @@ impl ArcPiShell {
         (f32::from(window.viewport_size().width) - sidebar_w - PAPER_GAP).max(0.0)
     }
 
+    /// 切换聚焦会话时保存/恢复该会话独立的滚动句柄与弹簧状态。
+    fn ensure_active_chat_scroll(&mut self, key: &str) {
+        if self.chat_scroll_tab_key == key {
+            return;
+        }
+        let old_key = std::mem::take(&mut self.chat_scroll_tab_key);
+        if !old_key.is_empty() && old_key != key {
+            let handle = std::mem::replace(&mut self.chat_scroll, ScrollHandle::new());
+            let spring = std::mem::replace(
+                &mut self.chat_scroll_spring,
+                SpringValue::new(0.0, SpringSpec::SCROLL),
+            );
+            self.pane_scroll_handles.insert(old_key.clone(), handle);
+            self.pane_scroll_springs.insert(old_key, spring);
+        }
+        self.chat_scroll = self.pane_scroll_handles.remove(key).unwrap_or_default();
+        self.chat_scroll_spring = self
+            .pane_scroll_springs
+            .remove(key)
+            .unwrap_or_else(|| SpringValue::new(0.0, SpringSpec::SCROLL));
+        self.chat_scroll_tab_key = key.to_owned();
+    }
+
+    pub(crate) fn scroll_tab_to_item(&mut self, key: &str, item_idx: usize) {
+        if self.chat_scroll_tab_key == key {
+            self.chat_scroll.scroll_to_item(item_idx);
+        } else if let Some(handle) = self.pane_scroll_handles.get(key) {
+            handle.scroll_to_item(item_idx);
+        }
+    }
+
     /// 左侧栏右缘拖动条（绝对定位贴边，零偏移；低于最小阈值拖动自动收起为图标轨）。
     fn render_sidebar_splitter(
         &self,
@@ -6690,11 +6736,7 @@ impl Render for ArcPiShell {
             && self.fm.active_tab().agent.is_some()
         {
             let key = self.fm.active_tab().chat_key().to_owned();
-            if self.chat_scroll_tab_key != key {
-                self.chat_scroll_tab_key = key.clone();
-                let cur_y = f32::from(self.chat_scroll.offset().y);
-                self.chat_scroll_spring.snap_to(cur_y);
-            }
+            self.ensure_active_chat_scroll(&key);
             let max_y = f32::from(self.chat_scroll.max_offset().y).max(0.0);
             if max_y <= 0.0 {
                 self.chat_scroll_spring.snap_to(0.0);
