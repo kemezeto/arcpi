@@ -20,6 +20,10 @@ pub trait ProtocolCodec: Send {
     fn build_spawn_args(&self, cmd: &AgentCommand) -> AppResult<(String, Vec<String>)>;
     fn encode_command(&mut self, cmd: &AgentCommand) -> AppResult<Vec<String>>;
     fn parse_line(&mut self, line: &str) -> Vec<AgentEvent>;
+    /// 适配器在收到异步握手响应后延迟发送的帧（如 Codex 等待 thread 建立后再发送 turn/start）。
+    fn take_pending_frames(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// 统一 Agent 运行时会话接口。
