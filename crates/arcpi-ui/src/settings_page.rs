@@ -736,30 +736,36 @@ fn render_category_body(
             palette,
         )
         .into_any_element(),
-        SettingsCategory::Agents => info_module_card(
-            "已支持的编码 Agent",
-            vec![
-                (
-                    LucideIcon::Cpu,
-                    "Claude Code",
-                    "stream-json 结构化协议 · 默认 Manual 审批",
-                    keycap("CLI", palette).into_any_element(),
-                ),
-                (
-                    LucideIcon::Cpu,
-                    "Codex",
-                    "app-server --stdio JSON-RPC 2.0",
-                    keycap("CLI", palette).into_any_element(),
-                ),
-                (
-                    LucideIcon::Cpu,
-                    "Pi",
-                    "--mode rpc JSONL 协议",
-                    keycap("CLI", palette).into_any_element(),
-                ),
-            ],
-            palette,
-        ),
+        SettingsCategory::Agents => div()
+            .flex()
+            .flex_col()
+            .gap(px(S_20))
+            .child(info_module_card(
+                "已支持的编码 Agent",
+                vec![
+                    (
+                        LucideIcon::Cpu,
+                        "Claude Code",
+                        "stream-json 结构化协议 · 默认 Manual 审批",
+                        keycap("CLI", palette).into_any_element(),
+                    ),
+                    (
+                        LucideIcon::Cpu,
+                        "Codex",
+                        "app-server --stdio JSON-RPC 2.0",
+                        keycap("CLI", palette).into_any_element(),
+                    ),
+                    (
+                        LucideIcon::Cpu,
+                        "Pi",
+                        "--mode rpc JSONL 协议",
+                        keycap("CLI", palette).into_any_element(),
+                    ),
+                ],
+                palette,
+            ))
+            .child(profiles_card(fm, palette))
+            .into_any_element(),
         SettingsCategory::ModelApi => info_module_card(
             "模型与 API 配置",
             vec![(
@@ -878,6 +884,73 @@ fn info_module_card(
         palette,
     )
     .into_any_element()
+}
+
+/// 展示自 SQLite `agent_profiles` 恢复的真实 Agent 模板（名称 / 可执行文件 / 版本）。
+fn profiles_card(fm: &FmState, palette: &FmPalette) -> AnyElement {
+    use arcpi_contract::AgentKind;
+
+    if fm.profiles.is_empty() {
+        return div().into_any_element();
+    }
+    let rows: Vec<AnyElement> = fm
+        .profiles
+        .iter()
+        .map(|profile| {
+            let kind_label = match profile.kind {
+                AgentKind::Claude => "Claude Code",
+                AgentKind::Codex => "Codex",
+                AgentKind::Pi => "Pi",
+            };
+            let version = profile
+                .detected_version
+                .clone()
+                .unwrap_or_else(|| "未检测版本".to_owned());
+            let desc = format!(
+                "{kind_label} · 可执行文件：{} · 权限：{} · {version}",
+                profile.executable,
+                profile.permission_mode.as_str()
+            );
+            div()
+                .relative()
+                .w_full()
+                .min_h(px(64.0))
+                .px(px(S_16))
+                .py(px(S_12))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(S_16))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(S_12))
+                        .child(icon(LucideIcon::Cpu, 16.0, palette.text_subtle()))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(S_2))
+                                .child(
+                                    div()
+                                        .text_size(px(FS_14))
+                                        .text_color(palette.text())
+                                        .child(profile.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text_subtle())
+                                        .child(desc),
+                                ),
+                        ),
+                )
+                .child(keycap("已加载", palette))
+                .into_any_element()
+        })
+        .collect();
+    settings_group_card(Some("已配置的 Agent 模板"), rows, palette).into_any_element()
 }
 
 fn shortcut_row(label: &'static str, key: &'static str, palette: &FmPalette) -> AnyElement {

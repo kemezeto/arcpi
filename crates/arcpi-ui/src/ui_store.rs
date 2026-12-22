@@ -1,0 +1,709 @@
+use std::collections::HashMap;
+use std::path::Path;
+
+use arcpi_contract::{AppError, AppErrorCode, AppResult, PinState, SessionId};
+use arcpi_core::{AppCore, LayoutStateRecord};
+use serde::{Deserialize, Serialize};
+
+use crate::fm_state::{
+    FmState, HostKind, SessionSortMode, SettingsState, TabKind, TabStripPlace, UndoAction,
+};
+use crate::live_session::ensure_space_and_profile;
+
+pub const UI_STATE_KEY: &str = "ui_state";
+
+/// 可序列化的设置页偏好（排除搜索框等瞬态字段）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PersistedSettings {
+    pub tab_strip_place: String,
+    pub launch_on_startup: bool,
+    pub show_tray_icon: bool,
+    pub keep_running_in_bg: bool,
+    pub stream_markdown: bool,
+    pub enter_to_send: bool,
+    pub notify_on_approval: bool,
+    pub notify_on_complete: bool,
+    pub browser_open_external: bool,
+    pub remote_wsl_auto_detect: bool,
+    pub remember_memory_across_sessions: bool,
+    pub auto_check_updates: bool,
+}
+
+impl Default for PersistedSettings {
+    fn default() -> Self {
+        snapshot_settings(&SettingsState::default())
+    }
+}
+
+fn tab_strip_place_str(place: TabStripPlace) -> &'static str {
+    match place {
+        TabStripPlace::TitleBar => "title_bar",
+        TabStripPlace::OwnRow => "own_row",
+    }
+}
+
+fn parse_tab_strip_place(raw: &str) -> Option<TabStripPlace> {
+    match raw {
+        "title_bar" => Some(TabStripPlace::TitleBar),
+        "own_row" => Some(TabStripPlace::OwnRow),
+        _ => None,
+    }
+}
+
+fn session_sort_str(mode: SessionSortMode) -> &'static str {
+    match mode {
+        SessionSortMode::RecentActive => "recent_active",
+        SessionSortMode::CreatedTime => "created_time",
+        SessionSortMode::Name => "name",
+        SessionSortMode::Custom => "custom",
+    }
+}
+
+fn parse_session_sort(raw: &str) -> Option<SessionSortMode> {
+    match raw {
+        "recent_active" => Some(SessionSortMode::RecentActive),
+        "created_time" => Some(SessionSortMode::CreatedTime),
+        "name" => Some(SessionSortMode::Name),
+        "custom" => Some(SessionSortMode::Custom),
+        _ => None,
+    }
+}
+
+pub fn snapshot_settings(settings: &SettingsState) -> PersistedSettings {
+    PersistedSettings {
+        tab_strip_place: tab_strip_place_str(settings.tab_strip_place).to_owned(),
+        launch_on_startup: settings.launch_on_startup,
+        show_tray_icon: settings.show_tray_icon,
+        keep_running_in_bg: settings.keep_running_in_bg,
+        stream_markdown: settings.stream_markdown,
+        enter_to_send: settings.enter_to_send,
+        notify_on_approval: settings.notify_on_approval,
+        notify_on_complete: settings.notify_on_complete,
+        browser_open_external: settings.browser_open_external,
+        remote_wsl_auto_detect: settings.remote_wsl_auto_detect,
+        remember_memory_across_sessions: settings.remember_memory_across_sessions,
+        auto_check_updates: settings.auto_check_updates,
+    }
+}
+
+pub fn apply_settings(settings: &mut SettingsState, persisted: &PersistedSettings) {
+    if let Some(place) = parse_tab_strip_place(&persisted.tab_strip_place) {
+        settings.tab_strip_place = place;
+    }
+    settings.launch_on_startup = persisted.launch_on_startup;
+    settings.show_tray_icon = persisted.show_tray_icon;
+    settings.keep_running_in_bg = persisted.keep_running_in_bg;
+    settings.stream_markdown = persisted.stream_markdown;
+    settings.enter_to_send = persisted.enter_to_send;
+    settings.notify_on_approval = persisted.notify_on_approval;
+    settings.notify_on_complete = persisted.notify_on_complete;
+    settings.browser_open_external = persisted.browser_open_external;
+    settings.remote_wsl_auto_detect = persisted.remote_wsl_auto_detect;
+    settings.remember_memory_across_sessions = persisted.remember_memory_across_sessions;
+    settings.auto_check_updates = persisted.auto_check_updates;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ProjectUiPrefs {
+    pub pinned_local: bool,
+    pub pinned_global: bool,
+    pub archived: bool,
+    pub session_sort: String,
+    pub show_archived_sessions: bool,
+}
+
+impl Default for ProjectUiPrefs {
+    fn default() -> Self {
+        Self {
+            pinned_local: false,
+            pinned_global: false,
+            archived: false,
+            session_sort: "recent_active".to_owned(),
+            show_archived_sessions: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PersistedUiState {
+    pub settings: PersistedSettings,
+    pub sidebar_width: Option<f32>,
+    pub dual_pane_enabled: bool,
+    pub right_panel_open: bool,
+    pub right_panel_width: Option<f32>,
+    pub project_prefs: HashMap<String, ProjectUiPrefs>,
+}
+
+pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
+    let mut project_prefs = HashMap::new();
+    for project in &fm.host_projects {
+        project_prefs.insert(
+            project.path.clone(),
+            ProjectUiPrefs {
+                pinned_local: project.pinned_local,
+                pinned_global: project.pinned_global,
+                archived: project.archived,
+                session_sort: session_sort_str(project.session_sort).to_owned(),
+                show_archived_sessions: project.show_archived_sessions,
+            },
+        );
+    }
+    PersistedUiState {
+        settings: snapshot_settings(&fm.settings),
+        sidebar_width: Some(sidebar_width),
+        dual_pane_enabled: fm.dual_pane_enabled,
+        right_panel_open: fm.right_panel.open,
+        right_panel_width: fm.right_panel.custom_width,
+        project_prefs,
+    }
+}
+
+/// 构建 `layout_state` 记录：panes 保存最多 4 个已打开的真实会话标签。
+pub fn build_layout_record(fm: &FmState, sidebar_width: f32) -> LayoutStateRecord {
+    let mut panes: Vec<SessionId> = Vec::new();
+    for tab in &fm.tabs {
+        if let Some(session_id) = fm.tab_db_session_id(tab) {
+            if panes.len() >= 4 {
+                break;
+            }
+            if !panes.contains(&session_id) {
+                panes.push(session_id);
+            }
+        }
+    }
+    let active_session = fm
+        .tabs
+        .get(fm.active_tab_idx)
+        .and_then(|tab| fm.tab_db_session_id(tab));
+    LayoutStateRecord {
+        active_space_id: fm.active_space_id(),
+        sidebar_collapsed: fm.sidebar_collapsed,
+        panes,
+        split_ratios: vec![sidebar_width],
+        maximized_pane_id: active_session,
+        updated_at: 0,
+    }
+}
+
+pub fn persist_ui_state(
+    core: &mut AppCore,
+    ui: &PersistedUiState,
+    layout: &LayoutStateRecord,
+) -> AppResult<()> {
+    let json = serde_json::to_string(ui).map_err(|err| {
+        AppError::new(
+            AppErrorCode::DbWriteFailed,
+            format!("序列化 UI 状态失败: {err}"),
+        )
+    })?;
+    core.set_setting(UI_STATE_KEY, &json)?;
+    core.save_layout(layout)?;
+    Ok(())
+}
+
+pub struct LoadedUi {
+    pub ui: PersistedUiState,
+    pub layout: LayoutStateRecord,
+}
+
+pub fn load_persisted(core: &AppCore) -> LoadedUi {
+    let ui = core
+        .get_setting(UI_STATE_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<PersistedUiState>(&raw).ok())
+        .unwrap_or_default();
+    let layout = core.get_layout().unwrap_or_default();
+    LoadedUi { ui, layout }
+}
+
+pub struct RestoredUi {
+    pub sidebar_width: Option<f32>,
+}
+
+/// 启动时恢复设置页偏好、侧栏分组状态与上次打开的会话标签。
+pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
+    let loaded = load_persisted(core);
+    apply_settings(&mut fm.settings, &loaded.ui.settings);
+    fm.dual_pane_enabled = loaded.ui.dual_pane_enabled;
+    fm.right_panel.open = loaded.ui.right_panel_open;
+    fm.right_panel.custom_width = loaded.ui.right_panel_width;
+    fm.sidebar_collapsed = loaded.layout.sidebar_collapsed;
+
+    for project in &mut fm.host_projects {
+        if let Some(prefs) = loaded.ui.project_prefs.get(&project.path) {
+            project.pinned_local = prefs.pinned_local;
+            project.pinned_global = prefs.pinned_global;
+            project.archived = prefs.archived;
+            if let Some(sort) = parse_session_sort(&prefs.session_sort) {
+                project.session_sort = sort;
+            }
+            project.show_archived_sessions = prefs.show_archived_sessions;
+        }
+    }
+
+    for session_id in loaded.layout.panes.iter().take(4) {
+        if core.get_session(session_id).ok().flatten().is_none() {
+            continue;
+        }
+        if let Some((project_name, title, agent)) = fm.find_project_session_by_db_id(session_id) {
+            let _ = fm.open_session_tab_with_core(&project_name, &title, &agent, session_id, core);
+        }
+    }
+
+    if let Some(active) = &loaded.layout.maximized_pane_id {
+        if core.get_session(active).ok().flatten().is_some() {
+            if let Some((project_name, title, agent)) = fm.find_project_session_by_db_id(active) {
+                if fm
+                    .open_session_tab_with_core(&project_name, &title, &agent, active, core)
+                    .is_ok()
+                {
+                    let target = format!("{project_name}/{title}");
+                    if let Some(idx) = fm
+                        .tabs
+                        .iter()
+                        .position(|tab| tab.kind == TabKind::Workspace && tab.path == target)
+                    {
+                        fm.active_tab_idx = idx;
+                    }
+                }
+            }
+        }
+    }
+
+    RestoredUi {
+        sidebar_width: loaded
+            .layout
+            .split_ratios
+            .first()
+            .copied()
+            .filter(|width| width.is_finite() && *width >= 120.0),
+    }
+}
+
+fn project_index(fm: &FmState, project_id: u64) -> Option<usize> {
+    fm.host_projects.iter().position(|p| p.id == project_id)
+}
+
+/// 添加项目并同步 Space（仅此电脑真实目录）。
+pub fn add_project(
+    core: &mut AppCore,
+    fm: &mut FmState,
+    host: HostKind,
+    raw_input: String,
+) -> Option<u64> {
+    let id = fm.add_host_project(host, raw_input)?;
+    if host == HostKind::ThisPc {
+        let info = fm
+            .host_projects
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| (p.path.clone(), p.name.clone()));
+        if let Some((path, name)) = info {
+            if Path::new(&path).is_dir() {
+                match ensure_space_and_profile(core, &path, &name) {
+                    Ok((space_id, _)) => {
+                        if let Some(project) = fm.host_projects.iter_mut().find(|p| p.id == id) {
+                            project.db_space_id = Some(space_id);
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err.message, "persist project space failed");
+                    }
+                }
+            }
+        }
+    }
+    Some(id)
+}
+
+pub fn rename_project(
+    core: &mut AppCore,
+    fm: &mut FmState,
+    project_id: u64,
+    new_name: String,
+) -> bool {
+    let Some(idx) = project_index(fm, project_id) else {
+        return false;
+    };
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let host = fm.host_projects[idx].host;
+    let path = fm.host_projects[idx].path.clone();
+    let mut space_id = fm.host_projects[idx].db_space_id.clone();
+    if space_id.is_none() && host == HostKind::ThisPc && Path::new(&path).is_dir() {
+        match ensure_space_and_profile(core, &path, trimmed) {
+            Ok((created, _)) => {
+                space_id = Some(created.clone());
+                fm.host_projects[idx].db_space_id = Some(created);
+            }
+            Err(err) => {
+                tracing::warn!(error = %err.message, "ensure project space on rename failed");
+            }
+        }
+    }
+    if let Some(space_id) = &space_id {
+        if let Err(err) = core.rename_space(space_id, trimmed) {
+            tracing::warn!(error = %err.message, "persist project rename failed");
+            return false;
+        }
+    }
+    fm.rename_host_project(project_id, new_name)
+}
+
+pub fn delete_project(core: &mut AppCore, fm: &mut FmState, project_id: u64) {
+    let Some(idx) = project_index(fm, project_id) else {
+        return;
+    };
+    let space_id = fm.host_projects[idx].db_space_id.clone();
+    if let Some(space_id) = &space_id {
+        if let Err(err) = core.soft_delete_space(space_id) {
+            tracing::warn!(error = %err.message, "persist project delete failed");
+            return;
+        }
+    }
+    fm.delete_host_project(project_id);
+}
+
+pub fn rename_session(
+    core: &mut AppCore,
+    fm: &mut FmState,
+    project_id: u64,
+    session_id: u64,
+    new_title: String,
+) -> bool {
+    let trimmed = new_title.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(db_id) = fm.session_db_id_in_project(project_id, session_id) {
+        if let Err(err) = core.rename_session(&db_id, trimmed) {
+            tracing::warn!(error = %err.message, "persist session rename failed");
+            return false;
+        }
+    }
+    fm.rename_session(project_id, session_id, new_title)
+}
+
+pub fn toggle_session_pin(core: &mut AppCore, fm: &mut FmState, project_id: u64, session_id: u64) {
+    let Some(current_pinned) = fm
+        .host_projects
+        .iter()
+        .find(|p| p.id == project_id)
+        .and_then(|p| p.sessions.iter().find(|s| s.id == session_id))
+        .map(|s| s.pinned)
+    else {
+        return;
+    };
+    let next_pinned = !current_pinned;
+    if let Some(db_id) = fm.session_db_id_in_project(project_id, session_id) {
+        let pin_state = if next_pinned {
+            PinState::Pinned
+        } else {
+            PinState::Today
+        };
+        if let Err(err) = core.set_session_pin_state(&db_id, pin_state) {
+            tracing::warn!(error = %err.message, "persist session pin failed");
+            return;
+        }
+    }
+    fm.toggle_session_pin(project_id, session_id);
+}
+
+pub fn toggle_session_archive(
+    core: &mut AppCore,
+    fm: &mut FmState,
+    project_id: u64,
+    session_id: u64,
+) {
+    let Some(current_archived) = fm
+        .host_projects
+        .iter()
+        .find(|p| p.id == project_id)
+        .and_then(|p| p.sessions.iter().find(|s| s.id == session_id))
+        .map(|s| s.archived)
+    else {
+        return;
+    };
+    let next_archived = !current_archived;
+    if let Some(db_id) = fm.session_db_id_in_project(project_id, session_id) {
+        let result = if next_archived {
+            core.archive_session(&db_id)
+        } else {
+            core.restore_session(&db_id)
+        };
+        if let Err(err) = result {
+            tracing::warn!(error = %err.message, "persist session archive failed");
+            return;
+        }
+    }
+    fm.toggle_session_archive(project_id, session_id);
+}
+
+pub fn delete_session(core: &mut AppCore, fm: &mut FmState, project_id: u64, session_id: u64) {
+    let db_id = fm.session_db_id_in_project(project_id, session_id);
+    if let Some(db_id) = &db_id {
+        if let Err(err) = core.soft_delete_session(db_id) {
+            tracing::warn!(error = %err.message, "persist session delete failed");
+            return;
+        }
+    }
+    fm.delete_session(project_id, session_id);
+}
+
+/// 撤销后同步数据库状态（`fm.undo_last` 已完成内存回滚）。
+pub fn apply_undo(core: &mut AppCore, fm: &FmState, action: &UndoAction) {
+    match action {
+        UndoAction::RestoreDeletedProject { project } => {
+            if let Some(space_id) = &project.db_space_id {
+                if let Err(err) = core.restore_space(space_id) {
+                    tracing::warn!(error = %err.message, "restore project space failed");
+                }
+            }
+        }
+        UndoAction::RestoreArchivedSession {
+            project_id,
+            session_id,
+        } => {
+            if let Some(db_id) = fm.session_db_id_in_project(*project_id, *session_id) {
+                if let Err(err) = core.restore_session(&db_id) {
+                    tracing::warn!(error = %err.message, "restore archived session failed");
+                }
+            }
+        }
+        UndoAction::RestoreDeletedSession { session, .. } => {
+            if let Some(db_id) = &session.db_session_id {
+                if let Err(err) = core.restore_deleted_session(db_id) {
+                    tracing::warn!(error = %err.message, "restore deleted session failed");
+                }
+            }
+        }
+        UndoAction::RestoreArchivedProject { .. }
+        | UndoAction::RestoreCreated { .. }
+        | UndoAction::RestoreDeleted { .. } => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live_session::ClaudeLiveStore;
+
+    fn cwd_string() -> String {
+        std::env::current_dir()
+            .expect("cwd")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn create_persisted_session(core: &mut AppCore, cwd: &str, title: &str) -> SessionId {
+        let mut store = ClaudeLiveStore::new();
+        store
+            .create_claude_session(core, cwd, "arcpi", title)
+            .expect("create session")
+            .id
+    }
+
+    #[test]
+    fn settings_layout_and_ui_prefs_roundtrip() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = cwd_string();
+        let mut fm = FmState::new();
+        let pid =
+            add_project(&mut core, &mut fm, HostKind::ThisPc, cwd.clone()).expect("add project");
+        let space = core
+            .find_space_by_root_dir(&cwd)
+            .expect("find space")
+            .expect("space created");
+        assert_eq!(
+            fm.host_projects
+                .iter()
+                .find(|p| p.id == pid)
+                .expect("project")
+                .db_space_id
+                .as_ref(),
+            Some(&space.id)
+        );
+
+        let session_id = create_persisted_session(&mut core, &cwd, "持久化测试");
+        fm.restore_sessions_from_core(&core);
+        let (project_name, title, agent) = fm
+            .find_project_session_by_db_id(&session_id)
+            .expect("sidebar session");
+        fm.open_session_tab_with_core(&project_name, &title, &agent, &session_id, &core)
+            .expect("open session tab");
+
+        fm.settings.stream_markdown = false;
+        fm.settings.tab_strip_place = TabStripPlace::OwnRow;
+        fm.dual_pane_enabled = true;
+        fm.sidebar_collapsed = true;
+        fm.right_panel.open = true;
+        fm.right_panel.custom_width = Some(512.0);
+        if let Some(project) = fm.host_projects.iter_mut().find(|p| p.id == pid) {
+            project.archived = true;
+            project.pinned_local = true;
+            project.session_sort = SessionSortMode::Name;
+        }
+
+        let ui = snapshot_ui_state(&fm, 321.0);
+        let layout = build_layout_record(&fm, 321.0);
+        assert!(layout.panes.contains(&session_id));
+        assert_eq!(layout.maximized_pane_id.as_ref(), Some(&session_id));
+        persist_ui_state(&mut core, &ui, &layout).expect("persist");
+
+        let mut fm2 = FmState::new();
+        fm2.restore_sessions_from_core(&core);
+        let restored = restore_ui_state(&core, &mut fm2);
+        assert_eq!(restored.sidebar_width, Some(321.0));
+        assert!(!fm2.settings.stream_markdown);
+        assert_eq!(fm2.settings.tab_strip_place, TabStripPlace::OwnRow);
+        assert!(fm2.dual_pane_enabled);
+        assert!(fm2.sidebar_collapsed);
+        assert!(fm2.right_panel.open);
+        assert_eq!(fm2.right_panel.custom_width, Some(512.0));
+        let restored_project = fm2
+            .host_projects
+            .iter()
+            .find(|p| p.db_space_id.as_ref() == Some(&space.id))
+            .expect("restored project");
+        assert!(restored_project.archived);
+        assert!(restored_project.pinned_local);
+        assert_eq!(restored_project.session_sort, SessionSortMode::Name);
+        assert!(fm2.tabs.iter().any(|tab| {
+            tab.kind == TabKind::Workspace && tab.path == format!("{project_name}/{title}")
+        }));
+    }
+
+    #[test]
+    fn sidebar_project_ops_persist_and_undo() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = cwd_string();
+        let mut fm = FmState::new();
+        let pid =
+            add_project(&mut core, &mut fm, HostKind::ThisPc, cwd.clone()).expect("add project");
+        let space = core
+            .find_space_by_root_dir(&cwd)
+            .expect("find")
+            .expect("exists");
+
+        assert!(rename_project(
+            &mut core,
+            &mut fm,
+            pid,
+            "重命名后的项目".to_owned()
+        ));
+        assert_eq!(
+            core.get_space(&space.id)
+                .expect("get")
+                .expect("exists")
+                .name,
+            "重命名后的项目"
+        );
+
+        delete_project(&mut core, &mut fm, pid);
+        assert!(core.get_space(&space.id).expect("get").is_none());
+        assert!(!fm.host_projects.iter().any(|p| p.id == pid));
+        let action = fm.undo_last().expect("undo delete project");
+        assert!(matches!(action, UndoAction::RestoreDeletedProject { .. }));
+        apply_undo(&mut core, &fm, &action);
+        assert!(core.get_space(&space.id).expect("get").is_some());
+        assert!(fm.host_projects.iter().any(|p| p.id == pid));
+    }
+
+    #[test]
+    fn sidebar_session_ops_persist_and_undo() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = cwd_string();
+        let mut fm = FmState::new();
+        let pid =
+            add_project(&mut core, &mut fm, HostKind::ThisPc, cwd.clone()).expect("add project");
+        let session_id = create_persisted_session(&mut core, &cwd, "原会话");
+        fm.restore_sessions_from_core(&core);
+
+        let ui_session_id = fm
+            .host_projects
+            .iter()
+            .find(|p| p.id == pid)
+            .and_then(|p| {
+                p.sessions
+                    .iter()
+                    .find(|s| s.db_session_id.as_ref() == Some(&session_id))
+                    .map(|s| s.id)
+            })
+            .expect("session in project");
+
+        assert!(rename_session(
+            &mut core,
+            &mut fm,
+            pid,
+            ui_session_id,
+            "新标题".to_owned()
+        ));
+        assert_eq!(
+            core.get_session(&session_id)
+                .expect("get")
+                .expect("exists")
+                .title,
+            "新标题"
+        );
+
+        toggle_session_pin(&mut core, &mut fm, pid, ui_session_id);
+        assert_eq!(
+            core.get_session(&session_id)
+                .expect("get")
+                .expect("exists")
+                .pin_state,
+            PinState::Pinned
+        );
+
+        toggle_session_archive(&mut core, &mut fm, pid, ui_session_id);
+        assert!(core
+            .get_session(&session_id)
+            .expect("get")
+            .expect("exists")
+            .archived_at
+            .is_some());
+        let action = fm.undo_last().expect("undo archive");
+        assert!(matches!(action, UndoAction::RestoreArchivedSession { .. }));
+        apply_undo(&mut core, &fm, &action);
+        assert!(core
+            .get_session(&session_id)
+            .expect("get")
+            .expect("exists")
+            .archived_at
+            .is_none());
+
+        delete_session(&mut core, &mut fm, pid, ui_session_id);
+        assert!(core.get_session(&session_id).expect("get").is_none());
+        let action = fm.undo_last().expect("undo delete");
+        assert!(matches!(action, UndoAction::RestoreDeletedSession { .. }));
+        apply_undo(&mut core, &fm, &action);
+        assert!(core.get_session(&session_id).expect("get").is_some());
+        assert_eq!(
+            core.get_session(&session_id)
+                .expect("get")
+                .expect("exists")
+                .title,
+            "新标题"
+        );
+    }
+
+    #[test]
+    fn project_ui_prefs_snapshot_roundtrip() {
+        let mut fm = FmState::new();
+        if let Some(project) = fm.host_projects.first_mut() {
+            project.archived = true;
+            project.pinned_global = true;
+        }
+        let prefs = snapshot_ui_state(&fm, 300.0).project_prefs;
+        let first = fm.host_projects.first().expect("mock project");
+        let saved = prefs.get(&first.path).expect("project prefs");
+        assert!(saved.archived);
+        assert!(saved.pinned_global);
+    }
+}

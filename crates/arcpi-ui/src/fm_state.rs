@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-use arcpi_contract::{AgentEvent, AgentKind, ApprovalKind, PinState, SessionId};
-use arcpi_core::AppCore;
+use arcpi_contract::{AgentEvent, AgentKind, ApprovalKind, PinState, SessionId, SpaceId};
+use arcpi_core::{AgentProfileRecord, AppCore};
 
 use crate::input::TextFieldState;
 
@@ -1451,6 +1451,8 @@ pub struct HostProject {
     pub expanded: bool,
     pub session_sort: SessionSortMode,
     pub show_archived_sessions: bool,
+    /// 对应 SQLite `spaces.id`（仅此电脑真实目录项目）；`None` 为 UI 演示项目。
+    pub db_space_id: Option<SpaceId>,
     pub sessions: Vec<ProjectSession>,
 }
 
@@ -1475,6 +1477,7 @@ fn default_host_projects() -> Vec<HostProject> {
             expanded: false,
             session_sort: SessionSortMode::RecentActive,
             show_archived_sessions: false,
+            db_space_id: None,
             sessions: vec![
                 ProjectSession {
                     id: 5001,
@@ -1510,6 +1513,7 @@ fn default_host_projects() -> Vec<HostProject> {
             expanded: false,
             session_sort: SessionSortMode::RecentActive,
             show_archived_sessions: false,
+            db_space_id: None,
             sessions: vec![
                 ProjectSession {
                     id: 5003,
@@ -1545,6 +1549,7 @@ fn default_host_projects() -> Vec<HostProject> {
             expanded: false,
             session_sort: SessionSortMode::RecentActive,
             show_archived_sessions: false,
+            db_space_id: None,
             sessions: vec![ProjectSession {
                 id: 5005,
                 title: "排查质控脚本内存峰值".to_owned(),
@@ -1568,6 +1573,7 @@ fn default_host_projects() -> Vec<HostProject> {
             expanded: false,
             session_sort: SessionSortMode::RecentActive,
             show_archived_sessions: false,
+            db_space_id: None,
             sessions: vec![ProjectSession {
                 id: 5006,
                 title: "构建 Linux 批处理容器".to_owned(),
@@ -1881,6 +1887,8 @@ pub struct FmState {
     pub chat_reply_input: TextFieldState,
     pub chat_reply_focused: bool,
     pub new_folder_counter: usize,
+    /// 从 SQLite `agent_profiles` 恢复的真实 Agent 模板。
+    pub profiles: Vec<AgentProfileRecord>,
 }
 
 impl Default for FmState {
@@ -1949,7 +1957,7 @@ impl FmState {
             operations: vec![OperationLog {
                 id: 1,
                 label: "已就绪".to_owned(),
-                detail: "Mock 数据已载入（零磁盘写入）".to_owned(),
+                detail: "演示数据已载入".to_owned(),
                 timestamp: "刚刚".to_owned(),
             }],
             toast: None,
@@ -1962,6 +1970,7 @@ impl FmState {
             chat_reply_input: TextFieldState::new("回复..."),
             chat_reply_focused: false,
             new_folder_counter: 1,
+            profiles: Vec::new(),
         };
         // 默认选中 D:\ 的首条以演示预览面板
         if let Some(first) = state.visible_entries_for("D:\\").first() {
@@ -2110,7 +2119,7 @@ impl FmState {
         }
         self.sync_settings_flag();
         self.toast = Some(ToastNotice {
-            message: format!("已创建会话「{title}」（{agent} · Mock）"),
+            message: format!("已创建会话「{title}」（{agent} · 演示模式，未连接真实进程）"),
             can_undo: false,
         });
         Some((target_pid, sid))
@@ -2182,9 +2191,72 @@ impl FmState {
             .map(|p| p.path.clone())
     }
 
+    /// 按 SQLite 会话 ID 查找侧栏中的（项目名、标题、Agent 展示名）。
+    pub fn find_project_session_by_db_id(
+        &self,
+        db_session_id: &SessionId,
+    ) -> Option<(String, String, String)> {
+        for project in &self.host_projects {
+            if let Some(session) = project
+                .sessions
+                .iter()
+                .find(|s| s.db_session_id.as_ref() == Some(db_session_id))
+            {
+                return Some((
+                    project.name.clone(),
+                    session.title.clone(),
+                    session.agent.clone(),
+                ));
+            }
+        }
+        None
+    }
+
+    /// 对话标签对应的真实会话 ID（Mock/文件标签返回 `None`）。
+    pub fn tab_db_session_id(&self, tab: &PaneTab) -> Option<SessionId> {
+        self.chat_threads
+            .get(&tab.path)
+            .and_then(|t| t.db_session_id.clone())
+    }
+
+    /// 当前活跃标签所属项目的 Space ID。
+    pub fn active_space_id(&self) -> Option<SpaceId> {
+        let tab = self.active_tab();
+        let project_name = if tab.is_chat_tab() {
+            tab.path.rsplit_once('/').map(|(name, _)| name)
+        } else {
+            None
+        };
+        project_name
+            .and_then(|name| {
+                self.host_projects
+                    .iter()
+                    .find(|p| p.host == HostKind::ThisPc && p.name == name)
+            })
+            .or_else(|| {
+                self.new_chat
+                    .project_id
+                    .and_then(|pid| self.host_projects.iter().find(|p| p.id == pid))
+            })
+            .and_then(|p| p.db_space_id.clone())
+    }
+
+    /// 查找项目 + 会话对应的真实 SQLite 会话 ID。
+    pub fn session_db_id_in_project(&self, project_id: u64, session_id: u64) -> Option<SessionId> {
+        self.host_projects
+            .iter()
+            .find(|p| p.id == project_id)?
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)?
+            .db_session_id
+            .clone()
+    }
+
     /// 启动时从 Core 恢复 Space / 会话列表到侧栏（保留既有 Mock 演示项目）。
     pub fn restore_sessions_from_core(&mut self, core: &AppCore) {
         let spaces = core.list_spaces(200).unwrap_or_default();
+        self.profiles = core.list_profiles(50).unwrap_or_default();
         let mut next_project_id = self.host_projects.iter().map(|p| p.id).max().unwrap_or(100) + 1;
         let mut next_session_id = self
             .host_projects
@@ -2213,6 +2285,7 @@ impl FmState {
                         expanded: false,
                         session_sort: SessionSortMode::RecentActive,
                         show_archived_sessions: false,
+                        db_space_id: Some(space.id.clone()),
                         sessions: Vec::new(),
                     };
                     next_project_id += 1;
@@ -2221,6 +2294,7 @@ impl FmState {
                     self.host_projects.len() - 1
                 }
             };
+            self.host_projects[project_idx].db_space_id = Some(space.id.clone());
 
             let mut records = core
                 .list_active_sessions(&space.id, 500)
@@ -3073,7 +3147,10 @@ impl FmState {
             parts: vec![
                 (false, "已收到指令：".to_owned()),
                 (true, text),
-                (false, "（Mock 响应，尚未接真实 Agent 进程）。".to_owned()),
+                (
+                    false,
+                    "（演示模式响应，尚未接真实 Agent 进程）。".to_owned(),
+                ),
             ],
             meta: "刚刚 · 用时 1.2 秒 · 1.4k token".to_owned(),
             changes: None,
@@ -3316,6 +3393,7 @@ impl FmState {
             expanded: false,
             session_sort: SessionSortMode::RecentActive,
             show_archived_sessions: false,
+            db_space_id: None,
             sessions: Vec::new(),
         };
         self.host_projects.push(project);
@@ -3676,11 +3754,9 @@ impl FmState {
         }
     }
 
-    pub fn undo_last(&mut self) -> bool {
-        let Some(action) = self.undo_stack.pop() else {
-            return false;
-        };
-        match action {
+    pub fn undo_last(&mut self) -> Option<UndoAction> {
+        let action = self.undo_stack.pop()?;
+        match action.clone() {
             UndoAction::RestoreCreated { parent_path, name } => {
                 self.entries
                     .retain(|e| !(e.parent_path == parent_path && e.name == name));
@@ -3750,14 +3826,14 @@ impl FmState {
                 }
             }
         }
-        true
+        Some(action)
     }
 
     pub fn record_paste_mock(&mut self) {
         let path = self.current_path();
-        self.record_op("模拟粘贴", format!("目标：{path}（纯 UI Mock）"));
+        self.record_op("模拟粘贴", format!("目标：{path}（演示模式）"));
         self.toast = Some(ToastNotice {
-            message: "剪贴板为空（Mock 演示）".to_owned(),
+            message: "剪贴板为空（演示模式）".to_owned(),
             can_undo: false,
         });
     }
@@ -4272,7 +4348,7 @@ mod tests {
             .visible_entries_for("D:\\")
             .iter()
             .any(|e| e.name == "test-dir"));
-        assert!(state.undo_last());
+        assert!(state.undo_last().is_some());
         assert!(!state
             .visible_entries_for("D:\\")
             .iter()
@@ -4360,13 +4436,13 @@ mod tests {
         // 归档与撤销
         state.archive_host_project(101);
         assert!(state.host_project_by_id(101).unwrap().archived);
-        assert!(state.undo_last());
+        assert!(state.undo_last().is_some());
         assert!(!state.host_project_by_id(101).unwrap().archived);
 
         // 删除与撤销
         state.delete_host_project(new_id);
         assert!(state.host_project_by_id(new_id).is_none());
-        assert!(state.undo_last());
+        assert!(state.undo_last().is_some());
         assert!(state.host_project_by_id(new_id).is_some());
     }
 
@@ -4421,7 +4497,7 @@ mod tests {
             FmState::visible_sessions_for(state.host_project_by_id(pid).unwrap()).len(),
             3
         );
-        assert!(state.undo_last());
+        assert!(state.undo_last().is_some());
         state.toggle_project_show_archived(pid);
         assert_eq!(
             FmState::visible_sessions_for(state.host_project_by_id(pid).unwrap()).len(),
@@ -4434,7 +4510,7 @@ mod tests {
             FmState::visible_sessions_for(state.host_project_by_id(pid).unwrap()).len(),
             2
         );
-        assert!(state.undo_last());
+        assert!(state.undo_last().is_some());
         assert_eq!(
             FmState::visible_sessions_for(state.host_project_by_id(pid).unwrap()).len(),
             3

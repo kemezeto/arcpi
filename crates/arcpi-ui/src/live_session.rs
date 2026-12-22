@@ -29,6 +29,45 @@ struct AssistantDraft {
     last_flush: Instant,
 }
 
+/// 复用或创建 Space 与默认 Claude Profile（供会话启动与侧栏项目添加共用）。
+pub fn ensure_space_and_profile(
+    core: &mut AppCore,
+    cwd: &str,
+    project_name: &str,
+) -> AppResult<(SpaceId, ProfileId)> {
+    let profile_id = match core
+        .list_profiles(50)?
+        .into_iter()
+        .find(|p| p.kind == AgentKind::Claude)
+    {
+        Some(profile) => profile.id,
+        None => {
+            core.create_profile(
+                AgentKind::Claude,
+                "Claude Code",
+                "claude",
+                None,
+                PermissionMode::Manual,
+                Vec::new(),
+            )?
+            .id
+        }
+    };
+
+    let space_id = match core.find_space_by_root_dir(cwd)? {
+        Some(space) => space.id,
+        None => {
+            let mut name: String = project_name.trim().chars().take(32).collect();
+            if name.is_empty() {
+                name = "ArcPi".to_owned();
+            }
+            core.create_space(&name, cwd, "#638C7D", Some(&profile_id))?
+                .id
+        }
+    };
+    Ok((space_id, profile_id))
+}
+
 /// Claude Code 真实会话的 Core 持久化编排器（UI 层唯一落库入口）。
 #[derive(Default)]
 pub struct ClaudeLiveStore {
@@ -49,37 +88,7 @@ impl ClaudeLiveStore {
         cwd: &str,
         project_name: &str,
     ) -> AppResult<(SpaceId, ProfileId)> {
-        let profile_id = match core
-            .list_profiles(50)?
-            .into_iter()
-            .find(|p| p.kind == AgentKind::Claude)
-        {
-            Some(profile) => profile.id,
-            None => {
-                core.create_profile(
-                    AgentKind::Claude,
-                    "Claude Code",
-                    "claude",
-                    None,
-                    PermissionMode::Manual,
-                    Vec::new(),
-                )?
-                .id
-            }
-        };
-
-        let space_id = match core.find_space_by_root_dir(cwd)? {
-            Some(space) => space.id,
-            None => {
-                let mut name: String = project_name.trim().chars().take(32).collect();
-                if name.is_empty() {
-                    name = "ArcPi".to_owned();
-                }
-                core.create_space(&name, cwd, "#638C7D", Some(&profile_id))?
-                    .id
-            }
-        };
-        Ok((space_id, profile_id))
+        ensure_space_and_profile(core, cwd, project_name)
     }
 
     /// 创建真实 Claude 会话记录（初始状态 Idle）。

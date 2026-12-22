@@ -52,6 +52,7 @@ use crate::theme::{
     S_12, S_16, S_2, S_20, S_4, S_6, S_8, TILE_H, TILE_ICON,
 };
 use crate::trace_view::TraceAnimState;
+use crate::ui_store;
 
 actions!(
     arcpi_fm,
@@ -185,6 +186,15 @@ pub struct ArcPiShell {
     pub(crate) sidebar_width: f32,
     pub(crate) sidebar_drag: Option<(f32, f32)>,
     pub(crate) composer_probes: ComposerProbes,
+    last_persisted_snapshot: String,
+}
+
+fn ui_snapshot_key(fm: &FmState, sidebar_width: f32) -> String {
+    let ui = ui_store::snapshot_ui_state(fm, sidebar_width);
+    let layout = ui_store::build_layout_record(fm, sidebar_width);
+    let ui_json = serde_json::to_string(&ui).unwrap_or_default();
+    let layout_json = serde_json::to_string(&layout).unwrap_or_default();
+    format!("{ui_json}|{layout_json}")
 }
 
 impl Focusable for ArcPiShell {
@@ -204,6 +214,12 @@ impl ArcPiShell {
         let mut fm = FmState::new();
         fm.restore_sessions_from_core(&core);
         fm.open_new_chat_tab(None);
+        let restored_ui = ui_store::restore_ui_state(&core, &mut fm);
+        let sidebar_width = restored_ui
+            .sidebar_width
+            .unwrap_or(SIDEBAR_W)
+            .clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
+        let last_persisted_snapshot = ui_snapshot_key(&fm, sidebar_width);
         Self {
             core,
             runtime,
@@ -223,9 +239,73 @@ impl ArcPiShell {
             trace_springs: HashMap::new(),
             right_panel_spring: SpringValue::new(0.0, SpringSpec::SMOOTH),
             right_panel_drag: None,
-            sidebar_width: SIDEBAR_W,
+            sidebar_width,
             sidebar_drag: None,
             composer_probes: ComposerProbes::default(),
+            last_persisted_snapshot,
+        }
+    }
+
+    fn persist_ui_state_if_dirty(&mut self) {
+        if self.sidebar_drag.is_some() || self.right_panel_drag.is_some() {
+            return;
+        }
+        let key = ui_snapshot_key(&self.fm, self.sidebar_width);
+        if key == self.last_persisted_snapshot {
+            return;
+        }
+        let ui = ui_store::snapshot_ui_state(&self.fm, self.sidebar_width);
+        let layout = ui_store::build_layout_record(&self.fm, self.sidebar_width);
+        match ui_store::persist_ui_state(&mut self.core, &ui, &layout) {
+            Ok(()) => self.last_persisted_snapshot = key,
+            Err(err) => {
+                tracing::warn!(error = %err.message, "persist ui state failed");
+            }
+        }
+    }
+
+    fn add_project_persisted(&mut self, host: HostKind, input: String) -> Option<u64> {
+        ui_store::add_project(&mut self.core, &mut self.fm, host, input)
+    }
+
+    fn rename_project_persisted(&mut self, project_id: u64, new_name: String) -> bool {
+        ui_store::rename_project(&mut self.core, &mut self.fm, project_id, new_name)
+    }
+
+    fn delete_project_persisted(&mut self, project_id: u64) {
+        ui_store::delete_project(&mut self.core, &mut self.fm, project_id);
+    }
+
+    fn rename_session_persisted(
+        &mut self,
+        project_id: u64,
+        session_id: u64,
+        new_title: String,
+    ) -> bool {
+        ui_store::rename_session(
+            &mut self.core,
+            &mut self.fm,
+            project_id,
+            session_id,
+            new_title,
+        )
+    }
+
+    fn toggle_session_pin_persisted(&mut self, project_id: u64, session_id: u64) {
+        ui_store::toggle_session_pin(&mut self.core, &mut self.fm, project_id, session_id);
+    }
+
+    fn toggle_session_archive_persisted(&mut self, project_id: u64, session_id: u64) {
+        ui_store::toggle_session_archive(&mut self.core, &mut self.fm, project_id, session_id);
+    }
+
+    fn delete_session_persisted(&mut self, project_id: u64, session_id: u64) {
+        ui_store::delete_session(&mut self.core, &mut self.fm, project_id, session_id);
+    }
+
+    fn undo_last_persisted(&mut self) {
+        if let Some(action) = self.fm.undo_last() {
+            ui_store::apply_undo(&mut self.core, &self.fm, &action);
         }
     }
 
@@ -801,7 +881,7 @@ impl ArcPiShell {
             };
             let path_str = path.to_string_lossy().into_owned();
             let _ = this.update(cx, |shell, cx| {
-                if let Some(pid) = shell.fm.add_host_project(HostKind::ThisPc, path_str) {
+                if let Some(pid) = shell.add_project_persisted(HostKind::ThisPc, path_str) {
                     if shell.fm.active_tab().kind == TabKind::NewChat {
                         shell.fm.new_chat.host = HostKind::ThisPc;
                         shell.fm.new_chat.project_id = Some(pid);
@@ -1209,7 +1289,7 @@ impl ArcPiShell {
 
         if let Some(FmOverlay::AddProjectModal { host, mut input }) = self.fm.overlay.take() {
             if key == "enter" {
-                self.fm.add_host_project(host, input.value);
+                self.add_project_persisted(host, input.value);
                 cx.notify();
                 return;
             }
@@ -1225,7 +1305,7 @@ impl ArcPiShell {
         }) = self.fm.overlay.take()
         {
             if key == "enter" {
-                self.fm.rename_host_project(project_id, input.value);
+                self.rename_project_persisted(project_id, input.value);
                 cx.notify();
                 return;
             }
@@ -1242,7 +1322,7 @@ impl ArcPiShell {
         }) = self.fm.overlay.take()
         {
             if key == "enter" {
-                self.fm.rename_session(project_id, session_id, input.value);
+                self.rename_session_persisted(project_id, session_id, input.value);
                 cx.notify();
                 return;
             }
@@ -2542,7 +2622,9 @@ impl ArcPiShell {
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.stop_propagation();
-                                                    this.fm.toggle_session_pin(proj_id, sess_id);
+                                                    this.toggle_session_pin_persisted(
+                                                        proj_id, sess_id,
+                                                    );
                                                     cx.notify();
                                                 })),
                                             ),
@@ -3345,7 +3427,7 @@ impl ArcPiShell {
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.fm.undo_last();
+                                        this.undo_last_persisted();
                                         cx.notify();
                                     },
                                 )),
@@ -3596,7 +3678,7 @@ impl ArcPiShell {
                             &palette,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.fm.delete_host_project(pid);
+                            this.delete_project_persisted(pid);
                             this.fm.overlay = None;
                             this.fm.menu_anchor = None;
                             cx.notify();
@@ -3664,7 +3746,7 @@ impl ArcPiShell {
                             &palette,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.fm.toggle_session_pin(pid, sid);
+                            this.toggle_session_pin_persisted(pid, sid);
                             this.fm.overlay = None;
                             this.fm.menu_anchor = None;
                             cx.notify();
@@ -3704,7 +3786,7 @@ impl ArcPiShell {
                             &palette,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.fm.toggle_session_archive(pid, sid);
+                            this.toggle_session_archive_persisted(pid, sid);
                             this.fm.overlay = None;
                             this.fm.menu_anchor = None;
                             cx.notify();
@@ -3720,7 +3802,7 @@ impl ArcPiShell {
                             &palette,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.fm.delete_session(pid, sid);
+                            this.delete_session_persisted(pid, sid);
                             this.fm.overlay = None;
                             this.fm.menu_anchor = None;
                             cx.notify();
@@ -3774,7 +3856,11 @@ impl ArcPiShell {
                                     input,
                                 }) = this.fm.overlay.take()
                                 {
-                                    this.fm.rename_session(project_id, session_id, input.value);
+                                    this.rename_session_persisted(
+                                        project_id,
+                                        session_id,
+                                        input.value,
+                                    );
                                     cx.notify();
                                 }
                             })),
@@ -3824,7 +3910,7 @@ impl ArcPiShell {
                                 if let Some(FmOverlay::AddProjectModal { host, input }) =
                                     this.fm.overlay.take()
                                 {
-                                    this.fm.add_host_project(host, input.value);
+                                    this.add_project_persisted(host, input.value);
                                     cx.notify();
                                 }
                             })),
@@ -3874,7 +3960,7 @@ impl ArcPiShell {
                                 if let Some(FmOverlay::RenameProjectModal { project_id, input }) =
                                     this.fm.overlay.take()
                                 {
-                                    this.fm.rename_host_project(project_id, input.value);
+                                    this.rename_project_persisted(project_id, input.value);
                                     cx.notify();
                                 }
                             })),
@@ -4433,6 +4519,7 @@ impl ArcPiShell {
 
 impl Render for ArcPiShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.persist_ui_state_if_dirty();
         let palette = FmPalette::for_arke_theme(self.theme);
         let in_chat_view = !self.fm.settings_open
             && (self.fm.active_tab().kind == TabKind::NewChat
@@ -4636,7 +4723,7 @@ impl Render for ArcPiShell {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &UndoActionCmd, _, cx| {
-                this.fm.undo_last();
+                this.undo_last_persisted();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &QuickPreviewCmd, _, cx| {
