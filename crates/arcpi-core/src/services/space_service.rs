@@ -8,6 +8,13 @@ use crate::services::{db_err, now_unix_ms, AppCore};
 
 const MAX_SPACE_NAME_CHARS: usize = 32;
 
+fn normalize_dir_key(raw: &str) -> String {
+    raw.trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
 impl AppCore {
     pub fn create_space(
         &mut self,
@@ -134,6 +141,95 @@ impl AppCore {
             .map_err(|e| db_err("查询 Space 失败", e))
     }
 
+    /// 按项目根目录复用已存在的 Space（Windows 路径大小写不敏感，统一比较斜杠后忽略大小写）。
+    pub fn find_space_by_root_dir(&self, root_dir: &str) -> AppResult<Option<SpaceRecord>> {
+        let target = normalize_dir_key(root_dir);
+        if target.is_empty() {
+            return Ok(None);
+        }
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, name, root_dir, accent_color, default_profile_id, sort_order, created_at, updated_at
+                 FROM spaces
+                 WHERE deleted_at IS NULL
+                 ORDER BY sort_order ASC, created_at ASC
+                 LIMIT 500",
+            )
+            .map_err(|e| db_err("准备按目录查询 Space 失败", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let default_profile: Option<String> = row.get(4)?;
+                Ok(SpaceRecord {
+                    id: SpaceId::from_raw(row.get::<_, String>(0)?),
+                    name: row.get(1)?,
+                    root_dir: row.get(2)?,
+                    accent_color: row.get(3)?,
+                    default_profile_id: default_profile.map(ProfileId::from_raw),
+                    sort_order: row.get(5)?,
+                    created_at: row.get(6)?,
+                    updated_at: row.get(7)?,
+                })
+            })
+            .map_err(|e| db_err("执行按目录查询 Space 失败", e))?;
+        for row in rows {
+            let space = row.map_err(|e| db_err("映射按目录查询的 Space 失败", e))?;
+            if normalize_dir_key(&space.root_dir) == target {
+                return Ok(Some(space));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn rename_space(&mut self, space_id: &SpaceId, new_name: &str) -> AppResult<()> {
+        let trimmed_name = new_name.trim();
+        let name_len = trimmed_name.chars().count();
+        if name_len == 0 || name_len > MAX_SPACE_NAME_CHARS {
+            return Err(AppError::new(
+                AppErrorCode::SpaceNameInvalid,
+                format!("名称长度需为 1~{MAX_SPACE_NAME_CHARS} 个字符"),
+            ));
+        }
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE spaces SET name = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+                params![trimmed_name, now_unix_ms(), space_id.as_str()],
+            )
+            .map_err(|e| db_err("重命名 Space 失败", e))?;
+        if changed == 0 {
+            return Err(AppError::new(
+                AppErrorCode::SpaceNameInvalid,
+                "Space 不存在或已删除",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn restore_space(&mut self, space_id: &SpaceId) -> AppResult<()> {
+        let now = now_unix_ms();
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| db_err("开启恢复 Space 事务失败", e))?;
+        let space_rows = tx
+            .execute(
+                "UPDATE spaces SET deleted_at = NULL, updated_at = ?1 WHERE id = ?2 AND deleted_at IS NOT NULL",
+                params![now, space_id.as_str()],
+            )
+            .map_err(|e| db_err("恢复 Space 失败", e))?;
+        if space_rows > 0 {
+            tx.execute(
+                "UPDATE sessions SET deleted_at = NULL, updated_at = ?1 WHERE space_id = ?2 AND deleted_at IS NOT NULL",
+                params![now, space_id.as_str()],
+            )
+            .map_err(|e| db_err("级联恢复 Space 下会话失败", e))?;
+        }
+        tx.commit()
+            .map_err(|e| db_err("提交恢复 Space 事务失败", e))?;
+        Ok(())
+    }
+
     pub fn soft_delete_space(&mut self, space_id: &SpaceId) -> AppResult<usize> {
         let now = now_unix_ms();
         let tx = self
@@ -205,6 +301,36 @@ mod tests {
     }
 
     #[test]
+    fn find_space_by_root_dir_reuses_space_case_insensitively() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = std::env::current_dir()
+            .expect("cwd")
+            .to_string_lossy()
+            .into_owned();
+        let created = core
+            .create_space("arcpi", &cwd, "#4f46e5", None)
+            .expect("create space");
+
+        let found = core
+            .find_space_by_root_dir(&cwd)
+            .expect("find exact")
+            .expect("must find space");
+        assert_eq!(found.id, created.id);
+
+        let upper = cwd.to_uppercase();
+        let found_upper = core
+            .find_space_by_root_dir(&upper)
+            .expect("find upper")
+            .expect("case-insensitive match");
+        assert_eq!(found_upper.id, created.id);
+
+        assert!(core
+            .find_space_by_root_dir("Z:\\__arcpi_missing_dir__")
+            .expect("find missing")
+            .is_none());
+    }
+
+    #[test]
     fn ac_01_05_delete_space_soft_deletes_sessions() {
         let mut core = AppCore::open_in_memory().expect("open core");
         let cwd = std::env::current_dir()
@@ -239,5 +365,55 @@ mod tests {
             .list_active_sessions(&space.id, 100)
             .expect("list sessions")
             .is_empty());
+    }
+
+    #[test]
+    fn space_rename_and_restore_cascade_sessions() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = std::env::current_dir()
+            .expect("cwd")
+            .to_string_lossy()
+            .into_owned();
+        let space = core
+            .create_space("arcpi", &cwd, "#0ea5e9", None)
+            .expect("create space");
+        let profile = core
+            .create_profile(
+                AgentKind::Claude,
+                "Claude",
+                "claude",
+                None,
+                PermissionMode::Manual,
+                vec![],
+            )
+            .expect("create profile");
+        let session = core
+            .create_session(&space.id, &profile.id, "s1", &cwd)
+            .expect("s1");
+
+        core.rename_space(&space.id, "新名称").expect("rename");
+        assert_eq!(
+            core.get_space(&space.id)
+                .expect("get")
+                .expect("exists")
+                .name,
+            "新名称"
+        );
+        let err = core
+            .rename_space(&space.id, "   ")
+            .expect_err("blank rename rejected");
+        assert_eq!(err.code, AppErrorCode::SpaceNameInvalid);
+
+        core.soft_delete_space(&space.id).expect("delete");
+        assert!(core.get_session(&session.id).expect("get").is_none());
+        core.restore_space(&space.id).expect("restore");
+        assert_eq!(
+            core.get_space(&space.id)
+                .expect("get")
+                .expect("exists")
+                .name,
+            "新名称"
+        );
+        assert!(core.get_session(&session.id).expect("get").is_some());
     }
 }

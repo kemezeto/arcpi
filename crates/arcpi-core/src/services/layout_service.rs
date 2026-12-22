@@ -109,6 +109,33 @@ impl AppCore {
             .map_err(|e| db_err("保存主题设置失败", e))?;
         Ok(())
     }
+
+    /// 读取任意 UI 设置项 JSON（`app_settings` 键值表，供设置/布局偏好持久化）。
+    pub fn get_setting(&self, key: &str) -> AppResult<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| db_err("读取设置项失败", e))
+    }
+
+    /// 写入任意 UI 设置项 JSON（覆盖更新）。
+    pub fn set_setting(&mut self, key: &str, value_json: &str) -> AppResult<()> {
+        self.conn
+            .execute(
+                "INSERT INTO app_settings (key, value_json, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET
+                     value_json = excluded.value_json,
+                     updated_at = excluded.updated_at",
+                params![key, value_json, now_unix_ms()],
+            )
+            .map_err(|e| db_err("保存设置项失败", e))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -152,5 +179,29 @@ mod tests {
         assert_eq!(core.get_theme().expect("default"), ThemeMode::Dark);
         core.set_theme(ThemeMode::Light).expect("set light");
         assert_eq!(core.get_theme().expect("re-read"), ThemeMode::Light);
+    }
+
+    #[test]
+    fn generic_setting_kv_roundtrips_and_overwrites() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        assert!(core.get_setting("ui_state").expect("missing").is_none());
+        core.set_setting("ui_state", r#"{"a":1}"#).expect("set 1");
+        assert_eq!(
+            core.get_setting("ui_state").expect("get 1").as_deref(),
+            Some(r#"{"a":1}"#)
+        );
+        core.set_setting("ui_state", r#"{"a":2}"#).expect("set 2");
+        assert_eq!(
+            core.get_setting("ui_state").expect("get 2").as_deref(),
+            Some(r#"{"a":2}"#)
+        );
+        // 主题键与通用键互不干扰
+        core.set_theme(ThemeMode::Light).expect("theme");
+        assert_eq!(
+            core.get_setting("ui_state")
+                .expect("get ui_state")
+                .as_deref(),
+            Some(r#"{"a":2}"#)
+        );
     }
 }

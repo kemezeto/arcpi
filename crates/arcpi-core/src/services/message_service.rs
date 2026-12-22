@@ -6,6 +6,9 @@ use rusqlite::{params, OptionalExtension};
 
 use crate::models::{ApprovalRecord, MessageRecord, ToolCallRecord};
 use crate::services::{db_err, now_unix_ms, AppCore};
+use crate::state_machine::{
+    next_approval_decision, next_tool_call_status, ToolCallTransitionEvent,
+};
 
 fn parse_approval_kind(raw: &str) -> ApprovalKind {
     match raw {
@@ -246,13 +249,66 @@ impl AppCore {
             .map_err(|e| db_err("回查审批请求失败", e))
     }
 
-    /// 原子审批决议（C3）：仅当受影响行数 == 1 时返回 true，允许调用方写回子进程。
+    /// 按会话 + 外部请求 ID 查询审批记录（含已决议），用于 UI 取得 `ApprovalId` 走原子决议。
+    pub fn get_approval_by_external_id(
+        &self,
+        session_id: &SessionId,
+        external_request_id: &str,
+    ) -> AppResult<Option<ApprovalRecord>> {
+        self.conn
+            .query_row(
+                "SELECT id, session_id, external_request_id, kind, summary, details_json, options_json, decision, feedback, created_at, resolved_at
+                 FROM approvals
+                 WHERE session_id = ?1 AND external_request_id = ?2",
+                params![session_id.as_str(), external_request_id],
+                |row| {
+                    let kind_raw: String = row.get(3)?;
+                    let options_raw: String = row.get(6)?;
+                    let decision_raw: Option<String> = row.get(7)?;
+                    Ok(ApprovalRecord {
+                        id: ApprovalId::from_raw(row.get::<_, String>(0)?),
+                        session_id: SessionId::from_raw(row.get::<_, String>(1)?),
+                        external_request_id: row.get(2)?,
+                        kind: parse_approval_kind(&kind_raw),
+                        summary: row.get(4)?,
+                        details_json: row.get(5)?,
+                        options: serde_json::from_str(&options_raw).unwrap_or_default(),
+                        decision: decision_raw.as_deref().and_then(parse_approval_decision),
+                        feedback: row.get(8)?,
+                        created_at: row.get(9)?,
+                        resolved_at: row.get(10)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| db_err("按外部请求 ID 查询审批失败", e))
+    }
+
+    /// 原子审批决议（C2/C3）：仅当受影响行数 == 1 时返回 true，允许调用方写回子进程。
     pub fn resolve_approval_once(
         &mut self,
         approval_id: &ApprovalId,
         decision: ApprovalDecision,
         feedback: Option<&str>,
     ) -> AppResult<bool> {
+        let current: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT decision FROM approvals WHERE id = ?1",
+                params![approval_id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| db_err("查询审批当前决议失败", e))?;
+        let Some(current_raw) = current else {
+            return Ok(false);
+        };
+        let current_decision = current_raw.as_deref().and_then(parse_approval_decision);
+        if current_decision.is_some() {
+            // 已决议：按幂等语义返回 false，不覆盖首次决策
+            return Ok(false);
+        }
+        let next_decision = next_approval_decision(current_decision, decision)?;
         let changed = self
             .conn
             .execute(
@@ -260,7 +316,7 @@ impl AppCore {
                  SET decision = ?1, feedback = ?2, resolved_at = ?3
                  WHERE id = ?4 AND resolved_at IS NULL",
                 params![
-                    decision.as_str(),
+                    next_decision.as_str(),
                     feedback,
                     now_unix_ms(),
                     approval_id.as_str()
@@ -351,10 +407,11 @@ impl AppCore {
         name: &str,
         input_json: &str,
     ) -> AppResult<()> {
+        let started = next_tool_call_status(None, ToolCallTransitionEvent::Started)?;
         self.conn
             .execute(
                 "INSERT OR IGNORE INTO tool_calls (id, session_id, message_id, call_id, name, input_json, status, started_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     ToolCallId::new_v7().as_str(),
                     session_id.as_str(),
@@ -362,6 +419,7 @@ impl AppCore {
                     call_id,
                     name,
                     input_json,
+                    started.as_str(),
                     now_unix_ms(),
                 ],
             )
@@ -377,11 +435,32 @@ impl AppCore {
         is_error: bool,
         inline_diff: Option<&str>,
     ) -> AppResult<()> {
-        let status = if is_error {
-            ToolCallStatus::Failed
-        } else {
-            ToolCallStatus::Succeeded
+        let current_raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT status FROM tool_calls WHERE session_id = ?1 AND call_id = ?2",
+                params![session_id.as_str(), call_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| db_err("查询当前工具调用状态失败", e))?;
+        let Some(current_raw) = current_raw else {
+            return Ok(());
         };
+        let current = match current_raw.as_str() {
+            "succeeded" => ToolCallStatus::Succeeded,
+            "failed" => ToolCallStatus::Failed,
+            "cancelled" => ToolCallStatus::Cancelled,
+            _ => ToolCallStatus::Running,
+        };
+        if current != ToolCallStatus::Running {
+            // 终态不可回退：重复结束事件幂等忽略
+            return Ok(());
+        }
+        let status = next_tool_call_status(
+            Some(current),
+            ToolCallTransitionEvent::Finished { is_error },
+        )?;
         let bytes = output_text.len() as i64;
         self.conn
             .execute(
@@ -495,22 +574,27 @@ impl AppCore {
         session_id: &SessionId,
     ) -> AppResult<(usize, usize)> {
         let now = now_unix_ms();
+        let cancelled_decision = next_approval_decision(None, ApprovalDecision::Cancelled)?;
+        let cancelled_tool_status = next_tool_call_status(
+            Some(ToolCallStatus::Running),
+            ToolCallTransitionEvent::Interrupted,
+        )?;
         let tx = self
             .conn
             .transaction()
             .map_err(|e| db_err("开启清理未决项事务失败", e))?;
         let cancelled_approvals = tx
             .execute(
-                "UPDATE approvals SET decision = 'cancelled', resolved_at = ?1
-                 WHERE session_id = ?2 AND resolved_at IS NULL",
-                params![now, session_id.as_str()],
+                "UPDATE approvals SET decision = ?1, resolved_at = ?2
+                 WHERE session_id = ?3 AND resolved_at IS NULL",
+                params![cancelled_decision.as_str(), now, session_id.as_str()],
             )
             .map_err(|e| db_err("取消会话未决审批失败", e))?;
         let cancelled_tools = tx
             .execute(
-                "UPDATE tool_calls SET status = 'cancelled', finished_at = ?1
-                 WHERE session_id = ?2 AND status = 'running'",
-                params![now, session_id.as_str()],
+                "UPDATE tool_calls SET status = ?1, finished_at = ?2
+                 WHERE session_id = ?3 AND status = 'running'",
+                params![cancelled_tool_status.as_str(), now, session_id.as_str()],
             )
             .map_err(|e| db_err("取消会话运行中工具调用失败", e))?;
         tx.commit().map_err(|e| db_err("提交清理事务失败", e))?;
@@ -691,5 +775,39 @@ mod tests {
             .is_empty());
         let tools = core.list_tool_calls(&session_id, 10).expect("tools");
         assert_eq!(tools[0].status, ToolCallStatus::Cancelled);
+    }
+
+    #[test]
+    fn get_approval_by_external_id_returns_record_and_resolved_decision() {
+        let (mut core, session_id) = setup_session();
+        let created = core
+            .record_approval_request(
+                &session_id,
+                "req-lookup",
+                ApprovalKind::Permission,
+                "Read file",
+                "{}",
+                &[],
+            )
+            .expect("record approval");
+        let found = core
+            .get_approval_by_external_id(&session_id, "req-lookup")
+            .expect("lookup")
+            .expect("exists");
+        assert_eq!(found.id, created.id);
+        assert!(found.decision.is_none());
+
+        assert!(core
+            .resolve_approval_once(&found.id, ApprovalDecision::AllowOnce, None)
+            .expect("resolve"));
+        let resolved = core
+            .get_approval_by_external_id(&session_id, "req-lookup")
+            .expect("lookup resolved")
+            .expect("exists");
+        assert_eq!(resolved.decision, Some(ApprovalDecision::AllowOnce));
+        assert!(core
+            .get_approval_by_external_id(&session_id, "req-missing")
+            .expect("lookup missing")
+            .is_none());
     }
 }

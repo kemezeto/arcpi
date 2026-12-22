@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-use arcpi_contract::{AgentEvent, ApprovalKind};
+use arcpi_contract::{AgentEvent, AgentKind, ApprovalKind, PinState, SessionId};
+use arcpi_core::AppCore;
 
 use crate::input::TextFieldState;
 
@@ -564,7 +565,13 @@ pub struct TraceStep {
 }
 
 impl TraceStep {
-    fn simple(id: u64, kind: TraceKind, label: &str, detail: &str, duration: Option<&str>) -> Self {
+    pub(crate) fn simple(
+        id: u64,
+        kind: TraceKind,
+        label: &str,
+        detail: &str,
+        duration: Option<&str>,
+    ) -> Self {
         Self {
             id,
             kind,
@@ -706,6 +713,8 @@ pub struct ChatThread {
     pub external_session_id: Option<String>,
     pub pending_approvals: Vec<PendingApproval>,
     pub last_error: Option<String>,
+    /// 对应 SQLite `sessions.id`；`Some` 表示真实 Claude Code 会话（可落库与恢复）。
+    pub db_session_id: Option<SessionId>,
 }
 
 impl ChatThread {
@@ -999,6 +1008,7 @@ impl ChatThread {
             external_session_id: None,
             pending_approvals: Vec::new(),
             last_error: None,
+            db_session_id: None,
         }
     }
 
@@ -1035,6 +1045,7 @@ impl ChatThread {
             external_session_id: None,
             pending_approvals: Vec::new(),
             last_error: None,
+            db_session_id: None,
         };
         thread.sync_nav_items();
         thread
@@ -1423,6 +1434,8 @@ pub struct ProjectSession {
     pub active_rank: u64,
     pub pinned: bool,
     pub archived: bool,
+    /// 对应 SQLite `sessions.id`；`None` 表示仅存在于 UI Mock 数据。
+    pub db_session_id: Option<SessionId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1439,6 +1452,13 @@ pub struct HostProject {
     pub session_sort: SessionSortMode,
     pub show_archived_sessions: bool,
     pub sessions: Vec<ProjectSession>,
+}
+
+fn same_host_path(a: &str, b: &str) -> bool {
+    let na = a.trim().replace('/', "\\");
+    let nb = b.trim().replace('/', "\\");
+    na.trim_end_matches('\\')
+        .eq_ignore_ascii_case(nb.trim_end_matches('\\'))
 }
 
 fn default_host_projects() -> Vec<HostProject> {
@@ -1464,6 +1484,7 @@ fn default_host_projects() -> Vec<HostProject> {
                     active_rank: 30,
                     pinned: false,
                     archived: false,
+                    db_session_id: None,
                 },
                 ProjectSession {
                     id: 5002,
@@ -1473,6 +1494,7 @@ fn default_host_projects() -> Vec<HostProject> {
                     active_rank: 20,
                     pinned: false,
                     archived: false,
+                    db_session_id: None,
                 },
             ],
         },
@@ -1497,6 +1519,7 @@ fn default_host_projects() -> Vec<HostProject> {
                     active_rank: 25,
                     pinned: false,
                     archived: false,
+                    db_session_id: None,
                 },
                 ProjectSession {
                     id: 5004,
@@ -1506,6 +1529,7 @@ fn default_host_projects() -> Vec<HostProject> {
                     active_rank: 12,
                     pinned: false,
                     archived: false,
+                    db_session_id: None,
                 },
             ],
         },
@@ -1529,6 +1553,7 @@ fn default_host_projects() -> Vec<HostProject> {
                 active_rank: 19,
                 pinned: false,
                 archived: false,
+                db_session_id: None,
             }],
         },
         HostProject {
@@ -1551,6 +1576,7 @@ fn default_host_projects() -> Vec<HostProject> {
                 active_rank: 22,
                 pinned: false,
                 archived: false,
+                db_session_id: None,
             }],
         },
     ]
@@ -2103,6 +2129,7 @@ impl FmState {
         project_id: u64,
         agent: &str,
         prompt: &str,
+        db_session_id: SessionId,
     ) -> Option<(u64, u64, String)> {
         let trimmed = prompt.trim().to_owned();
         if trimmed.is_empty() {
@@ -2113,10 +2140,16 @@ impl FmState {
             return None;
         }
         let sid = self.create_session_in_project(project_id, agent)?;
+        if let Some(project) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+            if let Some(session) = project.sessions.iter_mut().find(|s| s.id == sid) {
+                session.db_session_id = Some(db_session_id.clone());
+            }
+        }
         let title: String = trimmed.chars().take(24).collect();
         self.rename_session(project_id, sid, title.clone());
         let tab_key = format!("{}/{}", proj.name, title);
-        let thread = ChatThread::live_for(&trimmed);
+        let mut thread = ChatThread::live_for(&trimmed);
+        thread.db_session_id = Some(db_session_id);
         self.chat_threads.insert(tab_key.clone(), thread);
         self.new_chat.input.value.clear();
         self.new_chat.focused = false;
@@ -2131,6 +2164,149 @@ impl FmState {
         }
         self.sync_settings_flag();
         Some((project_id, sid, tab_key))
+    }
+
+    /// 返回当前线程对应的真实 SQLite 会话 ID；Mock 线程返回 `None`。
+    pub fn active_thread_db_session(&self, key: &str) -> Option<SessionId> {
+        self.chat_threads
+            .get(key)
+            .and_then(|t| t.db_session_id.clone())
+    }
+
+    /// 根据对话标签路径（`项目名/标题`）解析所属项目目录。
+    pub fn project_path_for_chat_key(&self, key: &str) -> Option<String> {
+        let (project_name, _) = key.rsplit_once('/')?;
+        self.host_projects
+            .iter()
+            .find(|p| p.host == HostKind::ThisPc && !p.archived && p.name == project_name)
+            .map(|p| p.path.clone())
+    }
+
+    /// 启动时从 Core 恢复 Space / 会话列表到侧栏（保留既有 Mock 演示项目）。
+    pub fn restore_sessions_from_core(&mut self, core: &AppCore) {
+        let spaces = core.list_spaces(200).unwrap_or_default();
+        let mut next_project_id = self.host_projects.iter().map(|p| p.id).max().unwrap_or(100) + 1;
+        let mut next_session_id = self
+            .host_projects
+            .iter()
+            .flat_map(|p| p.sessions.iter().map(|s| s.id))
+            .max()
+            .unwrap_or(6000)
+            + 1;
+
+        for space in spaces {
+            let project_idx = self.host_projects.iter().position(|p| {
+                p.host == HostKind::ThisPc && same_host_path(&p.path, &space.root_dir)
+            });
+            let project_idx = match project_idx {
+                Some(idx) => idx,
+                None => {
+                    let project = HostProject {
+                        id: next_project_id,
+                        host: HostKind::ThisPc,
+                        name: space.name.chars().take(32).collect(),
+                        path: space.root_dir.clone(),
+                        updated_rank: self.project_rank_seq + 1,
+                        pinned_local: false,
+                        pinned_global: false,
+                        archived: false,
+                        expanded: false,
+                        session_sort: SessionSortMode::RecentActive,
+                        show_archived_sessions: false,
+                        sessions: Vec::new(),
+                    };
+                    next_project_id += 1;
+                    self.project_rank_seq += 1;
+                    self.host_projects.push(project);
+                    self.host_projects.len() - 1
+                }
+            };
+
+            let mut records = core
+                .list_active_sessions(&space.id, 500)
+                .unwrap_or_default();
+            records.extend(
+                core.list_archived_sessions(&space.id, 500)
+                    .unwrap_or_default(),
+            );
+
+            let project = &mut self.host_projects[project_idx];
+            for record in records {
+                let agent = match record.agent_kind {
+                    AgentKind::Claude => "Claude Code",
+                    AgentKind::Codex => "Codex",
+                    AgentKind::Pi => "Pi",
+                }
+                .to_owned();
+                let archived = record.archived_at.is_some();
+                let pinned = record.pin_state == PinState::Pinned;
+                if let Some(existing) = project
+                    .sessions
+                    .iter_mut()
+                    .find(|s| s.db_session_id.as_ref() == Some(&record.id))
+                {
+                    existing.title = record.title;
+                    existing.agent = agent;
+                    existing.pinned = pinned;
+                    existing.archived = archived;
+                    existing.active_rank = record.updated_at.max(0) as u64;
+                    continue;
+                }
+                project.sessions.push(ProjectSession {
+                    id: next_session_id,
+                    title: record.title,
+                    agent,
+                    created_rank: record.created_at.max(0) as u64,
+                    active_rank: record.updated_at.max(0) as u64,
+                    pinned,
+                    archived,
+                    db_session_id: Some(record.id),
+                });
+                next_session_id += 1;
+            }
+        }
+    }
+
+    /// 打开真实 Claude 会话标签并从 SQLite 恢复历史消息与工具调用。
+    pub fn open_session_tab_with_core(
+        &mut self,
+        project_name: &str,
+        session_title: &str,
+        agent: &str,
+        db_session_id: &SessionId,
+        core: &AppCore,
+    ) -> arcpi_contract::AppResult<()> {
+        let target = format!("{project_name}/{session_title}");
+        if let Some(idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.kind == TabKind::Workspace && t.path == target)
+        {
+            self.active_tab_idx = idx;
+        } else {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.tabs
+                .push(PaneTab::new_session(id, project_name, session_title, agent));
+            self.active_tab_idx = self.tabs.len() - 1;
+        }
+        self.focused_secondary = false;
+        self.search_query.value.clear();
+        self.sync_settings_flag();
+
+        if !self.chat_threads.contains_key(&target) {
+            let thread = crate::live_session::restore_thread_from_core(
+                core,
+                db_session_id,
+                &mut self.next_id,
+            )?;
+            self.chat_threads.insert(target, thread);
+        } else if let Some(thread) = self.chat_threads.get_mut(&target) {
+            if thread.db_session_id.is_none() {
+                thread.db_session_id = Some(db_session_id.clone());
+            }
+        }
+        Ok(())
     }
 
     /// 在已有的真实会话线程中追加一轮用户消息并进入流式等待态。
@@ -3270,6 +3446,7 @@ impl FmState {
                 active_rank: rank,
                 pinned: false,
                 archived: false,
+                db_session_id: None,
             },
         );
         self.navigate_current(format!("{proj_name}/{title}"));
@@ -3961,7 +4138,7 @@ fn ensure_current_trace_group(thread: &mut ChatThread, next_id: u64) -> &mut Tra
     }
 }
 
-fn refresh_trace_summary(group: &mut TraceGroup) {
+pub(crate) fn refresh_trace_summary(group: &mut TraceGroup) {
     let mut thoughts = 0usize;
     let mut reads = 0usize;
     let mut cmds = 0usize;
@@ -3999,7 +4176,7 @@ fn refresh_trace_summary(group: &mut TraceGroup) {
     };
 }
 
-fn map_tool_kind_and_label(name: &str) -> (TraceKind, &'static str) {
+pub(crate) fn map_tool_kind_and_label(name: &str) -> (TraceKind, &'static str) {
     match name {
         "Read" | "read_file" => (TraceKind::ReadFile, "读取了"),
         "Bash" | "PowerShell" | "run_command" => (TraceKind::RunCommand, "运行了"),
@@ -4010,7 +4187,7 @@ fn map_tool_kind_and_label(name: &str) -> (TraceKind, &'static str) {
     }
 }
 
-fn summarize_inline(raw: &str) -> String {
+pub(crate) fn summarize_inline(raw: &str) -> String {
     let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = flat.chars();
     let head: String = chars.by_ref().take(120).collect();
@@ -4043,7 +4220,7 @@ fn extract_json_string_field(json: &str, key: &str) -> Option<String> {
     None
 }
 
-fn summarize_tool_input(name: &str, input_json: &str) -> String {
+pub(crate) fn summarize_tool_input(name: &str, input_json: &str) -> String {
     for key in ["file_path", "path", "command", "pattern", "url", "query"] {
         if let Some(s) = extract_json_string_field(input_json, key) {
             return summarize_inline(&s);
@@ -4597,7 +4774,8 @@ mod tests {
         use arcpi_contract::{ApprovalDecision, ApprovalOption, TurnUsage};
 
         let mut state = FmState::new();
-        let created = state.create_live_chat_session(101, "Claude", "介绍当前仓库");
+        let created =
+            state.create_live_chat_session(101, "Claude", "介绍当前仓库", SessionId::new_v7());
         let (_, _, key) = created.expect("should create live session");
         assert!(state.ensure_chat_thread(&key).is_live);
         assert!(state.ensure_chat_thread(&key).is_streaming);

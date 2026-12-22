@@ -1,4 +1,6 @@
-use arcpi_contract::{AgentCommand, AgentKind, ApprovalDecision, PermissionMode, SessionId};
+use arcpi_contract::{
+    AgentCommand, AgentKind, ApprovalDecision, MessageId, PermissionMode, SessionId,
+};
 use arcpi_core::{AppCore, ThemeMode};
 use gpui::{
     actions, canvas, div, img, point, prelude::*, px, rgb, size, svg, Bounds, Context,
@@ -31,6 +33,7 @@ use crate::fm_views::{
 };
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::TextFieldState;
+use crate::live_session::ClaudeLiveStore;
 use crate::motion::{fade_in, SpringSpec, SpringValue, MENU};
 use crate::new_chat_page::render_new_chat_page;
 use crate::new_chat_popovers::{
@@ -163,6 +166,7 @@ fn real_claude_model_arg(raw: &str) -> Option<String> {
 pub struct ArcPiShell {
     core: AppCore,
     runtime: Box<dyn SessionRuntime>,
+    live_store: ClaudeLiveStore,
     live_sessions: HashMap<String, SessionId>,
     session_to_tab: HashMap<SessionId, String>,
     runtime_poll_active: bool,
@@ -198,10 +202,12 @@ impl ArcPiShell {
     ) -> Self {
         let mode = core.get_theme().unwrap_or(ThemeMode::Dark);
         let mut fm = FmState::new();
+        fm.restore_sessions_from_core(&core);
         fm.open_new_chat_tab(None);
         Self {
             core,
             runtime,
+            live_store: ClaudeLiveStore::new(),
             live_sessions: HashMap::new(),
             session_to_tab: HashMap::new(),
             runtime_poll_active: false,
@@ -429,8 +435,32 @@ impl ArcPiShell {
                 return;
             };
             let agent = self.fm.new_chat.agent.clone();
-            let Some((_, _, tab_key)) = self.fm.create_live_chat_session(pid, &agent, &prompt)
+            let title: String = prompt.chars().take(24).collect();
+            let record = match self.live_store.create_claude_session(
+                &mut self.core,
+                &proj.path,
+                &proj.name,
+                &title,
+            ) {
+                Ok(record) => record,
+                Err(err) => {
+                    self.fm.record_live_error(
+                        &format!("{}/{}", proj.name, title),
+                        format!("创建本地会话失败：{}", err.message),
+                    );
+                    cx.notify();
+                    return;
+                }
+            };
+            let Some((_, _, tab_key)) =
+                self.fm
+                    .create_live_chat_session(pid, &agent, &prompt, record.id.clone())
             else {
+                let _ = self.live_store.fail_session(
+                    &mut self.core,
+                    &record.id,
+                    "创建 UI 会话标签失败",
+                );
                 return;
             };
             self.nav_open_spring.snap_to(0.0);
@@ -450,12 +480,12 @@ impl ArcPiShell {
     /// 提交当前对话页追加回复：若为真实 Claude 会话则发送到子进程，否则走 Mock。
     pub(crate) fn submit_active_chat_reply(&mut self, cx: &mut Context<Self>) {
         let tab_key = self.fm.active_tab().path.clone();
-        if !self.live_sessions.contains_key(&tab_key) {
+        let Some(session_id) = self.fm.active_thread_db_session(&tab_key) else {
             if self.fm.submit_chat_reply() {
                 cx.notify();
             }
             return;
-        }
+        };
         let prompt = self.fm.chat_reply_input.value.trim().to_owned();
         if prompt.is_empty() {
             return;
@@ -463,9 +493,17 @@ impl ArcPiShell {
         self.fm.chat_reply_input.value.clear();
         self.fm.start_live_user_turn(&tab_key, &prompt);
         let proj_dir = self
-            .fm
-            .active_project_path()
-            .map(PathBuf::from)
+            .core
+            .get_session(&session_id)
+            .ok()
+            .flatten()
+            .map(|session| PathBuf::from(session.cwd))
+            .or_else(|| {
+                self.fm
+                    .project_path_for_chat_key(&tab_key)
+                    .map(PathBuf::from)
+            })
+            .or_else(|| self.fm.active_project_path().map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
         self.dispatch_live_claude_message(tab_key, proj_dir, prompt, cx);
         cx.notify();
@@ -478,38 +516,65 @@ impl ArcPiShell {
         prompt: String,
         cx: &mut Context<Self>,
     ) {
-        let session_id = match self.live_sessions.get(&tab_key).cloned() {
-            Some(id) => id,
-            None => {
-                let id = SessionId::from_raw(format!("live-{}", self.fm.next_id));
-                self.fm.next_id += 1;
-                let resume_id = self
-                    .fm
-                    .chat_threads
-                    .get(&tab_key)
-                    .and_then(|t| t.external_session_id.clone());
-                let start_cmd = AgentCommand::StartSession {
-                    session_id: id.clone(),
-                    cwd: project_dir,
-                    executable: "claude".to_owned(),
-                    model: real_claude_model_arg(&self.fm.new_chat.model_name),
-                    permission_mode: map_approval_to_permission(self.fm.new_chat.approval),
-                    extra_args: Vec::new(),
-                    resume_external_id: resume_id,
-                };
-                if let Err(err) = self.runtime.ensure_started(AgentKind::Claude, &start_cmd) {
-                    self.fm
-                        .record_live_error(&tab_key, format!("启动 Claude 失败：{}", err.message));
-                    return;
-                }
-                self.live_sessions.insert(tab_key.clone(), id.clone());
-                self.session_to_tab.insert(id.clone(), tab_key.clone());
-                id
-            }
+        let Some(session_id) = self.fm.active_thread_db_session(&tab_key) else {
+            self.fm
+                .record_live_error(&tab_key, "缺少本地会话记录，无法发送".to_owned());
+            return;
         };
 
-        let client_msg_id = format!("msg-{}", self.fm.next_id);
-        self.fm.next_id += 1;
+        // 先落库用户消息并推进状态机（client_msg_id 用 UUIDv7，避免重启后计数冲突）
+        let client_msg_id = MessageId::new_v7().to_string();
+        if let Err(err) =
+            self.live_store
+                .prepare_turn(&mut self.core, &session_id, &client_msg_id, &prompt)
+        {
+            self.fm
+                .record_live_error(&tab_key, format!("写入会话消息失败：{}", err.message));
+            return;
+        }
+
+        if !self.live_sessions.contains_key(&tab_key) {
+            let resume_id = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .and_then(|t| t.external_session_id.clone())
+                .or_else(|| {
+                    self.core
+                        .get_session(&session_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|session| session.external_session_id)
+                });
+            let start_cmd = AgentCommand::StartSession {
+                session_id: session_id.clone(),
+                cwd: project_dir,
+                executable: "claude".to_owned(),
+                model: real_claude_model_arg(&self.fm.new_chat.model_name),
+                permission_mode: map_approval_to_permission(self.fm.new_chat.approval),
+                extra_args: Vec::new(),
+                resume_external_id: resume_id,
+            };
+            if let Err(err) = self.runtime.ensure_started(AgentKind::Claude, &start_cmd) {
+                let message = format!("启动 Claude 失败：{}", err.message);
+                self.fm.record_live_error(&tab_key, message.clone());
+                if let Err(persist_err) =
+                    self.live_store
+                        .fail_session(&mut self.core, &session_id, &message)
+                {
+                    tracing::warn!(
+                        error = %persist_err.message,
+                        "persist claude start failure failed"
+                    );
+                }
+                return;
+            }
+            self.live_sessions
+                .insert(tab_key.clone(), session_id.clone());
+            self.session_to_tab
+                .insert(session_id.clone(), tab_key.clone());
+        }
+
         let msg_cmd = AgentCommand::SendUserMessage {
             session_id: session_id.clone(),
             client_msg_id,
@@ -517,11 +582,20 @@ impl ArcPiShell {
             streaming_behavior: None,
         };
         if let Err(err) = self.runtime.send_command(&session_id, msg_cmd) {
-            self.fm
-                .record_live_error(&tab_key, format!("发送消息给 Claude 失败：{}", err.message));
+            let message = format!("发送消息给 Claude 失败：{}", err.message);
+            self.fm.record_live_error(&tab_key, message.clone());
             self.runtime.stop_session(&session_id);
             self.live_sessions.remove(&tab_key);
             self.session_to_tab.remove(&session_id);
+            if let Err(persist_err) =
+                self.live_store
+                    .fail_session(&mut self.core, &session_id, &message)
+            {
+                tracing::warn!(
+                    error = %persist_err.message,
+                    "persist claude send failure failed"
+                );
+            }
             return;
         }
         self.ensure_runtime_poller(cx);
@@ -534,42 +608,73 @@ impl ArcPiShell {
         allow: bool,
         cx: &mut Context<Self>,
     ) {
-        // C3：原子消费一次审批，防双击重复发给子进程
-        if self
-            .fm
-            .resolve_pending_approval(tab_key, external_request_id)
-            .is_none()
-        {
+        let Some(session_id) = self
+            .live_sessions
+            .get(tab_key)
+            .cloned()
+            .or_else(|| self.fm.active_thread_db_session(tab_key))
+        else {
             return;
-        }
-        if let Some(session_id) = self.live_sessions.get(tab_key).cloned() {
-            let decision = if allow {
-                ApprovalDecision::AllowOnce
-            } else {
-                ApprovalDecision::Deny
-            };
-            let cmd = AgentCommand::RespondApproval {
-                session_id: session_id.clone(),
-                external_request_id: external_request_id.to_owned(),
-                decision,
-                feedback: None,
-            };
-            if let Err(err) = self.runtime.send_command(&session_id, cmd) {
+        };
+        let decision = if allow {
+            ApprovalDecision::AllowOnce
+        } else {
+            ApprovalDecision::Deny
+        };
+        // C3：先在 SQLite 原子落定，仅 changed == 1 才允许回传子进程
+        match self.live_store.resolve_approval(
+            &mut self.core,
+            &session_id,
+            external_request_id,
+            decision,
+        ) {
+            Ok(true) => {
                 self.fm
-                    .record_live_error(tab_key, format!("回传审批失败：{}", err.message));
+                    .resolve_pending_approval(tab_key, external_request_id);
+                let cmd = AgentCommand::RespondApproval {
+                    session_id: session_id.clone(),
+                    external_request_id: external_request_id.to_owned(),
+                    decision,
+                    feedback: None,
+                };
+                if let Err(err) = self.runtime.send_command(&session_id, cmd) {
+                    self.fm
+                        .record_live_error(tab_key, format!("回传审批失败：{}", err.message));
+                }
+            }
+            Ok(false) => {
+                // 已决议/不存在：只清理 UI，防止重复回传
+                self.fm
+                    .resolve_pending_approval(tab_key, external_request_id);
+            }
+            Err(err) => {
+                self.fm
+                    .resolve_pending_approval(tab_key, external_request_id);
+                self.fm
+                    .record_live_error(tab_key, format!("记录审批决议失败：{}", err.message));
             }
         }
         cx.notify();
     }
 
     pub(crate) fn interrupt_active_chat(&mut self, tab_key: &str, cx: &mut Context<Self>) {
-        if let Some(session_id) = self.live_sessions.get(tab_key).cloned() {
-            let _ = self.runtime.send_command(
-                &session_id,
-                AgentCommand::InterruptTurn {
-                    session_id: session_id.clone(),
-                },
-            );
+        let session_id = self
+            .live_sessions
+            .get(tab_key)
+            .cloned()
+            .or_else(|| self.fm.active_thread_db_session(tab_key));
+        if let Some(session_id) = session_id {
+            if let Err(err) = self.live_store.interrupt(&mut self.core, &session_id) {
+                tracing::warn!(error = %err.message, "persist claude interrupt failed");
+            }
+            if self.live_sessions.contains_key(tab_key) {
+                let _ = self.runtime.send_command(
+                    &session_id,
+                    AgentCommand::InterruptTurn {
+                        session_id: session_id.clone(),
+                    },
+                );
+            }
         }
         if let Some(thread) = self.fm.chat_threads.get_mut(tab_key) {
             thread.is_streaming = false;
@@ -605,6 +710,7 @@ impl ArcPiShell {
                         let had_events = !events.is_empty();
                         let active_key = shell.fm.active_tab().path.clone();
                         let mut active_updated = false;
+                        let now = std::time::Instant::now();
                         for env in events {
                             if let Some(tab_key) =
                                 shell.session_to_tab.get(&env.session_id).cloned()
@@ -616,12 +722,30 @@ impl ArcPiShell {
                                     env.event,
                                     arcpi_contract::AgentEvent::ProcessExited { .. }
                                 );
+                                if let Err(err) = shell.live_store.on_agent_event(
+                                    &mut shell.core,
+                                    &env.session_id,
+                                    &env.event,
+                                    now,
+                                ) {
+                                    tracing::warn!(
+                                        error = %err.message,
+                                        session = %env.session_id,
+                                        "persist claude agent event failed"
+                                    );
+                                }
                                 shell.fm.apply_agent_event(&tab_key, &env.event);
                                 if exited {
                                     shell.live_sessions.remove(&tab_key);
                                     shell.session_to_tab.remove(&env.session_id);
                                 }
                             }
+                        }
+                        if let Err(err) = shell.live_store.flush_due(&mut shell.core, now) {
+                            tracing::warn!(
+                                error = %err.message,
+                                "flush claude assistant draft failed"
+                            );
                         }
                         // 若用户停留在当前流式会话底部附近（160px 内），平滑自动跟随最新输出
                         if active_updated {
@@ -690,6 +814,33 @@ impl ArcPiShell {
             });
         })
         .detach();
+    }
+
+    /// 打开持久化 Claude 会话：必要时从 SQLite 恢复历史消息与工具调用。
+    fn open_persisted_session(
+        &mut self,
+        project_name: &str,
+        session_title: &str,
+        agent: &str,
+        db_session_id: &SessionId,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(err) = self.fm.open_session_tab_with_core(
+            project_name,
+            session_title,
+            agent,
+            db_session_id,
+            &self.core,
+        ) {
+            tracing::warn!(
+                error = %err.message,
+                session = %db_session_id,
+                "restore persisted claude session failed"
+            );
+        }
+        self.nav_open_spring.snap_to(0.0);
+        self.spawn_git_probe_if_needed(cx);
+        cx.notify();
     }
 
     /// 异步探测当前会话关联项目的本地 Git 状态，彻底消除主线程 spawn `git.exe` 导致的打开会话卡顿。
@@ -2243,6 +2394,7 @@ impl ArcPiShell {
                                 let proj_name_tab = proj.name.clone();
                                 let sess_title_tab = sess.title.clone();
                                 let sess_agent_tab = sess.agent.clone();
+                                let sess_db_id_tab = sess.db_session_id.clone();
                                 let sess_menu_open = matches!(
                                     self.fm.overlay,
                                     Some(FmOverlay::SessionMenu {
@@ -2291,14 +2443,24 @@ impl ArcPiShell {
                                         el.hover(move |s| s.bg(hover_bg).text_color(text_hi))
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.fm.open_session_tab(
-                                            &proj_name_tab,
-                                            &sess_title_tab,
-                                            &sess_agent_tab,
-                                        );
-                                        this.nav_open_spring.snap_to(0.0);
-                                        this.spawn_git_probe_if_needed(cx);
-                                        cx.notify();
+                                        if let Some(db_id) = sess_db_id_tab.clone() {
+                                            this.open_persisted_session(
+                                                &proj_name_tab,
+                                                &sess_title_tab,
+                                                &sess_agent_tab,
+                                                &db_id,
+                                                cx,
+                                            );
+                                        } else {
+                                            this.fm.open_session_tab(
+                                                &proj_name_tab,
+                                                &sess_title_tab,
+                                                &sess_agent_tab,
+                                            );
+                                            this.nav_open_spring.snap_to(0.0);
+                                            this.spawn_git_probe_if_needed(cx);
+                                            cx.notify();
+                                        }
                                     }))
                                     .child(
                                         div()
@@ -4461,6 +4623,12 @@ impl Render for ArcPiShell {
                     let key = tab.path.clone();
                     if let Some(sid) = this.live_sessions.remove(&key) {
                         this.session_to_tab.remove(&sid);
+                        if let Err(err) = this.live_store.interrupt(&mut this.core, &sid) {
+                            tracing::warn!(
+                                error = %err.message,
+                                "persist claude interrupt on close failed"
+                            );
+                        }
                         this.runtime.stop_session(&sid);
                     }
                 }

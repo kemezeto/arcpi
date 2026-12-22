@@ -195,6 +195,7 @@ dependencies = [
  "arcpi-contract",
  "arcpi-core",
  "gpui",
+ "tracing",
 ]
 
 [[package]]
