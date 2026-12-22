@@ -2,12 +2,11 @@ use gpui::{div, prelude::*, px, rgb, svg, AnyElement, Context, SharedString};
 
 use crate::components::{check_mark, icon, keycap, menu_surface, switch};
 use crate::fm_state::{
-    ApprovalMode, EffortLevel, FmOverlay, FmState, HostKind, SettingsCategory, ToastNotice,
-    AGENT_TABS, MODEL_PRESETS,
+    ApprovalMode, EffortLevel, FmState, HostKind, SettingsCategory, ToastNotice, AGENT_TABS,
+    MODEL_PRESETS,
 };
 use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
-use crate::input::TextFieldState;
 use crate::shell::ArcPiShell;
 use crate::theme::{
     FmPalette, UiFont as _, FS_11, FS_12, FS_13, FW_STRONG, R_12, R_8, R_FULL, SEGMENT_RADIUS,
@@ -1060,15 +1059,9 @@ pub(crate) fn render_project_menu(
                         .on_click(cx.listener(|this, _, _, cx| {
                             let host = this.fm.new_chat.host;
                             this.fm.new_chat.project_search_focused = false;
-                            let placeholder = match host {
-                                HostKind::ThisPc => "输入本地路径或项目名，如 D:\\projects\\app",
-                                HostKind::Wsl => "输入 WSL 路径或项目名，如 /home/dev/app",
-                            };
-                            this.fm.overlay = Some(FmOverlay::AddProjectModal {
-                                host,
-                                input: TextFieldState::new(placeholder),
-                            });
-                            cx.notify();
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            this.open_project_picker(host, cx);
                         }))
                         .child(
                             div()

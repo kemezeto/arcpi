@@ -478,6 +478,94 @@ pub fn blinking_caret(
         )
 }
 
+/// 呼吸脉冲圆点（用于正在回复尾部光标与底部状态条）。
+pub fn animated_pulse_dot(
+    id: impl Into<SharedString>,
+    size_px: f32,
+    color: Rgba,
+) -> impl IntoElement {
+    div()
+        .size(px(size_px))
+        .rounded(px(R_FULL))
+        .bg(color)
+        .flex_none()
+        .with_animation(
+            id.into(),
+            Animation::new(Duration::from_millis(980)).repeat(),
+            |el, t| {
+                let wave = 0.5 - 0.5 * (t * std::f32::consts::TAU).cos();
+                el.opacity(0.28 + 0.72 * wave)
+            },
+        )
+}
+
+/// 三点错峰起伏波浪动画（用于「正在启动会话」「正在思考与处理」状态）。
+pub fn animated_dot_wave(id_prefix: &'static str, color: Rgba) -> impl IntoElement {
+    let dot = |idx: usize| {
+        let phase = idx as f32 * 0.22;
+        div()
+            .size(px(5.0))
+            .rounded(px(R_FULL))
+            .bg(color)
+            .flex_none()
+            .with_animation(
+                SharedString::from(format!("{id_prefix}-{idx}")),
+                Animation::new(Duration::from_millis(1120)).repeat(),
+                move |el, t| {
+                    let s = ((t - phase).rem_euclid(1.0) * std::f32::consts::TAU).sin();
+                    let lift = s.max(0.0);
+                    el.opacity(0.26 + 0.74 * lift).mt(px(-2.5 * lift))
+                },
+            )
+    };
+    div()
+        .h(px(12.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.0))
+        .child(dot(0))
+        .child(dot(1))
+        .child(dot(2))
+}
+
+/// 极细平滑扫光进度条（用于新会话启动与处理中阶段，消除长时间等待焦虑）。
+pub fn animated_shimmer_bar(
+    id: impl Into<SharedString>,
+    width_px: f32,
+    track: Rgba,
+    fill: Rgba,
+) -> impl IntoElement {
+    let bar_w = (width_px * 0.34).max(32.0);
+    let travel = (width_px - bar_w).max(0.0);
+    div()
+        .relative()
+        .w(px(width_px))
+        .h(px(3.0))
+        .rounded(px(R_FULL))
+        .bg(track)
+        .overflow_hidden()
+        .flex_none()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .h_full()
+                .w(px(bar_w))
+                .rounded(px(R_FULL))
+                .bg(fill)
+                .with_animation(
+                    id.into(),
+                    Animation::new(Duration::from_millis(1350)).repeat(),
+                    move |el, t| {
+                        let eased = 0.5 - 0.5 * (t * std::f32::consts::PI).cos();
+                        el.left(px(eased * travel))
+                            .opacity(0.45 + 0.55 * (1.0 - (t - 0.5).abs() * 2.0))
+                    },
+                ),
+        )
+}
+
 /// 连续旋转矢量箭头（`t = 0.0` 指向右 `>`，`t = 1.0` 指向下 `⌄`），与手风琴弹簧高度完全同步。
 pub fn animated_chevron(t: f32, size_px: f32, color: Rgba) -> impl IntoElement {
     let progress = t.clamp(0.0, 1.0);

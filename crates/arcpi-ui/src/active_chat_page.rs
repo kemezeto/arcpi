@@ -4,17 +4,21 @@ use gpui::{
 };
 
 use crate::components::{
-    blinking_caret, circular_progress_ring, icon, icon_button, IconButtonSize,
+    animated_dot_wave, animated_pulse_dot, animated_shimmer_bar, blinking_caret,
+    circular_progress_ring, icon, icon_button, IconButtonSize,
 };
 use crate::file_changes_view::{render_file_changes_card, ChangeAnimState};
-use crate::fm_state::{ChatMessageItem, ComposerProbes, FmOverlay, FmState, HostKind, ToastNotice};
+use crate::fm_state::{
+    ChatMessageItem, ComposerProbes, FmOverlay, FmState, HostKind, LivePhase, ToastNotice,
+};
 use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
-use crate::motion::fisheye_weight;
+use crate::markdown_view::render_assistant_markdown;
+use crate::motion::{fade_in, fisheye_weight, MENU};
 use crate::right_panel::render_chat_corner_actions;
 use crate::shell::ArcPiShell;
 use crate::theme::{
-    FmPalette, UiFont as _, FS_12, FS_13, FS_14, FS_15, R_4, R_8, R_FULL, R_PAPER, S_12, S_16, S_2,
+    FmPalette, UiFont as _, FS_12, FS_13, FS_14, FS_15, R_8, R_FULL, R_PAPER, S_12, S_16, S_2,
     S_20, S_24, S_4, S_6, S_8,
 };
 use crate::trace_view::{render_trace_group, TraceAnimState};
@@ -162,6 +166,10 @@ pub fn render_active_chat_page(
     let last_msg_idx = display_items.len().saturating_sub(1);
     let git_branch_opt = thread.git_branch.clone();
     let git_ahead = thread.git_ahead;
+    let is_streaming = thread.is_streaming;
+    let live_phase = thread.live_phase;
+    let live_status_hint = thread.live_status_hint.clone();
+    let pending_approvals = thread.pending_approvals;
 
     let tick_count = nav_item_count;
     let active_tick = nav_active.min(tick_count.saturating_sub(1));
@@ -206,7 +214,7 @@ pub fn render_active_chat_page(
                 .pb(px(52.0))
                 .flex()
                 .flex_col()
-                .children(display_items.into_iter().map(|block| {
+                .children(display_items.into_iter().enumerate().map(|(disp_idx, block)| {
                     let inner = match block {
                         // 图 6：用户气泡悬浮显示来源、时间、编辑与复制图标
                         DisplayItem::User {
@@ -318,6 +326,9 @@ pub fn render_active_chat_page(
                                     .unwrap_or(&fallback_trace);
                                 render_trace_group(tab_key.clone(), group, t_anim, &palette, cx)
                             });
+                            let is_last_turn = disp_idx == last_msg_idx;
+                            let show_reply_dot =
+                                is_last_turn && is_streaming && live_phase == LivePhase::Replying;
                             div()
                                 .w_full()
                                 .group(grp.clone())
@@ -325,32 +336,7 @@ pub fn render_active_chat_page(
                                 .flex_col()
                                 .gap(px(S_12))
                                 .when_some(trace_elem, |el, te| el.child(te))
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap(px(S_2))
-                                        .text_size(px(FS_15))
-                                        .text_color(palette.text())
-                                        .children(parts.into_iter().map(|(is_code, seg)| {
-                                            if is_code {
-                                                div()
-                                                    .px(px(6.0))
-                                                    .py(px(1.0))
-                                                    .rounded(px(R_4))
-                                                    .bg(palette.wash_strong())
-                                                    .text_size(px(FS_13))
-                                                    .mono_font()
-                                                    .text_color(palette.text())
-                                                    .child(seg)
-                                                    .into_any_element()
-                                            } else {
-                                                div().child(seg).into_any_element()
-                                            }
-                                        })),
-                                )
+                                .child(render_assistant_markdown(&parts, show_reply_dot, &palette))
                                 .when_some(
                                     changes.as_ref().filter(|s| !s.files.is_empty()),
                                     |el, set| {
@@ -416,11 +402,107 @@ pub fn render_active_chat_page(
                     };
                     div()
                         .w_full()
+                        .min_w_0()
                         .flex()
                         .justify_center()
                         .pb(px(S_20))
-                        .child(div().w_full().max_w(px(820.0)).child(inner))
-                })),
+                        .child(div().w_full().min_w_0().max_w(px(820.0)).child(inner))
+                }))
+                .when(
+                    matches!(
+                        live_phase,
+                        LivePhase::StartingSession | LivePhase::Processing
+                    ),
+                    |el| {
+                        let (phase_id, wave_id, title, hint) = match live_phase {
+                            LivePhase::StartingSession => (
+                                "live-card-starting",
+                                "live-wave-starting",
+                                "正在启动会话…",
+                                if live_status_hint.is_empty() {
+                                    "初始化本地 Claude 进程与工具环境".to_owned()
+                                } else {
+                                    live_status_hint.clone()
+                                },
+                            ),
+                            _ => (
+                                "live-card-processing",
+                                "live-wave-processing",
+                                "正在处理中…",
+                                if live_status_hint.is_empty() {
+                                    "正在思考与分析任务".to_owned()
+                                } else {
+                                    live_status_hint.clone()
+                                },
+                            ),
+                        };
+                        let card = div()
+                            .id(phase_id)
+                            .w_full()
+                            .max_w(px(460.0))
+                            .px(px(S_16))
+                            .py(px(S_12))
+                            .rounded(px(12.0))
+                            .bg(palette.card())
+                            .border_1()
+                            .border_color(palette.line())
+                            .flex()
+                            .flex_col()
+                            .gap(px(S_8))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(S_12))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(S_8))
+                                            .child(animated_dot_wave(wave_id, palette.signal()))
+                                            .child(
+                                                div()
+                                                    .text_size(px(FS_14))
+                                                    .text_color(palette.text())
+                                                    .child(title),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FS_12))
+                                    .text_color(palette.text_subtle())
+                                    .truncate()
+                                    .child(hint),
+                            )
+                            .when(live_phase == LivePhase::StartingSession, |c| {
+                                c.child(animated_shimmer_bar(
+                                    "live-starting-shimmer",
+                                    260.0,
+                                    palette.wash_strong(),
+                                    palette.signal(),
+                                ))
+                            })
+                            .when(live_phase == LivePhase::Processing, |c| {
+                                c.child(animated_shimmer_bar(
+                                    "live-processing-shimmer",
+                                    200.0,
+                                    palette.wash_strong(),
+                                    palette.signal(),
+                                ))
+                            });
+                        el.child(
+                            div().w_full().flex().justify_center().pb(px(S_20)).child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(820.0))
+                                    .child(fade_in(card, "live-phase-fade", MENU)),
+                            ),
+                        )
+                    },
+                ),
         )
         // 顶部三段式柔化渐隐遮罩（与底部输入框上方呼应；左避开磁吸导航刻度轨，滚轮与点击完全穿透）
         .child({
@@ -704,6 +786,178 @@ pub fn render_active_chat_page(
                         .flex()
                         .flex_col()
                         .items_center()
+                        .gap(px(S_8))
+                        // 权限审批内联卡片（C4：仅由用户显式允许或拒绝，绝不自动放行）
+                        .children(pending_approvals.into_iter().map(|req| {
+                            let req_id_allow = req.external_request_id.clone();
+                            let req_id_deny = req.external_request_id.clone();
+                            let tab_allow = tab_key.clone();
+                            let tab_deny = tab_key.clone();
+                            div()
+                                .id(SharedString::from(format!(
+                                    "ac-approval-{}",
+                                    req.external_request_id
+                                )))
+                                .w_full()
+                                .p(px(S_12))
+                                .rounded(px(12.0))
+                                .bg(palette.card())
+                                .border_1()
+                                .border_color(palette.line_strong())
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(S_12))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(S_2))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(S_6))
+                                                .child(icon(
+                                                    LucideIcon::Shield,
+                                                    13.0,
+                                                    palette.signal(),
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(FS_13))
+                                                        .text_color(palette.text())
+                                                        .truncate()
+                                                        .child(format!(
+                                                            "{} · {}",
+                                                            req.kind_label, req.summary
+                                                        )),
+                                                ),
+                                        )
+                                        .when(!req.details.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .mono_font()
+                                                    .text_size(px(FS_12))
+                                                    .text_color(palette.text_subtle())
+                                                    .truncate()
+                                                    .child(req.details),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap(px(S_6))
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "ac-approve-deny-{}",
+                                                    req.external_request_id
+                                                )))
+                                                .h(px(26.0))
+                                                .px(px(S_12))
+                                                .rounded(px(R_8))
+                                                .bg(palette.wash())
+                                                .text_size(px(FS_12))
+                                                .text_color(palette.text())
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(palette.wash_strong()))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.respond_to_approval(
+                                                        &tab_deny,
+                                                        &req_id_deny,
+                                                        false,
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child("拒绝"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "ac-approve-allow-{}",
+                                                    req.external_request_id
+                                                )))
+                                                .h(px(26.0))
+                                                .px(px(S_12))
+                                                .rounded(px(R_8))
+                                                .bg(palette.signal())
+                                                .text_size(px(FS_12))
+                                                .text_color(palette.on_accent)
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .hover(|s| s.opacity(0.9))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.respond_to_approval(
+                                                        &tab_allow,
+                                                        &req_id_allow,
+                                                        true,
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child("允许一次"),
+                                        ),
+                                )
+                        }))
+                        // 实时流式阶段状态条 + 停止按钮
+                        .when(is_streaming, |el| {
+                            let stop_tab = tab_key.clone();
+                            let bar_label = if live_phase != LivePhase::Idle {
+                                live_phase.label()
+                            } else {
+                                "Claude 正在响应…"
+                            };
+                            el.child(
+                                div()
+                                    .w_full()
+                                    .px(px(S_12))
+                                    .py(px(S_6))
+                                    .rounded(px(R_8))
+                                    .bg(palette.wash())
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(S_8))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(S_8))
+                                            .text_size(px(FS_12))
+                                            .text_color(palette.text_muted())
+                                            .child(animated_pulse_dot(
+                                                "ac-live-status-dot",
+                                                6.0,
+                                                palette.signal(),
+                                            ))
+                                            .child(bar_label),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("ac-stop-stream")
+                                            .px(px(S_8))
+                                            .py(px(S_2))
+                                            .rounded(px(R_8))
+                                            .bg(palette.wash_strong())
+                                            .text_size(px(FS_12))
+                                            .text_color(palette.text())
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.85))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.interrupt_active_chat(&stop_tab, cx);
+                                            }))
+                                            .child("停止"),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .relative()
@@ -1016,9 +1270,7 @@ pub fn render_active_chat_page(
                                                                 .hover(|s| s.opacity(0.9))
                                                         })
                                                         .on_click(cx.listener(|this, _, _, cx| {
-                                                            if this.fm.submit_chat_reply() {
-                                                                cx.notify();
-                                                            }
+                                                            this.submit_active_chat_reply(cx);
                                                         }))
                                                         .child(icon(
                                                             LucideIcon::ArrowUp,

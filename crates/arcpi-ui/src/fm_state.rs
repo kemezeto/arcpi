@@ -2,6 +2,8 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use arcpi_contract::{AgentEvent, ApprovalKind};
+
 use crate::input::TextFieldState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -644,6 +646,38 @@ pub struct NavCheckpoint {
     pub item_idx: usize,
 }
 
+/// 实时对话运行阶段（驱动「启动会话 → 处理中 → 正在回复」三段动画反馈）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LivePhase {
+    #[default]
+    Idle,
+    /// 新开会话，正在拉起子进程与等待初始化
+    StartingSession,
+    /// 正在思考、检索或运行工具（尚未开始输出正文）
+    Processing,
+    /// 正在流式输出正文回复
+    Replying,
+}
+
+impl LivePhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "",
+            Self::StartingSession => "正在启动会话…",
+            Self::Processing => "正在思考与处理…",
+            Self::Replying => "正在回复…",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingApproval {
+    pub external_request_id: String,
+    pub kind_label: String,
+    pub summary: String,
+    pub details: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct ChatThread {
     pub items: Vec<ChatMessageItem>,
@@ -663,6 +697,13 @@ pub struct ChatThread {
     pub git_search: TextFieldState,
     pub git_search_focused: bool,
     pub context_detail_open: bool,
+    pub is_live: bool,
+    pub is_streaming: bool,
+    pub live_phase: LivePhase,
+    pub live_status_hint: String,
+    pub external_session_id: Option<String>,
+    pub pending_approvals: Vec<PendingApproval>,
+    pub last_error: Option<String>,
 }
 
 impl ChatThread {
@@ -948,7 +989,51 @@ impl ChatThread {
             git_search: TextFieldState::new("查找或新建分支"),
             git_search_focused: false,
             context_detail_open: false,
+            is_live: false,
+            is_streaming: false,
+            live_phase: LivePhase::Idle,
+            live_status_hint: String::new(),
+            external_session_id: None,
+            pending_approvals: Vec::new(),
+            last_error: None,
         }
+    }
+
+    /// 创建接入真实 Agent 进程的空白流式会话线程。
+    pub fn live_for(prompt: &str) -> Self {
+        let user_text = prompt.trim().to_owned();
+        let mut thread = Self {
+            items: vec![ChatMessageItem::User {
+                text: user_text,
+                source: "本机".to_owned(),
+                timestamp: "刚刚".to_owned(),
+            }],
+            tok_per_sec: 0,
+            context_pct: 0,
+            context_used_label: "等待响应".to_owned(),
+            speed_bars: vec![1; 12],
+            nav_open: false,
+            nav_active_idx: 0,
+            nav_hover_tick: None,
+            nav_items: Vec::new(),
+            git_repo_path: None,
+            git_branch: None,
+            git_ahead: 0,
+            git_branches: Vec::new(),
+            git_probed: false,
+            git_search: TextFieldState::new("查找或新建分支"),
+            git_search_focused: false,
+            context_detail_open: false,
+            is_live: true,
+            is_streaming: true,
+            live_phase: LivePhase::StartingSession,
+            live_status_hint: "初始化本地进程与工具环境".to_owned(),
+            external_session_id: None,
+            pending_approvals: Vec::new(),
+            last_error: None,
+        };
+        thread.sync_nav_items();
+        thread
     }
 
     /// 根据真实消息流同步生成可点击跳转的导航节点列表。
@@ -2008,6 +2093,329 @@ impl FmState {
             .unwrap_or_else(|| ChatThread::sample_for("开始实现吧"))
     }
 
+    /// 针对真实 Claude 会话创建标签页并写入首条用户消息（不填充 Mock 样例）。
+    pub fn create_live_chat_session(
+        &mut self,
+        project_id: u64,
+        agent: &str,
+        prompt: &str,
+    ) -> Option<(u64, u64, String)> {
+        let trimmed = prompt.trim().to_owned();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let proj = self.host_project_by_id(project_id)?.clone();
+        if proj.archived {
+            return None;
+        }
+        let sid = self.create_session_in_project(project_id, agent)?;
+        let title: String = trimmed.chars().take(24).collect();
+        self.rename_session(project_id, sid, title.clone());
+        let tab_key = format!("{}/{}", proj.name, title);
+        let thread = ChatThread::live_for(&trimmed);
+        self.chat_threads.insert(tab_key.clone(), thread);
+        self.new_chat.input.value.clear();
+        self.new_chat.focused = false;
+        self.chat_reply_focused = true;
+
+        let active_idx = self.active_tab_idx.min(self.tabs.len() - 1);
+        if self.tabs[active_idx].kind == TabKind::NewChat {
+            let tab_id = self.tabs[active_idx].id;
+            self.tabs[active_idx] = PaneTab::new_session(tab_id, &proj.name, &title, agent);
+        } else {
+            self.open_session_tab(&proj.name, &title, agent);
+        }
+        self.sync_settings_flag();
+        Some((project_id, sid, tab_key))
+    }
+
+    /// 在已有的真实会话线程中追加一轮用户消息并进入流式等待态。
+    pub fn start_live_user_turn(&mut self, key: &str, prompt: &str) {
+        let text = prompt.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::live_for(&text));
+        thread.items.push(ChatMessageItem::User {
+            text,
+            source: "本机".to_owned(),
+            timestamp: "刚刚".to_owned(),
+        });
+        thread.is_live = true;
+        thread.is_streaming = true;
+        thread.live_phase = LivePhase::Processing;
+        thread.live_status_hint = "正在思考与分析指令…".to_owned();
+        thread.last_error = None;
+        thread.sync_nav_items();
+    }
+
+    /// 将真实 Agent 事件流增量应用到对应会话线程。
+    pub fn apply_agent_event(&mut self, key: &str, event: &AgentEvent) {
+        let next_step_id = self.next_id;
+        self.next_id += 1;
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::live_for(""));
+
+        match event {
+            AgentEvent::SessionStarted {
+                external_session_id,
+                ..
+            } => {
+                thread.external_session_id = Some(external_session_id.clone());
+                thread.is_live = true;
+                thread.is_streaming = true;
+                if thread.live_phase != LivePhase::Replying {
+                    thread.live_phase = LivePhase::Processing;
+                    thread.live_status_hint = "会话已就绪，正在处理指令…".to_owned();
+                }
+            }
+            AgentEvent::ThinkingDelta { text } => {
+                thread.is_streaming = true;
+                if thread.live_phase != LivePhase::Replying {
+                    thread.live_phase = LivePhase::Processing;
+                    thread.live_status_hint = "正在深度思考…".to_owned();
+                }
+                let group = ensure_current_trace_group(thread, next_step_id);
+                if let Some(step) = group
+                    .steps
+                    .iter_mut()
+                    .rev()
+                    .find(|s| s.kind == TraceKind::Thought)
+                {
+                    if step.thought_body.is_empty() {
+                        step.thought_body.push(text.clone());
+                    } else if let Some(last) = step.thought_body.last_mut() {
+                        last.push_str(text);
+                    }
+                    step.detail = summarize_inline(&step.thought_body.join(" "));
+                } else {
+                    let mut step = TraceStep::simple(
+                        next_step_id,
+                        TraceKind::Thought,
+                        "思考",
+                        &summarize_inline(text),
+                        None,
+                    );
+                    step.thought_body = vec![text.clone()];
+                    group.steps.push(step);
+                }
+                refresh_trace_summary(group);
+            }
+            AgentEvent::MessageDelta { text } => {
+                thread.is_streaming = true;
+                thread.live_phase = LivePhase::Replying;
+                thread.live_status_hint = "正在流式输出回复…".to_owned();
+                if let Some(ChatMessageItem::Assistant { parts, .. }) = thread.items.last_mut() {
+                    if let Some((false, existing)) = parts.last_mut() {
+                        existing.push_str(text);
+                    } else {
+                        parts.push((false, text.clone()));
+                    }
+                } else {
+                    thread.items.push(ChatMessageItem::Assistant {
+                        parts: vec![(false, text.clone())],
+                        meta: "Claude · 流式生成中…".to_owned(),
+                        changes: None,
+                    });
+                }
+            }
+            AgentEvent::ToolCallStarted {
+                call_id,
+                name,
+                input_json,
+            } => {
+                thread.is_streaming = true;
+                let (kind, label) = map_tool_kind_and_label(name);
+                let detail = summarize_tool_input(name, input_json);
+                if thread.live_phase != LivePhase::Replying {
+                    thread.live_phase = LivePhase::Processing;
+                }
+                thread.live_status_hint = format!("正在执行 · {label} {detail}");
+                let mut step = TraceStep::simple(next_step_id, kind, label, &detail, None);
+                if !call_id.is_empty() {
+                    step.command_text = Some(format!("[{call_id}] {detail}"));
+                }
+                let group = ensure_current_trace_group(thread, next_step_id);
+                group.steps.push(step);
+                refresh_trace_summary(group);
+            }
+            AgentEvent::ToolCallFinished {
+                call_id,
+                output_text,
+                is_error,
+                inline_diff,
+            } => {
+                let tag = format!("[{call_id}]");
+                let mut matched = false;
+                for item in thread.items.iter_mut().rev() {
+                    if let ChatMessageItem::Trace(group) = item {
+                        if let Some(step) = group.steps.iter_mut().rev().find(|s| {
+                            s.command_text
+                                .as_deref()
+                                .is_some_and(|c| c.starts_with(&tag))
+                        }) {
+                            if *is_error {
+                                step.extra_lines_note = Some("执行返回错误".to_owned());
+                            }
+                            if let Some(diff) = inline_diff {
+                                for line in diff.lines().take(24) {
+                                    let kind = if line.starts_with('+') {
+                                        step.additions += 1;
+                                        DiffLineKind::Added
+                                    } else if line.starts_with('-') {
+                                        step.deletions += 1;
+                                        DiffLineKind::Removed
+                                    } else {
+                                        DiffLineKind::Context
+                                    };
+                                    step.lines.push((None, line.to_owned(), kind));
+                                }
+                            } else if !output_text.trim().is_empty() && step.lines.is_empty() {
+                                for line in output_text.lines().take(12) {
+                                    step.lines
+                                        .push((None, line.to_owned(), DiffLineKind::Context));
+                                }
+                            }
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if matches!(item, ChatMessageItem::User { .. }) {
+                        break;
+                    }
+                }
+                if !matched && *is_error && !output_text.trim().is_empty() {
+                    thread.last_error = Some(summarize_inline(output_text));
+                }
+            }
+            AgentEvent::ApprovalRequested {
+                external_request_id,
+                kind,
+                summary,
+                details_json,
+                ..
+            } => {
+                if !thread
+                    .pending_approvals
+                    .iter()
+                    .any(|p| p.external_request_id == *external_request_id)
+                {
+                    let kind_label = match kind {
+                        ApprovalKind::CommandExec => "命令执行",
+                        ApprovalKind::FileChange => "文件修改",
+                        ApprovalKind::Permission => "工具调用",
+                        ApprovalKind::UserInput => "用户输入",
+                    }
+                    .to_owned();
+                    thread.pending_approvals.push(PendingApproval {
+                        external_request_id: external_request_id.clone(),
+                        kind_label,
+                        summary: summary.clone(),
+                        details: summarize_inline(details_json),
+                    });
+                }
+            }
+            AgentEvent::TurnCompleted { usage } => {
+                thread.is_streaming = false;
+                thread.live_phase = LivePhase::Idle;
+                thread.live_status_hint.clear();
+                let meta = match usage {
+                    Some(u) => {
+                        let inp = u.input_tokens.unwrap_or(0);
+                        let out = u.output_tokens.unwrap_or(0);
+                        let total = inp + out;
+                        thread.context_used_label = format!("本轮 {total} token");
+                        format!("刚刚 · 输入 {inp} / 输出 {out} token")
+                    }
+                    None => "刚刚 · 已完成".to_owned(),
+                };
+                if let Some(ChatMessageItem::Assistant { meta: m, .. }) = thread.items.last_mut() {
+                    *m = meta;
+                }
+            }
+            AgentEvent::ProtocolWarning { reason, .. } => {
+                thread.last_error = Some(summarize_inline(reason));
+                if !matches!(thread.items.last(), Some(ChatMessageItem::Assistant { .. })) {
+                    thread.items.push(ChatMessageItem::Assistant {
+                        parts: vec![(false, format!("提示：{reason}"))],
+                        meta: "Claude · 警告".to_owned(),
+                        changes: None,
+                    });
+                }
+            }
+            AgentEvent::ProcessExited {
+                exit_code,
+                stderr_summary,
+            } => {
+                thread.is_streaming = false;
+                thread.live_phase = LivePhase::Idle;
+                thread.live_status_hint.clear();
+                // 遵守 C4：进程退出时只清理未决审批，严禁自动放行
+                thread.pending_approvals.clear();
+                let raw_err = stderr_summary.as_deref().unwrap_or("").trim();
+                let needs_auth_hint = {
+                    let lower = raw_err.to_ascii_lowercase();
+                    lower.contains("not logged in")
+                        || lower.contains("auth")
+                        || lower.contains("login")
+                        || lower.contains("401")
+                        || lower.contains("api key")
+                };
+                if !raw_err.is_empty() || exit_code.is_some_and(|c| c != 0) {
+                    let msg = if needs_auth_hint {
+                        format!("Claude 尚未登录或鉴权失效（{raw_err}）。请先在终端运行 `claude` 登录或设置 `ANTHROPIC_API_KEY` 后重试。")
+                    } else if !raw_err.is_empty() {
+                        format!("Claude 进程已退出：{raw_err}")
+                    } else {
+                        format!("Claude 进程异常退出（退出码：{exit_code:?}）")
+                    };
+                    thread.last_error = Some(msg.clone());
+                    thread.items.push(ChatMessageItem::Assistant {
+                        parts: vec![(false, msg)],
+                        meta: "Claude · 进程已退出".to_owned(),
+                        changes: None,
+                    });
+                }
+            }
+        }
+    }
+
+    /// 原子移除一条未决审批，防止双击重复回传决策（遵守 C3）。
+    pub fn resolve_pending_approval(
+        &mut self,
+        key: &str,
+        external_request_id: &str,
+    ) -> Option<PendingApproval> {
+        let thread = self.chat_threads.get_mut(key)?;
+        let pos = thread
+            .pending_approvals
+            .iter()
+            .position(|p| p.external_request_id == external_request_id)?;
+        Some(thread.pending_approvals.remove(pos))
+    }
+
+    pub fn record_live_error(&mut self, key: &str, message: String) {
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::live_for(""));
+        thread.is_streaming = false;
+        thread.live_phase = LivePhase::Idle;
+        thread.live_status_hint.clear();
+        thread.pending_approvals.clear();
+        thread.last_error = Some(message.clone());
+        thread.items.push(ChatMessageItem::Assistant {
+            parts: vec![(false, message)],
+            meta: "Claude · 启动失败".to_owned(),
+            changes: None,
+        });
+    }
+
     /// 零拷贝读取左侧导航条所需的标量指标，避免在 `render()` 每帧深拷贝整条对话。
     pub fn chat_nav_metrics(&self, key: &str) -> (usize, usize, Option<usize>, bool) {
         if let Some(t) = self.chat_threads.get(key) {
@@ -2676,6 +3084,30 @@ impl FmState {
         let trimmed = raw_input.trim();
         if trimmed.is_empty() {
             return None;
+        }
+        // 若已存在同主机同路径项目则直接恢复显示并复用，避免重复条目
+        let existing_id = self
+            .host_projects
+            .iter()
+            .find(|p| p.host == host && p.path.eq_ignore_ascii_case(trimmed))
+            .map(|p| p.id);
+        if let Some(eid) = existing_id {
+            if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == eid) {
+                p.archived = false;
+                let name = p.name.clone();
+                if let Some(sec) = self
+                    .sidebar_sections
+                    .iter_mut()
+                    .find(|s| s.id == host.section_id())
+                {
+                    sec.expanded = true;
+                }
+                self.toast = Some(ToastNotice {
+                    message: format!("项目「{name}」已存在，已定位到列表中"),
+                    can_undo: false,
+                });
+            }
+            return Some(eid);
         }
         let name = trimmed
             .trim_end_matches(['\\', '/'])
@@ -3473,6 +3905,145 @@ pub fn composer_popover_pos(
     (left, bottom)
 }
 
+fn ensure_current_trace_group(thread: &mut ChatThread, next_id: u64) -> &mut TraceGroup {
+    let existing_idx = match thread.items.len() {
+        0 => None,
+        n => {
+            let last = n - 1;
+            if matches!(thread.items.get(last), Some(ChatMessageItem::Trace(_))) {
+                Some(last)
+            } else if last > 0
+                && matches!(
+                    thread.items.get(last),
+                    Some(ChatMessageItem::Assistant { .. })
+                )
+                && matches!(thread.items.get(last - 1), Some(ChatMessageItem::Trace(_)))
+            {
+                Some(last - 1)
+            } else {
+                None
+            }
+        }
+    };
+
+    let idx = match existing_idx {
+        Some(i) => i,
+        None => {
+            let insert_idx =
+                if matches!(thread.items.last(), Some(ChatMessageItem::Assistant { .. })) {
+                    thread.items.len().saturating_sub(1)
+                } else {
+                    thread.items.len()
+                };
+            thread.items.insert(
+                insert_idx,
+                ChatMessageItem::Trace(TraceGroup {
+                    id: next_id,
+                    summary: "执行中…".to_owned(),
+                    expanded: true,
+                    steps: Vec::new(),
+                }),
+            );
+            insert_idx
+        }
+    };
+    match &mut thread.items[idx] {
+        ChatMessageItem::Trace(group) => group,
+        _ => unreachable!("verified Trace index"),
+    }
+}
+
+fn refresh_trace_summary(group: &mut TraceGroup) {
+    let mut thoughts = 0usize;
+    let mut reads = 0usize;
+    let mut cmds = 0usize;
+    let mut edits = 0usize;
+    let mut tools = 0usize;
+    for s in &group.steps {
+        match s.kind {
+            TraceKind::Thought => thoughts += 1,
+            TraceKind::ReadFile => reads += 1,
+            TraceKind::RunCommand => cmds += 1,
+            TraceKind::EditFile => edits += 1,
+            TraceKind::CallTool | TraceKind::SearchFiles | TraceKind::WebFetch => tools += 1,
+        }
+    }
+    let mut parts = Vec::new();
+    if thoughts > 0 {
+        parts.push(format!("思考 {thoughts} 次"));
+    }
+    if reads > 0 {
+        parts.push(format!("读取 {reads} 个文件"));
+    }
+    if cmds > 0 {
+        parts.push(format!("运行 {cmds} 条命令"));
+    }
+    if edits > 0 {
+        parts.push(format!("编辑 {edits} 个文件"));
+    }
+    if tools > 0 {
+        parts.push(format!("调用 {tools} 次工具"));
+    }
+    group.summary = if parts.is_empty() {
+        "执行中…".to_owned()
+    } else {
+        parts.join(" · ")
+    };
+}
+
+fn map_tool_kind_and_label(name: &str) -> (TraceKind, &'static str) {
+    match name {
+        "Read" | "read_file" => (TraceKind::ReadFile, "读取了"),
+        "Bash" | "PowerShell" | "run_command" => (TraceKind::RunCommand, "运行了"),
+        "Edit" | "Write" | "MultiEdit" => (TraceKind::EditFile, "编辑了"),
+        "Grep" | "Glob" | "LS" => (TraceKind::SearchFiles, "搜索了"),
+        "WebFetch" | "WebSearch" => (TraceKind::WebFetch, "联网检索"),
+        _ => (TraceKind::CallTool, "调用工具"),
+    }
+}
+
+fn summarize_inline(raw: &str) -> String {
+    let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = flat.chars();
+    let head: String = chars.by_ref().take(120).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+/// 轻量提取 JSON 对象中指定字符串字段的值（避免给 `arcpi-ui` 新增 `serde_json` 依赖）。
+fn extract_json_string_field(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let start = json.find(&needle)? + needle.len();
+    let rest = json[start..].trim_start();
+    let after_colon = rest.strip_prefix(':')?.trim_start();
+    let mut chars = after_colon.strip_prefix('"')?.chars();
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                'n' => out.push(' '),
+                'r' | 't' => out.push(' '),
+                other => out.push(other),
+            },
+            '"' => return Some(out),
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+fn summarize_tool_input(name: &str, input_json: &str) -> String {
+    for key in ["file_path", "path", "command", "pattern", "url", "query"] {
+        if let Some(s) = extract_json_string_field(input_json, key) {
+            return summarize_inline(&s);
+        }
+    }
+    format!("{name} {}", summarize_inline(input_json))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3998,5 +4569,140 @@ mod tests {
         state.toggle_right_panel_expand();
         assert!(state.right_panel.expanded);
         assert_eq!(state.right_panel.custom_width, None);
+    }
+
+    #[test]
+    fn live_claude_events_stream_and_clear_approvals_on_exit() {
+        use arcpi_contract::{ApprovalDecision, ApprovalOption, TurnUsage};
+
+        let mut state = FmState::new();
+        let created = state.create_live_chat_session(101, "Claude", "介绍当前仓库");
+        let (_, _, key) = created.expect("should create live session");
+        assert!(state.ensure_chat_thread(&key).is_live);
+        assert!(state.ensure_chat_thread(&key).is_streaming);
+        assert_eq!(
+            state.ensure_chat_thread(&key).live_phase,
+            LivePhase::StartingSession
+        );
+
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::SessionStarted {
+                external_session_id: "claude-ext-1".to_owned(),
+                model: Some("sonnet".to_owned()),
+            },
+        );
+        assert_eq!(
+            state.ensure_chat_thread(&key).live_phase,
+            LivePhase::Processing
+        );
+
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::SessionStarted {
+                external_session_id: "claude-ext-1".to_owned(),
+                model: Some("sonnet".to_owned()),
+            },
+        );
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::ThinkingDelta {
+                text: "先查看目录结构".to_owned(),
+            },
+        );
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::ToolCallStarted {
+                call_id: "call-1".to_owned(),
+                name: "Edit".to_owned(),
+                input_json: r#"{"file_path":"src/lib.rs"}"#.to_owned(),
+            },
+        );
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::ApprovalRequested {
+                external_request_id: "req-1".to_owned(),
+                kind: ApprovalKind::FileChange,
+                summary: "请求调用工具 Edit".to_owned(),
+                details_json: r#"{"file_path":"src/lib.rs"}"#.to_owned(),
+                options: vec![ApprovalOption {
+                    decision: ApprovalDecision::AllowOnce,
+                    label: "允许一次".to_owned(),
+                }],
+            },
+        );
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::MessageDelta {
+                text: "已完成".to_owned(),
+            },
+        );
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::MessageDelta {
+                text: "检查。".to_owned(),
+            },
+        );
+
+        let thread = state.ensure_chat_thread(&key);
+        assert_eq!(thread.live_phase, LivePhase::Replying);
+        assert_eq!(thread.external_session_id.as_deref(), Some("claude-ext-1"));
+        assert_eq!(thread.pending_approvals.len(), 1);
+        assert!(matches!(
+            thread.items.last(),
+            Some(ChatMessageItem::Assistant { parts, .. })
+            if parts == &[(false, "已完成检查。".to_owned())]
+        ));
+
+        // C3：同一审批只能消费一次
+        assert!(state.resolve_pending_approval(&key, "req-1").is_some());
+        assert!(state.resolve_pending_approval(&key, "req-1").is_none());
+
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::TurnCompleted {
+                usage: Some(TurnUsage {
+                    input_tokens: Some(12),
+                    output_tokens: Some(34),
+                }),
+            },
+        );
+        let done = state.ensure_chat_thread(&key);
+        assert!(!done.is_streaming);
+        assert_eq!(done.live_phase, LivePhase::Idle);
+        assert!(done.context_used_label.contains("46 token"));
+
+        // 继续对话直接进入 Processing（跳过 StartingSession）
+        state.start_live_user_turn(&key, "继续补充细节");
+        assert_eq!(
+            state.ensure_chat_thread(&key).live_phase,
+            LivePhase::Processing
+        );
+
+        // C4：进程退出必须清空未决审批，严禁自动放行
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::ApprovalRequested {
+                external_request_id: "req-2".to_owned(),
+                kind: ApprovalKind::CommandExec,
+                summary: "请求调用工具 Bash".to_owned(),
+                details_json: r#"{"command":"ls"}"#.to_owned(),
+                options: vec![],
+            },
+        );
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::ProcessExited {
+                exit_code: Some(1),
+                stderr_summary: Some("Not logged in".to_owned()),
+            },
+        );
+        let exited = state.ensure_chat_thread(&key);
+        assert!(!exited.is_streaming);
+        assert!(exited.pending_approvals.is_empty());
+        assert!(exited
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("登录")));
     }
 }

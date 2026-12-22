@@ -13,6 +13,7 @@ use crate::ProtocolCodec;
 #[derive(Default)]
 pub struct ClaudeAdapter {
     tool_diffs: HashMap<String, Option<String>>,
+    saw_stream_text_delta: bool,
 }
 
 impl ClaudeAdapter {
@@ -60,6 +61,8 @@ impl ProtocolCodec for ClaudeAdapter {
             "--include-partial-messages".to_owned(),
             "--permission-mode".to_owned(),
             Self::permission_mode_arg(*permission_mode).to_owned(),
+            "--permission-prompts".to_owned(),
+            "host".to_owned(),
         ];
         if let Some(m) = model.as_deref().filter(|s| !s.trim().is_empty()) {
             args.push("--model".to_owned());
@@ -187,7 +190,10 @@ impl ProtocolCodec for ClaudeAdapter {
                     Some("text_delta") => delta
                         .get("text")
                         .and_then(Value::as_str)
-                        .map(|t| vec![AgentEvent::MessageDelta { text: t.to_owned() }])
+                        .map(|t| {
+                            self.saw_stream_text_delta = true;
+                            vec![AgentEvent::MessageDelta { text: t.to_owned() }]
+                        })
                         .unwrap_or_default(),
                     Some("thinking_delta") => delta
                         .get("thinking")
@@ -201,11 +207,26 @@ impl ProtocolCodec for ClaudeAdapter {
             "user" => self.parse_user_tool_results(&val),
             "control_request" => self.parse_control_request(&val, trimmed),
             "result" => {
+                let mut out = Vec::new();
+                if val.get("is_error").and_then(Value::as_bool) == Some(true) {
+                    if let Some(err_text) = val
+                        .get("result")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        out.push(AgentEvent::ProtocolWarning {
+                            reason: err_text.to_owned(),
+                            raw_snippet: trimmed.chars().take(256).collect(),
+                        });
+                    }
+                }
+                self.saw_stream_text_delta = false;
                 let usage = val.get("usage").map(|u| TurnUsage {
                     input_tokens: u.get("input_tokens").and_then(Value::as_u64),
                     output_tokens: u.get("output_tokens").and_then(Value::as_u64),
                 });
-                vec![AgentEvent::TurnCompleted { usage }]
+                out.push(AgentEvent::TurnCompleted { usage });
+                out
             }
             _ => Vec::new(),
         }
@@ -219,28 +240,41 @@ impl ClaudeAdapter {
         };
         let mut out = Vec::new();
         for item in items {
-            if item.get("type").and_then(Value::as_str) == Some("tool_use") {
-                let call_id = item
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                let name = item
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("tool")
-                    .to_owned();
-                let input = item.get("input").cloned().unwrap_or_else(|| json!({}));
-                let diff = extract_inline_diff(&input);
-                if !call_id.is_empty() {
-                    self.tool_diffs.insert(call_id.clone(), diff);
+            match item.get("type").and_then(Value::as_str) {
+                Some("text") if !self.saw_stream_text_delta => {
+                    if let Some(t) = item
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        out.push(AgentEvent::MessageDelta { text: t.to_owned() });
+                    }
                 }
-                let input_json = serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_owned());
-                out.push(AgentEvent::ToolCallStarted {
-                    call_id,
-                    name,
-                    input_json,
-                });
+                Some("tool_use") => {
+                    let call_id = item
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool")
+                        .to_owned();
+                    let input = item.get("input").cloned().unwrap_or_else(|| json!({}));
+                    let diff = extract_inline_diff(&input);
+                    if !call_id.is_empty() {
+                        self.tool_diffs.insert(call_id.clone(), diff);
+                    }
+                    let input_json =
+                        serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_owned());
+                    out.push(AgentEvent::ToolCallStarted {
+                        call_id,
+                        name,
+                        input_json,
+                    });
+                }
+                _ => {}
             }
         }
         out
@@ -342,6 +376,8 @@ mod tests {
         assert_eq!(exec, "claude");
         assert!(args.contains(&"--permission-mode".to_owned()));
         assert!(args.contains(&"manual".to_owned()));
+        assert!(args.contains(&"--permission-prompts".to_owned()));
+        assert!(args.contains(&"host".to_owned()));
         assert!(!args.iter().any(|a| a.contains("skip-permissions")));
 
         let bad = AgentCommand::StartSession {
@@ -424,5 +460,28 @@ mod tests {
             r#"{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"继续"}}}"#,
         );
         assert!(matches!(&valid[0], AgentEvent::MessageDelta { text } if text == "继续"));
+    }
+
+    #[test]
+    fn claude_assistant_text_fallback_and_error_result_work() {
+        let mut adapter = ClaudeAdapter::new();
+        // 未收到 stream_event 时，从 assistant.message.content 提取正文兜底
+        let evs = adapter.parse_line(
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"直接回复"}]}}"#,
+        );
+        assert!(matches!(
+            evs.as_slice(),
+            [AgentEvent::MessageDelta { text }] if text == "直接回复"
+        ));
+
+        // result.is_error 保留可读错误信息并结束回合
+        let err_evs =
+            adapter.parse_line(r#"{"type":"result","is_error":true,"result":"Not logged in"}"#);
+        assert_eq!(err_evs.len(), 2);
+        assert!(matches!(
+            &err_evs[0],
+            AgentEvent::ProtocolWarning { reason, .. } if reason == "Not logged in"
+        ));
+        assert!(matches!(&err_evs[1], AgentEvent::TurnCompleted { .. }));
     }
 }

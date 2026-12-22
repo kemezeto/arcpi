@@ -7,6 +7,7 @@ pub mod fm_state;
 pub mod fm_views;
 pub mod icons;
 pub mod input;
+pub mod markdown_view;
 pub mod motion;
 pub mod new_chat_page;
 pub mod new_chat_popovers;
