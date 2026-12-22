@@ -25,9 +25,9 @@ use crate::file_changes_view::ChangeAnimState;
 use crate::fm_state::{
     clamp_menu_pos, clamp_menu_pos_above, clamp_menu_pos_above_right, composer_popover_pos,
     ApprovalMode, AuxiliaryPanel, ChatMessageItem, ComposerProbes, FmOverlay, FmState, HostKind,
-    MockEntry, PaletteTarget, PopoverAlign, PopoverBaseline, ProfileEditorState, ProjectSortMode,
-    RightPanelMode, SessionConfirmAction, SessionSortMode, SidebarSectionConfig, SidebarSectionId,
-    SortDir, SortField, TabKind, TabStripPlace, ToastNotice, ViewMode,
+    MentionTarget, MockEntry, PaletteTarget, PopoverAlign, PopoverBaseline, ProfileEditorState,
+    ProjectSortMode, RightPanelMode, SessionConfirmAction, SessionSortMode, SidebarSectionConfig,
+    SidebarSectionId, SortDir, SortField, TabKind, TabStripPlace, ToastNotice, ViewMode,
 };
 use crate::fm_views::{
     render_alt_view, render_details_view, render_entry_icon, render_folder_icon,
@@ -549,6 +549,9 @@ impl ArcPiShell {
 
     /// 提交新对话：本机真实目录 + Claude 自动接入 `claude` CLI 流式进程，其余平滑走 Mock。
     pub(crate) fn submit_new_chat_and_dispatch(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
+            self.fm.overlay = None;
+        }
         let prompt = self.fm.new_chat.input.value.trim().to_owned();
         if prompt.is_empty() {
             return;
@@ -615,21 +618,11 @@ impl ArcPiShell {
         }
     }
 
-    /// 提交当前对话页追加回复：若为真实 Claude 会话则发送到子进程，否则走 Mock。
-    pub(crate) fn submit_active_chat_reply(&mut self, cx: &mut Context<Self>) {
-        let tab_key = self.fm.active_tab().chat_key().to_owned();
-        let Some(session_id) = self.fm.active_thread_db_session(&tab_key) else {
-            if self.fm.submit_chat_reply() {
-                cx.notify();
-            }
+    fn submit_live_prompt_for_tab(&mut self, tab_key: &str, prompt: &str, cx: &mut Context<Self>) {
+        let Some(session_id) = self.fm.active_thread_db_session(tab_key) else {
             return;
         };
-        let prompt = self.fm.chat_reply_input.value.trim().to_owned();
-        if prompt.is_empty() {
-            return;
-        }
-        self.fm.chat_reply_input.clear();
-        self.fm.start_live_user_turn(&tab_key, &prompt);
+        self.fm.start_live_user_turn(tab_key, prompt);
         let proj_dir = self
             .core
             .get_session(&session_id)
@@ -638,12 +631,69 @@ impl ArcPiShell {
             .map(|session| PathBuf::from(session.cwd))
             .or_else(|| {
                 self.fm
-                    .project_path_for_chat_key(&tab_key)
+                    .project_path_for_chat_key(tab_key)
                     .map(PathBuf::from)
             })
             .or_else(|| self.fm.active_project_path().map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
-        self.dispatch_live_agent_message(tab_key, proj_dir, prompt, cx);
+        self.dispatch_live_agent_message(tab_key.to_owned(), proj_dir, prompt.to_owned(), cx);
+    }
+
+    /// 提交当前对话页追加回复；`broadcast` 为真且处于分屏时，将同一指令分发到所有分屏会话。
+    pub(crate) fn submit_active_chat_reply(&mut self, cx: &mut Context<Self>) {
+        self.submit_active_chat_reply_with_broadcast(false, cx);
+    }
+
+    pub(crate) fn submit_active_chat_reply_with_broadcast(
+        &mut self,
+        broadcast: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
+            self.fm.overlay = None;
+        }
+        let tab_key = self.fm.active_tab().chat_key().to_owned();
+        let prompt = self.fm.chat_reply_input.value.trim().to_owned();
+        if prompt.is_empty() {
+            return;
+        }
+        if broadcast && self.fm.is_split_active() {
+            let keys: Vec<String> = self
+                .fm
+                .tiled_pane_indices()
+                .into_iter()
+                .filter_map(|(idx, _)| {
+                    self.fm
+                        .tabs
+                        .get(idx)
+                        .and_then(|tab| tab.agent.as_ref().map(|_| tab.chat_key().to_owned()))
+                })
+                .collect();
+            let mut sent = 0usize;
+            for key in keys {
+                if self.fm.active_thread_db_session(&key).is_some() {
+                    self.submit_live_prompt_for_tab(&key, &prompt, cx);
+                    sent += 1;
+                }
+            }
+            if sent > 0 {
+                self.fm.chat_reply_input.clear();
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("已将指令广播到 {sent} 个分屏会话"),
+                    can_undo: false,
+                });
+                cx.notify();
+                return;
+            }
+        }
+        if self.fm.active_thread_db_session(&tab_key).is_none() {
+            if self.fm.submit_chat_reply() {
+                cx.notify();
+            }
+            return;
+        }
+        self.fm.chat_reply_input.clear();
+        self.submit_live_prompt_for_tab(&tab_key, &prompt, cx);
         cx.notify();
     }
 
@@ -1043,6 +1093,114 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    fn update_mention_overlay(&mut self, target: MentionTarget) {
+        let (value, focused) = match target {
+            MentionTarget::NewChat => (
+                self.fm.new_chat.input.value.clone(),
+                self.fm.new_chat.focused && self.fm.new_chat.project_id.is_some(),
+            ),
+            MentionTarget::Chat => (
+                self.fm.chat_reply_input.value.clone(),
+                self.fm.chat_reply_focused,
+            ),
+        };
+        if !focused {
+            if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
+                self.fm.overlay = None;
+            }
+            return;
+        }
+        let Some(at) = value.rfind('@') else {
+            if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
+                self.fm.overlay = None;
+            }
+            return;
+        };
+        let before_ok = at == 0 || value[..at].chars().last().is_some_and(char::is_whitespace);
+        let query = &value[at + 1..];
+        if !before_ok || query.chars().any(char::is_whitespace) || query.len() > 160 {
+            if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
+                self.fm.overlay = None;
+            }
+            return;
+        }
+        let entries = self.fm.mention_candidates(query, 40);
+        if entries.is_empty() {
+            if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
+                self.fm.overlay = None;
+            }
+            return;
+        }
+        self.fm.overlay = Some(FmOverlay::PathMentionMenu {
+            target,
+            query: query.to_owned(),
+            entries,
+            selected: 0,
+            start_byte: at,
+        });
+    }
+
+    fn apply_mention(&mut self, target: MentionTarget, start_byte: usize, entry: &str) {
+        let field = match target {
+            MentionTarget::NewChat => &mut self.fm.new_chat.input,
+            MentionTarget::Chat => &mut self.fm.chat_reply_input,
+        };
+        let value = field.value.clone();
+        let at = start_byte.min(value.len());
+        if !value.is_char_boundary(at) {
+            return;
+        }
+        let mut new_value = String::with_capacity(value.len() + entry.len() + 2);
+        new_value.push_str(&value[..at]);
+        new_value.push('@');
+        new_value.push_str(entry);
+        new_value.push(' ');
+        field.set_value(new_value);
+    }
+
+    fn forward_text_to_session(
+        &mut self,
+        project_id: u64,
+        session_id: u64,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let info = self.fm.host_project_by_id(project_id).and_then(|project| {
+            project
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)
+                .map(|session| {
+                    (
+                        project.name.clone(),
+                        session.title.clone(),
+                        session.agent.clone(),
+                        session.db_session_id.clone(),
+                    )
+                })
+        });
+        let Some((project_name, title, agent, db_session_id)) = info else {
+            return;
+        };
+        if let Some(db_id) = db_session_id {
+            self.open_persisted_session(&project_name, &title, &agent, &db_id, cx);
+        } else {
+            self.fm.open_session_tab(&project_name, &title, &agent);
+            self.nav_open_spring.snap_to(0.0);
+            self.spawn_git_probe_if_needed(cx);
+        }
+        self.fm.chat_reply_input.append_text(text.trim());
+        self.fm.chat_reply_input.append_text(" ");
+        self.fm.chat_reply_focused = true;
+        self.fm.new_chat.focused = false;
+        self.fm.overlay = None;
+        self.fm.toast = Some(ToastNotice {
+            message: "已转发文本到目标会话输入框（未自动发送）".to_owned(),
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
     pub(crate) fn focus_profile_field(&mut self, idx: usize) {
         if let Some(FmOverlay::ProfileEditorModal(state)) = &mut self.fm.overlay {
             state.focus = idx.min(3);
@@ -1348,6 +1506,28 @@ impl ArcPiShell {
                                     );
                                 }
                                 shell.fm.apply_agent_event(&tab_key, &env.event);
+                                if tab_key != active_key {
+                                    match &env.event {
+                                        arcpi_contract::AgentEvent::ApprovalRequested {
+                                            summary,
+                                            ..
+                                        } if shell.fm.settings.notify_on_approval => {
+                                            shell.fm.toast = Some(ToastNotice {
+                                                message: format!("会话等待审批：{summary}"),
+                                                can_undo: false,
+                                            });
+                                        }
+                                        arcpi_contract::AgentEvent::TurnCompleted { .. }
+                                            if shell.fm.settings.notify_on_complete =>
+                                        {
+                                            shell.fm.toast = Some(ToastNotice {
+                                                message: "后台会话已完成回复".to_owned(),
+                                                can_undo: false,
+                                            });
+                                        }
+                                        _ => {}
+                                    }
+                                }
                                 if exited {
                                     shell.live_sessions.remove(&tab_key);
                                     shell.session_to_tab.remove(&env.session_id);
@@ -1934,6 +2114,56 @@ impl ArcPiShell {
         let ctrl = ev.keystroke.modifiers.control;
         let alt = ev.keystroke.modifiers.alt;
 
+        if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
+            if let Some(FmOverlay::PathMentionMenu {
+                target,
+                query,
+                entries,
+                selected,
+                start_byte,
+            }) = self.fm.overlay.take()
+            {
+                match key {
+                    "down" => {
+                        let next = (selected + 1).min(entries.len().saturating_sub(1));
+                        self.fm.overlay = Some(FmOverlay::PathMentionMenu {
+                            target,
+                            query,
+                            entries,
+                            selected: next,
+                            start_byte,
+                        });
+                        cx.notify();
+                        return;
+                    }
+                    "up" => {
+                        let next = selected.saturating_sub(1);
+                        self.fm.overlay = Some(FmOverlay::PathMentionMenu {
+                            target,
+                            query,
+                            entries,
+                            selected: next,
+                            start_byte,
+                        });
+                        cx.notify();
+                        return;
+                    }
+                    "enter" | "tab" => {
+                        if let Some(entry) = entries.get(selected).cloned() {
+                            self.apply_mention(target, start_byte, &entry);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    "escape" => {
+                        cx.notify();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         if matches!(self.fm.overlay, Some(FmOverlay::CommandPalette { .. })) {
             if let Some(FmOverlay::CommandPalette {
                 mut input,
@@ -2118,8 +2348,11 @@ impl ArcPiShell {
                 return;
             }
             if key == "enter" && !ev.keystroke.modifiers.alt {
-                if enter_sends_message(self.fm.settings.enter_to_send, shift, ctrl, alt) {
-                    self.submit_active_chat_reply(cx);
+                let broadcast = ctrl && self.fm.is_split_active();
+                if broadcast
+                    || enter_sends_message(self.fm.settings.enter_to_send, shift, ctrl, alt)
+                {
+                    self.submit_active_chat_reply_with_broadcast(broadcast, cx);
                 } else {
                     self.fm.chat_reply_input.insert_newline();
                 }
@@ -2133,6 +2366,7 @@ impl ArcPiShell {
                     window,
                     cx,
                 );
+                self.update_mention_overlay(MentionTarget::Chat);
             }
             cx.notify();
             return;
@@ -2169,6 +2403,7 @@ impl ArcPiShell {
                     window,
                     cx,
                 );
+                self.update_mention_overlay(MentionTarget::NewChat);
             }
             cx.notify();
             return;
@@ -4809,6 +5044,115 @@ impl ArcPiShell {
                     )
                     .into_any_element()
             }
+            FmOverlay::PathMentionMenu {
+                entries, selected, ..
+            } => {
+                let rows: Vec<AnyElement> = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, entry)| {
+                        let entry_for_click = entry.clone();
+                        menu_row(
+                            format!("mention-opt-{idx}"),
+                            entry.clone(),
+                            Some(LucideIcon::FileText),
+                            idx == *selected,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(FmOverlay::PathMentionMenu {
+                                target, start_byte, ..
+                            }) = this.fm.overlay.take()
+                            {
+                                this.apply_mention(target, start_byte, &entry_for_click);
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                    })
+                    .collect();
+                menu_surface(320.0, &palette)
+                    .child(
+                        div()
+                            .px(px(S_8))
+                            .py(px(S_4))
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_subtle())
+                            .child("提及项目文件路径"),
+                    )
+                    .children(rows)
+                    .into_any_element()
+            }
+            FmOverlay::ForwardToSessionMenu { text } => {
+                let text = text.clone();
+                let active_key = self.fm.active_tab().chat_key().to_owned();
+                let mut targets: Vec<(u64, u64, String)> = Vec::new();
+                for project in &self.fm.host_projects {
+                    if project.archived {
+                        continue;
+                    }
+                    for session in &project.sessions {
+                        if session.archived {
+                            continue;
+                        }
+                        let key = FmState::session_chat_key(
+                            &project.name,
+                            &session.title,
+                            session.db_session_id.as_ref(),
+                        );
+                        if key == active_key {
+                            continue;
+                        }
+                        targets.push((
+                            project.id,
+                            session.id,
+                            format!("{} · {}", session.title, project.name),
+                        ));
+                    }
+                }
+                let rows: Vec<AnyElement> = if targets.is_empty() {
+                    vec![div()
+                        .px(px(S_12))
+                        .py(px(S_8))
+                        .text_size(px(FS_13))
+                        .text_color(palette.text_subtle())
+                        .child("暂无可转发的其他会话")
+                        .into_any_element()]
+                } else {
+                    targets
+                        .into_iter()
+                        .take(20)
+                        .enumerate()
+                        .map(|(idx, (pid, sid, label))| {
+                            let text_for_click = text.clone();
+                            menu_row(
+                                format!("forward-opt-{idx}"),
+                                label,
+                                Some(LucideIcon::MessageSquare),
+                                false,
+                                None,
+                                &palette,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.forward_text_to_session(pid, sid, text_for_click.clone(), cx);
+                            }))
+                            .into_any_element()
+                        })
+                        .collect()
+                };
+                menu_surface(300.0, &palette)
+                    .child(
+                        div()
+                            .px(px(S_8))
+                            .py(px(S_4))
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_subtle())
+                            .child("发送到另一会话（仅注入输入框）"),
+                    )
+                    .children(rows)
+                    .into_any_element()
+            }
             FmOverlay::NewChatAttachMenu => render_attach_menu(&palette, cx),
             FmOverlay::NewChatApprovalMenu => render_approval_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatModelMenu => render_model_menu(&self.fm, &palette, cx),
@@ -5665,6 +6009,9 @@ impl ArcPiShell {
             FmOverlay::ViewMenu => Some((216.0, 162.0)),
             FmOverlay::LayoutMenu => Some((204.0, 128.0)),
             FmOverlay::NewChatAttachMenu => Some((356.0, 224.0)),
+            FmOverlay::PathMentionMenu { entries, .. } => {
+                Some((320.0, 42.0 + (entries.len().min(8) as f32 * 30.0)))
+            }
             FmOverlay::NewChatApprovalMenu => Some((356.0, 326.0)),
             FmOverlay::NewChatModelMenu => Some((452.0, 396.0)),
             FmOverlay::NewChatHostMenu => Some((272.0, 114.0)),
@@ -5690,7 +6037,7 @@ impl ArcPiShell {
             let vp_size = (f32::from(vp.width), f32::from(vp.height));
             let anchor = self.fm.menu_anchor.unwrap_or((240.0, 120.0));
             let composer_spec = match overlay {
-                FmOverlay::NewChatAttachMenu => {
+                FmOverlay::NewChatAttachMenu | FmOverlay::PathMentionMenu { .. } => {
                     Some((PopoverAlign::Left, PopoverBaseline::InnerBarTop))
                 }
                 FmOverlay::NewChatApprovalMenu => {
@@ -5761,6 +6108,7 @@ impl ArcPiShell {
                 let prefer_above = matches!(
                     overlay,
                     FmOverlay::NewChatAttachMenu
+                        | FmOverlay::PathMentionMenu { .. }
                         | FmOverlay::NewChatApprovalMenu
                         | FmOverlay::NewChatHostMenu
                         | FmOverlay::ChatGitMenu

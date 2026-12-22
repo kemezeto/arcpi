@@ -400,6 +400,32 @@ pub fn render_active_chat_page(
                                         )
                                         .child(
                                             icon_button(
+                                                format!("asst-forward-{asst_mi}"),
+                                                LucideIcon::MessageSquare,
+                                                IconButtonSize::Compact,
+                                                false,
+                                                true,
+                                                &palette,
+                                            )
+                                            .on_click({
+                                                let forward_text = parts
+                                                    .iter()
+                                                    .map(|(_, text)| text.as_str())
+                                                    .collect::<Vec<_>>()
+                                                    .join("\n");
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.fm.overlay = Some(
+                                                        crate::fm_state::FmOverlay::ForwardToSessionMenu {
+                                                            text: forward_text.clone(),
+                                                        },
+                                                    );
+                                                    this.fm.menu_anchor = None;
+                                                    cx.notify();
+                                                })
+                                            }),
+                                        )
+                                        .child(
+                                            icon_button(
                                                 format!("asst-fork-{asst_mi}"),
                                                 LucideIcon::ArrowUpDown,
                                                 IconButtonSize::Compact,

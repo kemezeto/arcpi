@@ -1439,6 +1439,12 @@ impl SettingsState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MentionTarget {
+    NewChat,
+    Chat,
+}
+
 #[derive(Debug, Clone)]
 pub enum FmOverlay {
     SortMenu,
@@ -1494,6 +1500,16 @@ pub enum FmOverlay {
         action: SessionConfirmAction,
     },
     ProfileEditorModal(Box<ProfileEditorState>),
+    PathMentionMenu {
+        target: MentionTarget,
+        query: String,
+        entries: Vec<String>,
+        selected: usize,
+        start_byte: usize,
+    },
+    ForwardToSessionMenu {
+        text: String,
+    },
 }
 
 /// Agent 模板编辑弹窗状态。
@@ -3906,6 +3922,50 @@ impl FmState {
         });
     }
 
+    /// 输入框 `@路径` 补全：基于当前项目根目录列出匹配的相对路径。
+    pub fn mention_candidates(&self, query: &str, limit: usize) -> Vec<String> {
+        let Some(root) = self.active_project_path() else {
+            return Vec::new();
+        };
+        let root_path = std::path::Path::new(&root);
+        if !root_path.is_dir() {
+            return Vec::new();
+        }
+        let normalized = query.replace('\\', "/");
+        let (dir_part, name_part) = match normalized.rfind('/') {
+            Some(idx) => (&normalized[..=idx], &normalized[idx + 1..]),
+            None => ("", normalized.as_str()),
+        };
+        let base = if dir_part.is_empty() {
+            root_path.to_path_buf()
+        } else {
+            root_path.join(dir_part.trim_end_matches('/'))
+        };
+        if !base.is_dir() {
+            return Vec::new();
+        }
+        let Ok(entries) = read_local_dir(&base) else {
+            return Vec::new();
+        };
+        let needle = name_part.to_lowercase();
+        let mut out: Vec<String> = entries
+            .into_iter()
+            .filter(|entry| {
+                !entry.name.starts_with('.')
+                    && (needle.is_empty() || entry.name.to_lowercase().contains(&needle))
+            })
+            .map(|entry| {
+                let mut rel = format!("{dir_part}{}", entry.name);
+                if entry.is_dir {
+                    rel.push('/');
+                }
+                rel
+            })
+            .collect();
+        out.truncate(limit);
+        out
+    }
+
     /// 对齐 `arke-app-src/palette.rs`：以 `>` 开头搜索命令，否则模糊匹配常用位置与工作区。
     pub fn palette_candidates(&self, query: &str) -> Vec<PaletteCandidate> {
         let trimmed = query.trim();
@@ -5003,6 +5063,30 @@ mod tests {
         assert!(!state.is_split_active());
         assert!(state.tiled_panes.is_empty());
         assert!(state.pane_ratios.is_empty());
+    }
+
+    #[test]
+    fn mention_candidates_list_project_files_and_directories() {
+        let tmp = std::env::temp_dir().join(format!("arcpi-mention-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("src")).expect("create src");
+        std::fs::write(tmp.join("Cargo.toml"), b"[package]").expect("write file");
+        std::fs::write(tmp.join("src").join("main.rs"), b"fn main() {}").expect("write main");
+        let path = tmp.to_string_lossy().to_string();
+
+        let mut state = FmState::new();
+        let pid = state
+            .add_host_project(HostKind::ThisPc, path)
+            .expect("add project");
+        state.open_new_chat_tab(Some(pid));
+        let all = state.mention_candidates("", 10);
+        assert!(all.iter().any(|entry| entry == "src/"));
+        assert!(all.iter().any(|entry| entry == "Cargo.toml"));
+        let src = state.mention_candidates("src/", 10);
+        assert!(src.iter().any(|entry| entry == "src/main.rs"));
+        let filtered = state.mention_candidates("car", 10);
+        assert_eq!(filtered, vec!["Cargo.toml".to_owned()]);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
