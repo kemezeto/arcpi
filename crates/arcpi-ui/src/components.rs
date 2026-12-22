@@ -364,6 +364,37 @@ pub fn switch(id: impl Into<SharedString>, on: bool, palette: &FmPalette) -> Sta
         }))
 }
 
+/// 未接入真实行为的设置开关：保留视觉状态但明确禁用，避免出现“可点但无效”的死开关。
+pub fn switch_disabled(
+    id: impl Into<SharedString>,
+    on: bool,
+    palette: &FmPalette,
+) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .w(px(SWITCH_W))
+        .h(px(SWITCH_H))
+        .px(px(3.0))
+        .rounded(px(R_FULL))
+        .flex()
+        .flex_none()
+        .items_center()
+        .opacity(0.45)
+        .when(on, |el| el.justify_end().bg(palette.wash_strong()))
+        .when(!on, |el| {
+            el.justify_start()
+                .bg(palette.wash())
+                .border_1()
+                .border_color(palette.line())
+        })
+        .cursor_not_allowed()
+        .child(div().size(px(SWITCH_THUMB)).rounded(px(R_FULL)).bg(if on {
+            palette.text_subtle()
+        } else {
+            palette.text_disabled()
+        }))
+}
+
 /// Arke 快捷键键帽（严格对齐 `docs/design.md`：`12px` 字号，`wash_strong` 底块，`text_muted` 文字）。
 pub fn keycap(label: impl Into<SharedString>, palette: &FmPalette) -> impl IntoElement {
     div()

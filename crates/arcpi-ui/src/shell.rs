@@ -46,7 +46,7 @@ use crate::right_panel::{
     clamp_right_panel_width, render_new_tab_menu, render_right_panel, MAIN_MIN_WIDTH,
     RIGHT_PANEL_MIN_WIDTH, RIGHT_PANEL_WIDTH, RIGHT_PANEL_WIDTH_WIDE, SPLITTER_W,
 };
-use crate::runtime::SessionRuntime;
+use crate::runtime::{PlatformEvent, PlatformSettings, SessionRuntime, SystemNotification};
 use crate::settings_page::{render_settings_page, render_tab_strip_layout_choices};
 use crate::theme::{
     ArkeTheme, FmPalette, UiFont as _, DIALOG_W, DIALOG_W_WIDE, FS_12, FS_13, FS_14, FS_15,
@@ -246,6 +246,8 @@ pub struct ArcPiShell {
     last_persisted_snapshot: String,
     /// 文本输入框右键菜单锚点（窗口坐标）。
     pub(crate) text_menu: Option<(f32, f32)>,
+    close_hook_registered: bool,
+    activate_requested: bool,
 }
 
 fn ui_snapshot_key(fm: &FmState, sidebar_width: f32) -> String {
@@ -267,7 +269,7 @@ impl ArcPiShell {
         core: AppCore,
         runtime: Box<dyn SessionRuntime>,
         focus_handle: FocusHandle,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Self {
         let mode = core.get_theme().unwrap_or(ThemeMode::Dark);
         let mut fm = FmState::new();
@@ -279,7 +281,7 @@ impl ArcPiShell {
             .unwrap_or(SIDEBAR_W)
             .clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
         let last_persisted_snapshot = ui_snapshot_key(&fm, sidebar_width);
-        Self {
+        let mut shell = Self {
             core,
             runtime,
             live_store: ClaudeLiveStore::new(),
@@ -306,6 +308,113 @@ impl ArcPiShell {
             composer_probes: ComposerProbes::default(),
             last_persisted_snapshot,
             text_menu: None,
+            close_hook_registered: false,
+            activate_requested: false,
+        };
+        shell.sync_platform_settings();
+        shell.ensure_runtime_poller(cx);
+        shell
+    }
+
+    fn sync_platform_settings(&mut self) {
+        let settings = PlatformSettings {
+            launch_on_startup: self.fm.settings.launch_on_startup,
+            show_tray_icon: self.fm.settings.show_tray_icon,
+            keep_running_in_bg: self.fm.settings.keep_running_in_bg,
+            notify_on_approval: self.fm.settings.notify_on_approval,
+            notify_on_complete: self.fm.settings.notify_on_complete,
+        };
+        self.runtime.sync_platform_settings(&settings);
+    }
+
+    fn open_chat_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if let Some(idx) = self.fm.tabs.iter().position(|tab| tab.chat_key() == key) {
+            self.fm.select_tab(idx);
+            self.fm.overlay = None;
+            cx.notify();
+            return true;
+        }
+        let mut target = None;
+        'outer: for project in &self.fm.host_projects {
+            for session in &project.sessions {
+                let session_key = FmState::session_chat_key(
+                    &project.name,
+                    &session.title,
+                    session.db_session_id.as_ref(),
+                );
+                if session_key == key {
+                    target = Some((
+                        project.name.clone(),
+                        session.title.clone(),
+                        session.agent.clone(),
+                        session.db_session_id.clone(),
+                    ));
+                    break 'outer;
+                }
+            }
+        }
+        if let Some((project_name, title, agent, Some(db_id))) = target {
+            self.open_persisted_session(&project_name, &title, &agent, &db_id, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn quit_application(&mut self, cx: &mut Context<Self>) {
+        self.stop_all_right_terminals();
+        let active_keys: Vec<String> = self.live_sessions.keys().cloned().collect();
+        for key in active_keys {
+            if let Some(sid) = self.live_sessions.remove(&key) {
+                self.session_to_tab.remove(&sid);
+                if let Err(err) = self.live_store.interrupt(&mut self.core, &sid) {
+                    tracing::warn!(error = %err.message, "persist interrupt on quit failed");
+                }
+                self.runtime.stop_session(&sid);
+            }
+        }
+        self.persist_ui_state_if_dirty();
+        cx.quit();
+    }
+
+    fn handle_platform_events(&mut self, events: Vec<PlatformEvent>, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for event in events {
+            match event {
+                PlatformEvent::ShowMainWindow => {
+                    self.activate_requested = true;
+                    changed = true;
+                }
+                PlatformEvent::ShowSettings => {
+                    self.fm.open_settings_page();
+                    self.activate_requested = true;
+                    changed = true;
+                }
+                PlatformEvent::OpenSession(key) => {
+                    if !self.open_chat_key(&key, cx) {
+                        self.fm.toast = Some(ToastNotice {
+                            message: "目标会话不存在或已删除".to_owned(),
+                            can_undo: false,
+                        });
+                    }
+                    self.activate_requested = true;
+                    changed = true;
+                }
+                PlatformEvent::QuitRequested => {
+                    self.quit_application(cx);
+                    return;
+                }
+                PlatformEvent::Error(message) => {
+                    self.fm.toast = Some(ToastNotice {
+                        message,
+                        can_undo: false,
+                    });
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            cx.notify();
         }
     }
 
@@ -1482,7 +1591,7 @@ impl ArcPiShell {
                             } else if terminal_active {
                                 80
                             } else {
-                                120
+                                180
                             },
                             active,
                         )
@@ -1532,6 +1641,13 @@ impl ArcPiShell {
                                                 message: format!("会话等待审批：{summary}"),
                                                 can_undo: false,
                                             });
+                                            shell.runtime.show_system_notification(
+                                                &SystemNotification {
+                                                    title: "ArcPi · 等待审批".to_owned(),
+                                                    body: summary.clone(),
+                                                    session_key: tab_key.clone(),
+                                                },
+                                            );
                                         }
                                         arcpi_contract::AgentEvent::TurnCompleted { .. }
                                             if shell.fm.settings.notify_on_complete =>
@@ -1540,6 +1656,13 @@ impl ArcPiShell {
                                                 message: "后台会话已完成回复".to_owned(),
                                                 can_undo: false,
                                             });
+                                            shell.runtime.show_system_notification(
+                                                &SystemNotification {
+                                                    title: "ArcPi · 回复完成".to_owned(),
+                                                    body: "后台会话已完成回复".to_owned(),
+                                                    session_key: tab_key.clone(),
+                                                },
+                                            );
                                         }
                                         _ => {}
                                     }
@@ -1638,21 +1761,19 @@ impl ArcPiShell {
                                 shell.chat_scroll_spring.set_target(-max_y);
                             }
                         }
+                        let platform_events = shell.runtime.take_platform_events();
+                        if !platform_events.is_empty() {
+                            shell.handle_platform_events(platform_events, cx);
+                        }
                         let tick_due = any_streaming
                             && last_tick_notify.elapsed() >= Duration::from_millis(100);
                         if had_events || tick_due {
                             last_tick_notify = std::time::Instant::now();
                             cx.notify();
                         }
-                        let still_active = !shell.live_sessions.is_empty()
-                            || shell.fm.probing_profile.is_some()
-                            || shell.fm.right_panel.tabs.iter().any(|tab| {
-                                tab.mode == RightPanelMode::Terminal && tab.term_started
-                            });
-                        if !still_active {
-                            shell.runtime_poll_active = false;
-                        }
-                        still_active
+                        // 轮询器常驻以消费托盘/通知点击等平台事件；无活动任务时已降频到 180ms。
+                        let _ = (&shell.live_sessions, &shell.fm.probing_profile);
+                        true
                     })
                     .unwrap_or(false);
                 if !keep_polling {
@@ -1993,45 +2114,13 @@ impl ArcPiShell {
         else {
             return;
         };
-        if let Some(idx) = self
-            .fm
-            .tabs
-            .iter()
-            .position(|tab| tab.chat_key() == key.as_str())
-        {
-            self.fm.select_tab(idx);
-            self.fm.overlay = None;
-            cx.notify();
-            return;
-        }
-        let mut target = None;
-        'outer: for project in &self.fm.host_projects {
-            for session in &project.sessions {
-                let session_key = FmState::session_chat_key(
-                    &project.name,
-                    &session.title,
-                    session.db_session_id.as_ref(),
-                );
-                if session_key == key {
-                    target = Some((
-                        project.name.clone(),
-                        session.title.clone(),
-                        session.agent.clone(),
-                        session.db_session_id.clone(),
-                    ));
-                    break 'outer;
-                }
-            }
-        }
-        if let Some((project_name, title, agent, Some(db_id))) = target {
-            self.open_persisted_session(&project_name, &title, &agent, &db_id, cx);
-        } else {
+        if !self.open_chat_key(&key, cx) {
             self.fm.toast = Some(ToastNotice {
                 message: "存在等待审批的会话，请从侧栏打开".to_owned(),
                 can_undo: false,
             });
+            cx.notify();
         }
-        cx.notify();
     }
 
     fn handle_text_key(
@@ -3066,7 +3155,20 @@ impl ArcPiShell {
                             .hover(|s| s.bg(palette.danger_wash(false)))
                             .active(|s| s.bg(palette.danger_wash(true)))
                             .window_control_area(WindowControlArea::Close)
-                            .on_click(|_, window, _| window.remove_window())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.fm.settings.keep_running_in_bg
+                                    && this.fm.settings.show_tray_icon
+                                {
+                                    window.minimize_window();
+                                    this.fm.toast = Some(ToastNotice {
+                                        message: "已最小化到后台，可从系统托盘重新打开".to_owned(),
+                                        can_undo: false,
+                                    });
+                                    cx.notify();
+                                } else {
+                                    window.remove_window();
+                                }
+                            }))
                             .child(
                                 div()
                                     .flex()
@@ -6692,6 +6794,30 @@ fn profile_field_row(
 
 impl Render for ArcPiShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.activate_requested {
+            self.activate_requested = false;
+            window.activate_window();
+        }
+        if !self.close_hook_registered {
+            self.close_hook_registered = true;
+            let weak = cx.weak_entity();
+            window.on_window_should_close(cx, move |window, cx| {
+                let minimize = weak
+                    .upgrade()
+                    .map(|entity| {
+                        let shell = entity.read(cx);
+                        shell.fm.settings.keep_running_in_bg && shell.fm.settings.show_tray_icon
+                    })
+                    .unwrap_or(false);
+                if minimize {
+                    window.minimize_window();
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        self.sync_platform_settings();
         self.persist_ui_state_if_dirty();
         crate::motion::set_reduce_motion(self.fm.settings.reduce_motion);
         let palette = FmPalette::for_arke_theme(self.theme);

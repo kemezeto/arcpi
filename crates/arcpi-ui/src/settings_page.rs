@@ -2,8 +2,8 @@ use gpui::{canvas, div, img, prelude::*, px, AnyElement, Context, SharedString, 
 
 use crate::components::blinking_caret;
 use crate::components::{
-    button, card, icon, icon_button, keycap, segment_item, segmented_track, switch, ButtonSize,
-    ButtonVariant, IconButtonSize,
+    button, card, icon, icon_button, keycap, segment_item, segmented_track, switch,
+    switch_disabled, ButtonSize, ButtonVariant, IconButtonSize,
 };
 use crate::fm_state::{FmState, SettingsCategory, TabStripPlace};
 use crate::icons::LucideIcon;
@@ -425,7 +425,7 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::Cpu,
                         "登录 Windows 时启动",
-                        Some("在后台待命，不打开窗口"),
+                        Some("写入当前用户开机启动项；可通过右侧开关随时移除"),
                         fm.settings.launch_on_startup,
                         palette,
                         switch("st-startup", fm.settings.launch_on_startup, palette).on_click(
@@ -452,7 +452,7 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::Shield,
                         "关闭窗口后继续在后台运行",
-                        Some("关闭后，仍可在托盘快速唤起 ArcPi 工作台"),
+                        Some("关闭按钮/Alt+F4 时最小化到后台，并可从托盘菜单退出"),
                         !fm.settings.keep_running_in_bg,
                         palette,
                         switch("st-bg", fm.settings.keep_running_in_bg, palette).on_click(
@@ -688,7 +688,7 @@ fn render_category_body(
                 setting_row(
                     LucideIcon::Bell,
                     "审批请求提醒",
-                    Some("Agent 等待人工确认工具调用时发送桌面通知"),
+                    Some("后台会话等待人工确认工具调用时发送系统通知与应用内提示"),
                     false,
                     palette,
                     switch("st-notify-apr", fm.settings.notify_on_approval, palette).on_click(
@@ -702,7 +702,7 @@ fn render_category_body(
                 setting_row(
                     LucideIcon::Bell,
                     "任务完成提醒",
-                    Some("后台窗口执行完成时提示"),
+                    Some("后台会话完成回复时发送系统通知与应用内提示"),
                     false,
                     palette,
                     switch("st-notify-done", fm.settings.notify_on_complete, palette).on_click(
@@ -809,31 +809,37 @@ fn render_category_body(
                 palette,
             ))
             .into_any_element(),
-        SettingsCategory::Browser => info_module_card(
-            "浏览器集成",
-            vec![(
+        SettingsCategory::Browser => settings_group_card(
+            Some("浏览器集成"),
+            vec![setting_row(
                 LucideIcon::Globe,
                 "使用系统默认浏览器打开链接",
-                "对话中的外部链接交由系统浏览器处理",
-                keycap("默认开启", palette).into_any_element(),
+                Some("右侧网页标签通过系统浏览器打开 http/https 链接；关闭后禁止外部打开"),
+                false,
+                palette,
+                switch(
+                    "st-browser-external",
+                    fm.settings.browser_open_external,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.fm.settings.browser_open_external =
+                        !this.fm.settings.browser_open_external;
+                    cx.notify();
+                })),
             )],
             palette,
-        ),
+        )
+        .into_any_element(),
         SettingsCategory::Remote => settings_group_card(
             Some("主机与子系统"),
             vec![setting_row(
                 LucideIcon::Radio,
-                "自动探测 WSL2 发行版",
-                Some("启动时扫描本机 WSL2 并挂载至侧栏 WSL 节点"),
+                "自动探测 WSL2 发行版（未接入）",
+                Some("WSL 发行版探测尚未实现；当前仅支持手动输入 WSL 路径，开关暂不可用"),
                 false,
                 palette,
-                switch("st-wsl-auto", fm.settings.remote_wsl_auto_detect, palette).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.fm.settings.remote_wsl_auto_detect =
-                            !this.fm.settings.remote_wsl_auto_detect;
-                        cx.notify();
-                    }),
-                ),
+                switch_disabled("st-wsl-auto", fm.settings.remote_wsl_auto_detect, palette),
             )],
             palette,
         )
@@ -882,20 +888,15 @@ fn render_category_body(
             Some("上下文与记忆"),
             vec![setting_row(
                 LucideIcon::Brain,
-                "跨会话项目记忆",
-                Some("按项目维度保留会话摘要与偏好（本地偏好）"),
+                "跨会话项目记忆（未接入）",
+                Some("跨会话记忆尚未实现；当前会话上下文由各 Agent CLI 自身管理，开关暂不可用"),
                 false,
                 palette,
-                switch(
+                switch_disabled(
                     "st-mem",
                     fm.settings.remember_memory_across_sessions,
                     palette,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.fm.settings.remember_memory_across_sessions =
-                        !this.fm.settings.remember_memory_across_sessions;
-                    cx.notify();
-                })),
+                ),
             )],
             palette,
         )
@@ -952,19 +953,24 @@ fn render_category_body(
         ),
         SettingsCategory::Updates => settings_group_card(
             Some("版本更新"),
-            vec![setting_row(
-                LucideIcon::RefreshCw,
-                "自动检查更新",
-                Some("当前版本 v0.1.0"),
-                false,
-                palette,
-                switch("st-upd-auto", fm.settings.auto_check_updates, palette).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.fm.settings.auto_check_updates = !this.fm.settings.auto_check_updates;
-                        cx.notify();
-                    }),
+            vec![
+                setting_row(
+                    LucideIcon::RefreshCw,
+                    "自动检查更新（未接入）",
+                    Some("当前版本 v0.1.0；暂不联网检查更新，后续版本随发布渠道接入"),
+                    false,
+                    palette,
+                    switch_disabled("st-upd-auto", fm.settings.auto_check_updates, palette),
                 ),
-            )],
+                setting_row(
+                    LucideIcon::Info,
+                    "手动更新状态",
+                    Some("当前为本地手动发布模式：重新运行安装包即可覆盖升级"),
+                    false,
+                    palette,
+                    keycap("v0.1.0", palette),
+                ),
+            ],
             palette,
         )
         .into_any_element(),

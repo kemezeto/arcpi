@@ -7,7 +7,9 @@ use arcpi_adapters::{
 use arcpi_contract::{
     AgentCommand, AgentEventEnvelope, AgentKind, AppError, AppErrorCode, AppResult, SessionId,
 };
-use arcpi_ui::SessionRuntime;
+use arcpi_ui::{PlatformEvent, PlatformSettings, SessionRuntime, SystemNotification};
+
+use crate::platform::PlatformBridge;
 
 /// 将 `arcpi-adapters` 桥接给 `arcpi-ui::SessionRuntime`（保持单向依赖）。
 pub struct ProcessRuntimeBridge {
@@ -15,6 +17,7 @@ pub struct ProcessRuntimeBridge {
     terminals: HashMap<String, TerminalSession>,
     probe_tx: std::sync::mpsc::Sender<(String, AppResult<String>)>,
     probe_rx: std::sync::mpsc::Receiver<(String, AppResult<String>)>,
+    platform: PlatformBridge,
 }
 
 impl Default for ProcessRuntimeBridge {
@@ -25,6 +28,7 @@ impl Default for ProcessRuntimeBridge {
             terminals: HashMap::new(),
             probe_tx,
             probe_rx,
+            platform: PlatformBridge::new(),
         }
     }
 }
@@ -135,6 +139,22 @@ impl SessionRuntime for ProcessRuntimeBridge {
         self.terminals
             .get_mut(terminal_id)
             .is_some_and(TerminalSession::is_running)
+    }
+
+    fn sync_platform_settings(&mut self, settings: &PlatformSettings) {
+        self.platform.sync_settings(settings);
+    }
+
+    fn show_system_notification(&mut self, notification: &SystemNotification) {
+        self.platform.show_notification(notification);
+    }
+
+    fn take_platform_events(&mut self) -> Vec<PlatformEvent> {
+        self.platform.take_events()
+    }
+
+    fn open_external_url(&mut self, url: &str) -> AppResult<()> {
+        self.platform.open_url(url)
     }
 }
 

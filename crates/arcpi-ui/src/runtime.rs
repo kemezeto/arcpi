@@ -1,5 +1,33 @@
 use arcpi_contract::{AgentCommand, AgentEventEnvelope, AgentKind, AppResult, SessionId};
 
+/// 需要由平台层真实应用的偏好集合（启动项、托盘、后台与通知）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PlatformSettings {
+    pub launch_on_startup: bool,
+    pub show_tray_icon: bool,
+    pub keep_running_in_bg: bool,
+    pub notify_on_approval: bool,
+    pub notify_on_complete: bool,
+}
+
+/// 系统原生通知请求（不包含任何凭据或环境变量）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemNotification {
+    pub title: String,
+    pub body: String,
+    pub session_key: String,
+}
+
+/// 平台层回传给 UI 的事件（托盘菜单/通知点击/退出）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlatformEvent {
+    ShowMainWindow,
+    ShowSettings,
+    OpenSession(String),
+    QuitRequested,
+    Error(String),
+}
+
 /// UI 层与进程适配层之间的边界接口（保持 arcpi-ui 不依赖 arcpi-adapters，见 specs/project.md P3）。
 pub trait SessionRuntime: Send {
     fn ensure_started(&mut self, kind: AgentKind, start_cmd: &AgentCommand) -> AppResult<()>;
@@ -54,6 +82,30 @@ pub trait SessionRuntime: Send {
         let _ = terminal_id;
         false
     }
+
+    /// 把设置页中的平台相关偏好同步到宿主（启动项/托盘/后台常驻）。
+    fn sync_platform_settings(&mut self, settings: &PlatformSettings) {
+        let _ = settings;
+    }
+
+    /// 发送系统原生通知（失败时静默降级，不阻塞 UI）。
+    fn show_system_notification(&mut self, notification: &SystemNotification) {
+        let _ = notification;
+    }
+
+    /// 获取平台事件（托盘菜单、通知点击等），由 UI 轮询消费。
+    fn take_platform_events(&mut self) -> Vec<PlatformEvent> {
+        Vec::new()
+    }
+
+    /// 通过系统默认浏览器打开外部链接（仅允许 http/https）。
+    fn open_external_url(&mut self, url: &str) -> AppResult<()> {
+        let _ = url;
+        Err(arcpi_contract::AppError::new(
+            arcpi_contract::AppErrorCode::AdapterProtocolError,
+            "当前运行时不支持打开外部链接",
+        ))
+    }
 }
 
 /// 测试/离线占位运行时。
@@ -74,4 +126,22 @@ impl SessionRuntime for NoopRuntime {
     }
 
     fn stop_session(&mut self, _session_id: &SessionId) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noop_runtime_platform_hooks_degrade_gracefully() {
+        let mut runtime = NoopRuntime;
+        runtime.sync_platform_settings(&PlatformSettings::default());
+        runtime.show_system_notification(&SystemNotification {
+            title: "t".to_owned(),
+            body: "b".to_owned(),
+            session_key: "k".to_owned(),
+        });
+        assert!(runtime.take_platform_events().is_empty());
+        assert!(runtime.open_external_url("https://example.com").is_err());
+    }
 }
