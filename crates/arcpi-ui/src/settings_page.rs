@@ -853,7 +853,7 @@ fn render_category_body(
                 ],
                 palette,
             ))
-            .child(profiles_card(fm, palette))
+            .child(profiles_card(fm, palette, cx))
             .into_any_element(),
         SettingsCategory::ModelApi => info_module_card(
             "模型与 API 配置",
@@ -975,13 +975,10 @@ fn info_module_card(
     .into_any_element()
 }
 
-/// 展示自 SQLite `agent_profiles` 恢复的真实 Agent 模板（名称 / 可执行文件 / 版本）。
-fn profiles_card(fm: &FmState, palette: &FmPalette) -> AnyElement {
+/// 展示并管理自 SQLite `agent_profiles` 恢复的真实 Agent 模板（新增 / 编辑 / 检测 / 删除）。
+fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>) -> AnyElement {
     use arcpi_contract::AgentKind;
 
-    if fm.profiles.is_empty() {
-        return div().into_any_element();
-    }
     let rows: Vec<AnyElement> = fm
         .profiles
         .iter()
@@ -1000,6 +997,9 @@ fn profiles_card(fm: &FmState, palette: &FmPalette) -> AnyElement {
                 profile.executable,
                 profile.permission_mode.as_str()
             );
+            let probe_id = profile.id.clone();
+            let edit_for_click = profile.clone();
+            let delete_id = profile.id.clone();
             div()
                 .relative()
                 .w_full()
@@ -1035,11 +1035,87 @@ fn profiles_card(fm: &FmState, palette: &FmPalette) -> AnyElement {
                                 ),
                         ),
                 )
-                .child(keycap("已加载", palette))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(S_6))
+                        .child(
+                            button(
+                                format!("profile-probe-{}", profile.id.as_str()),
+                                "检测",
+                                None,
+                                ButtonVariant::Standard,
+                                ButtonSize::Small,
+                                palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.probe_profile(probe_id.clone(), cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            button(
+                                format!("profile-edit-{}", profile.id.as_str()),
+                                "编辑",
+                                None,
+                                ButtonVariant::Standard,
+                                ButtonSize::Small,
+                                palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.fm.open_profile_editor(Some(&edit_for_click));
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            button(
+                                format!("profile-del-{}", profile.id.as_str()),
+                                "删除",
+                                None,
+                                ButtonVariant::QuietDanger,
+                                ButtonSize::Small,
+                                palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.delete_profile_persisted(delete_id.clone(), cx);
+                                },
+                            )),
+                        ),
+                )
                 .into_any_element()
         })
         .collect();
-    settings_group_card(Some("已配置的 Agent 模板"), rows, palette).into_any_element()
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(S_8))
+        .child(
+            div().flex().justify_end().child(
+                button(
+                    "profile-add",
+                    "新增模板",
+                    Some(LucideIcon::Plus),
+                    ButtonVariant::Standard,
+                    ButtonSize::Small,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.fm.open_profile_editor(None);
+                    cx.notify();
+                })),
+            ),
+        )
+        .child(settings_group_card(
+            Some("已配置的 Agent 模板"),
+            rows,
+            palette,
+        ))
+        .into_any_element()
 }
 
 fn shortcut_row(label: &'static str, key: &'static str, palette: &FmPalette) -> AnyElement {

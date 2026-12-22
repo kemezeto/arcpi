@@ -6,6 +6,14 @@ pub trait SessionRuntime: Send {
     fn send_command(&mut self, session_id: &SessionId, cmd: AgentCommand) -> AppResult<()>;
     fn drain_events(&mut self) -> Vec<AgentEventEnvelope>;
     fn stop_session(&mut self, session_id: &SessionId);
+    /// 后台/适配器层检测可执行文件版本，UI 层不直接 spawn 子进程（P3）。
+    fn probe_executable(&mut self, executable: &str) -> AppResult<String> {
+        let _ = executable;
+        Err(arcpi_contract::AppError::new(
+            arcpi_contract::AppErrorCode::AdapterProtocolError,
+            "当前运行时不支持可执行文件检测",
+        ))
+    }
 }
 
 /// 测试/离线占位运行时。

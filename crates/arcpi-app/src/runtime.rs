@@ -65,6 +65,10 @@ impl SessionRuntime for ProcessRuntimeBridge {
             session.terminate();
         }
     }
+
+    fn probe_executable(&mut self, executable: &str) -> AppResult<String> {
+        arcpi_adapters::probe::probe_executable_version(executable)
+    }
 }
 
 #[cfg(test)]

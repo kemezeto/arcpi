@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-use arcpi_contract::{AgentEvent, AgentKind, ApprovalKind, PinState, SessionId, SpaceId};
+use arcpi_contract::{
+    AgentEvent, AgentKind, ApprovalKind, PermissionMode, PinState, ProfileId, SessionId, SpaceId,
+};
 use arcpi_core::{AgentProfileRecord, AppCore};
 
 pub use crate::fm_files::{
@@ -1485,6 +1487,21 @@ pub enum FmOverlay {
         session_id: u64,
         action: SessionConfirmAction,
     },
+    ProfileEditorModal(Box<ProfileEditorState>),
+}
+
+/// Agent 模板编辑弹窗状态。
+#[derive(Debug, Clone)]
+pub struct ProfileEditorState {
+    pub profile_id: Option<ProfileId>,
+    pub kind: AgentKind,
+    pub name: TextFieldState,
+    pub executable: TextFieldState,
+    pub model: TextFieldState,
+    pub extra_args: TextFieldState,
+    pub permission_mode: PermissionMode,
+    pub focus: usize,
+    pub error: Option<String>,
 }
 
 /// 运行中会话需要二次确认的归档/删除操作。
@@ -3650,6 +3667,41 @@ impl FmState {
             }
         }
         out
+    }
+
+    /// 打开 Agent 模板编辑器（`None` 为新增）。
+    pub fn open_profile_editor(&mut self, profile: Option<&AgentProfileRecord>) {
+        let mut name = TextFieldState::new("模板名称");
+        let mut executable = TextFieldState::new("可执行文件（如 claude / codex / pi）");
+        let mut model = TextFieldState::new("默认模型（可选）");
+        let mut extra_args = TextFieldState::new("附加参数（空格分隔，可选）");
+        let (profile_id, kind, permission_mode) = match profile {
+            Some(p) => {
+                name.set_value(p.name.clone());
+                executable.set_value(p.executable.clone());
+                if let Some(m) = p.default_model.as_ref() {
+                    model.set_value(m.clone());
+                }
+                if !p.extra_args.is_empty() {
+                    extra_args.set_value(p.extra_args.join(" "));
+                }
+                (Some(p.id.clone()), p.kind, p.permission_mode)
+            }
+            None => (None, AgentKind::Claude, PermissionMode::Manual),
+        };
+        self.overlay = Some(FmOverlay::ProfileEditorModal(Box::new(
+            ProfileEditorState {
+                profile_id,
+                kind,
+                name,
+                executable,
+                model,
+                extra_args,
+                permission_mode,
+                focus: 0,
+                error: None,
+            },
+        )));
     }
 
     fn record_op(&mut self, label: &str, detail: String) {

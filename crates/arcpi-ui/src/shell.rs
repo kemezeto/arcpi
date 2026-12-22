@@ -1,5 +1,6 @@
 use arcpi_contract::{
-    AgentCommand, AgentKind, ApprovalDecision, MessageId, PermissionMode, SessionId, SessionStatus,
+    AgentCommand, AgentKind, ApprovalDecision, MessageId, PermissionMode, ProfileId, SessionId,
+    SessionStatus,
 };
 use arcpi_core::{AppCore, ThemeMode};
 use gpui::{
@@ -24,9 +25,9 @@ use crate::file_changes_view::ChangeAnimState;
 use crate::fm_state::{
     clamp_menu_pos, clamp_menu_pos_above, clamp_menu_pos_above_right, composer_popover_pos,
     ApprovalMode, AuxiliaryPanel, ChatMessageItem, ComposerProbes, FmOverlay, FmState, HostKind,
-    MockEntry, PaletteTarget, PopoverAlign, PopoverBaseline, ProjectSortMode, SessionConfirmAction,
-    SessionSortMode, SidebarSectionConfig, SidebarSectionId, SortDir, SortField, TabKind,
-    TabStripPlace, ToastNotice, ViewMode,
+    MockEntry, PaletteTarget, PopoverAlign, PopoverBaseline, ProfileEditorState, ProjectSortMode,
+    SessionConfirmAction, SessionSortMode, SidebarSectionConfig, SidebarSectionId, SortDir,
+    SortField, TabKind, TabStripPlace, ToastNotice, ViewMode,
 };
 use crate::fm_views::{
     render_alt_view, render_details_view, render_entry_icon, render_folder_icon,
@@ -833,6 +834,154 @@ impl ArcPiShell {
         }
     }
 
+    pub(crate) fn focus_profile_field(&mut self, idx: usize) {
+        if let Some(FmOverlay::ProfileEditorModal(state)) = &mut self.fm.overlay {
+            state.focus = idx.min(3);
+        }
+    }
+
+    fn refresh_profiles(&mut self) {
+        self.fm.profiles = self.core.list_profiles(50).unwrap_or_default();
+    }
+
+    fn save_profile_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(FmOverlay::ProfileEditorModal(state)) = self.fm.overlay.take() else {
+            return;
+        };
+        let ProfileEditorState {
+            profile_id,
+            kind,
+            name,
+            executable,
+            model,
+            extra_args,
+            permission_mode,
+            focus,
+            error: _,
+        } = *state;
+        let model_value = {
+            let trimmed = model.value.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        };
+        let args: Vec<String> = extra_args
+            .value
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let result = match &profile_id {
+            Some(id) => self.core.update_profile(
+                id,
+                kind,
+                &name.value,
+                &executable.value,
+                model_value,
+                permission_mode,
+                args,
+            ),
+            None => self.core.create_profile(
+                kind,
+                &name.value,
+                &executable.value,
+                model_value,
+                permission_mode,
+                args,
+            ),
+        };
+        match result {
+            Ok(_) => {
+                self.refresh_profiles();
+                self.fm.overlay = None;
+                self.fm.toast = Some(ToastNotice {
+                    message: "已保存 Agent 模板".to_owned(),
+                    can_undo: false,
+                });
+            }
+            Err(err) => {
+                self.fm.overlay = Some(FmOverlay::ProfileEditorModal(Box::new(
+                    ProfileEditorState {
+                        profile_id,
+                        kind,
+                        name,
+                        executable,
+                        model,
+                        extra_args,
+                        permission_mode,
+                        focus,
+                        error: Some(err.message),
+                    },
+                )));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn probe_profile(&mut self, profile_id: ProfileId, cx: &mut Context<Self>) {
+        let Some(profile) = self
+            .fm
+            .profiles
+            .iter()
+            .find(|profile| profile.id == profile_id)
+            .cloned()
+        else {
+            return;
+        };
+        match self.runtime.probe_executable(&profile.executable) {
+            Ok(version) => match self.core.mark_profile_verified(&profile_id, &version) {
+                Ok(_) => {
+                    self.refresh_profiles();
+                    self.fm.toast = Some(ToastNotice {
+                        message: format!("{} 检测通过：{}", profile.name, version),
+                        can_undo: false,
+                    });
+                }
+                Err(err) => {
+                    self.fm.toast = Some(ToastNotice {
+                        message: format!("保存检测结果失败：{}", err.message),
+                        can_undo: false,
+                    });
+                }
+            },
+            Err(err) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: err.message,
+                    can_undo: false,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn delete_profile_persisted(
+        &mut self,
+        profile_id: ProfileId,
+        cx: &mut Context<Self>,
+    ) {
+        match self.core.delete_profile(&profile_id) {
+            Ok(deleted) => {
+                self.refresh_profiles();
+                self.fm.toast = Some(ToastNotice {
+                    message: if deleted {
+                        "已删除 Agent 模板".to_owned()
+                    } else {
+                        "Agent 模板不存在".to_owned()
+                    },
+                    can_undo: false,
+                });
+            }
+            Err(err) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("删除模板失败：{}", err.message),
+                    can_undo: false,
+                });
+            }
+        }
+        cx.notify();
+    }
+
     fn request_session_archive(
         &mut self,
         project_id: u64,
@@ -1373,6 +1522,14 @@ impl ArcPiShell {
             | Some(FmOverlay::RenameProjectModal { input, .. })
             | Some(FmOverlay::RenameSessionModal { input, .. })
             | Some(FmOverlay::NewFolderModal { input }) => return Some(input),
+            Some(FmOverlay::ProfileEditorModal(state)) => {
+                return Some(match state.focus {
+                    0 => &state.name,
+                    1 => &state.executable,
+                    2 => &state.model,
+                    _ => &state.extra_args,
+                })
+            }
             Some(FmOverlay::NewChatProjectMenu) if self.fm.new_chat.project_search_focused => {
                 return Some(&self.fm.new_chat.project_search);
             }
@@ -1416,6 +1573,7 @@ impl ArcPiShell {
                     | FmOverlay::RenameProjectModal { .. }
                     | FmOverlay::RenameSessionModal { .. }
                     | FmOverlay::NewFolderModal { .. }
+                    | FmOverlay::ProfileEditorModal(_)
             )
         );
         if has_modal_input {
@@ -1425,6 +1583,12 @@ impl ArcPiShell {
                 | Some(FmOverlay::RenameProjectModal { input, .. })
                 | Some(FmOverlay::RenameSessionModal { input, .. })
                 | Some(FmOverlay::NewFolderModal { input }) => Some(input),
+                Some(FmOverlay::ProfileEditorModal(state)) => Some(match state.focus {
+                    0 => &mut state.name,
+                    1 => &mut state.executable,
+                    2 => &mut state.model,
+                    _ => &mut state.extra_args,
+                }),
                 _ => None,
             };
         }
@@ -1580,6 +1744,41 @@ impl ArcPiShell {
                     session_id,
                     input,
                 });
+                cx.notify();
+                return;
+            }
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::ProfileEditorModal(_))) {
+            if let Some(FmOverlay::ProfileEditorModal(mut state)) = self.fm.overlay.take() {
+                if key == "escape" {
+                    self.fm.overlay = None;
+                    cx.notify();
+                    return;
+                }
+                if key == "enter" {
+                    state.error = None;
+                    self.fm.overlay = Some(FmOverlay::ProfileEditorModal(state));
+                    self.save_profile_editor(cx);
+                    return;
+                }
+                if key == "tab" {
+                    state.focus = if shift {
+                        (state.focus + 3) % 4
+                    } else {
+                        (state.focus + 1) % 4
+                    };
+                } else {
+                    let field = match state.focus {
+                        0 => &mut state.name,
+                        1 => &mut state.executable,
+                        2 => &mut state.model,
+                        _ => &mut state.extra_args,
+                    };
+                    Self::handle_text_key(field, key, shift, ctrl, alt, window, cx);
+                    state.error = None;
+                }
+                self.fm.overlay = Some(FmOverlay::ProfileEditorModal(state));
                 cx.notify();
                 return;
             }
@@ -3787,6 +3986,173 @@ impl ArcPiShell {
         let prefs = self.fm.prefs_for(&cur_path);
 
         let content = match overlay {
+            FmOverlay::ProfileEditorModal(state) => {
+                let kind_label = match state.kind {
+                    AgentKind::Claude => "Claude Code",
+                    AgentKind::Codex => "Codex",
+                    AgentKind::Pi => "Pi",
+                };
+                let permission_label = match state.permission_mode {
+                    PermissionMode::Manual => "手动审批",
+                    PermissionMode::AcceptEdits => "自动接受编辑",
+                    PermissionMode::ReadOnly => "只读",
+                };
+                let title = if state.profile_id.is_some() {
+                    "编辑 Agent 模板"
+                } else {
+                    "新增 Agent 模板"
+                };
+                dialog_surface(DIALOG_W, &palette)
+                    .p(px(S_20))
+                    .gap(px(S_12))
+                    .child(
+                        div()
+                            .text_size(px(FS_15))
+                            .font_weight(FW_STRONG)
+                            .text_color(palette.text())
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(S_8))
+                            .child(
+                                button(
+                                    "profiledlg-kind",
+                                    format!("类型：{kind_label}"),
+                                    None,
+                                    ButtonVariant::Standard,
+                                    ButtonSize::Small,
+                                    &palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if let Some(FmOverlay::ProfileEditorModal(state)) =
+                                            &mut this.fm.overlay
+                                        {
+                                            state.kind = match state.kind {
+                                                AgentKind::Claude => AgentKind::Codex,
+                                                AgentKind::Codex => AgentKind::Pi,
+                                                AgentKind::Pi => AgentKind::Claude,
+                                            };
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                button(
+                                    "profiledlg-perm",
+                                    format!("权限：{permission_label}"),
+                                    None,
+                                    ButtonVariant::Standard,
+                                    ButtonSize::Small,
+                                    &palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if let Some(FmOverlay::ProfileEditorModal(state)) =
+                                            &mut this.fm.overlay
+                                        {
+                                            state.permission_mode = match state.permission_mode {
+                                                PermissionMode::Manual => {
+                                                    PermissionMode::AcceptEdits
+                                                }
+                                                PermissionMode::AcceptEdits => {
+                                                    PermissionMode::ReadOnly
+                                                }
+                                                PermissionMode::ReadOnly => PermissionMode::Manual,
+                                            };
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(profile_field_row(
+                        0,
+                        "名称",
+                        &state.name,
+                        state.focus,
+                        &palette,
+                        window,
+                        cx,
+                    ))
+                    .child(profile_field_row(
+                        1,
+                        "可执行文件",
+                        &state.executable,
+                        state.focus,
+                        &palette,
+                        window,
+                        cx,
+                    ))
+                    .child(profile_field_row(
+                        2,
+                        "默认模型（可选）",
+                        &state.model,
+                        state.focus,
+                        &palette,
+                        window,
+                        cx,
+                    ))
+                    .child(profile_field_row(
+                        3,
+                        "附加参数（空格分隔，可选）",
+                        &state.extra_args,
+                        state.focus,
+                        &palette,
+                        window,
+                        cx,
+                    ))
+                    .when_some(state.error.clone(), |el, msg| {
+                        el.child(
+                            div()
+                                .text_size(px(FS_12))
+                                .text_color(palette.danger)
+                                .child(msg),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(S_8))
+                            .child(
+                                button(
+                                    "profiledlg-cancel",
+                                    "取消",
+                                    None,
+                                    ButtonVariant::Standard,
+                                    ButtonSize::Regular,
+                                    &palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.fm.overlay = None;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                button(
+                                    "profiledlg-save",
+                                    "保存",
+                                    None,
+                                    ButtonVariant::Primary,
+                                    ButtonSize::Regular,
+                                    &palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.save_profile_editor(cx);
+                                    },
+                                )),
+                            ),
+                    )
+                    .into_any_element()
+            }
             FmOverlay::ConfirmSessionAction {
                 project_id,
                 session_id,
@@ -4932,6 +5298,37 @@ impl ArcPiShell {
     }
 }
 
+fn profile_field_row(
+    idx: usize,
+    label: &'static str,
+    input: &TextFieldState,
+    focus: usize,
+    palette: &FmPalette,
+    window: &Window,
+    cx: &mut Context<ArcPiShell>,
+) -> AnyElement {
+    let boxed = input.render_box_with_id(
+        SharedString::from(format!("profile-field-{idx}")),
+        Some(idx),
+        palette,
+        focus == idx,
+        window,
+        cx,
+    );
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(S_4))
+        .child(
+            div()
+                .text_size(px(FS_12))
+                .text_color(palette.text_muted())
+                .child(label),
+        )
+        .child(boxed)
+        .into_any_element()
+}
+
 impl Render for ArcPiShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.persist_ui_state_if_dirty();
@@ -5137,6 +5534,7 @@ impl Render for ArcPiShell {
                                 | FmOverlay::RenameSessionModal { .. }
                                 | FmOverlay::NewFolderModal { .. }
                                 | FmOverlay::ConfirmSessionAction { .. }
+                                | FmOverlay::ProfileEditorModal(_)
                         )
                     );
                     if !modal_overlay && this.active_text_field().is_some() {
