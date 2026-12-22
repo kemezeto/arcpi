@@ -373,7 +373,6 @@ pub(crate) fn render_model_menu(
         .border_1()
         .border_color(palette.line_strong())
         .shadow(palette.elev_menu())
-        .overflow_hidden()
         .flex()
         // 左侧 Agent 图标轨
         .child(
@@ -875,7 +874,6 @@ pub(crate) fn render_project_menu(
         .border_1()
         .border_color(palette.line_strong())
         .shadow(palette.elev_menu())
-        .overflow_hidden()
         .flex()
         .flex_col()
         // 搜索栏

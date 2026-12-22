@@ -57,7 +57,6 @@ pub(crate) fn render_git_menu(
         .border_1()
         .border_color(palette.line_strong())
         .shadow(palette.elev_menu())
-        .overflow_hidden()
         .flex()
         .flex_col()
         // 搜索框
@@ -277,7 +276,7 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
 
     div()
         .w(px(300.0))
-        .rounded(px(14.0))
+        .rounded(px(12.0))
         .bg(palette.overlay())
         .border_1()
         .border_color(palette.line_strong())
@@ -469,12 +468,11 @@ pub(crate) fn render_context_menu(fm: &FmState, palette: &FmPalette) -> AnyEleme
 
     div()
         .w(px(336.0))
-        .rounded(px(14.0))
+        .rounded(px(12.0))
         .bg(palette.overlay())
         .border_1()
         .border_color(palette.line_strong())
         .shadow(palette.elev_menu())
-        .overflow_hidden()
         .flex()
         .flex_col()
         // 上部：标题 + 模型徽章 + 多段进度条

@@ -257,8 +257,9 @@ pub fn dialog_surface(width_px: f32, palette: &FmPalette) -> Div {
         .w(px(width_px))
         .rounded(px(R_12))
         .bg(palette.overlay())
+        .border_1()
+        .border_color(palette.line())
         .shadow(palette.elev_3())
-        .overflow_hidden()
         .flex()
         .flex_col()
 }

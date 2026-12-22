@@ -12,6 +12,7 @@ pub mod runtime;
 pub mod settings_page;
 pub mod shell;
 pub mod theme;
+pub mod trace_view;
 
 pub use icons::{
     agent_icon_path, list_agent_assets, list_lucide_assets, load_agent_asset, load_lucide_asset,

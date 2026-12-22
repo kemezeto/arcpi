@@ -129,7 +129,7 @@ impl ArcPiShell {
             theme: ArkeTheme::from_mode(mode),
             fm,
             chat_scroll: ScrollHandle::new(),
-            nav_wave_spring: SpringValue::new(12.0, SpringSpec::SNAPPY),
+            nav_wave_spring: SpringValue::new(0.0, SpringSpec::SNAPPY),
             nav_open_spring: SpringValue::new(0.0, SpringSpec::SMOOTH),
         }
     }
@@ -3344,14 +3344,11 @@ impl Render for ArcPiShell {
         {
             let key = self.fm.active_tab().path.clone();
             let (nav_active_idx, count, nav_hover_tick, nav_open) = self.fm.chat_nav_metrics(&key);
-            let tick_count = 24usize;
-            let active_tick = if count <= 1 {
-                tick_count / 2
-            } else {
-                (nav_active_idx * (tick_count - 1)) / (count - 1)
-            };
-            let target_wave = nav_hover_tick.unwrap_or(active_tick) as f32;
-            let target_open = if nav_open { 1.0 } else { 0.0 };
+            let active_tick = nav_active_idx.min(count.saturating_sub(1));
+            let target_wave = nav_hover_tick
+                .map(|t| t.min(count.saturating_sub(1)))
+                .unwrap_or(active_tick) as f32;
+            let target_open = if count > 0 && nav_open { 1.0 } else { 0.0 };
             self.nav_wave_spring.set_target(target_wave);
             self.nav_open_spring.set_target(target_open);
             (
