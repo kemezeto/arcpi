@@ -45,20 +45,38 @@ pub fn ensure_space_and_profile_for(
     cwd: &str,
     project_name: &str,
 ) -> AppResult<(SpaceId, ProfileId)> {
-    let profile_id = match core.list_profiles(50)?.into_iter().find(|p| p.kind == kind) {
-        Some(profile) => profile.id,
-        None => {
-            let (name, executable) = agent_default_profile(kind);
-            core.create_profile(
-                kind,
-                name,
-                executable,
-                None,
-                PermissionMode::Manual,
-                Vec::new(),
-            )?
-            .id
-        }
+    ensure_space_and_profile_with(core, kind, None, cwd, project_name)
+}
+
+/// 复用或创建 Space 与指定 Profile；显式 `preferred_profile` 必须存在且类型匹配，否则按类型回退。
+pub fn ensure_space_and_profile_with(
+    core: &mut AppCore,
+    kind: AgentKind,
+    preferred_profile: Option<&ProfileId>,
+    cwd: &str,
+    project_name: &str,
+) -> AppResult<(SpaceId, ProfileId)> {
+    let explicit = preferred_profile
+        .and_then(|id| core.get_profile(id).ok().flatten())
+        .filter(|profile| profile.kind == kind)
+        .map(|profile| profile.id);
+    let profile_id = match explicit {
+        Some(id) => id,
+        None => match core.list_profiles(50)?.into_iter().find(|p| p.kind == kind) {
+            Some(profile) => profile.id,
+            None => {
+                let (name, executable) = agent_default_profile(kind);
+                core.create_profile(
+                    kind,
+                    name,
+                    executable,
+                    None,
+                    PermissionMode::Manual,
+                    Vec::new(),
+                )?
+                .id
+            }
+        },
     };
 
     let space_id = match core.find_space_by_root_dir(cwd)? {
@@ -116,7 +134,20 @@ impl ClaudeLiveStore {
         project_name: &str,
         title: &str,
     ) -> AppResult<SessionRecord> {
-        let (space_id, profile_id) = ensure_space_and_profile_for(core, kind, cwd, project_name)?;
+        self.create_agent_session_with_profile(core, kind, None, cwd, project_name, title)
+    }
+
+    pub fn create_agent_session_with_profile(
+        &mut self,
+        core: &mut AppCore,
+        kind: AgentKind,
+        preferred_profile: Option<&ProfileId>,
+        cwd: &str,
+        project_name: &str,
+        title: &str,
+    ) -> AppResult<SessionRecord> {
+        let (space_id, profile_id) =
+            ensure_space_and_profile_with(core, kind, preferred_profile, cwd, project_name)?;
         core.create_session(&space_id, &profile_id, title, cwd)
     }
 
@@ -701,6 +732,8 @@ pub fn restore_thread_from_core(
         nav_active_idx: 0,
         nav_hover_tick: None,
         nav_items: Vec::new(),
+        render_limit: 80,
+        expanded_long_messages: std::collections::HashSet::new(),
         git_repo_path: None,
         git_branch: None,
         git_ahead: 0,
@@ -720,6 +753,9 @@ pub fn restore_thread_from_core(
         pending_approvals,
         last_error: session.last_error,
         db_session_id: Some(session_id.clone()),
+        launch_profile_id: None,
+        launch_model: None,
+        launch_permission: None,
     };
     thread.sync_nav_items();
     Ok(thread)
@@ -1442,5 +1478,50 @@ mod tests {
             .expect("assistant");
         assert_eq!(msg.status, "interrupted");
         assert_eq!(msg.content, "before crash");
+    }
+
+    #[test]
+    fn create_agent_session_with_profile_uses_selected_profile() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = cwd_string();
+        let first = core
+            .create_profile(
+                AgentKind::Claude,
+                "默认模板",
+                "claude",
+                Some("model-a".to_owned()),
+                PermissionMode::Manual,
+                Vec::new(),
+            )
+            .expect("profile");
+        let second = core
+            .create_profile(
+                AgentKind::Claude,
+                "自定义模板",
+                "claude-custom",
+                Some("model-b".to_owned()),
+                PermissionMode::AcceptEdits,
+                vec!["--extra".to_owned()],
+            )
+            .expect("profile");
+        let mut store = ClaudeLiveStore::new();
+        let session = store
+            .create_agent_session_with_profile(
+                &mut core,
+                AgentKind::Claude,
+                Some(&second.id),
+                &cwd,
+                "arcpi",
+                "指定模板测试",
+            )
+            .expect("create session");
+        assert_eq!(session.profile_id, second.id);
+        assert_ne!(session.profile_id, first.id);
+        let saved = core
+            .get_profile(&session.profile_id)
+            .expect("get profile")
+            .expect("profile exists");
+        assert_eq!(saved.default_model.as_deref(), Some("model-b"));
+        assert_eq!(saved.permission_mode, PermissionMode::AcceptEdits);
     }
 }

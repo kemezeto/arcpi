@@ -1,13 +1,15 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use arcpi_contract::{AppError, AppErrorCode, AppResult, PinState, SessionId};
+use arcpi_contract::{
+    AppError, AppErrorCode, AppResult, PermissionMode, PinState, ProfileId, SessionId,
+};
 use arcpi_core::{AppCore, LayoutStateRecord};
 use serde::{Deserialize, Serialize};
 
 use crate::fm_state::{
-    FmState, HostKind, RightPanelMode, RightPanelTab, SessionSortMode, SettingsState, TabKind,
-    TabStripPlace, UndoAction,
+    FmState, HostKind, RightPanelMode, RightPanelTab, SessionLaunchSnapshot, SessionSortMode,
+    SettingsState, TabKind, TabStripPlace, UndoAction,
 };
 use crate::live_session::ensure_space_and_profile;
 
@@ -182,6 +184,31 @@ fn parse_right_panel_mode(raw: &str) -> Option<RightPanelMode> {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PersistedSessionLaunch {
+    pub profile_id: Option<String>,
+    pub model: Option<String>,
+    pub permission: Option<String>,
+}
+
+fn permission_str(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Manual => "manual",
+        PermissionMode::AcceptEdits => "accept_edits",
+        PermissionMode::ReadOnly => "read_only",
+    }
+}
+
+fn parse_permission_mode(raw: &str) -> Option<PermissionMode> {
+    match raw {
+        "manual" => Some(PermissionMode::Manual),
+        "accept_edits" => Some(PermissionMode::AcceptEdits),
+        "read_only" => Some(PermissionMode::ReadOnly),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PersistedUiState {
@@ -196,6 +223,7 @@ pub struct PersistedUiState {
     pub pane_ratios: Vec<f32>,
     pub maximized_pane_tab: Option<String>,
     pub project_prefs: HashMap<String, ProjectUiPrefs>,
+    pub session_launch: HashMap<String, PersistedSessionLaunch>,
 }
 
 pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
@@ -246,6 +274,23 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
                 .map(|tab| tab.chat_key().to_owned())
         }),
         project_prefs,
+        session_launch: fm
+            .launch_snapshots
+            .iter()
+            .map(|(key, snapshot)| {
+                (
+                    key.clone(),
+                    PersistedSessionLaunch {
+                        profile_id: snapshot
+                            .profile_id
+                            .as_ref()
+                            .map(|id| id.as_str().to_owned()),
+                        model: snapshot.model.clone(),
+                        permission: snapshot.permission.map(permission_str).map(str::to_owned),
+                    },
+                )
+            })
+            .collect(),
     }
 }
 
@@ -369,6 +414,19 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
                 }
             }
         }
+    }
+
+    for (key, persisted) in &loaded.ui.session_launch {
+        let snapshot = SessionLaunchSnapshot {
+            profile_id: persisted.profile_id.as_deref().map(ProfileId::from_raw),
+            model: persisted.model.clone(),
+            permission: persisted
+                .permission
+                .as_deref()
+                .and_then(parse_permission_mode),
+        };
+        fm.launch_snapshots.insert(key.clone(), snapshot);
+        fm.apply_launch_snapshot_to_thread(key);
     }
 
     // 右侧拓展栏标签在激活会话恢复之后再重建，确保 Files 标签能从当前项目目录读取内容
@@ -657,9 +715,7 @@ pub fn apply_undo(core: &mut AppCore, fm: &FmState, action: &UndoAction) {
                 }
             }
         }
-        UndoAction::RestoreArchivedProject { .. }
-        | UndoAction::RestoreCreated { .. }
-        | UndoAction::RestoreDeleted { .. } => {}
+        UndoAction::RestoreArchivedProject { .. } => {}
     }
 }
 
@@ -1027,5 +1083,43 @@ mod tests {
         let modes: Vec<RightPanelMode> = fm2.right_panel.tabs.iter().map(|t| t.mode).collect();
         assert!(!modes.contains(&RightPanelMode::Apps));
         assert!(modes.contains(&RightPanelMode::Terminal));
+    }
+
+    #[test]
+    fn session_launch_snapshot_persists_and_applies_to_restored_thread() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = cwd_string();
+        let session_id = create_persisted_session(&mut core, &cwd, "快照会话");
+        let mut fm = FmState::new();
+        fm.restore_sessions_from_core(&core);
+        let (project_name, title, agent) = fm
+            .find_project_session_by_db_id(&session_id)
+            .expect("sidebar session");
+        fm.open_session_tab_with_core(&project_name, &title, &agent, &session_id, &core)
+            .expect("open session");
+        let key = session_id.as_str().to_owned();
+        let profile_id = ProfileId::from_raw("profile-snapshot-1");
+        fm.set_session_launch_snapshot(
+            &key,
+            SessionLaunchSnapshot {
+                profile_id: Some(profile_id.clone()),
+                model: Some("gpt-5.3-codex".to_owned()),
+                permission: Some(PermissionMode::AcceptEdits),
+            },
+        );
+        let ui = snapshot_ui_state(&fm, 300.0);
+        let layout = build_layout_record(&fm, 300.0);
+        persist_ui_state(&mut core, &ui, &layout).expect("persist");
+
+        let mut fm2 = FmState::new();
+        fm2.restore_sessions_from_core(&core);
+        restore_ui_state(&core, &mut fm2);
+        let snapshot = fm2.launch_snapshots.get(&key).expect("snapshot restored");
+        assert_eq!(snapshot.profile_id.as_ref(), Some(&profile_id));
+        assert_eq!(snapshot.model.as_deref(), Some("gpt-5.3-codex"));
+        assert_eq!(snapshot.permission, Some(PermissionMode::AcceptEdits));
+        let thread = fm2.chat_threads.get(&key).expect("restored thread");
+        assert_eq!(thread.launch_model.as_deref(), Some("gpt-5.3-codex"));
+        assert_eq!(thread.launch_permission, Some(PermissionMode::AcceptEdits));
     }
 }

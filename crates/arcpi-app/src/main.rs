@@ -6,6 +6,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use arcpi_contract::{AgentKind, AppResult, PermissionMode};
 use arcpi_core::AppCore;
@@ -73,11 +74,14 @@ struct LogFileHandle(Arc<Mutex<File>>);
 
 impl Write for LogFileHandle {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let text = String::from_utf8_lossy(buf);
+        let redacted = redact_sensitive(&text);
         let mut file = self
             .0
             .lock()
             .map_err(|_| io::Error::other("log lock poisoned"))?;
-        file.write(buf)
+        file.write_all(redacted.as_bytes())?;
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -95,6 +99,165 @@ impl<'a> MakeWriter<'a> for SharedLogFile {
     fn make_writer(&'a self) -> Self::Writer {
         LogFileHandle(Arc::clone(&self.0))
     }
+}
+
+/// P9 日志脱敏：对常见令牌与敏感键值进行兜底遮蔽。
+pub fn redact_sensitive(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let lower: Vec<char> = input.to_ascii_lowercase().chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    let starts = |i: usize, needle: &str| -> bool {
+        let n: Vec<char> = needle.chars().collect();
+        i + n.len() <= chars.len() && (0..n.len()).all(|k| lower[i + k] == n[k])
+    };
+    while i < chars.len() {
+        if starts(i, "bearer ") {
+            for c in &chars[i..i + 7] {
+                out.push(*c);
+            }
+            i += 7;
+            while i < chars.len() && chars[i].is_whitespace() {
+                out.push(chars[i]);
+                i += 1;
+            }
+            let start = i;
+            while i < chars.len()
+                && !chars[i].is_whitespace()
+                && !matches!(chars[i], '"' | '\'' | ',' | '}' | ']')
+            {
+                i += 1;
+            }
+            if i > start {
+                out.push_str("[REDACTED]");
+            }
+            continue;
+        }
+        let prefixes = ["sk-", "ghp_", "gho_", "github_pat_", "xoxb-"];
+        if let Some(prefix) = prefixes.iter().find(|prefix| starts(i, prefix)) {
+            let boundary_ok = i == 0
+                || !(chars[i - 1].is_ascii_alphanumeric() || matches!(chars[i - 1], '_' | '-'));
+            if boundary_ok {
+                let prefix_len = prefix.chars().count();
+                let mut j = i + prefix_len;
+                while j < chars.len()
+                    && (chars[j].is_ascii_alphanumeric() || matches!(chars[j], '_' | '-'))
+                {
+                    j += 1;
+                }
+                if j - i >= prefix_len + 4 {
+                    out.push_str("[REDACTED]");
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        let keys = [
+            "api_key",
+            "apikey",
+            "access_token",
+            "authorization",
+            "password",
+            "secret",
+            "token",
+        ];
+        if let Some(key) = keys.iter().find(|key| starts(i, key)) {
+            let boundary_ok =
+                i == 0 || !(chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '_');
+            let key_len = key.chars().count();
+            if boundary_ok
+                && (i + key_len == chars.len()
+                    || !(chars[i + key_len].is_ascii_alphanumeric() || chars[i + key_len] == '_'))
+            {
+                for c in &chars[i..i + key_len] {
+                    out.push(*c);
+                }
+                let mut probe = i + key_len;
+                let mut between = String::new();
+                while probe < chars.len() && (matches!(chars[probe], '"' | '\'' | ' ' | '\t')) {
+                    between.push(chars[probe]);
+                    probe += 1;
+                }
+                if probe < chars.len() && matches!(chars[probe], ':' | '=') {
+                    between.push(chars[probe]);
+                    probe += 1;
+                    while probe < chars.len() && matches!(chars[probe], ' ' | '\t') {
+                        between.push(chars[probe]);
+                        probe += 1;
+                    }
+                    out.push_str(&between);
+                    let quote = if probe < chars.len() && matches!(chars[probe], '"' | '\'') {
+                        let q = chars[probe];
+                        out.push(q);
+                        probe += 1;
+                        Some(q)
+                    } else {
+                        None
+                    };
+                    let value_start = probe;
+                    match quote {
+                        Some(q) => {
+                            while probe < chars.len() && chars[probe] != q {
+                                probe += 1;
+                            }
+                        }
+                        None => {
+                            while probe < chars.len()
+                                && !chars[probe].is_whitespace()
+                                && !matches!(chars[probe], ',' | '&' | '}' | ']' | ';')
+                            {
+                                probe += 1;
+                            }
+                        }
+                    }
+                    if probe > value_start {
+                        out.push_str("[REDACTED]");
+                    }
+                    if let Some(q) = quote {
+                        if probe < chars.len() && chars[probe] == q {
+                            out.push(q);
+                            probe += 1;
+                        }
+                    }
+                    i = probe;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn format_crash_record(timestamp_ms: u128, message: &str) -> String {
+    format!("[{timestamp_ms}] {}\n", redact_sensitive(message))
+}
+
+fn append_crash_record(message: &str) {
+    let Some(path) = log_file_path().map(|p| p.with_file_name("crash.log")) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let _ = file.write_all(format_crash_record(ts, message).as_bytes());
+        let _ = file.flush();
+    }
+}
+
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info.to_string();
+        append_crash_record(&message);
+        previous(info);
+    }));
 }
 
 fn log_file_path() -> Option<PathBuf> {
@@ -165,12 +328,19 @@ fn bootstrap_core() -> AppResult<AppCore> {
     let db_path = default_db_path();
     let (mut core, recovered) = AppCore::open(&db_path)?;
     seed_default_profiles(&mut core)?;
+    let integrity = core
+        .integrity_check()
+        .unwrap_or_else(|err| format!("error: {}", err.message));
+    if let Err(err) = core.checkpoint_wal() {
+        tracing::warn!(error = %err.message, "startup wal checkpoint failed");
+    }
     tracing::info!(
         db = %db_path.display(),
         recovered_sessions = recovered.recovered_sessions,
         cancelled_approvals = recovered.cancelled_approvals,
         cancelled_tool_calls = recovered.cancelled_tool_calls,
         interrupted_messages = recovered.interrupted_messages,
+        integrity = %integrity,
         ui_ready = arcpi_ui::UI_MODULE_READY,
         "arcpi core bootstrap complete"
     );
@@ -220,6 +390,7 @@ fn launch_window(core: AppCore) {
 
 fn main() {
     init_logging();
+    install_panic_hook();
     let smoke_exit = std::env::args().any(|arg| arg == "--smoke-exit");
 
     let core = match bootstrap_core() {
@@ -337,5 +508,31 @@ mod tests {
         if std::env::var_os("LOCALAPPDATA").is_none() {
             assert!(path.starts_with(std::env::temp_dir()));
         }
+    }
+
+    #[test]
+    fn log_redaction_masks_tokens_and_sensitive_keys() {
+        let raw =
+            r#"{"api_key":"sk-abcdef123456","authorization":"Bearer abc.def.ghi","msg":"ok"}"#;
+        let clean = redact_sensitive(raw);
+        assert!(!clean.contains("sk-abcdef123456"));
+        assert!(!clean.contains("abc.def.ghi"));
+        assert!(clean.contains("[REDACTED]"));
+        assert!(clean.contains("\"msg\":\"ok\""));
+
+        let env = "password=hunter2 token: ghp_1234567890abcdef session=normal123";
+        let clean_env = redact_sensitive(env);
+        assert!(!clean_env.contains("hunter2"));
+        assert!(!clean_env.contains("ghp_1234567890abcdef"));
+        assert!(clean_env.contains("session=normal123"));
+    }
+
+    #[test]
+    fn crash_record_is_redacted_and_newline_terminated() {
+        let line = format_crash_record(123, "panicked with api_key=secret-value");
+        assert!(line.starts_with("[123] "));
+        assert!(line.ends_with('\n'));
+        assert!(!line.contains("secret-value"));
+        assert!(line.contains("[REDACTED]"));
     }
 }

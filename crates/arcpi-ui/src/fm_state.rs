@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -13,7 +13,7 @@ pub use crate::fm_files::{
     MockEntry, RightPanelMode, RightPanelState, RightPanelTab, SortDir, SortField, ViewMode,
 };
 use crate::fm_files::{real_entries_for_path, recursive_search_entries};
-use crate::fm_mock::{build_mock_entries, default_host_projects, same_host_path};
+use crate::fm_mock::{default_host_projects, same_host_path};
 use crate::input::TextFieldState;
 pub use crate::trace_util::format_elapsed;
 pub(crate) use crate::trace_util::{
@@ -454,6 +454,10 @@ pub struct ChatThread {
     pub nav_active_idx: usize,
     pub nav_hover_tick: Option<usize>,
     pub nav_items: Vec<NavCheckpoint>,
+    /// 长会话分页渲染窗口（保留最近 N 条显示项）。
+    pub render_limit: usize,
+    /// 已手动展开的超长助手消息索引集合（按 items 索引）。
+    pub expanded_long_messages: HashSet<usize>,
     pub git_repo_path: Option<String>,
     pub git_branch: Option<String>,
     pub git_ahead: usize,
@@ -474,6 +478,17 @@ pub struct ChatThread {
     pub last_error: Option<String>,
     /// 对应 SQLite `sessions.id`；`Some` 表示真实 Claude Code 会话（可落库与恢复）。
     pub db_session_id: Option<SessionId>,
+    /// 会话启动快照：Profile / 模型 / 权限模式（恢复时保持一致）。
+    pub launch_profile_id: Option<ProfileId>,
+    pub launch_model: Option<String>,
+    pub launch_permission: Option<PermissionMode>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionLaunchSnapshot {
+    pub profile_id: Option<ProfileId>,
+    pub model: Option<String>,
+    pub permission: Option<PermissionMode>,
 }
 
 impl ChatThread {
@@ -752,6 +767,8 @@ impl ChatThread {
                 date: "刚刚".to_owned(),
                 item_idx: 0,
             }],
+            render_limit: 80,
+            expanded_long_messages: HashSet::new(),
             git_repo_path: None,
             git_branch: None,
             git_ahead: 0,
@@ -771,6 +788,9 @@ impl ChatThread {
             pending_approvals: Vec::new(),
             last_error: None,
             db_session_id: None,
+            launch_profile_id: None,
+            launch_model: None,
+            launch_permission: None,
         }
     }
 
@@ -792,6 +812,8 @@ impl ChatThread {
             nav_active_idx: 0,
             nav_hover_tick: None,
             nav_items: Vec::new(),
+            render_limit: 80,
+            expanded_long_messages: HashSet::new(),
             git_repo_path: None,
             git_branch: None,
             git_ahead: 0,
@@ -811,6 +833,9 @@ impl ChatThread {
             pending_approvals: Vec::new(),
             last_error: None,
             db_session_id: None,
+            launch_profile_id: None,
+            launch_model: None,
+            launch_permission: None,
         };
         thread.sync_nav_items();
         thread
@@ -904,6 +929,10 @@ pub struct NewChatDraft {
     pub approval: ApprovalMode,
     pub agent: String,
     pub model_name: String,
+    /// 用户是否在模型菜单中显式选择了模型（优先级：本次选择 > Profile 默认 > 内置默认）。
+    pub model_explicit: bool,
+    /// 新建会话指定的 Agent Profile（None 表示按 Agent 类型自动选择）。
+    pub profile_id: Option<ProfileId>,
     pub effort: EffortLevel,
     pub fast_mode: bool,
     pub ultracode: bool,
@@ -921,6 +950,8 @@ impl Default for NewChatDraft {
             approval: ApprovalMode::AskBeforeEdit,
             agent: "Claude".to_owned(),
             model_name: "claude-opus-5.5".to_owned(),
+            model_explicit: false,
+            profile_id: None,
             effort: EffortLevel::Medium,
             fast_mode: false,
             ultracode: false,
@@ -1119,13 +1150,6 @@ pub fn parent_of(path: &str) -> Option<String> {
 
 #[derive(Debug, Clone)]
 pub enum UndoAction {
-    RestoreCreated {
-        parent_path: String,
-        name: String,
-    },
-    RestoreDeleted {
-        entry: MockEntry,
-    },
     RestoreArchivedProject {
         project_id: u64,
     },
@@ -1501,6 +1525,7 @@ pub enum FmOverlay {
     NewChatAttachMenu,
     NewChatApprovalMenu,
     NewChatModelMenu,
+    NewChatProfileMenu,
     NewChatHostMenu,
     NewChatProjectMenu,
     ChatGitMenu,
@@ -1620,7 +1645,6 @@ pub struct FmState {
     pub search_include_subfolders: bool,
     pub search_folders_only: bool,
     pub folder_prefs: HashMap<String, FolderPrefs>,
-    pub entries: Vec<MockEntry>,
     pub undo_stack: Vec<UndoAction>,
     pub operations: Vec<OperationLog>,
     pub toast: Option<ToastNotice>,
@@ -1642,6 +1666,8 @@ pub struct FmState {
     pub new_folder_counter: usize,
     /// 从 SQLite `agent_profiles` 恢复的真实 Agent 模板。
     pub profiles: Vec<AgentProfileRecord>,
+    /// 按线程键保存的启动快照（Profile/模型/权限），随 ui_state 持久化。
+    pub launch_snapshots: HashMap<String, SessionLaunchSnapshot>,
 }
 
 #[derive(Clone)]
@@ -1694,7 +1720,11 @@ impl FmState {
                     expanded: false,
                 },
             ],
-            host_projects: default_host_projects(),
+            host_projects: if cfg!(test) {
+                default_host_projects()
+            } else {
+                Vec::new()
+            },
             this_pc_sort: ProjectSortMode::Manual,
             wsl_sort: ProjectSortMode::Manual,
             project_rank_seq: 400,
@@ -1718,7 +1748,6 @@ impl FmState {
             search_include_subfolders: false,
             search_folders_only: false,
             folder_prefs: prefs,
-            entries: build_mock_entries(),
             undo_stack: Vec::new(),
             operations: vec![OperationLog {
                 id: 1,
@@ -1741,6 +1770,7 @@ impl FmState {
             dir_cache: Rc::new(RefCell::new(HashMap::new())),
             new_folder_counter: 1,
             profiles: Vec::new(),
+            launch_snapshots: HashMap::new(),
         };
         // 默认选中 D:\ 的首条以演示预览面板
         if let Some(first) = state.visible_entries_for("D:\\").first() {
@@ -1905,6 +1935,18 @@ impl FmState {
             self.focused_secondary = false;
             self.sync_settings_flag();
         }
+    }
+
+    /// Ctrl+1..4 聚焦分屏第 `slot` 栏（0-based）；未分屏时返回 false。
+    pub fn focus_pane_slot(&mut self, slot: usize) -> bool {
+        if !self.is_split_active() {
+            return false;
+        }
+        let Some(tab_id) = self.tiled_panes.get(slot).copied() else {
+            return false;
+        };
+        self.focus_pane_tab(tab_id);
+        true
     }
 
     /// 将标签加入左右分屏：未分屏时与当前标签组成 2 栏；最多 4 栏，超出时提示并替换当前聚焦栏。
@@ -2139,7 +2181,7 @@ impl FmState {
         }
         self.sync_settings_flag();
         self.toast = Some(ToastNotice {
-            message: format!("已创建会话「{title}」（{agent} · 演示模式，未连接真实进程）"),
+            message: format!("已创建会话「{title}」（{agent} · 未连接真实 Agent 进程）"),
             can_undo: false,
         });
         Some((target_pid, sid))
@@ -2441,12 +2483,13 @@ impl FmState {
                 db_session_id,
                 &mut self.next_id,
             )?;
-            self.chat_threads.insert(target, thread);
+            self.chat_threads.insert(target.clone(), thread);
         } else if let Some(thread) = self.chat_threads.get_mut(&target) {
             if thread.db_session_id.is_none() {
                 thread.db_session_id = Some(db_session_id.clone());
             }
         }
+        self.apply_launch_snapshot_to_thread(&target);
         Ok(())
     }
 
@@ -2900,6 +2943,46 @@ impl FmState {
         thread.nav_hover_tick = None;
     }
 
+    pub fn set_session_launch_snapshot(&mut self, key: &str, snapshot: SessionLaunchSnapshot) {
+        if let Some(thread) = self.chat_threads.get_mut(key) {
+            thread.launch_profile_id = snapshot.profile_id.clone();
+            thread.launch_model = snapshot.model.clone();
+            thread.launch_permission = snapshot.permission;
+        }
+        self.launch_snapshots.insert(key.to_owned(), snapshot);
+    }
+
+    pub fn apply_launch_snapshot_to_thread(&mut self, key: &str) {
+        let Some(snapshot) = self.launch_snapshots.get(key).cloned() else {
+            return;
+        };
+        if let Some(thread) = self.chat_threads.get_mut(key) {
+            thread.launch_profile_id = snapshot.profile_id;
+            thread.launch_model = snapshot.model;
+            thread.launch_permission = snapshot.permission;
+        }
+    }
+
+    pub fn grow_chat_render_limit(&mut self, key: &str, add: usize) {
+        if let Some(thread) = self.chat_threads.get_mut(key) {
+            thread.render_limit = thread.render_limit.saturating_add(add).max(80);
+        }
+    }
+
+    pub fn expand_chat_render_all(&mut self, key: &str) {
+        if let Some(thread) = self.chat_threads.get_mut(key) {
+            thread.render_limit = thread.items.len().saturating_add(8);
+        }
+    }
+
+    pub fn toggle_long_message(&mut self, key: &str, item_idx: usize) {
+        if let Some(thread) = self.chat_threads.get_mut(key) {
+            if !thread.expanded_long_messages.remove(&item_idx) {
+                thread.expanded_long_messages.insert(item_idx);
+            }
+        }
+    }
+
     pub fn set_chat_git_branch(&mut self, key: &str, branch: String) {
         let thread = self
             .chat_threads
@@ -3253,10 +3336,7 @@ impl FmState {
             parts: vec![
                 (false, "已收到指令：".to_owned()),
                 (true, text),
-                (
-                    false,
-                    "（演示模式响应，尚未接真实 Agent 进程）。".to_owned(),
-                ),
+                (false, "（当前未接入真实 Agent 进程）。".to_owned()),
             ],
             meta: "刚刚 · 用时 1.2 秒 · 1.4k token".to_owned(),
             changes: None,
@@ -3957,24 +4037,6 @@ impl FmState {
     pub fn undo_last(&mut self) -> Option<UndoAction> {
         let action = self.undo_stack.pop()?;
         match action.clone() {
-            UndoAction::RestoreCreated { parent_path, name } => {
-                self.entries
-                    .retain(|e| !(e.parent_path == parent_path && e.name == name));
-                self.record_op("已撤销新建", name.clone());
-                self.toast = Some(ToastNotice {
-                    message: format!("已撤销新建「{name}」"),
-                    can_undo: !self.undo_stack.is_empty(),
-                });
-            }
-            UndoAction::RestoreDeleted { entry } => {
-                let name = entry.name.clone();
-                self.entries.push(entry);
-                self.record_op("已撤销删除", name.clone());
-                self.toast = Some(ToastNotice {
-                    message: format!("已恢复「{name}」"),
-                    can_undo: !self.undo_stack.is_empty(),
-                });
-            }
             UndoAction::RestoreArchivedProject { project_id } => {
                 if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
                     p.archived = false;
@@ -5405,5 +5467,79 @@ mod tests {
         tab.navigate(r"C:\tmp\d".to_owned());
         assert!(!tab.can_forward());
         assert_eq!(tab.path, r"C:\tmp\d");
+    }
+
+    #[test]
+    fn split_focus_slots_and_chat_render_window_helpers_work() {
+        let mut state = FmState::new();
+        state.open_session_tab("arcpi", "槽位A", "Claude Code");
+        let a = state.active_tab().id;
+        state.open_session_tab("arcpi", "槽位B", "Claude Code");
+        let b = state.active_tab().id;
+        assert!(!state.focus_pane_slot(0));
+        state.start_split_with(a, b);
+        assert!(state.focus_pane_slot(0));
+        assert_eq!(state.active_tab().id, a);
+        assert!(state.focus_pane_slot(1));
+        assert_eq!(state.active_tab().id, b);
+        assert!(!state.focus_pane_slot(4));
+
+        let key = "render-window-thread";
+        let mut thread = ChatThread::live_for("q");
+        thread.render_limit = 80;
+        thread.items = (0..200)
+            .map(|i| ChatMessageItem::User {
+                text: format!("m{i}"),
+                source: "本机".to_owned(),
+                timestamp: "刚刚".to_owned(),
+            })
+            .collect();
+        state.chat_threads.insert(key.to_owned(), thread);
+        state.grow_chat_render_limit(key, 40);
+        assert_eq!(state.chat_threads.get(key).unwrap().render_limit, 120);
+        state.expand_chat_render_all(key);
+        assert!(state.chat_threads.get(key).unwrap().render_limit >= 200);
+        state.toggle_long_message(key, 7);
+        assert!(state
+            .chat_threads
+            .get(key)
+            .unwrap()
+            .expanded_long_messages
+            .contains(&7));
+        state.toggle_long_message(key, 7);
+        assert!(!state
+            .chat_threads
+            .get(key)
+            .unwrap()
+            .expanded_long_messages
+            .contains(&7));
+    }
+
+    #[test]
+    fn palette_candidates_filter_500_sessions_within_budget() {
+        let mut state = FmState::new();
+        for idx in 0..500 {
+            let pid = if idx % 2 == 0 { 101 } else { 102 };
+            if let Some(project) = state.host_projects.iter_mut().find(|p| p.id == pid) {
+                project.sessions.push(ProjectSession {
+                    id: 900_000 + idx,
+                    title: format!("性能筛选会话 {idx}"),
+                    agent: "Claude Code".to_owned(),
+                    created_rank: idx,
+                    active_rank: idx,
+                    pinned: false,
+                    archived: false,
+                    db_session_id: None,
+                });
+            }
+        }
+        let started = Instant::now();
+        let results = state.palette_candidates("性能筛选会话 499");
+        let elapsed = started.elapsed();
+        assert!(results.iter().any(|c| c.label.contains("性能筛选会话 499")));
+        assert!(
+            elapsed.as_millis() < 1500,
+            "palette filtering 500 sessions took {elapsed:?}"
+        );
     }
 }

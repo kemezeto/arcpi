@@ -975,16 +975,57 @@ fn render_category_body(
             )],
             palette,
         ),
-        SettingsCategory::Storage => info_module_card(
-            "本地存储",
-            vec![(
-                LucideIcon::HardDrive,
-                "数据库路径",
-                "%LOCALAPPDATA%\\ArcPi\\data\\arcpi.db",
-                keycap("SQLite", palette).into_any_element(),
-            )],
+        SettingsCategory::Storage => settings_group_card(
+            Some("本地存储"),
+            vec![
+                setting_row(
+                    LucideIcon::HardDrive,
+                    "数据库路径",
+                    Some("%LOCALAPPDATA%\\ArcPi\\data\\arcpi.db · SQLite WAL"),
+                    false,
+                    palette,
+                    keycap("SQLite", palette),
+                ),
+                setting_row(
+                    LucideIcon::RefreshCw,
+                    "立即备份数据库",
+                    Some("使用 VACUUM INTO 生成一致性快照到 %LOCALAPPDATA%\\ArcPi\\backups"),
+                    false,
+                    palette,
+                    button(
+                        "st-db-backup",
+                        "立即备份",
+                        None,
+                        ButtonVariant::Standard,
+                        ButtonSize::Small,
+                        palette,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.backup_database_now(cx);
+                    })),
+                ),
+                setting_row(
+                    LucideIcon::Shield,
+                    "检查数据库完整性",
+                    Some("执行 PRAGMA integrity_check 并回收 WAL 空间"),
+                    false,
+                    palette,
+                    button(
+                        "st-db-integrity",
+                        "完整性检查",
+                        None,
+                        ButtonVariant::Standard,
+                        ButtonSize::Small,
+                        palette,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.check_database_integrity_now(cx);
+                    })),
+                ),
+            ],
             palette,
-        ),
+        )
+        .into_any_element(),
         SettingsCategory::Updates => settings_group_card(
             Some("版本更新"),
             vec![

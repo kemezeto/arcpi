@@ -42,6 +42,12 @@ pub fn render_new_chat_page(
         .and_then(|pid| fm.host_project_by_id(pid))
         .map(|p| p.name.clone())
         .unwrap_or_else(|| "选择项目".to_owned());
+    let profile_label = draft
+        .profile_id
+        .as_ref()
+        .and_then(|id| fm.profiles.iter().find(|p| &p.id == id))
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "自动模板".to_owned());
 
     let host_label = match draft.host {
         HostKind::ThisPc => "本机",
@@ -424,6 +430,51 @@ pub fn render_new_chat_page(
                                                                     palette.text_subtle(),
                                                                 ))
                                                                 .child(draft.approval.label()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id("nc-profile-btn")
+                                                                .h(px(26.0))
+                                                                .px(px(S_8))
+                                                                .rounded(px(R_8))
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(S_6))
+                                                                .text_size(px(FS_12))
+                                                                .text_color(if draft.profile_id.is_some() {
+                                                                    palette.text()
+                                                                } else {
+                                                                    palette.text_muted()
+                                                                })
+                                                                .cursor_pointer()
+                                                                .hover(|s| {
+                                                                    s.bg(palette.wash())
+                                                                        .text_color(palette.text())
+                                                                })
+                                                                .on_click(cx.listener(
+                                                                    |this,
+                                                                     ev: &gpui::ClickEvent,
+                                                                     _,
+                                                                     cx| {
+                                                                        cx.stop_propagation();
+                                                                        let pos = ev.position();
+                                                                        this.fm.menu_anchor = Some((
+                                                                            f32::from(pos.x),
+                                                                            f32::from(pos.y),
+                                                                        ));
+                                                                        this.fm.overlay = match this.fm.overlay {
+                                                                            Some(FmOverlay::NewChatProfileMenu) => None,
+                                                                            _ => Some(FmOverlay::NewChatProfileMenu),
+                                                                        };
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child(icon(
+                                                                    LucideIcon::Cpu,
+                                                                    13.0,
+                                                                    palette.text_subtle(),
+                                                                ))
+                                                                .child(profile_label.clone()),
                                                         ),
                                                 )
                                                 .child(

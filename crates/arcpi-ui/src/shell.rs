@@ -40,7 +40,7 @@ use crate::motion::{fade_in, SpringSpec, SpringValue, MENU};
 use crate::new_chat_page::render_new_chat_page;
 use crate::new_chat_popovers::{
     render_approval_menu, render_attach_menu, render_host_menu, render_model_menu,
-    render_project_menu,
+    render_profile_menu, render_project_menu,
 };
 use crate::right_panel::{
     clamp_right_panel_width, render_new_tab_menu, render_right_panel, MAIN_MIN_WIDTH,
@@ -71,6 +71,10 @@ actions!(
         QuickPreviewCmd,
         DeleteSelectedCmd,
         RefreshFiles,
+        FocusPane1,
+        FocusPane2,
+        FocusPane3,
+        FocusPane4,
         CloseOverlay,
     ]
 );
@@ -102,6 +106,37 @@ struct DragProjectGhost {
     label: SharedString,
 }
 
+#[derive(Clone)]
+struct DraggedSession {
+    project_name: String,
+    title: String,
+    agent: String,
+    db_session_id: Option<SessionId>,
+}
+
+struct DragSessionGhost {
+    label: SharedString,
+}
+
+impl Render for DragSessionGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(S_8))
+            .py(px(S_4))
+            .rounded(px(R_8))
+            .bg(rgb(0x222326))
+            .border_1()
+            .border_color(palette_signal_fallback())
+            .text_size(px(FS_12))
+            .text_color(rgb(0xcdd0d5))
+            .child(self.label.clone())
+    }
+}
+
+fn palette_signal_fallback() -> Rgba {
+    rgb(0xfb923c)
+}
+
 impl Render for DragProjectGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -130,6 +165,10 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("space", QuickPreviewCmd, None),
         KeyBinding::new("delete", DeleteSelectedCmd, None),
         KeyBinding::new("f5", RefreshFiles, None),
+        KeyBinding::new("ctrl-1", FocusPane1, None),
+        KeyBinding::new("ctrl-2", FocusPane2, None),
+        KeyBinding::new("ctrl-3", FocusPane3, None),
+        KeyBinding::new("ctrl-4", FocusPane4, None),
         KeyBinding::new("escape", CloseOverlay, None),
     ]
 }
@@ -693,9 +732,17 @@ impl ArcPiShell {
                 return;
             };
             let title: String = prompt.chars().take(24).collect();
-            let record = match self.live_store.create_agent_session(
+            let preferred_profile = self.fm.new_chat.profile_id.clone().filter(|id| {
+                self.core
+                    .get_profile(id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|profile| profile.kind == kind)
+            });
+            let record = match self.live_store.create_agent_session_with_profile(
                 &mut self.core,
                 kind,
+                preferred_profile.as_ref(),
                 &proj.path,
                 &proj.name,
                 &title,
@@ -721,6 +768,37 @@ impl ArcPiShell {
                 );
                 return;
             };
+            // 启动快照：用户本次选择 > Profile 默认模型 > 内置默认；权限以 Profile 为准。
+            let profile_for_new = self.core.get_profile(&record.profile_id).ok().flatten();
+            let explicit_model = if self.fm.new_chat.model_explicit {
+                match kind {
+                    AgentKind::Claude => real_claude_model_arg(&self.fm.new_chat.model_name),
+                    _ => {
+                        let trimmed = self.fm.new_chat.model_name.trim();
+                        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                    }
+                }
+            } else {
+                None
+            };
+            let launch_model = explicit_model.or_else(|| {
+                profile_for_new
+                    .as_ref()
+                    .and_then(|profile| profile.default_model.clone())
+                    .filter(|model| !model.trim().is_empty())
+            });
+            let launch_permission = profile_for_new
+                .as_ref()
+                .map(|profile| profile.permission_mode)
+                .unwrap_or_else(|| map_approval_to_permission(self.fm.new_chat.approval));
+            self.fm.set_session_launch_snapshot(
+                &tab_key,
+                crate::fm_state::SessionLaunchSnapshot {
+                    profile_id: Some(record.profile_id.clone()),
+                    model: launch_model,
+                    permission: Some(launch_permission),
+                },
+            );
             self.nav_open_spring.snap_to(0.0);
             self.spawn_git_probe_if_needed(cx);
             self.dispatch_live_agent_message(tab_key, PathBuf::from(&proj.path), prompt, cx);
@@ -728,11 +806,12 @@ impl ArcPiShell {
             return;
         }
 
-        if self.fm.submit_new_chat_draft().is_some() {
-            self.nav_open_spring.snap_to(0.0);
-            self.spawn_git_probe_if_needed(cx);
-            cx.notify();
-        }
+        self.fm.toast = Some(ToastNotice {
+            message: "无法启动会话：当前仅支持本机存在的真实项目目录，请检查项目路径或重新添加项目"
+                .to_owned(),
+            can_undo: false,
+        });
+        cx.notify();
     }
 
     fn submit_live_prompt_for_tab(&mut self, tab_key: &str, prompt: &str, cx: &mut Context<Self>) {
@@ -839,48 +918,88 @@ impl ArcPiShell {
         }
 
         if !self.live_sessions.contains_key(&tab_key) {
-            let (kind, profile) = match self.core.get_session(&session_id) {
-                Ok(Some(session)) => (
-                    session.agent_kind,
-                    self.core.get_profile(&session.profile_id).ok().flatten(),
-                ),
-                _ => (
-                    agent_kind_from_label(
-                        self.fm.active_tab().agent.as_deref().unwrap_or("Claude"),
-                    ),
-                    None,
-                ),
-            };
+            let session_record = self.core.get_session(&session_id).ok().flatten();
+            let kind = session_record
+                .as_ref()
+                .map(|session| session.agent_kind)
+                .unwrap_or_else(|| {
+                    agent_kind_from_label(self.fm.active_tab().agent.as_deref().unwrap_or("Claude"))
+                });
+            let launch = self.fm.chat_threads.get(&tab_key).map(|thread| {
+                (
+                    thread.launch_profile_id.clone(),
+                    thread.launch_model.clone(),
+                    thread.launch_permission,
+                )
+            });
+            let persisted_snapshot = self.fm.launch_snapshots.get(&tab_key).cloned();
+            let launch_profile_id = launch
+                .as_ref()
+                .and_then(|(id, _, _)| id.clone())
+                .or_else(|| {
+                    persisted_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.profile_id.clone())
+                })
+                .or_else(|| {
+                    session_record
+                        .as_ref()
+                        .map(|session| session.profile_id.clone())
+                });
+            let profile = launch_profile_id
+                .as_ref()
+                .and_then(|id| self.core.get_profile(id).ok().flatten());
             let resume_id = self
                 .fm
                 .chat_threads
                 .get(&tab_key)
                 .and_then(|t| t.external_session_id.clone())
                 .or_else(|| {
-                    self.core
-                        .get_session(&session_id)
-                        .ok()
-                        .flatten()
-                        .and_then(|session| session.external_session_id)
+                    session_record
+                        .as_ref()
+                        .and_then(|session| session.external_session_id.clone())
                 });
             let executable = profile
                 .as_ref()
                 .map(|p| p.executable.trim().to_owned())
                 .filter(|executable| !executable.is_empty())
                 .unwrap_or_else(|| agent_executable_default(kind).to_owned());
-            let model = profile
+            let snapshot_model = launch
                 .as_ref()
-                .and_then(|p| p.default_model.clone())
+                .and_then(|(_, model, _)| model.clone())
                 .or_else(|| {
-                    if kind == AgentKind::Claude {
-                        real_claude_model_arg(&self.fm.new_chat.model_name)
+                    persisted_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.model.clone())
+                });
+            let model = snapshot_model
+                .filter(|model| !model.trim().is_empty())
+                .or_else(|| {
+                    profile
+                        .as_ref()
+                        .and_then(|p| p.default_model.clone())
+                        .filter(|model| !model.trim().is_empty())
+                })
+                .or_else(|| {
+                    if self.fm.new_chat.model_explicit {
+                        match kind {
+                            AgentKind::Claude => {
+                                real_claude_model_arg(&self.fm.new_chat.model_name)
+                            }
+                            _ => {
+                                let trimmed = self.fm.new_chat.model_name.trim();
+                                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                            }
+                        }
                     } else {
                         None
                     }
                 });
-            let permission_mode = profile
+            let permission_mode = launch
                 .as_ref()
-                .map(|p| p.permission_mode)
+                .and_then(|(_, _, permission)| *permission)
+                .or_else(|| persisted_snapshot.as_ref().and_then(|s| s.permission))
+                .or_else(|| profile.as_ref().map(|p| p.permission_mode))
                 .unwrap_or_else(|| map_approval_to_permission(self.fm.new_chat.approval));
             let extra_args = profile
                 .as_ref()
@@ -2109,6 +2228,56 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    pub(crate) fn backup_database_now(&mut self, cx: &mut Context<Self>) {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join("ArcPi").join("backups");
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let dest = dir.join(format!("arcpi-backup-{stamp}.db"));
+        match self.core.backup_database(&dest) {
+            Ok(()) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("已备份数据库：{}", dest.display()),
+                    can_undo: false,
+                });
+            }
+            Err(err) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("数据库备份失败：{}", err.message),
+                    can_undo: false,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn check_database_integrity_now(&mut self, cx: &mut Context<Self>) {
+        match self.core.integrity_check() {
+            Ok(result) => {
+                let _ = self.core.checkpoint_wal();
+                self.fm.toast = Some(ToastNotice {
+                    message: if result == "ok" {
+                        "数据库完整性检查通过（ok），已完成 WAL checkpoint".to_owned()
+                    } else {
+                        format!("数据库完整性检查异常：{result}")
+                    },
+                    can_undo: false,
+                });
+            }
+            Err(err) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("数据库完整性检查失败：{}", err.message),
+                    can_undo: false,
+                });
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn refresh_active_file_workspace(&mut self, cx: &mut Context<Self>) {
         let path = self.fm.current_path();
         self.fm.invalidate_dir_cache(Some(&path));
@@ -2313,6 +2482,63 @@ impl ArcPiShell {
                 message: "存在等待审批的会话，请从侧栏打开".to_owned(),
                 can_undo: false,
             });
+            cx.notify();
+        }
+    }
+
+    fn drop_session_into_split(&mut self, dragged: DraggedSession, cx: &mut Context<Self>) {
+        let key = dragged
+            .db_session_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned())
+            .unwrap_or_else(|| {
+                FmState::session_chat_key(&dragged.project_name, &dragged.title, None)
+            });
+        let before_active = self.fm.active_tab().id;
+        if let Some(db_id) = dragged.db_session_id.clone() {
+            self.open_persisted_session(
+                &dragged.project_name,
+                &dragged.title,
+                &dragged.agent,
+                &db_id,
+                cx,
+            );
+        } else {
+            self.fm
+                .open_session_tab(&dragged.project_name, &dragged.title, &dragged.agent);
+            self.fm.chat_threads.entry(key.clone()).or_insert_with(|| {
+                let mut thread = crate::fm_state::ChatThread::sample_for("开始实现吧");
+                thread.set_agent_label(&dragged.agent);
+                thread.sync_nav_items();
+                thread
+            });
+        }
+        let new_tab_id = self
+            .fm
+            .tabs
+            .iter()
+            .find(|tab| tab.chat_key() == key || tab.path == key)
+            .map(|tab| tab.id);
+        if let Some(new_id) = new_tab_id {
+            if self.fm.is_split_active() {
+                self.fm.add_pane_tab(new_id);
+            } else if before_active != new_id {
+                self.fm.start_split_with(before_active, new_id);
+            }
+            if let Some(thread) = self.fm.chat_threads.get_mut(&key) {
+                thread.sync_nav_items();
+            }
+            self.fm.toast = Some(ToastNotice {
+                message: "已将会话拖入分屏".to_owned(),
+                can_undo: false,
+            });
+        }
+        cx.notify();
+    }
+
+    fn focus_split_slot(&mut self, slot: usize, cx: &mut Context<Self>) {
+        if self.fm.focus_pane_slot(slot) {
+            self.fm.chat_reply_focused = self.fm.active_tab().agent.is_some();
             cx.notify();
         }
     }
@@ -4196,11 +4422,22 @@ impl ArcPiShell {
                                 } else {
                                     palette.text_muted()
                                 };
+                                let drag_session = DraggedSession {
+                                    project_name: proj_name_tab.clone(),
+                                    title: sess_title_tab.clone(),
+                                    agent: sess_agent_tab.clone(),
+                                    db_session_id: sess_db_id_tab.clone(),
+                                };
                                 div()
                                     .id(SharedString::from(format!(
                                         "host-sess-{proj_id}-{sess_id}"
                                     )))
                                     .group(sess_group.clone())
+                                    .on_drag(drag_session, |dragged, _, _, cx| {
+                                        cx.new(|_| DragSessionGhost {
+                                            label: dragged.title.clone().into(),
+                                        })
+                                    })
                                     .h(px(26.0))
                                     .pl(px(30.0))
                                     .pr(px(S_4))
@@ -4686,6 +4923,33 @@ impl ArcPiShell {
                                 .flex_none()
                                 .items_center()
                                 .gap(px(S_2))
+                                .child(
+                                    icon_button(
+                                        format!("pane-broadcast-{tab_id}"),
+                                        LucideIcon::MessageSquare,
+                                        IconButtonSize::Small,
+                                        false,
+                                        true,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.fm.focus_pane_tab(tab_id);
+                                            if this.fm.chat_reply_input.value.trim().is_empty() {
+                                                this.fm.toast = Some(ToastNotice {
+                                                    message: "请先在下方输入要广播的消息"
+                                                        .to_owned(),
+                                                    can_undo: false,
+                                                });
+                                            } else {
+                                                this.submit_active_chat_reply_with_broadcast(
+                                                    true, cx,
+                                                );
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
                                 .child(
                                     icon_button(
                                         format!("pane-max-{tab_id}"),
@@ -6098,6 +6362,7 @@ impl ArcPiShell {
             FmOverlay::NewChatAttachMenu => render_attach_menu(&palette, cx),
             FmOverlay::NewChatApprovalMenu => render_approval_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatModelMenu => render_model_menu(&self.fm, &palette, cx),
+            FmOverlay::NewChatProfileMenu => render_profile_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatHostMenu => render_host_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatProjectMenu => render_project_menu(&self.fm, window, &palette, cx),
             FmOverlay::ChatGitMenu => render_git_menu(&self.fm, window, &palette, cx),
@@ -7118,6 +7383,7 @@ impl ArcPiShell {
             }
             FmOverlay::NewChatApprovalMenu => Some((356.0, 326.0)),
             FmOverlay::NewChatModelMenu => Some((452.0, 396.0)),
+            FmOverlay::NewChatProfileMenu => Some((316.0, 252.0)),
             FmOverlay::NewChatHostMenu => Some((272.0, 114.0)),
             FmOverlay::NewChatProjectMenu => Some((296.0, 260.0)),
             FmOverlay::ChatGitMenu => Some((300.0, 290.0)),
@@ -7145,7 +7411,7 @@ impl ArcPiShell {
                 FmOverlay::NewChatAttachMenu | FmOverlay::PathMentionMenu { .. } => {
                     Some((PopoverAlign::Left, PopoverBaseline::InnerBarTop))
                 }
-                FmOverlay::NewChatApprovalMenu => {
+                FmOverlay::NewChatApprovalMenu | FmOverlay::NewChatProfileMenu => {
                     Some((PopoverAlign::AnchorClamped, PopoverBaseline::InnerBarTop))
                 }
                 FmOverlay::NewChatModelMenu => {
@@ -7215,6 +7481,7 @@ impl ArcPiShell {
                     FmOverlay::NewChatAttachMenu
                         | FmOverlay::PathMentionMenu { .. }
                         | FmOverlay::NewChatApprovalMenu
+                        | FmOverlay::NewChatProfileMenu
                         | FmOverlay::NewChatHostMenu
                         | FmOverlay::ChatGitMenu
                 ) || (matches!(overlay, FmOverlay::NewChatProjectMenu)
@@ -7836,6 +8103,18 @@ impl Render for ArcPiShell {
                 }
                 this.refresh_active_file_workspace(cx);
             }))
+            .on_action(cx.listener(|this, _: &FocusPane1, _, cx| {
+                this.focus_split_slot(0, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusPane2, _, cx| {
+                this.focus_split_slot(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusPane3, _, cx| {
+                this.focus_split_slot(2, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusPane4, _, cx| {
+                this.focus_split_slot(3, cx);
+            }))
             .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
                 this.fm.overlay = None;
                 this.fm.search_focused = false;
@@ -7877,6 +8156,9 @@ impl Render for ArcPiShell {
                             .h_full()
                             .flex()
                             .flex_col()
+                            .on_drop(cx.listener(|this, dragged: &DraggedSession, _, cx| {
+                                this.drop_session_into_split(dragged.clone(), cx);
+                            }))
                             .when(
                                 self.fm.settings.tab_strip_place == TabStripPlace::OwnRow,
                                 |el| {

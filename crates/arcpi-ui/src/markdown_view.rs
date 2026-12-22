@@ -7,7 +7,10 @@
 //! - 支持嵌套列表、Markdown 表格、带语言标头与真实「复制」按钮及横向滚动的代码块；
 //! - `【本次遵守】`/`【证据】`/`【待确认】` 降噪为细分割线后的紧凑无框脚注区，不抢正文视觉。
 
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::sync::{Mutex, OnceLock};
 
 use gpui::{
     div, prelude::*, px, rgb, AnyElement, ClipboardItem, Context, FontStyle, FontWeight,
@@ -522,12 +525,22 @@ fn code_highlight_style(kind: u8, palette: &FmPalette) -> HighlightStyle {
     }
 }
 
-/// 零依赖轻量代码高亮：识别注释、字符串、数字与常见语言关键字，返回有序不重叠字节区间。
-pub(crate) fn code_highlight_spans(
-    lang: &str,
-    code: &str,
-    palette: &FmPalette,
-) -> Vec<(Range<usize>, HighlightStyle)> {
+type HighlightKinds = Vec<(Range<usize>, u8)>;
+type HighlightCache = Mutex<HashMap<u64, HighlightKinds>>;
+
+fn highlight_cache() -> &'static HighlightCache {
+    static CACHE: OnceLock<HighlightCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn hash_highlight_input(lang: &str, code: &str) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    lang.hash(&mut hasher);
+    code.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn compute_code_highlight_kinds(lang: &str, code: &str) -> Vec<(Range<usize>, u8)> {
     let lower = lang.trim().to_ascii_lowercase();
     let keywords = code_keyword_table(&lower);
     let hash_comment = matches!(
@@ -539,7 +552,7 @@ pub(crate) fn code_highlight_spans(
         "python" | "py" | "bash" | "sh" | "shell" | "zsh" | "yaml" | "yml" | "toml" | "ruby"
     );
     let bytes = code.as_bytes();
-    let mut spans = Vec::new();
+    let mut spans: Vec<(Range<usize>, u8)> = Vec::new();
     let mut i = 0usize;
     while i < bytes.len() {
         let b = bytes[i];
@@ -547,7 +560,6 @@ pub(crate) fn code_highlight_spans(
             i += 1;
             continue;
         }
-        // 块注释 /* ... */
         if slash_comment && b == b'/' && bytes.get(i + 1) == Some(&b'*') {
             let start = i;
             i += 2;
@@ -555,28 +567,25 @@ pub(crate) fn code_highlight_spans(
                 i += 1;
             }
             i = (i + 2).min(bytes.len());
-            spans.push((start..i, code_highlight_style(2, palette)));
+            spans.push((start..i, 2));
             continue;
         }
-        // 行注释 // ...
         if slash_comment && b == b'/' && bytes.get(i + 1) == Some(&b'/') {
             let start = i;
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
-            spans.push((start..i, code_highlight_style(2, palette)));
+            spans.push((start..i, 2));
             continue;
         }
-        // 行注释 # ...（Python / Shell / YAML / TOML）
         if hash_comment && b == b'#' {
             let start = i;
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
-            spans.push((start..i, code_highlight_style(2, palette)));
+            spans.push((start..i, 2));
             continue;
         }
-        // 字符串 "...", '...', `...`
         if matches!(b, b'"' | b'\'' | b'`') {
             let quote = b;
             let start = i;
@@ -601,10 +610,9 @@ pub(crate) fn code_highlight_spans(
                     i += ch.len_utf8();
                 }
             }
-            spans.push((start..i, code_highlight_style(1, palette)));
+            spans.push((start..i, 1));
             continue;
         }
-        // 数字
         if b.is_ascii_digit() {
             let start = i;
             i += 1;
@@ -616,10 +624,9 @@ pub(crate) fn code_highlight_spans(
             {
                 i += 1;
             }
-            spans.push((start..i, code_highlight_style(3, palette)));
+            spans.push((start..i, 3));
             continue;
         }
-        // 标识符 / 关键字
         if b.is_ascii_alphabetic() || b == b'_' {
             let start = i;
             i += 1;
@@ -628,7 +635,7 @@ pub(crate) fn code_highlight_spans(
             }
             let word = &code[start..i];
             if keywords.contains(&word) {
-                spans.push((start..i, code_highlight_style(0, palette)));
+                spans.push((start..i, 0));
             }
             continue;
         }
@@ -640,6 +647,35 @@ pub(crate) fn code_highlight_spans(
         }
     }
     spans
+}
+
+fn cached_code_highlight_kinds(lang: &str, code: &str) -> Vec<(Range<usize>, u8)> {
+    let key = hash_highlight_input(lang, code);
+    if let Ok(cache) = highlight_cache().lock() {
+        if let Some(found) = cache.get(&key) {
+            return found.clone();
+        }
+    }
+    let spans = compute_code_highlight_kinds(lang, code);
+    if let Ok(mut cache) = highlight_cache().lock() {
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(key, spans.clone());
+    }
+    spans
+}
+
+/// 零依赖轻量代码高亮：识别注释、字符串、数字与常见语言关键字，返回有序不重叠字节区间。
+pub(crate) fn code_highlight_spans(
+    lang: &str,
+    code: &str,
+    palette: &FmPalette,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    cached_code_highlight_kinds(lang, code)
+        .into_iter()
+        .map(|(range, kind)| (range, code_highlight_style(kind, palette)))
+        .collect()
 }
 
 fn code_styled_text(code: &str, lang: &str, palette: &FmPalette) -> StyledText {
@@ -745,6 +781,38 @@ pub fn render_assistant_plain(
     root.into_any_element()
 }
 
+fn markdown_cache() -> &'static Mutex<HashMap<u64, Vec<MdBlock>>> {
+    static CACHE: OnceLock<Mutex<HashMap<u64, Vec<MdBlock>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn hash_markdown_parts(parts: &[(bool, String)]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    parts.len().hash(&mut hasher);
+    for (is_code, text) in parts {
+        is_code.hash(&mut hasher);
+        text.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn cached_markdown_blocks(parts: &[(bool, String)]) -> Vec<MdBlock> {
+    let key = hash_markdown_parts(parts);
+    if let Ok(cache) = markdown_cache().lock() {
+        if let Some(found) = cache.get(&key) {
+            return found.clone();
+        }
+    }
+    let blocks = parse_markdown_blocks(parts);
+    if let Ok(mut cache) = markdown_cache().lock() {
+        if cache.len() >= 400 {
+            cache.clear();
+        }
+        cache.insert(key, blocks.clone());
+    }
+    blocks
+}
+
 /// 方案 A（Codex 桌面端风）：克制字号、柔化正文、组内紧组间松、真实表格、可复制代码块与安静脚注。
 pub fn render_assistant_markdown(
     id_prefix: String,
@@ -753,7 +821,7 @@ pub fn render_assistant_markdown(
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let blocks = parse_markdown_blocks(parts);
+    let blocks = cached_markdown_blocks(parts);
     let body_fg = palette.text().alpha(0.88);
     let heading_fg = palette.text();
     let total_blocks = blocks.len();

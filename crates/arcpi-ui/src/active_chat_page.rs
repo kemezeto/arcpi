@@ -5,7 +5,8 @@ use gpui::{
 use std::time::Duration;
 
 use crate::components::{
-    animated_arc_spinner, blinking_caret, circular_progress_ring, icon, icon_button, IconButtonSize,
+    animated_arc_spinner, blinking_caret, button, circular_progress_ring, icon, icon_button,
+    ButtonSize, ButtonVariant, IconButtonSize,
 };
 use crate::file_changes_view::{render_file_changes_card, ChangeAnimState};
 use crate::fm_state::{
@@ -59,6 +60,8 @@ pub fn render_active_chat_page(
     let trace_anim = anim.traces;
     let tab_key = tab_key.to_owned();
     let thread = fm.ensure_chat_thread(&tab_key);
+    let render_limit = thread.render_limit.max(40);
+    let expanded_long = thread.expanded_long_messages.clone();
     let draft = &fm.new_chat;
     let reply_value = &fm.chat_reply_input.value;
     let has_text = !reply_value.trim().is_empty();
@@ -164,7 +167,12 @@ pub fn render_active_chat_page(
     let nav_hover = thread.nav_hover_tick;
     let nav_items = thread.nav_items.clone();
     let nav_item_count = nav_items.len();
-    let last_msg_idx = display_items.len().saturating_sub(1);
+    let total_display = display_items.len();
+    let visible_limit = render_limit.min(total_display).max(1);
+    let render_start = total_display.saturating_sub(visible_limit);
+    let hidden_display = render_start;
+    let last_msg_idx = total_display.saturating_sub(1);
+    let last_rendered_idx = total_display.saturating_sub(render_start).saturating_sub(1);
     let git_branch_opt = thread.git_branch.clone();
     let git_ahead = thread.git_ahead;
     let is_streaming = thread.is_streaming;
@@ -220,7 +228,36 @@ pub fn render_active_chat_page(
                 .pb(px(52.0))
                 .flex()
                 .flex_col()
-                .children(display_items.into_iter().enumerate().map(|(disp_idx, block)| {
+                .when(hidden_display > 0, |el| {
+                    let key_load = tab_key.clone();
+                    el.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .pb(px(S_12))
+                            .child(
+                                button(
+                                    "chat-load-earlier",
+                                    format!("显示更早的 {hidden_display} 条消息"),
+                                    None,
+                                    ButtonVariant::Subtle,
+                                    ButtonSize::Small,
+                                    &palette,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.fm.grow_chat_render_limit(&key_load, 80);
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                })
+                .children(
+                    display_items
+                        .into_iter()
+                        .enumerate()
+                        .filter(move |(idx, _)| *idx >= render_start)
+                        .map(|(disp_idx, block)| {
                     let inner = match block {
                         // 图 6：用户气泡悬浮显示来源、时间、编辑与复制图标
                         DisplayItem::User {
@@ -370,10 +407,19 @@ pub fn render_active_chat_page(
                                 && is_last_turn
                                 && is_streaming
                                 && live_phase == LivePhase::Replying;
+                            let total_chars: usize =
+                                parts.iter().map(|(_, text)| text.chars().count()).sum();
+                            let long_collapsed =
+                                total_chars > 12_000 && !expanded_long.contains(&asst_mi);
+                            let render_parts = if long_collapsed {
+                                truncate_parts_for_display(&parts, 6000)
+                            } else {
+                                parts.clone()
+                            };
                             let assistant_body = if fm.settings.stream_markdown {
                                 render_assistant_markdown(
                                     format!("md-{asst_mi}"),
-                                    &parts,
+                                    &render_parts,
                                     show_reply_dot,
                                     &palette,
                                     cx,
@@ -381,7 +427,7 @@ pub fn render_active_chat_page(
                             } else {
                                 render_assistant_plain(
                                     format!("md-{asst_mi}"),
-                                    &parts,
+                                    &render_parts,
                                     show_reply_dot,
                                     &palette,
                                     cx,
@@ -395,6 +441,36 @@ pub fn render_active_chat_page(
                                 .gap(px(S_12))
                                 .when_some(trace_elem, |el, te| el.child(te))
                                 .child(assistant_body)
+                                .when(long_collapsed, |el| {
+                                    let key_long = tab_key.clone();
+                                    el.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(S_8))
+                                            .child(
+                                                button(
+                                                    format!("expand-long-{asst_mi}"),
+                                                    format!("展开完整回复（共 {total_chars} 字符）"),
+                                                    None,
+                                                    ButtonVariant::Subtle,
+                                                    ButtonSize::Small,
+                                                    &palette,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.fm
+                                                        .toggle_long_message(&key_long, asst_mi);
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(FS_12))
+                                                    .text_color(palette.text_subtle())
+                                                    .child("长回复默认折叠显示前 6000 字符"),
+                                            ),
+                                    )
+                                })
                                 .when_some(
                                     changes.as_ref().filter(|s| !s.files.is_empty()),
                                     |el, set| {
@@ -712,6 +788,7 @@ pub fn render_active_chat_page(
                                     }
                                 }))
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.fm.expand_chat_render_all(&key_clk);
                                     this.fm.select_chat_nav_item(&key_clk, mapped_turn);
                                     this.scroll_tab_to_item(&key_clk, jump_idx);
                                     cx.notify();
@@ -772,6 +849,7 @@ pub fn render_active_chat_page(
                                         .cursor_pointer()
                                         .when(!highlighted, |r| r.hover(|s| s.bg(palette.wash())))
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.fm.expand_chat_render_all(&pick_key);
                                             this.fm.select_chat_nav_item(&pick_key, idx);
                                             this.scroll_tab_to_item(&pick_key, jump_idx);
                                             cx.notify();
@@ -1720,7 +1798,8 @@ pub fn render_active_chat_page(
                                                 }
                                                 this.chat_scroll_spring.set_target(-max_y);
                                             } else {
-                                                this.chat_scroll.scroll_to_item(last_msg_idx);
+                                                this.chat_scroll
+                                                    .scroll_to_item(last_rendered_idx);
                                             }
                                             cx.notify();
                                         }))
@@ -1734,4 +1813,42 @@ pub fn render_active_chat_page(
                         ),
                 )
         }))
+}
+
+fn truncate_parts_for_display(parts: &[(bool, String)], max_chars: usize) -> Vec<(bool, String)> {
+    let mut remaining = max_chars;
+    let mut out = Vec::new();
+    for (is_code, text) in parts {
+        if remaining == 0 {
+            break;
+        }
+        let count = text.chars().count();
+        if count <= remaining {
+            out.push((*is_code, text.clone()));
+            remaining -= count;
+        } else {
+            let clipped: String = text.chars().take(remaining).collect();
+            out.push((*is_code, format!("{clipped}\n…")));
+            remaining = 0;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_message_truncation_keeps_char_boundaries_and_marks_ellipsis() {
+        let parts = vec![
+            (false, "中文内容".repeat(5)),
+            (true, "fn main() { println!(\"hi\"); }".to_owned()),
+        ];
+        let clipped = truncate_parts_for_display(&parts, 12);
+        let joined: String = clipped.iter().map(|(_, t)| t.as_str()).collect();
+        assert!(joined.chars().count() <= 15);
+        assert!(joined.ends_with('…'));
+        assert!(clipped.iter().all(|(_, text)| text.is_char_boundary(0)));
+    }
 }
