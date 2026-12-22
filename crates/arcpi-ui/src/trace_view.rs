@@ -1,4 +1,4 @@
-use gpui::{div, prelude::*, px, rgb, rgba, Context, Rgba, SharedString};
+use gpui::{div, prelude::*, px, rgb, rgba, ClipboardItem, Context, Rgba, SharedString};
 
 use crate::components::{animated_chevron, icon, icon_button, IconButtonSize};
 use crate::fm_state::{DiffLineKind, ToastNotice, TraceGroup, TraceKind, TraceStep};
@@ -24,6 +24,47 @@ impl TraceAnimState {
             .map(|(_, t)| *t)
             .unwrap_or(0.0)
     }
+}
+
+fn truncate_preview_line(line: &str) -> String {
+    let mut chars = line.chars();
+    let head: String = chars.by_ref().take(240).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+/// 工具输出预览：超过 12 行时展示前后截断片段，其余通过「复制完整输出」获取。
+fn output_preview_lines(step: &TraceStep) -> Vec<String> {
+    if let Some(text) = step.output_text.as_deref() {
+        let lines: Vec<&str> = text.lines().collect();
+        if lines.is_empty() {
+            return Vec::new();
+        }
+        if lines.len() > 12 {
+            let mut out = Vec::new();
+            out.extend(lines.iter().take(8).map(|l| truncate_preview_line(l)));
+            out.push(format!("… 中间省略 {} 行 …", lines.len() - 12));
+            out.extend(
+                lines
+                    .iter()
+                    .skip(lines.len() - 4)
+                    .map(|l| truncate_preview_line(l)),
+            );
+            return out;
+        }
+        let mut out: Vec<String> = lines.into_iter().map(truncate_preview_line).collect();
+        if step.output_truncated {
+            out.push("… 输出超过 50KB，仅展示预览，可复制完整输出 …".to_owned());
+        }
+        return out;
+    }
+    step.lines
+        .iter()
+        .map(|(_, text, _)| truncate_preview_line(text))
+        .collect()
 }
 
 /// 估算单个步骤展开内容区高度，确保弹簧 `t == 1.0` 时不裁切任何文本。
@@ -60,10 +101,28 @@ fn est_step_drawer_height(step: &TraceStep) -> f32 {
                 .lines()
                 .count()
                 .max(1);
-            88.0 + (cmd_lines as f32 * 22.0) + (step.lines.len() as f32 * 22.0) + 32.0
+            88.0 + (cmd_lines as f32 * 22.0)
+                + (output_preview_lines(step).len() as f32 * 22.0)
+                + if step.extra_lines_note.is_some() {
+                    30.0
+                } else {
+                    0.0
+                }
+                + 32.0
         }
         TraceKind::EditFile => (step.lines.len() as f32 * 23.0) + 18.0,
-        TraceKind::CallTool | TraceKind::SearchFiles | TraceKind::WebFetch => 56.0,
+        TraceKind::CallTool | TraceKind::SearchFiles | TraceKind::WebFetch => {
+            if step.output_text.is_some() {
+                72.0 + (output_preview_lines(step).len() as f32 * 20.0)
+                    + if step.extra_lines_note.is_some() {
+                        30.0
+                    } else {
+                        0.0
+                    }
+            } else {
+                56.0
+            }
+        }
     }
 }
 
@@ -520,10 +579,22 @@ fn render_trace_step(
                                 true,
                                 palette,
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                copy_toast(this, "Mock：已复制文件内容");
-                                cx.notify();
-                            })),
+                            .on_click({
+                                let copy_text = step.output_text.clone().unwrap_or_else(|| {
+                                    step.lines
+                                        .iter()
+                                        .map(|(_, line, _)| line.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                });
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_text.clone(),
+                                    ));
+                                    copy_toast(this, "已复制文件内容");
+                                    cx.notify();
+                                })
+                            }),
                         ),
                 )
                 .child(
@@ -618,10 +689,19 @@ fn render_trace_step(
                                 true,
                                 palette,
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                copy_toast(this, "Mock：已复制命令");
-                                cx.notify();
-                            })),
+                            .on_click({
+                                let copy_text = step
+                                    .command_text
+                                    .clone()
+                                    .unwrap_or_else(|| step.detail.clone());
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_text.clone(),
+                                    ));
+                                    copy_toast(this, "已复制命令");
+                                    cx.notify();
+                                })
+                            }),
                         ),
                 )
                 .child(
@@ -649,12 +729,28 @@ fn render_trace_step(
                                         true,
                                         palette,
                                     )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            copy_toast(this, "Mock：已复制输出");
+                                    .on_click({
+                                        let copy_text =
+                                            step.output_text.clone().unwrap_or_else(|| {
+                                                step.lines
+                                                    .iter()
+                                                    .map(|(_, line, _)| line.as_str())
+                                                    .collect::<Vec<_>>()
+                                                    .join("\n")
+                                            });
+                                        let msg = if step.output_truncated {
+                                            "已复制完整输出"
+                                        } else {
+                                            "已复制输出"
+                                        };
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy_text.clone(),
+                                            ));
+                                            copy_toast(this, msg);
                                             cx.notify();
-                                        },
-                                    )),
+                                        })
+                                    }),
                                 ),
                         )
                         .child(
@@ -669,12 +765,20 @@ fn render_trace_step(
                                 .text_size(px(FS_12))
                                 .text_color(palette.text_muted())
                                 .children(
-                                    step.lines
-                                        .iter()
-                                        .map(|(_, text, _)| div().truncate().child(text.clone())),
+                                    output_preview_lines(&step)
+                                        .into_iter()
+                                        .map(|line| div().truncate().child(line)),
                                 ),
                         ),
                 )
+                .when_some(step.extra_lines_note.clone(), |el, note| {
+                    el.child(
+                        div()
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_subtle())
+                            .child(note),
+                    )
+                })
                 .into_any_element(),
             TraceKind::EditFile => {
                 let del_bg = if palette.is_dark {
@@ -741,14 +845,81 @@ fn render_trace_step(
                     }))
                     .into_any_element()
             }
-            TraceKind::CallTool | TraceKind::SearchFiles | TraceKind::WebFetch => div()
-                .w_full()
-                .px(px(S_12))
-                .py(px(10.0))
-                .text_size(px(FS_13))
-                .text_color(palette.text_muted())
-                .child(format!("执行结果（Mock）：{}", step.detail))
-                .into_any_element(),
+            TraceKind::CallTool | TraceKind::SearchFiles | TraceKind::WebFetch => {
+                let preview = output_preview_lines(&step);
+                let copy_text = step
+                    .output_text
+                    .clone()
+                    .unwrap_or_else(|| step.detail.clone());
+                let copy_msg = if step.output_truncated {
+                    "已复制完整输出"
+                } else {
+                    "已复制输出"
+                };
+                div()
+                    .w_full()
+                    .px(px(S_12))
+                    .py(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(S_6))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(FS_12))
+                                    .text_color(palette.text_subtle())
+                                    .child("执行结果"),
+                            )
+                            .child(
+                                icon_button(
+                                    format!("copy-tool-{group_id}-{sid}"),
+                                    LucideIcon::ClipboardPaste,
+                                    IconButtonSize::Compact,
+                                    false,
+                                    true,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_text.clone(),
+                                        ));
+                                        copy_toast(this, copy_msg);
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .p(px(S_8))
+                            .rounded(px(R_8))
+                            .bg(palette.segment_track())
+                            .mono_font()
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_muted())
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .when(preview.is_empty(), |el| el.child(step.detail.clone()))
+                            .children(preview.into_iter().map(|line| div().truncate().child(line))),
+                    )
+                    .when_some(step.extra_lines_note.clone(), |el, note| {
+                        el.child(
+                            div()
+                                .text_size(px(FS_12))
+                                .text_color(palette.text_subtle())
+                                .child(note),
+                        )
+                    })
+                    .into_any_element()
+            }
         };
 
         Some(

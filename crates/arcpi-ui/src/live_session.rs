@@ -480,6 +480,17 @@ fn step_from_tool_call(call: ToolCallRecord, next_id: &mut u64) -> TraceStep {
     } else if call.status == ToolCallStatus::Running {
         step.extra_lines_note = Some("上次未完成".to_owned());
     }
+    if !call.output_text.trim().is_empty() {
+        let truncated = call.output_text.len() > 50 * 1024;
+        step.output_text = Some(call.output_text.clone());
+        step.output_truncated = truncated;
+        if truncated && step.extra_lines_note.is_none() {
+            step.extra_lines_note = Some(format!(
+                "输出较长（{} 字节），仅展示预览，可复制完整输出",
+                call.output_text.len()
+            ));
+        }
+    }
     if let Some(diff) = call.inline_diff.as_deref().filter(|d| !d.trim().is_empty()) {
         for line in diff.lines().take(24) {
             let line_kind = if line.starts_with('+') {

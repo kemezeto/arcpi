@@ -306,6 +306,10 @@ pub struct TraceStep {
     pub command_text: Option<String>,
     pub lines: Vec<(Option<usize>, String, DiffLineKind)>,
     pub extra_lines_note: Option<String>,
+    /// 工具调用/命令的完整输出（用于复制完整输出，避免只保留预览行）。
+    pub output_text: Option<String>,
+    /// 输出是否超过 50KB 预览阈值。
+    pub output_truncated: bool,
     pub additions: usize,
     pub deletions: usize,
 }
@@ -333,6 +337,8 @@ impl TraceStep {
             command_text: None,
             lines: Vec::new(),
             extra_lines_note: None,
+            output_text: None,
+            output_truncated: false,
             additions: 0,
             deletions: 0,
         }
@@ -2413,6 +2419,17 @@ impl FmState {
                         }) {
                             if *is_error {
                                 step.extra_lines_note = Some("执行返回错误".to_owned());
+                            }
+                            if !output_text.trim().is_empty() {
+                                let truncated = output_text.len() > 50 * 1024;
+                                step.output_text = Some(output_text.to_string());
+                                step.output_truncated = truncated;
+                                if truncated && step.extra_lines_note.is_none() {
+                                    step.extra_lines_note = Some(format!(
+                                        "输出较长（{} 字节），仅展示预览，可复制完整输出",
+                                        output_text.len()
+                                    ));
+                                }
                             }
                             if let Some(diff) = inline_diff {
                                 for line in diff.lines().take(24) {
@@ -4756,6 +4773,54 @@ mod tests {
             .as_deref()
             .is_some_and(|e| e.contains("登录")));
         assert!(exited.stream_started_at.is_none());
+    }
+
+    #[test]
+    fn tool_output_over_50kb_keeps_full_text_and_marks_truncated() {
+        let mut state = FmState::new();
+        let key = "arcpi/large-output".to_owned();
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::ToolCallStarted {
+                call_id: "call-big".to_owned(),
+                name: "Bash".to_owned(),
+                input_json: r#"{"command":"print"}"#.to_owned(),
+            },
+        );
+        let large: String = (0..2000)
+            .map(|i| {
+                format!(
+                    "line {i:04} of large tool output
+"
+                )
+            })
+            .collect();
+        assert!(large.len() > 50 * 1024);
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::ToolCallFinished {
+                call_id: "call-big".to_owned(),
+                output_text: large.clone(),
+                is_error: false,
+                inline_diff: None,
+            },
+        );
+        let thread = state.ensure_chat_thread(&key);
+        let step = thread
+            .items
+            .iter()
+            .find_map(|item| match item {
+                ChatMessageItem::Trace(group) => group.steps.first(),
+                _ => None,
+            })
+            .expect("trace step");
+        assert_eq!(step.output_text.as_deref().map(str::len), Some(large.len()));
+        assert!(step.output_truncated);
+        assert!(step
+            .extra_lines_note
+            .as_deref()
+            .is_some_and(|note| note.contains("可复制完整输出")));
+        assert_eq!(step.lines.len(), 12);
     }
 
     #[test]
