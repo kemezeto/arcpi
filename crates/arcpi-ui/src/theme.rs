@@ -1,43 +1,268 @@
 use arcpi_core::ThemeMode;
-use gpui::{rgb, rgba, Rgba};
+use gpui::{point, px, rgb, rgba, BoxShadow, FontFeatures, FontWeight, Hsla, Rgba, Styled};
+use std::sync::{Arc, OnceLock};
 
-/// 1:1 参考图黑炭灰分层设计 Token（支持深色默认与浅色切换）。
+// --- Arke Typography (from arke-ui-src/theme.rs) ---
+
+pub const WINDOWS_UI_FONT: &str = "Segoe UI Variable Text";
+pub const WINDOWS_MONO_FONT: &str = "Cascadia Mono";
+
+pub const FS_11: f32 = 11.0;
+pub const FS_12: f32 = 12.0;
+pub const FS_13: f32 = 13.0;
+pub const FS_14: f32 = 14.0;
+pub const FS_15: f32 = 15.0;
+pub const FS_20: f32 = 20.0;
+pub const FS_24: f32 = 24.0;
+
+pub const FW_STRONG: FontWeight = FontWeight::SEMIBOLD;
+
+// --- Arke Typography Role Helpers (from Arke-main/crates/ui/src/theme.rs) ---
+
+pub fn type_page_title<E: Styled>(el: E) -> E {
+    el.text_size(px(FS_24)).font_weight(FW_STRONG)
+}
+
+pub fn type_dialog_title<E: Styled>(el: E) -> E {
+    el.text_size(px(FS_15)).font_weight(FW_STRONG)
+}
+
+pub fn type_page_section<E: Styled>(el: E) -> E {
+    el.text_size(px(FS_15)).font_weight(FW_STRONG)
+}
+
+pub fn type_nav_group<E: Styled>(el: E) -> E {
+    el.text_size(px(FS_14)).font_weight(FW_STRONG)
+}
+
+pub fn type_card_heading<E: Styled>(el: E) -> E {
+    el.text_size(px(FS_13)).font_weight(FW_STRONG)
+}
+
+pub fn type_panel_label<E: Styled>(el: E) -> E {
+    el.text_size(px(FS_12)).font_weight(FW_STRONG)
+}
+
+pub fn type_body<E: Styled>(el: E) -> E {
+    el.text_size(px(FS_14))
+}
+
+pub fn type_dense<E: Styled>(el: E) -> E {
+    el.text_size(px(FS_13))
+}
+
+pub fn type_caption<E: Styled>(el: E, palette: &FmPalette) -> E {
+    el.text_size(px(FS_12)).text_color(palette.text_subtle())
+}
+
+pub fn type_detail<E: Styled>(el: E, palette: &FmPalette) -> E {
+    el.text_size(px(FS_12)).text_color(palette.text_muted())
+}
+
+/// OpenType `tnum` 等宽数字特性，确保日期、大小与计数列垂直对齐。
+pub fn ui_font_features() -> FontFeatures {
+    static FEATURES: OnceLock<FontFeatures> = OnceLock::new();
+    FEATURES
+        .get_or_init(|| FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)])))
+        .clone()
+}
+
+pub trait UiFont: Styled + Sized {
+    #[must_use]
+    fn ui_font(mut self) -> Self {
+        let style = self.text_style();
+        style.font_family = Some(WINDOWS_UI_FONT.into());
+        style.font_features = Some(ui_font_features());
+        self
+    }
+
+    #[must_use]
+    fn mono_font(mut self) -> Self {
+        self.text_style().font_family = Some(WINDOWS_MONO_FONT.into());
+        self
+    }
+}
+
+impl<T: Styled> UiFont for T {}
+
+// --- Arke Spacing, Heights & Radii (outer - padding = inner) ---
+
+pub const S_2: f32 = 2.0;
+pub const S_4: f32 = 4.0;
+pub const S_6: f32 = 6.0;
+pub const S_8: f32 = 8.0;
+pub const S_12: f32 = 12.0;
+pub const S_16: f32 = 16.0;
+pub const S_20: f32 = 20.0;
+pub const S_24: f32 = 24.0;
+pub const S_32: f32 = 32.0;
+
+pub const H_BAR: f32 = 48.0;
+pub const H_CTX: f32 = 44.0;
+pub const H_HEADER: f32 = 30.0;
+pub const H_ROW: f32 = 32.0;
+pub const H_ROW_COMPACT: f32 = 24.0;
+pub const H_ROW_SIDE: f32 = 32.0;
+pub const H_CTL: f32 = 32.0;
+pub const H_CTL_MD: f32 = 30.0;
+pub const H_CTL_SM: f32 = 26.0;
+pub const H_CTL_XS: f32 = 24.0;
+
+pub const SIDEBAR_W: f32 = 248.0;
+pub const RAIL_W: f32 = 52.0;
+pub const PAPER_GAP: f32 = 4.0;
+pub const R_PAPER: f32 = 8.0;
+pub const R_ROW: f32 = 8.0;
+pub const ROW_WASH_INSET: f32 = 2.0;
+pub const LIST_INSET: f32 = 16.0;
+pub const SIDE_RULE_H: f32 = 9.0;
+
+pub const R_4: f32 = 4.0;
+pub const R_8: f32 = 8.0;
+pub const R_12: f32 = 12.0;
+pub const R_FULL: f32 = 999.0;
+pub const SEGMENT_RADIUS: f32 = R_8 - S_2;
+pub const MENU_INSET: f32 = 4.0;
+pub const DIALOG_PAD: f32 = 20.0;
+pub const DIALOG_GAP: f32 = 12.0;
+pub const SWITCH_W: f32 = 40.0;
+pub const SWITCH_H: f32 = 20.0;
+pub const SWITCH_THUMB: f32 = 14.0;
+
+pub const ICON_SM: f32 = 12.0;
+pub const ICON: f32 = 16.0;
+pub const ICON_LG: f32 = 20.0;
+
+pub const TILE_H: f32 = 56.0;
+pub const TILE_ICON: f32 = 20.0;
+
+pub const DIALOG_W: f32 = 420.0;
+pub const DIALOG_W_WIDE: f32 = 520.0;
+
+// --- Three Arke Raw Palettes (Dark / Gray / Light) ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArkeTheme {
+    #[default]
+    Dark,
+    Gray,
+    Light,
+}
+
+impl ArkeTheme {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "深邃暗色",
+            Self::Gray => "经典柔灰",
+            Self::Light => "明亮浅色",
+        }
+    }
+
+    pub fn from_mode(mode: ThemeMode) -> Self {
+        match mode {
+            ThemeMode::Dark => Self::Dark,
+            ThemeMode::Light => Self::Light,
+        }
+    }
+
+    pub fn to_mode(self) -> ThemeMode {
+        match self {
+            Self::Light => ThemeMode::Light,
+            Self::Dark | Self::Gray => ThemeMode::Dark,
+        }
+    }
+
+    pub fn is_dark(self) -> bool {
+        !matches!(self, Self::Light)
+    }
+
+    pub const ALL: [Self; 3] = [Self::Dark, Self::Gray, Self::Light];
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RawPalette {
+    ground: Rgba,
+    surface: Rgba,
+    overlay: Rgba,
+    ink: Rgba,
+    signal: Rgba,
+    danger: Rgba,
+    danger_surface: Rgba,
+    synced: Rgba,
+    diff_unique: Rgba,
+    diff_changed: Rgba,
+    on_signal: Rgba,
+    veil: Rgba,
+    a_muted: f32,
+    a_subtle: f32,
+    a_disabled: f32,
+    a_line: f32,
+    a_line_strong: f32,
+    a_wash: f32,
+    a_wash_strong: f32,
+    a_signal_wash: f32,
+    a_selected: f32,
+    selection: f32,
+}
+
+fn alpha(color: Rgba, a: f32) -> Rgba {
+    Rgba { a, ..color }
+}
+
+fn hairline(color: Rgba) -> BoxShadow {
+    BoxShadow {
+        color: color.into(),
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(1.0),
+        inset: false,
+    }
+}
+
+fn inner_hairline(color: Rgba) -> BoxShadow {
+    BoxShadow {
+        inset: true,
+        ..hairline(color)
+    }
+}
+
+fn drop_shadow(color: Rgba, y: f32, blur: f32) -> BoxShadow {
+    BoxShadow {
+        color: color.into(),
+        offset: point(px(0.0), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(0.0),
+        inset: false,
+    }
+}
+
+/// 语义设计令牌集（直接对齐 `arke-ui-src/theme.rs`）。
 #[derive(Debug, Clone, Copy)]
 pub struct FmPalette {
+    pub theme: ArkeTheme,
     pub is_dark: bool,
-    /// 最外层标题栏与左侧导航栏底色 (#141414)
+    raw: RawPalette,
+    // 兼容现有调用方的常用字段别名
     pub shell_bg: Rgba,
-    /// 右侧圆角主浏览画布底色 (#1d1d1d)
     pub canvas_bg: Rgba,
-    /// 控件 / 搜索框 / 地址栏底色 (#242424)
     pub control_bg: Rgba,
-    /// 悬停态底色 (#2c2c2c)
     pub hover_bg: Rgba,
-    /// 选中行 / 激活标签底色 (#2e2e2e)
     pub active_bg: Rgba,
-    /// 浮层菜单 / 弹窗底色 (#232323)
     pub overlay_bg: Rgba,
-    /// 极细分割线 (#2a2a2a)
     pub border: Rgba,
-    /// 较强描边 (#383838)
     pub border_strong: Rgba,
-    /// 主文本 (#e8e8e8)
     pub text_primary: Rgba,
-    /// 次级文本 (#9b9b9b)
     pub text_secondary: Rgba,
-    /// 弱化/占位文本 (#6e6e6e)
     pub text_muted: Rgba,
-    /// 品牌暖橙色
     pub brand: Rgba,
-    /// 文件夹经典暖黄
     pub folder_yellow: Rgba,
-    /// 强调蓝色（选中描边 / 主操作）
     pub accent: Rgba,
-    /// 状态语义色
+    pub on_accent: Rgba,
     pub success: Rgba,
     pub warning: Rgba,
     pub danger: Rgba,
-    /// 3×2 收藏夹彩色语义图标色
+    pub danger_surface: Rgba,
+    // 3×2 常用项目语义色（克制统一的明度与彩度，对齐 Arke place_tint）
     pub fav_desktop: Rgba,
     pub fav_downloads: Rgba,
     pub fav_docs: Rgba,
@@ -48,75 +273,418 @@ pub struct FmPalette {
 
 impl FmPalette {
     pub fn for_theme(mode: ThemeMode) -> Self {
-        match mode {
-            ThemeMode::Dark => Self {
-                is_dark: true,
-                shell_bg: rgb(0x141414),
-                canvas_bg: rgb(0x1d1d1d),
-                control_bg: rgb(0x252525),
-                hover_bg: rgb(0x2d2d2d),
-                active_bg: rgb(0x323232),
-                overlay_bg: rgb(0x222222),
-                border: rgb(0x2a2a2a),
-                border_strong: rgb(0x3a3a3a),
-                text_primary: rgb(0xe8e8e8),
-                text_secondary: rgb(0x9b9b9b),
-                text_muted: rgb(0x6e6e6e),
-                brand: rgb(0xf0714a),
-                folder_yellow: rgb(0xf2c249),
-                accent: rgb(0x4c8dff),
-                success: rgb(0x34d399),
-                warning: rgb(0xf59e0b),
-                danger: rgb(0xef4444),
-                fav_desktop: rgb(0x38bdf8),
-                fav_downloads: rgb(0x4ade80),
-                fav_docs: rgb(0x60a5fa),
-                fav_pictures: rgb(0xe879f9),
-                fav_music: rgb(0x34d399),
-                fav_videos: rgb(0xfb923c),
+        Self::for_arke_theme(ArkeTheme::from_mode(mode))
+    }
+
+    pub fn for_arke_theme(theme: ArkeTheme) -> Self {
+        let raw = match theme {
+            ArkeTheme::Dark => RawPalette {
+                ground: rgb(0x101012),
+                surface: rgb(0x18191b),
+                overlay: rgb(0x222326),
+                ink: rgb(0xcdd0d5),
+                signal: rgb(0xfb923c),
+                danger: rgb(0xf07a8c),
+                danger_surface: rgb(0x331e20),
+                synced: rgb(0x6ccb5f),
+                diff_unique: rgb(0x60cdff),
+                diff_changed: rgb(0xf2c661),
+                on_signal: rgb(0x1a0f0a),
+                veil: rgb(0x000000),
+                a_muted: 0.77,
+                a_subtle: 0.58,
+                a_disabled: 0.34,
+                a_line: 0.08,
+                a_line_strong: 0.16,
+                a_wash: 0.045,
+                a_wash_strong: 0.08,
+                a_signal_wash: 0.10,
+                a_selected: 0.20,
+                selection: 0.11,
             },
-            ThemeMode::Light => Self {
-                is_dark: false,
-                shell_bg: rgb(0xf0f0f0),
-                canvas_bg: rgb(0xffffff),
-                control_bg: rgb(0xf4f4f5),
-                hover_bg: rgb(0xeaecef),
-                active_bg: rgb(0xe2e6ec),
-                overlay_bg: rgb(0xffffff),
-                border: rgb(0xe2e4e8),
-                border_strong: rgb(0xcbd0d8),
-                text_primary: rgb(0x18181b),
-                text_secondary: rgb(0x52525b),
-                text_muted: rgb(0x888d96),
-                brand: rgb(0xe25d36),
-                folder_yellow: rgb(0xe2a81e),
-                accent: rgb(0x2563eb),
-                success: rgb(0x059669),
-                warning: rgb(0xd97706),
-                danger: rgb(0xdc2626),
-                fav_desktop: rgb(0x0284c7),
-                fav_downloads: rgb(0x16a34a),
-                fav_docs: rgb(0x2563eb),
-                fav_pictures: rgb(0xc026d3),
-                fav_music: rgb(0x0d9488),
-                fav_videos: rgb(0xea580c),
+            ArkeTheme::Gray => RawPalette {
+                ground: rgb(0x1c1c1c),
+                surface: rgb(0x272727),
+                overlay: rgb(0x353535),
+                ink: rgb(0xf3f3f3),
+                signal: rgb(0xfb923c),
+                danger: rgb(0xf07a8c),
+                danger_surface: rgb(0x442726),
+                synced: rgb(0x6ccb5f),
+                diff_unique: rgb(0x60cdff),
+                diff_changed: rgb(0xf2c661),
+                on_signal: rgb(0x1a0f0a),
+                veil: rgb(0x000000),
+                a_muted: 0.70,
+                a_subtle: 0.52,
+                a_disabled: 0.32,
+                a_line: 0.09,
+                a_line_strong: 0.20,
+                a_wash: 0.05,
+                a_wash_strong: 0.09,
+                a_signal_wash: 0.15,
+                a_selected: 0.20,
+                selection: 0.11,
             },
+            ArkeTheme::Light => RawPalette {
+                ground: rgb(0xf3f3f3),
+                surface: rgb(0xfbfbfb),
+                overlay: rgb(0xffffff),
+                ink: rgb(0x1b1b1b),
+                signal: rgb(0xc2410c),
+                danger: rgb(0xc4314b),
+                danger_surface: rgb(0xfde7e9),
+                synced: rgb(0x107c10),
+                diff_unique: rgb(0x0a5aa4),
+                diff_changed: rgb(0x875000),
+                on_signal: rgb(0xffffff),
+                veil: rgb(0x141414),
+                a_muted: 0.78,
+                a_subtle: 0.63,
+                a_disabled: 0.36,
+                a_line: 0.10,
+                a_line_strong: 0.22,
+                a_wash: 0.045,
+                a_wash_strong: 0.08,
+                a_signal_wash: 0.12,
+                a_selected: 0.12,
+                selection: 0.10,
+            },
+        };
+
+        let is_dark = theme.is_dark();
+        let (fav_desktop, fav_downloads, fav_docs, fav_pictures, fav_music, fav_videos) = if is_dark
+        {
+            (
+                rgb(0x63b3ed),
+                rgb(0x68c48d),
+                rgb(0x9b9ef5),
+                rgb(0xdf82ba),
+                rgb(0x5bc8c2),
+                rgb(0xe8936d),
+            )
+        } else {
+            (
+                rgb(0x2271b3),
+                rgb(0x28844f),
+                rgb(0x5b5ec7),
+                rgb(0xb03a83),
+                rgb(0x1e837e),
+                rgb(0xc4512b),
+            )
+        };
+
+        Self {
+            theme,
+            is_dark,
+            raw,
+            shell_bg: raw.ground,
+            canvas_bg: raw.surface,
+            control_bg: alpha(raw.ink, raw.a_wash),
+            hover_bg: alpha(raw.ink, raw.a_wash),
+            active_bg: alpha(raw.ink, raw.selection),
+            overlay_bg: raw.overlay,
+            border: alpha(raw.ink, raw.a_line),
+            border_strong: alpha(raw.ink, raw.a_line_strong),
+            text_primary: raw.ink,
+            text_secondary: alpha(raw.ink, raw.a_muted),
+            text_muted: alpha(raw.ink, raw.a_subtle),
+            brand: raw.signal,
+            folder_yellow: if is_dark {
+                rgb(0xe5a94c)
+            } else {
+                rgb(0xd4922a)
+            },
+            accent: raw.signal,
+            on_accent: raw.on_signal,
+            success: raw.synced,
+            warning: raw.diff_changed,
+            danger: raw.danger,
+            danger_surface: raw.danger_surface,
+            fav_desktop,
+            fav_downloads,
+            fav_docs,
+            fav_pictures,
+            fav_music,
+            fav_videos,
+        }
+    }
+
+    // --- Semantic Surfaces & Text (1:1 Arke naming) ---
+
+    pub fn frame(&self) -> Rgba {
+        self.raw.ground
+    }
+
+    pub fn surface(&self) -> Rgba {
+        self.raw.surface
+    }
+
+    pub fn overlay(&self) -> Rgba {
+        self.raw.overlay
+    }
+
+    pub fn card(&self) -> Rgba {
+        if self.is_dark {
+            rgba(0xffffff0b)
+        } else {
+            rgba(0xffffffcc)
+        }
+    }
+
+    pub fn text(&self) -> Rgba {
+        self.raw.ink
+    }
+
+    pub fn text_muted(&self) -> Rgba {
+        alpha(self.raw.ink, self.raw.a_muted)
+    }
+
+    pub fn text_subtle(&self) -> Rgba {
+        alpha(self.raw.ink, self.raw.a_subtle)
+    }
+
+    pub fn text_disabled(&self) -> Rgba {
+        alpha(self.raw.ink, self.raw.a_disabled)
+    }
+
+    pub fn line(&self) -> Rgba {
+        alpha(self.raw.ink, self.raw.a_line)
+    }
+
+    pub fn line_strong(&self) -> Rgba {
+        alpha(self.raw.ink, self.raw.a_line_strong)
+    }
+
+    pub fn wash(&self) -> Rgba {
+        alpha(self.raw.ink, self.raw.a_wash)
+    }
+
+    pub fn wash_strong(&self) -> Rgba {
+        alpha(self.raw.ink, self.raw.a_wash_strong)
+    }
+
+    pub fn selection(&self) -> Rgba {
+        alpha(self.raw.ink, self.raw.selection)
+    }
+
+    pub fn signal(&self) -> Rgba {
+        self.raw.signal
+    }
+
+    pub fn signal_wash(&self) -> Rgba {
+        alpha(self.raw.signal, self.raw.a_signal_wash)
+    }
+
+    pub fn signal_line(&self) -> Rgba {
+        alpha(self.raw.signal, 0.55)
+    }
+
+    pub fn active_paper_tint(&self) -> Rgba {
+        alpha(self.raw.signal, if self.is_dark { 0.05 } else { 0.035 })
+    }
+
+    pub fn list_selection(&self, focused: bool) -> Rgba {
+        if focused {
+            alpha(self.raw.signal, self.raw.a_selected)
+        } else {
+            self.wash_strong()
         }
     }
 
     pub fn row_selected_bg(&self) -> Rgba {
-        if self.is_dark {
-            rgba(0xffffff14)
-        } else {
-            rgba(0x2563eb16)
-        }
+        self.list_selection(true)
     }
 
     pub fn row_hover_bg(&self) -> Rgba {
+        self.wash()
+    }
+
+    pub fn danger_wash(&self, strong: bool) -> Rgba {
+        let a = match (strong, self.is_dark) {
+            (false, true) => 0.12,
+            (false, false) => 0.07,
+            (true, true) => 0.30,
+            (true, false) => 0.18,
+        };
+        alpha(self.raw.danger, a)
+    }
+
+    pub fn diff_unique(&self) -> Rgba {
+        self.raw.diff_unique
+    }
+
+    pub fn veil(&self) -> Rgba {
+        alpha(self.raw.veil, 0.32)
+    }
+
+    pub fn scrim(&self) -> Rgba {
+        alpha(self.raw.veil, 0.22)
+    }
+
+    pub fn clear(&self) -> Hsla {
+        Hsla::from(alpha(self.raw.ink, 0.0))
+    }
+
+    pub fn segment_track(&self) -> Rgba {
         if self.is_dark {
-            rgba(0xffffff0a)
+            rgba(0x00000038)
         } else {
-            rgba(0x00000008)
+            alpha(self.raw.ink, 0.06)
         }
+    }
+
+    pub fn segment_thumb(&self) -> Rgba {
+        self.raw.overlay
+    }
+
+    // --- Two-tone & Layered Amber Folder Colors (MIT-original approximation) ---
+
+    pub fn folder_back(&self) -> Rgba {
+        if self.is_dark {
+            rgb(0xc98a2e)
+        } else {
+            rgb(0xc28121)
+        }
+    }
+
+    pub fn folder_front(&self) -> Rgba {
+        if self.is_dark {
+            rgb(0xe8af4a)
+        } else {
+            rgb(0xe3a53a)
+        }
+    }
+
+    pub fn folder_paper(&self) -> Rgba {
+        if self.is_dark {
+            rgb(0xe9ecf0)
+        } else {
+            rgb(0xffffff)
+        }
+    }
+
+    pub fn folder_lip(&self) -> Rgba {
+        rgba(0xfff4cc66)
+    }
+
+    // --- Layered Shadows (1:1 Arke BoxShadow specs) ---
+
+    pub fn elev_1(&self) -> Vec<BoxShadow> {
+        vec![hairline(self.line())]
+    }
+
+    pub fn elev_2(&self) -> Vec<BoxShadow> {
+        let drop = drop_shadow(
+            alpha(self.raw.veil, if self.is_dark { 0.18 } else { 0.06 }),
+            4.0,
+            32.0,
+        );
+        if self.is_dark {
+            vec![
+                hairline(rgba(0x00000073)),
+                drop,
+                inner_hairline(self.line()),
+            ]
+        } else {
+            vec![hairline(self.line()), drop]
+        }
+    }
+
+    pub fn elev_float(&self) -> Vec<BoxShadow> {
+        if self.is_dark {
+            vec![
+                drop_shadow(alpha(self.raw.veil, 0.22), 1.0, 2.0),
+                drop_shadow(alpha(self.raw.veil, 0.18), 3.0, 6.0),
+                inner_hairline(alpha(self.raw.ink, 0.14)),
+            ]
+        } else {
+            vec![
+                drop_shadow(alpha(self.raw.veil, 0.14), 0.0, 1.5),
+                drop_shadow(alpha(self.raw.veil, 0.08), 2.0, 5.0),
+            ]
+        }
+    }
+
+    pub fn elev_menu(&self) -> Vec<BoxShadow> {
+        if self.is_dark {
+            vec![
+                drop_shadow(alpha(self.raw.veil, 0.22), 1.0, 2.0),
+                drop_shadow(alpha(self.raw.veil, 0.24), 6.0, 12.0),
+                inner_hairline(alpha(self.raw.ink, 0.10)),
+            ]
+        } else {
+            vec![
+                drop_shadow(alpha(self.raw.veil, 0.16), 0.0, 1.5),
+                drop_shadow(alpha(self.raw.veil, 0.12), 3.0, 10.0),
+            ]
+        }
+    }
+
+    pub fn elev_3(&self) -> Vec<BoxShadow> {
+        if self.is_dark {
+            vec![
+                drop_shadow(alpha(self.raw.veil, 0.35), 1.0, 3.0),
+                drop_shadow(alpha(self.raw.veil, 0.40), 6.0, 12.0),
+                inner_hairline(alpha(self.raw.ink, 0.14)),
+            ]
+        } else {
+            vec![
+                drop_shadow(alpha(self.raw.veil, 0.16), 0.0, 2.0),
+                drop_shadow(alpha(self.raw.veil, 0.16), 3.0, 8.0),
+            ]
+        }
+    }
+
+    pub fn elev_thumb(&self) -> Vec<BoxShadow> {
+        vec![
+            hairline(self.line()),
+            drop_shadow(
+                alpha(self.raw.veil, if self.is_dark { 0.30 } else { 0.08 }),
+                1.0,
+                2.0,
+            ),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arke_radius_nesting_and_palettes_match_design_tokens() {
+        assert_eq!(SEGMENT_RADIUS, R_8 - S_2);
+        assert_eq!(R_12 - MENU_INSET, R_8);
+        assert_eq!((SWITCH_W, SWITCH_H, SWITCH_THUMB), (40.0, 20.0, 14.0));
+        assert_eq!(
+            (FS_11, FS_12, FS_13, FS_14, FS_15, FS_20, FS_24),
+            (11.0, 12.0, 13.0, 14.0, 15.0, 20.0, 24.0)
+        );
+        assert_eq!(H_BAR, 48.0);
+        assert_eq!(SIDEBAR_W, 248.0);
+        assert_eq!(RAIL_W, 52.0);
+        assert_eq!(PAPER_GAP, 4.0);
+        assert_eq!(R_PAPER, 8.0);
+
+        let dark = FmPalette::for_arke_theme(ArkeTheme::Dark);
+        assert!(dark.is_dark);
+        assert_eq!(dark.frame(), rgb(0x101012));
+        assert_eq!(dark.surface(), rgb(0x18191b));
+        assert_eq!(dark.overlay(), rgb(0x222326));
+        assert_eq!(dark.signal(), rgb(0xfb923c));
+        assert_eq!(dark.elev_2().len(), 3);
+        assert_eq!(dark.elev_3().len(), 3);
+
+        let gray = FmPalette::for_arke_theme(ArkeTheme::Gray);
+        assert!(gray.is_dark);
+        assert_eq!(gray.frame(), rgb(0x1c1c1c));
+        assert_eq!(gray.surface(), rgb(0x272727));
+
+        let light = FmPalette::for_arke_theme(ArkeTheme::Light);
+        assert!(!light.is_dark);
+        assert_eq!(light.frame(), rgb(0xf3f3f3));
+        assert_eq!(light.signal(), rgb(0xc2410c));
+        assert_eq!(light.elev_2().len(), 2);
     }
 }

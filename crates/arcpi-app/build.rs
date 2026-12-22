@@ -77,5 +77,5 @@ fn main() {
         panic!("rc.exe exited with status {status}");
     }
 
-    println!("cargo:rustc-link-arg-bin=arcpi-app={}", res_path.display());
+    println!("cargo:rustc-link-arg-bin=arcpi={}", res_path.display());
 }

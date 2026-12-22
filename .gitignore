@@ -22,3 +22,7 @@ githubapi.txt
 .idea/
 .DS_Store
 Thumbs.db
+
+# Reference source (local only)
+arke/
+Arke-main/

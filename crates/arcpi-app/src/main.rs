@@ -5,21 +5,18 @@ use std::path::PathBuf;
 
 use arcpi_contract::{AgentKind, AppResult, PermissionMode};
 use arcpi_core::AppCore;
-use arcpi_ui::{default_key_bindings, ArcPiShell};
+use arcpi_ui::{default_key_bindings, list_lucide_assets, load_lucide_asset, ArcPiShell};
 use gpui::{
     prelude::*, px, size, App, AssetSource, Bounds, Result as GpuiResult, SharedString,
     TitlebarOptions, WindowBounds, WindowOptions,
 };
-use gpui_icons::LucideAssetSource;
 use runtime::ProcessRuntimeBridge;
 use tracing_subscriber::EnvFilter;
 
 const BRAND_LOGO_ASSET: &str = "brand/arcpi-logo.svg";
 const BRAND_MARK_ASSET: &str = "brand/arcpi-mark.svg";
-const WSL_PENGUIN_ASSET: &str = "brand/wsl-penguin.svg";
 const BRAND_LOGO_SVG: &[u8] = include_bytes!("../../../assets/arcpi-logo.svg");
 const BRAND_MARK_SVG: &[u8] = include_bytes!("../../../assets/arcpi-mark.svg");
-const WSL_PENGUIN_SVG: &[u8] = include_bytes!("../../../assets/wsl-penguin.svg");
 
 struct ArcPiAssetSource;
 
@@ -28,20 +25,18 @@ impl AssetSource for ArcPiAssetSource {
         match path {
             BRAND_LOGO_ASSET => Ok(Some(Cow::Borrowed(BRAND_LOGO_SVG))),
             BRAND_MARK_ASSET => Ok(Some(Cow::Borrowed(BRAND_MARK_SVG))),
-            WSL_PENGUIN_ASSET => Ok(Some(Cow::Borrowed(WSL_PENGUIN_SVG))),
-            _ => LucideAssetSource.load(path),
+            _ => Ok(load_lucide_asset(path).map(Cow::Borrowed)),
         }
     }
 
     fn list(&self, path: &str) -> GpuiResult<Vec<SharedString>> {
         if path == "brand" || path == "brand/" {
-            return Ok(vec![
-                BRAND_LOGO_ASSET.into(),
-                BRAND_MARK_ASSET.into(),
-                WSL_PENGUIN_ASSET.into(),
-            ]);
+            return Ok(vec![BRAND_LOGO_ASSET.into(), BRAND_MARK_ASSET.into()]);
         }
-        LucideAssetSource.list(path)
+        if path == "icons/lucide" || path == "icons/lucide/" {
+            return Ok(list_lucide_assets().into_iter().map(Into::into).collect());
+        }
+        Ok(Vec::new())
     }
 }
 
@@ -179,21 +174,26 @@ mod tests {
             );
         }
         let listed = source.list("brand").expect("brand list should succeed");
-        assert_eq!(listed.len(), 3);
-        let penguin = source
-            .load(WSL_PENGUIN_ASSET)
-            .expect("wsl penguin load should succeed")
-            .expect("wsl penguin asset must exist");
-        let penguin_svg = std::str::from_utf8(&penguin).expect("penguin svg must be valid utf-8");
-        assert!(penguin_svg.contains("<svg"), "penguin missing <svg> root");
-        assert!(
-            penguin_svg.contains("currentColor"),
-            "penguin must follow theme currentColor"
-        );
-        let lucide = source
-            .load("icons/lucide/house.svg")
-            .expect("lucide fallback should succeed");
-        assert!(lucide.is_some(), "lucide icon fallback must work");
+        assert_eq!(listed.len(), 2);
+        let lucide_list = source
+            .list("icons/lucide")
+            .expect("lucide list should succeed");
+        assert_eq!(lucide_list.len(), 40);
+        for path in ["icons/lucide/house.svg", "icons/lucide/terminal.svg"] {
+            let bytes = source
+                .load(path)
+                .expect("lucide load should succeed")
+                .expect("on-demand lucide icon must exist");
+            let svg = std::str::from_utf8(&bytes).expect("lucide svg must be valid utf-8");
+            assert!(
+                svg.contains("stroke-width=\"1.5\""),
+                "{path} must use refined 1.5 stroke-width"
+            );
+        }
+        assert!(source
+            .load("icons/lucide/not-included.svg")
+            .expect("unknown lucide asset should not error")
+            .is_none());
         assert!(source
             .load("brand/missing.svg")
             .expect("unknown asset should not error")

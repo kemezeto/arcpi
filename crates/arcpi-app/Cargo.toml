@@ -4,13 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "arcpi"
+path = "src/main.rs"
+
 [dependencies]
 arcpi-adapters = { workspace = true }
 arcpi-contract = { workspace = true }
 arcpi-core = { workspace = true }
 arcpi-ui = { workspace = true }
 gpui = { workspace = true }
-gpui-icons = { workspace = true }
 gpui_platform = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

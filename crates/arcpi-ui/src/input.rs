@@ -1,6 +1,6 @@
 use gpui::{div, prelude::*, px, SharedString};
 
-use crate::theme::FmPalette;
+use crate::theme::{FmPalette, FS_14, H_CTL, R_8, S_12};
 
 /// 轻量单行输入状态（支持键盘键入、退格、清空，无外部控件依赖）。
 #[derive(Debug, Clone, Default)]
@@ -43,21 +43,23 @@ impl TextFieldState {
         };
 
         div()
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(6.0))
-            .bg(palette.control_bg)
+            .h(px(H_CTL))
+            .px(px(S_12))
+            .rounded(px(R_8))
+            .flex()
+            .items_center()
+            .bg(palette.wash())
             .border_1()
             .border_color(if focused {
-                palette.accent
+                palette.signal_line()
             } else {
-                palette.border_strong
+                palette.line()
             })
-            .text_xs()
+            .text_size(px(FS_14))
             .text_color(if is_empty {
-                palette.text_muted
+                palette.text_subtle()
             } else {
-                palette.text_primary
+                palette.text()
             })
             .child(display)
     }

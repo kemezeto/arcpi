@@ -243,6 +243,8 @@ pub fn parent_of(path: &str) -> Option<String> {
 pub enum UndoAction {
     RestoreCreated { parent_path: String, name: String },
     RestoreDeleted { entry: MockEntry },
+    RestoreArchivedProject { project_id: u64 },
+    RestoreDeletedProject { project: HostProject },
 }
 
 #[derive(Debug, Clone)]
@@ -259,13 +261,159 @@ pub struct ToastNotice {
     pub can_undo: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaletteTarget {
+    Navigate(String),
+    Command(&'static str),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaletteCandidate {
+    pub label: String,
+    pub hint: &'static str,
+    pub target: PaletteTarget,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostKind {
+    ThisPc,
+    Wsl,
+}
+
+impl HostKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ThisPc => "此电脑",
+            Self::Wsl => "WSL",
+        }
+    }
+
+    pub fn section_id(self) -> SidebarSectionId {
+        match self {
+            Self::ThisPc => SidebarSectionId::ThisPc,
+            Self::Wsl => SidebarSectionId::Wsl,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectSortMode {
+    Recent,
+    #[default]
+    Manual,
+}
+
+impl ProjectSortMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Recent => "按时间排序",
+            Self::Manual => "手动拖动排序",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostProject {
+    pub id: u64,
+    pub host: HostKind,
+    pub name: String,
+    pub path: String,
+    pub updated_rank: u64,
+    pub pinned_local: bool,
+    pub pinned_global: bool,
+    pub archived: bool,
+    pub expanded: bool,
+    pub sessions: Vec<(String, String)>,
+}
+
+fn default_host_projects() -> Vec<HostProject> {
+    vec![
+        HostProject {
+            id: 101,
+            host: HostKind::ThisPc,
+            name: "arcpi".to_owned(),
+            path: "E:\\bio_inf\\arcpi".to_owned(),
+            updated_rank: 300,
+            pinned_local: false,
+            pinned_global: false,
+            archived: false,
+            expanded: false,
+            sessions: vec![
+                ("复刻 Arke 工作台布局".to_owned(), "Claude Code".to_owned()),
+                ("优化 Lucide 按需图标".to_owned(), "Codex".to_owned()),
+            ],
+        },
+        HostProject {
+            id: 102,
+            host: HostKind::ThisPc,
+            name: "demo-web".to_owned(),
+            path: "D:\\projects\\demo-web".to_owned(),
+            updated_rank: 200,
+            pinned_local: false,
+            pinned_global: false,
+            archived: false,
+            expanded: false,
+            sessions: vec![
+                ("修复响应式侧栏折叠".to_owned(), "Codex".to_owned()),
+                ("补齐登录页表单校验".to_owned(), "Pi".to_owned()),
+            ],
+        },
+        HostProject {
+            id: 103,
+            host: HostKind::ThisPc,
+            name: "bio-pipeline".to_owned(),
+            path: "D:\\projects\\bio-pipeline".to_owned(),
+            updated_rank: 100,
+            pinned_local: false,
+            pinned_global: false,
+            archived: false,
+            expanded: false,
+            sessions: vec![("排查质控脚本内存峰值".to_owned(), "Claude Code".to_owned())],
+        },
+        HostProject {
+            id: 201,
+            host: HostKind::Wsl,
+            name: "ubuntu-workspace".to_owned(),
+            path: "/home/dev/workspace".to_owned(),
+            updated_rank: 250,
+            pinned_local: false,
+            pinned_global: false,
+            archived: false,
+            expanded: false,
+            sessions: vec![("构建 Linux 批处理容器".to_owned(), "Codex".to_owned())],
+        },
+    ]
+}
+
 #[derive(Debug, Clone)]
 pub enum FmOverlay {
     SortMenu,
     ViewMenu,
     SearchOptions,
-    QuickPreview { entry: MockEntry },
-    NewFolderModal { input: TextFieldState },
+    HostSortMenu {
+        host: HostKind,
+    },
+    ProjectMenu {
+        project_id: u64,
+    },
+    AddProjectModal {
+        host: HostKind,
+        input: TextFieldState,
+    },
+    RenameProjectModal {
+        project_id: u64,
+        input: TextFieldState,
+    },
+    CommandPalette {
+        input: TextFieldState,
+        selected: usize,
+    },
+    QuickPreview {
+        entry: MockEntry,
+    },
+    NewFolderModal {
+        input: TextFieldState,
+    },
     SettingsModal,
 }
 
@@ -274,6 +422,10 @@ pub struct FmState {
     pub next_id: u64,
     pub sidebar_collapsed: bool,
     pub sidebar_sections: Vec<SidebarSectionConfig>,
+    pub host_projects: Vec<HostProject>,
+    pub this_pc_sort: ProjectSortMode,
+    pub wsl_sort: ProjectSortMode,
+    pub project_rank_seq: u64,
     pub tabs: Vec<PaneTab>,
     pub active_tab_idx: usize,
     pub dual_pane_enabled: bool,
@@ -334,9 +486,13 @@ impl FmState {
                 SidebarSectionConfig {
                     id: SidebarSectionId::Wsl,
                     visible: true,
-                    expanded: true,
+                    expanded: false,
                 },
             ],
+            host_projects: default_host_projects(),
+            this_pc_sort: ProjectSortMode::Manual,
+            wsl_sort: ProjectSortMode::Manual,
+            project_rank_seq: 400,
             tabs,
             active_tab_idx: 0,
             dual_pane_enabled: false,
@@ -430,6 +586,207 @@ impl FmState {
             return;
         }
         self.sidebar_sections.swap(idx, target as usize);
+    }
+
+    pub fn host_sort_mode(&self, host: HostKind) -> ProjectSortMode {
+        match host {
+            HostKind::ThisPc => self.this_pc_sort,
+            HostKind::Wsl => self.wsl_sort,
+        }
+    }
+
+    pub fn set_host_sort_mode(&mut self, host: HostKind, mode: ProjectSortMode) {
+        match host {
+            HostKind::ThisPc => self.this_pc_sort = mode,
+            HostKind::Wsl => self.wsl_sort = mode,
+        }
+    }
+
+    pub fn visible_host_projects(&self, host: HostKind) -> Vec<HostProject> {
+        let mut items: Vec<HostProject> = self
+            .host_projects
+            .iter()
+            .filter(|p| p.host == host && !p.archived)
+            .cloned()
+            .collect();
+        let mode = self.host_sort_mode(host);
+        items.sort_by(|a, b| {
+            let pin_ord = b.pinned_local.cmp(&a.pinned_local);
+            if pin_ord != std::cmp::Ordering::Equal {
+                return pin_ord;
+            }
+            match mode {
+                ProjectSortMode::Recent => b.updated_rank.cmp(&a.updated_rank),
+                ProjectSortMode::Manual => std::cmp::Ordering::Equal,
+            }
+        });
+        items
+    }
+
+    pub fn global_pinned_projects(&self) -> Vec<HostProject> {
+        self.host_projects
+            .iter()
+            .filter(|p| p.pinned_global && !p.archived)
+            .cloned()
+            .collect()
+    }
+
+    pub fn host_project_by_id(&self, id: u64) -> Option<&HostProject> {
+        self.host_projects.iter().find(|p| p.id == id)
+    }
+
+    pub fn toggle_host_project_expand(&mut self, id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == id) {
+            p.expanded = !p.expanded;
+        }
+    }
+
+    pub fn toggle_project_pin_local(&mut self, id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == id) {
+            p.pinned_local = !p.pinned_local;
+            let action = if p.pinned_local {
+                "已置顶到顶部"
+            } else {
+                "已取消项目置顶"
+            };
+            let name = p.name.clone();
+            self.record_op(action, name.clone());
+            self.toast = Some(ToastNotice {
+                message: format!("{action}「{name}」"),
+                can_undo: false,
+            });
+        }
+    }
+
+    pub fn toggle_project_pin_global(&mut self, id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == id) {
+            p.pinned_global = !p.pinned_global;
+            let action = if p.pinned_global {
+                "已全局置顶至常用"
+            } else {
+                "已从常用取消置顶"
+            };
+            let name = p.name.clone();
+            self.record_op(action, name.clone());
+            self.toast = Some(ToastNotice {
+                message: format!("{action}「{name}」"),
+                can_undo: false,
+            });
+        }
+    }
+
+    pub fn add_host_project(&mut self, host: HostKind, raw_input: String) -> Option<u64> {
+        let trimmed = raw_input.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let name = trimmed
+            .trim_end_matches(['\\', '/'])
+            .rsplit(['\\', '/'])
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(trimmed)
+            .to_owned();
+        let id = 1000 + self.next_id;
+        self.next_id += 1;
+        self.project_rank_seq += 1;
+        let rank = self.project_rank_seq;
+        let project = HostProject {
+            id,
+            host,
+            name: name.clone(),
+            path: trimmed.to_owned(),
+            updated_rank: rank,
+            pinned_local: false,
+            pinned_global: false,
+            archived: false,
+            expanded: false,
+            sessions: Vec::new(),
+        };
+        self.host_projects.push(project);
+        if let Some(sec) = self
+            .sidebar_sections
+            .iter_mut()
+            .find(|s| s.id == host.section_id())
+        {
+            sec.expanded = true;
+        }
+        self.record_op("打开项目", format!("{} · {}", host.label(), name));
+        self.toast = Some(ToastNotice {
+            message: format!("已添加项目「{name}」"),
+            can_undo: false,
+        });
+        Some(id)
+    }
+
+    pub fn rename_host_project(&mut self, id: u64, new_name: String) -> bool {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == id) {
+            let old = p.name.clone();
+            p.name = trimmed.to_owned();
+            self.record_op("重命名项目", format!("{old} → {trimmed}"));
+            self.toast = Some(ToastNotice {
+                message: format!("已重命名为「{trimmed}」"),
+                can_undo: false,
+            });
+            return true;
+        }
+        false
+    }
+
+    pub fn archive_host_project(&mut self, id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == id) {
+            p.archived = true;
+            let name = p.name.clone();
+            self.undo_stack
+                .push(UndoAction::RestoreArchivedProject { project_id: id });
+            self.record_op("归档项目", name.clone());
+            self.toast = Some(ToastNotice {
+                message: format!("已归档「{name}」"),
+                can_undo: true,
+            });
+        }
+    }
+
+    pub fn delete_host_project(&mut self, id: u64) {
+        if let Some(pos) = self.host_projects.iter().position(|p| p.id == id) {
+            let removed = self.host_projects.remove(pos);
+            let name = removed.name.clone();
+            self.undo_stack
+                .push(UndoAction::RestoreDeletedProject { project: removed });
+            self.record_op("删除项目", name.clone());
+            self.toast = Some(ToastNotice {
+                message: format!("已删除「{name}」"),
+                can_undo: true,
+            });
+        }
+    }
+
+    /// 手动拖动排序：将 `dragged_id` 移动到 `target_id` 所在位置，并自动切为 `Manual` 模式。
+    pub fn reorder_host_project(&mut self, host: HostKind, dragged_id: u64, target_id: u64) {
+        if dragged_id == target_id {
+            return;
+        }
+        let Some(from_idx) = self
+            .host_projects
+            .iter()
+            .position(|p| p.id == dragged_id && p.host == host)
+        else {
+            return;
+        };
+        let Some(to_idx) = self
+            .host_projects
+            .iter()
+            .position(|p| p.id == target_id && p.host == host)
+        else {
+            return;
+        };
+        let item = self.host_projects.remove(from_idx);
+        self.host_projects.insert(to_idx, item);
+        self.set_host_sort_mode(host, ProjectSortMode::Manual);
     }
 
     pub fn visible_entries_for(&self, path: &str) -> Vec<MockEntry> {
@@ -586,6 +943,26 @@ impl FmState {
                     can_undo: !self.undo_stack.is_empty(),
                 });
             }
+            UndoAction::RestoreArchivedProject { project_id } => {
+                if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+                    p.archived = false;
+                    let name = p.name.clone();
+                    self.record_op("已撤销归档", name.clone());
+                    self.toast = Some(ToastNotice {
+                        message: format!("已取消归档「{name}」"),
+                        can_undo: !self.undo_stack.is_empty(),
+                    });
+                }
+            }
+            UndoAction::RestoreDeletedProject { project } => {
+                let name = project.name.clone();
+                self.host_projects.push(project);
+                self.record_op("已撤销删除项目", name.clone());
+                self.toast = Some(ToastNotice {
+                    message: format!("已恢复项目「{name}」"),
+                    can_undo: !self.undo_stack.is_empty(),
+                });
+            }
         }
         true
     }
@@ -597,6 +974,63 @@ impl FmState {
             message: "剪贴板为空（Mock 演示）".to_owned(),
             can_undo: false,
         });
+    }
+
+    /// 对齐 `arke-app-src/palette.rs`：以 `>` 开头搜索命令，否则模糊匹配常用位置与工作区。
+    pub fn palette_candidates(&self, query: &str) -> Vec<PaletteCandidate> {
+        let trimmed = query.trim();
+        if let Some(cmd_q) = trimmed.strip_prefix('>') {
+            let needle = cmd_q.trim().to_lowercase();
+            let cmds = [
+                ("new_folder", "新建文件夹", "Ctrl+Shift+N"),
+                ("toggle_dual", "切换双窗格", "分屏"),
+                ("toggle_preview", "切换预览面板", "面板"),
+                ("toggle_ops", "打开操作中心", "日志"),
+                ("toggle_hidden", "显示 / 隐藏隐藏项", "Ctrl+H"),
+                ("toggle_sidebar", "折叠 / 展开侧栏", "Ctrl+B"),
+                ("open_settings", "打开设置", "偏好"),
+                ("theme_dark", "主题：深邃暗色 (Dark)", "主题"),
+                ("theme_gray", "主题：经典柔灰 (Gray)", "主题"),
+                ("theme_light", "主题：明亮浅色 (Light)", "主题"),
+            ];
+            return cmds
+                .into_iter()
+                .filter(|(_, label, _)| needle.is_empty() || label.to_lowercase().contains(&needle))
+                .map(|(id, label, hint)| PaletteCandidate {
+                    label: label.to_owned(),
+                    hint,
+                    target: PaletteTarget::Command(id),
+                })
+                .collect();
+        }
+
+        let needle = trimmed.to_lowercase();
+        let places = [
+            ("主页", "首页卡片"),
+            ("D:\\", "数据盘"),
+            ("项目1", "常用项目"),
+            ("项目2", "常用项目"),
+            ("项目3", "常用项目"),
+            ("项目4", "常用项目"),
+            ("项目5", "常用项目"),
+            ("项目6", "常用项目"),
+            ("bot", "Agent 列表"),
+            ("此电脑", "设备与驱动器"),
+            ("WSL", "Linux 子系统"),
+        ];
+        places
+            .into_iter()
+            .filter(|(label, hint)| {
+                needle.is_empty()
+                    || label.to_lowercase().contains(&needle)
+                    || hint.to_lowercase().contains(&needle)
+            })
+            .map(|(label, hint)| PaletteCandidate {
+                label: label.to_owned(),
+                hint,
+                target: PaletteTarget::Navigate(label.to_owned()),
+            })
+            .collect()
     }
 
     fn record_op(&mut self, label: &str, detail: String) {
@@ -804,5 +1238,80 @@ mod tests {
         assert_eq!(state.current_path(), "项目1");
         state.close_tab(1);
         assert_eq!(state.tabs.len(), 1);
+    }
+
+    #[test]
+    fn palette_candidates_switch_between_places_and_commands() {
+        let state = FmState::new();
+        let places = state.palette_candidates("项目");
+        assert_eq!(places.len(), 6);
+        assert!(matches!(places[0].target, PaletteTarget::Navigate(_)));
+
+        let cmds = state.palette_candidates(">主题");
+        assert_eq!(cmds.len(), 3);
+        assert!(matches!(cmds[0].target, PaletteTarget::Command(_)));
+    }
+
+    #[test]
+    fn host_project_expand_toggle_works() {
+        let mut state = FmState::new();
+        let initial = state.visible_host_projects(HostKind::ThisPc);
+        assert_eq!(initial.len(), 3);
+        let id = initial[0].id;
+        assert!(!state.host_project_by_id(id).unwrap().expanded);
+        state.toggle_host_project_expand(id);
+        assert!(state.host_project_by_id(id).unwrap().expanded);
+        state.toggle_host_project_expand(id);
+        assert!(!state.host_project_by_id(id).unwrap().expanded);
+    }
+
+    #[test]
+    fn host_project_sort_pin_add_rename_archive_delete_and_undo() {
+        let mut state = FmState::new();
+
+        // 打开新项目（WSL）
+        let new_id = state
+            .add_host_project(HostKind::Wsl, "/home/dev/rust-lab".to_owned())
+            .expect("should add wsl project");
+        assert_eq!(state.visible_host_projects(HostKind::Wsl).len(), 2);
+        assert_eq!(state.host_project_by_id(new_id).unwrap().name, "rust-lab");
+
+        // 重命名
+        assert!(state.rename_host_project(new_id, "rust-lab-v2".to_owned()));
+        assert_eq!(
+            state.host_project_by_id(new_id).unwrap().name,
+            "rust-lab-v2"
+        );
+
+        // 本地置顶排最前 & 全局置顶进常用
+        state.toggle_project_pin_local(103);
+        assert_eq!(state.visible_host_projects(HostKind::ThisPc)[0].id, 103);
+        state.toggle_project_pin_global(102);
+        assert_eq!(state.global_pinned_projects().len(), 1);
+        assert_eq!(state.global_pinned_projects()[0].id, 102);
+
+        // 拖动排序 & 按时间排序
+        state.reorder_host_project(HostKind::ThisPc, 102, 101);
+        assert_eq!(
+            state.host_sort_mode(HostKind::ThisPc),
+            ProjectSortMode::Manual
+        );
+        state.set_host_sort_mode(HostKind::ThisPc, ProjectSortMode::Recent);
+        assert_eq!(
+            state.host_sort_mode(HostKind::ThisPc),
+            ProjectSortMode::Recent
+        );
+
+        // 归档与撤销
+        state.archive_host_project(101);
+        assert!(state.host_project_by_id(101).unwrap().archived);
+        assert!(state.undo_last());
+        assert!(!state.host_project_by_id(101).unwrap().archived);
+
+        // 删除与撤销
+        state.delete_host_project(new_id);
+        assert!(state.host_project_by_id(new_id).is_none());
+        assert!(state.undo_last());
+        assert!(state.host_project_by_id(new_id).is_some());
     }
 }

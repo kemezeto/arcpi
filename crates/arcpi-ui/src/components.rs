@@ -1,0 +1,394 @@
+use gpui::{div, prelude::*, px, Div, Rgba, SharedString, Stateful};
+
+use crate::icons::{lucide, LucideIcon};
+use crate::theme::{
+    FmPalette, FS_12, FS_14, H_CTL, H_CTL_MD, H_CTL_SM, H_CTL_XS, ICON, ICON_SM, MENU_INSET, R_12,
+    R_4, R_8, R_FULL, SEGMENT_RADIUS, SWITCH_H, SWITCH_THUMB, SWITCH_W, S_12, S_2, S_20, S_4, S_6,
+    S_8,
+};
+
+/// 渲染指定尺寸与颜色的按需 Lucide 矢量图标（`stroke-width="1.5"`）。
+pub fn icon(glyph: LucideIcon, size_px: f32, color: Rgba) -> impl IntoElement {
+    lucide(glyph).size(px(size_px)).text_color(color)
+}
+
+/// Arke 按钮变体（对齐 `arke-ui-src/components/button.rs`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonVariant {
+    Primary,
+    #[default]
+    Standard,
+    Subtle,
+    Quiet,
+    QuietDanger,
+    Danger,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonSize {
+    #[default]
+    Small,
+    Regular,
+}
+
+/// Arke 文本按钮（可选前置 Lucide 图标）。
+pub fn button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    lead: Option<LucideIcon>,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    palette: &FmPalette,
+) -> Stateful<Div> {
+    let (h, fs, icon_sz, radius, pad_x) = match (variant, size) {
+        (ButtonVariant::Subtle, _) => (H_CTL_XS, FS_12, ICON_SM, R_4, S_6),
+        (_, ButtonSize::Small) => (H_CTL_SM, FS_12, ICON, R_8, S_8),
+        (_, ButtonSize::Regular) => (H_CTL, FS_14, ICON, R_8, S_12),
+    };
+
+    let (bg, fg, border_c, hover_bg, hover_fg) = match variant {
+        ButtonVariant::Primary => (
+            palette.signal(),
+            palette.on_accent,
+            palette.signal(),
+            palette.signal(),
+            palette.on_accent,
+        ),
+        ButtonVariant::Danger => (
+            palette.danger,
+            palette.on_accent,
+            palette.danger,
+            palette.danger,
+            palette.on_accent,
+        ),
+        ButtonVariant::Standard => (
+            palette.card(),
+            palette.text(),
+            palette.line_strong(),
+            palette.wash_strong(),
+            palette.text(),
+        ),
+        ButtonVariant::Subtle => (
+            palette.clear().into(),
+            palette.text_muted(),
+            palette.clear().into(),
+            palette.wash_strong(),
+            palette.text(),
+        ),
+        ButtonVariant::Quiet => (
+            palette.clear().into(),
+            palette.text_muted(),
+            palette.clear().into(),
+            palette.wash(),
+            palette.text(),
+        ),
+        ButtonVariant::QuietDanger => (
+            palette.clear().into(),
+            palette.text_muted(),
+            palette.clear().into(),
+            palette.danger_wash(false),
+            palette.danger,
+        ),
+    };
+
+    let active_bg = match variant {
+        ButtonVariant::Primary => palette.signal(),
+        ButtonVariant::Danger => palette.danger,
+        ButtonVariant::QuietDanger => palette.danger_wash(true),
+        _ => palette.wash_strong(),
+    };
+
+    div()
+        .id(id.into())
+        .h(px(h))
+        .px(px(pad_x))
+        .rounded(px(radius))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(S_6))
+        .bg(bg)
+        .border_1()
+        .border_color(border_c)
+        .text_size(px(fs))
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .active(move |s| s.bg(active_bg))
+        .when_some(lead, |el, glyph| el.child(icon(glyph, icon_sz, fg)))
+        .child(label.into())
+}
+
+/// Arke 纯图标按钮尺寸（对齐 `arke-ui-src/components/icon_button.rs`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IconButtonSize {
+    Small,
+    Compact,
+    Medium,
+    #[default]
+    Large,
+}
+
+impl IconButtonSize {
+    pub fn metrics(self) -> (f32, f32, f32) {
+        match self {
+            Self::Small => (S_20, R_4, ICON_SM),
+            Self::Compact => (H_CTL_XS, R_4, ICON),
+            Self::Medium => (H_CTL_SM, R_8, ICON),
+            Self::Large => (H_CTL, R_8, ICON),
+        }
+    }
+}
+
+/// Arke 纯图标按钮（悬停使用 wash / wash_strong，选中态保留底色并点亮图标）。
+pub fn icon_button(
+    id: impl Into<SharedString>,
+    glyph: LucideIcon,
+    size: IconButtonSize,
+    selected: bool,
+    quiet: bool,
+    palette: &FmPalette,
+) -> Stateful<Div> {
+    let (side, radius, icon_sz) = size.metrics();
+    let fg = if selected {
+        palette.text()
+    } else {
+        palette.text_muted()
+    };
+    let hover_bg = if quiet {
+        palette.wash()
+    } else {
+        palette.wash_strong()
+    };
+    let active_bg = palette.wash_strong();
+    let text_hi = palette.text();
+
+    div()
+        .id(id.into())
+        .size(px(side))
+        .rounded(px(radius))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .bg(if selected {
+            palette.wash_strong()
+        } else {
+            palette.clear().into()
+        })
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg).text_color(text_hi))
+        .active(move |s| s.bg(active_bg))
+        .child(icon(glyph, icon_sz, fg))
+}
+
+/// Arke 分段控制器凹陷轨道（对齐 `arke-ui-src/components/segmented.rs`）。
+pub fn segmented_track(palette: &FmPalette) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(S_2))
+        .p(px(S_2))
+        .rounded(px(R_8))
+        .bg(palette.segment_track())
+}
+
+/// Arke 分段控制器单个选项（激活项抬起并附带 `elev_thumb` 阴影，圆角 `R_8 - S_2 = 6px`）。
+pub fn segment_item(
+    id: impl Into<SharedString>,
+    glyph: Option<LucideIcon>,
+    label: Option<&'static str>,
+    active: bool,
+    palette: &FmPalette,
+) -> Stateful<Div> {
+    let fg = if active {
+        palette.text()
+    } else {
+        palette.text_subtle()
+    };
+    let hover_bg = palette.wash();
+    let text_hi = palette.text();
+    let pad_x = if label.is_some() { S_8 } else { S_6 };
+
+    let mut el = div()
+        .id(id.into())
+        .h(px(H_CTL_SM))
+        .px(px(pad_x))
+        .rounded(px(SEGMENT_RADIUS))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(S_4))
+        .text_size(px(FS_12))
+        .text_color(fg)
+        .cursor_pointer();
+
+    if active {
+        el = el.bg(palette.segment_thumb()).shadow(palette.elev_thumb());
+    } else {
+        el = el
+            .hover(move |s| s.bg(hover_bg).text_color(text_hi))
+            .active({
+                let strong = palette.wash_strong();
+                move |s| s.bg(strong)
+            });
+    }
+
+    el.when_some(glyph, |el, g| el.child(icon(g, 14.0, fg)))
+        .when_some(label, |el, t| el.child(t))
+}
+
+/// Arke 圆角卡片（设置组、主页卡片、预览纸张）。
+pub fn card(palette: &FmPalette) -> Div {
+    div()
+        .rounded(px(R_8))
+        .border_1()
+        .border_color(palette.line())
+        .bg(palette.card())
+}
+
+/// Arke 弹窗/浮层容器（`r_12` + `overlay()` + `elev_3()` 阴影）。
+pub fn dialog_surface(width_px: f32, palette: &FmPalette) -> Div {
+    div()
+        .w(px(width_px))
+        .rounded(px(R_12))
+        .bg(palette.overlay())
+        .shadow(palette.elev_3())
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+}
+
+/// Arke 菜单浮层容器（`r_12` + `MENU_INSET=4` + `overlay()` + `elev_menu()`，内行 `r_8` 无间距）。
+pub fn menu_surface(width_px: f32, palette: &FmPalette) -> Div {
+    div()
+        .w(px(width_px))
+        .p(px(MENU_INSET))
+        .rounded(px(R_12))
+        .bg(palette.overlay())
+        .shadow(palette.elev_menu())
+        .flex()
+        .flex_col()
+}
+
+/// Arke 菜单行（30px 高，左侧图标/勾选 + 文案 + 可选快捷键徽标）。
+pub fn menu_row(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    glyph: Option<LucideIcon>,
+    checked: bool,
+    shortcut: Option<&'static str>,
+    palette: &FmPalette,
+) -> Stateful<Div> {
+    let fg = if checked {
+        palette.text()
+    } else {
+        palette.text_muted()
+    };
+    let hover_bg = palette.wash();
+    let text_hi = palette.text();
+
+    div()
+        .id(id.into())
+        .h(px(H_CTL_MD))
+        .px(px(S_8))
+        .rounded(px(R_8))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(S_8))
+        .bg(if checked {
+            palette.wash_strong()
+        } else {
+            palette.clear().into()
+        })
+        .text_size(px(FS_14))
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg).text_color(text_hi))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S_8))
+                .when_some(glyph, |el, g| {
+                    el.child(icon(
+                        g,
+                        14.0,
+                        if checked {
+                            palette.signal()
+                        } else {
+                            palette.text_subtle()
+                        },
+                    ))
+                })
+                .child(label.into()),
+        )
+        .when_some(shortcut, |el, k| el.child(keycap(k, palette)))
+}
+
+/// Arke 拨动开关（严格对齐 `docs/design.md`：`40×20`，`14px` 滑块）。
+pub fn switch(id: impl Into<SharedString>, on: bool, palette: &FmPalette) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .w(px(SWITCH_W))
+        .h(px(SWITCH_H))
+        .px(px(3.0))
+        .rounded(px(R_FULL))
+        .flex()
+        .flex_none()
+        .items_center()
+        .when(on, |el| el.justify_end().bg(palette.signal()))
+        .when(!on, |el| {
+            el.justify_start()
+                .bg(palette.wash_strong())
+                .border_1()
+                .border_color(palette.line_strong())
+        })
+        .cursor_pointer()
+        .child(div().size(px(SWITCH_THUMB)).rounded(px(R_FULL)).bg(if on {
+            palette.on_accent
+        } else {
+            palette.text_muted()
+        }))
+}
+
+/// Arke 快捷键键帽（严格对齐 `docs/design.md`：`12px` 字号，`wash_strong` 底块，`text_muted` 文字）。
+pub fn keycap(label: impl Into<SharedString>, palette: &FmPalette) -> impl IntoElement {
+    div()
+        .px(px(6.0))
+        .py(px(1.0))
+        .rounded(px(R_4))
+        .bg(palette.wash_strong())
+        .text_size(px(FS_12))
+        .text_color(palette.text_muted())
+        .child(label.into())
+}
+
+/// Arke 侧栏分区极细分割线（9px 高区域内居中 1px hairline）。
+pub fn side_rule(palette: &FmPalette) -> impl IntoElement {
+    div()
+        .h(px(crate::theme::SIDE_RULE_H))
+        .w_full()
+        .px(px(S_8))
+        .flex()
+        .items_center()
+        .child(div().h(px(1.0)).w_full().bg(palette.line()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_button_sizes_match_arke_metrics() {
+        assert_eq!(IconButtonSize::Small.metrics(), (20.0, 4.0, 12.0));
+        assert_eq!(IconButtonSize::Compact.metrics(), (24.0, 4.0, 16.0));
+        assert_eq!(IconButtonSize::Medium.metrics(), (26.0, 8.0, 16.0));
+        assert_eq!(IconButtonSize::Large.metrics(), (32.0, 8.0, 16.0));
+    }
+}
