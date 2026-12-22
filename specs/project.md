@@ -30,8 +30,9 @@ ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
 | `thiserror` | `2.0.21` | 统一 `AppError` |
 | `rusqlite` | `0.32.1` (`bundled`) | SQLite 单文件存储（ADR-002） |
 | `tracing` / `tracing-subscriber` | `0.1.45` / `0.3.24` | 结构化 JSON 日志 |
-| `gpui` / `gpui_platform` | `0.3.0` / `0.3.0` | Windows GPU 原生 UI 与平台后端（ADR-001） |
-| `gpui-icons` | `0.11.0` | 完整内嵌 Lucide 1.89.0 SVG 图标库（锁定 `gpui = "=0.3.0"`） |
+| `gpui` / `gpui_platform` | `0.3.0` / `0.3.0` | Windows GPU 原生 UI 与平台后端（ADR-001）；SemVer 约束由 `Cargo.lock` 锁定 |
+
+> 图标：Lucide 1.89.0 按需 SVG 已内嵌于 `assets/icons`（`arcpi-ui::icons`），未引入 `gpui-icons` crate。
 
 ## 变更记录
 
@@ -40,3 +41,4 @@ ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
 | 2026-12-21 | 初版建立（门禁 2 冻结后） | 阶段 3 初始化 |
 | 2026-12-21 | 补充 T-001 锁定依赖版本表 | `Cargo.lock` 首次生成 |
 | 2026-12-22 | 依据 ADR-003 修订 P6 允许轻量本地 Git 分支集成 | 用户显式确认增加 Git 集成 |
+| 2026-12-22 | 对齐依赖表与 `Cargo.toml`/`Cargo.lock`，移除未使用的 `gpui-icons` 行 | 文档漂移修复（P2） |

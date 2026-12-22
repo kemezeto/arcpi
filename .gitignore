@@ -10,12 +10,12 @@
 logs/
 *.log
 
-# Environment & secrets
+# Environment & secrets (保留本地文件，但任何子目录/变体都不得提交)
 .env
 .env.*
 !.env.example
-githubkey.txt
-githubapi.txt
+githubkey*.txt
+githubapi*.txt
 
 # IDE / OS
 .vscode/
@@ -26,3 +26,7 @@ Thumbs.db
 # Reference source (local only)
 arke/
 Arke-main/
+
+# Installer build artifacts
+/dist/
+/installer/runtime/
