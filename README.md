@@ -35,4 +35,5 @@ cargo run -p arcpi-app
 - 需求与验收：[docs/01-需求/PRD.md](./docs/01-需求/PRD.md)
 - 架构与模块：[docs/02-架构/架构设计.md](./docs/02-架构/架构设计.md)
 - 详细设计：[docs/03-详细设计/](./docs/03-详细设计/)
+- 后续项目规划：[docs/04-规划/ArcPi后续项目规划.md](./docs/04-规划/ArcPi后续项目规划.md)
 - AI 规范与检查：[specs/](./specs/) · [checks/](./checks/)
