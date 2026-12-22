@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Instant;
 
 use arcpi_contract::{AgentEvent, ApprovalKind};
 
@@ -701,6 +702,7 @@ pub struct ChatThread {
     pub is_streaming: bool,
     pub live_phase: LivePhase,
     pub live_status_hint: String,
+    pub stream_started_at: Option<Instant>,
     pub external_session_id: Option<String>,
     pub pending_approvals: Vec<PendingApproval>,
     pub last_error: Option<String>,
@@ -993,6 +995,7 @@ impl ChatThread {
             is_streaming: false,
             live_phase: LivePhase::Idle,
             live_status_hint: String::new(),
+            stream_started_at: None,
             external_session_id: None,
             pending_approvals: Vec::new(),
             last_error: None,
@@ -1028,6 +1031,7 @@ impl ChatThread {
             is_streaming: true,
             live_phase: LivePhase::StartingSession,
             live_status_hint: "初始化本地进程与工具环境".to_owned(),
+            stream_started_at: Some(Instant::now()),
             external_session_id: None,
             pending_approvals: Vec::new(),
             last_error: None,
@@ -2148,6 +2152,7 @@ impl FmState {
         thread.is_streaming = true;
         thread.live_phase = LivePhase::Processing;
         thread.live_status_hint = "正在思考与分析指令…".to_owned();
+        thread.stream_started_at = Some(Instant::now());
         thread.last_error = None;
         thread.sync_nav_items();
     }
@@ -2324,6 +2329,7 @@ impl FmState {
                 thread.is_streaming = false;
                 thread.live_phase = LivePhase::Idle;
                 thread.live_status_hint.clear();
+                thread.stream_started_at = None;
                 let meta = match usage {
                     Some(u) => {
                         let inp = u.input_tokens.unwrap_or(0);
@@ -2355,6 +2361,7 @@ impl FmState {
                 thread.is_streaming = false;
                 thread.live_phase = LivePhase::Idle;
                 thread.live_status_hint.clear();
+                thread.stream_started_at = None;
                 // 遵守 C4：进程退出时只清理未决审批，严禁自动放行
                 thread.pending_approvals.clear();
                 let raw_err = stderr_summary.as_deref().unwrap_or("").trim();
@@ -2407,6 +2414,7 @@ impl FmState {
         thread.is_streaming = false;
         thread.live_phase = LivePhase::Idle;
         thread.live_status_hint.clear();
+        thread.stream_started_at = None;
         thread.pending_approvals.clear();
         thread.last_error = Some(message.clone());
         thread.items.push(ChatMessageItem::Assistant {
@@ -4044,6 +4052,19 @@ fn summarize_tool_input(name: &str, input_json: &str) -> String {
     format!("{name} {}", summarize_inline(input_json))
 }
 
+/// 将实时流式耗时格式化为紧凑文本（`0.4s` / `12.3s` / `1m 05s`）。
+pub fn format_elapsed(secs: f32) -> String {
+    let clamped = secs.max(0.0);
+    if clamped < 60.0 {
+        format!("{clamped:.1}s")
+    } else {
+        let total = clamped.floor() as u64;
+        let mins = total / 60;
+        let rem = total % 60;
+        format!("{mins}m {rem:02}s")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4704,5 +4725,15 @@ mod tests {
             .last_error
             .as_deref()
             .is_some_and(|e| e.contains("登录")));
+        assert!(exited.stream_started_at.is_none());
+    }
+
+    #[test]
+    fn format_elapsed_formats_seconds_and_minutes() {
+        assert_eq!(format_elapsed(-1.0), "0.0s");
+        assert_eq!(format_elapsed(0.42), "0.4s");
+        assert_eq!(format_elapsed(12.34), "12.3s");
+        assert_eq!(format_elapsed(65.9), "1m 05s");
+        assert_eq!(format_elapsed(120.0), "2m 00s");
     }
 }

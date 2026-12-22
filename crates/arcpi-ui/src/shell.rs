@@ -575,6 +575,7 @@ impl ArcPiShell {
             thread.is_streaming = false;
             thread.live_phase = crate::fm_state::LivePhase::Idle;
             thread.live_status_hint.clear();
+            thread.stream_started_at = None;
             thread.pending_approvals.clear();
         }
         cx.notify();
@@ -585,62 +586,67 @@ impl ArcPiShell {
             return;
         }
         self.runtime_poll_active = true;
-        cx.spawn(async move |this, cx| loop {
-            // 流式生成期 16ms 批刷新（对齐 C10），空闲等待期降频至 120ms
-            let delay_ms = this
-                .read_with(cx, |shell, _| {
-                    if shell.fm.chat_threads.values().any(|t| t.is_streaming) {
-                        16
-                    } else {
-                        120
-                    }
-                })
-                .unwrap_or(120);
-            cx.background_executor()
-                .timer(Duration::from_millis(delay_ms))
-                .await;
-            let keep_polling = this
-                .update(cx, |shell, cx| {
-                    let events = shell.runtime.drain_events();
-                    let had_events = !events.is_empty();
-                    let active_key = shell.fm.active_tab().path.clone();
-                    let mut active_updated = false;
-                    for env in events {
-                        if let Some(tab_key) = shell.session_to_tab.get(&env.session_id).cloned() {
-                            if tab_key == active_key {
-                                active_updated = true;
-                            }
-                            let exited = matches!(
-                                env.event,
-                                arcpi_contract::AgentEvent::ProcessExited { .. }
-                            );
-                            shell.fm.apply_agent_event(&tab_key, &env.event);
-                            if exited {
-                                shell.live_sessions.remove(&tab_key);
-                                shell.session_to_tab.remove(&env.session_id);
+        cx.spawn(async move |this, cx| {
+            let mut last_tick_notify = std::time::Instant::now();
+            loop {
+                // 流式生成期 16ms 批刷新（对齐 C10），空闲等待期降频至 120ms
+                let (delay_ms, any_streaming) = this
+                    .read_with(cx, |shell, _| {
+                        let streaming = shell.fm.chat_threads.values().any(|t| t.is_streaming);
+                        (if streaming { 16 } else { 120 }, streaming)
+                    })
+                    .unwrap_or((120, false));
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay_ms))
+                    .await;
+                let keep_polling = this
+                    .update(cx, |shell, cx| {
+                        let events = shell.runtime.drain_events();
+                        let had_events = !events.is_empty();
+                        let active_key = shell.fm.active_tab().path.clone();
+                        let mut active_updated = false;
+                        for env in events {
+                            if let Some(tab_key) =
+                                shell.session_to_tab.get(&env.session_id).cloned()
+                            {
+                                if tab_key == active_key {
+                                    active_updated = true;
+                                }
+                                let exited = matches!(
+                                    env.event,
+                                    arcpi_contract::AgentEvent::ProcessExited { .. }
+                                );
+                                shell.fm.apply_agent_event(&tab_key, &env.event);
+                                if exited {
+                                    shell.live_sessions.remove(&tab_key);
+                                    shell.session_to_tab.remove(&env.session_id);
+                                }
                             }
                         }
-                    }
-                    // 若用户停留在当前流式会话底部附近（160px 内），平滑自动跟随最新输出
-                    if active_updated {
-                        let max_y = f32::from(shell.chat_scroll.max_offset().y).max(0.0);
-                        let cur_y = f32::from(shell.chat_scroll.offset().y);
-                        if max_y > 0.0 && (cur_y - (-max_y)).abs() <= 160.0 {
-                            shell.chat_scroll_spring.set_target(-max_y);
+                        // 若用户停留在当前流式会话底部附近（160px 内），平滑自动跟随最新输出
+                        if active_updated {
+                            let max_y = f32::from(shell.chat_scroll.max_offset().y).max(0.0);
+                            let cur_y = f32::from(shell.chat_scroll.offset().y);
+                            if max_y > 0.0 && (cur_y - (-max_y)).abs() <= 160.0 {
+                                shell.chat_scroll_spring.set_target(-max_y);
+                            }
                         }
-                    }
-                    if had_events {
-                        cx.notify();
-                    }
-                    let still_active = !shell.live_sessions.is_empty();
-                    if !still_active {
-                        shell.runtime_poll_active = false;
-                    }
-                    still_active
-                })
-                .unwrap_or(false);
-            if !keep_polling {
-                break;
+                        let tick_due = any_streaming
+                            && last_tick_notify.elapsed() >= Duration::from_millis(100);
+                        if had_events || tick_due {
+                            last_tick_notify = std::time::Instant::now();
+                            cx.notify();
+                        }
+                        let still_active = !shell.live_sessions.is_empty();
+                        if !still_active {
+                            shell.runtime_poll_active = false;
+                        }
+                        still_active
+                    })
+                    .unwrap_or(false);
+                if !keep_polling {
+                    break;
+                }
             }
         })
         .detach();

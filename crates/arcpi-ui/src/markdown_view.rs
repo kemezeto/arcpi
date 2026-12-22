@@ -1,18 +1,24 @@
-//! 助手回复轻量 Markdown 富文本渲染器（零新增依赖，基于 GPUI 原生 `StyledText` 软换行）。
+//! 助手回复 Markdown 富文本渲染器（方案 A：Codex 桌面端风，零新增依赖）。
 //!
-//! 解决的问题：
-//! 1. 中英文混排长行在 flex 容器中被右边缘裁断（改用原生 `StyledText` + `.min_w_0()` 完整软换行）；
-//! 2. 原始 `**粗体**` / `` `代码` `` / 列表符号 / 代码块与收尾 `【本次遵守】` `【证据】` `【待确认】` 摘要块样式简陋。
+//! 设计要点：
+//! - 搭配外层 `720px` 阅读列宽，正文 `14px / 22.5px`（`1.6×` 行距），柔化正文 `alpha(0.88)` 突出加粗与标题；
+//! - 组内紧、组间松的节奏：列表项间 `5px`、段落间 `12px`、标题前 `16–18px` 标题后 `4px`；
+//! - 行内代码采用淡蓝/柔灰语义色 + 中等字重，去除全高直角色块避免阴影/割裂感；
+//! - 支持嵌套列表、Markdown 表格、带语言标头与真实「复制」按钮及横向滚动的代码块；
+//! - `【本次遵守】`/`【证据】`/`【待确认】` 降噪为细分割线后的紧凑无框脚注区，不抢正文视觉。
 
 use std::ops::Range;
 
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, FontStyle, FontWeight, HighlightStyle, StyledText,
+    div, prelude::*, px, rgb, AnyElement, ClipboardItem, Context, FontStyle, FontWeight,
+    HighlightStyle, SharedString, StyledText,
 };
 
-use crate::components::animated_pulse_dot;
+use crate::components::animated_typing_cursor;
+use crate::fm_state::ToastNotice;
+use crate::shell::ArcPiShell;
 use crate::theme::{
-    FmPalette, UiFont as _, FS_12, FS_13, FS_14, FS_15, FW_STRONG, R_4, R_8, S_12, S_4, S_6, S_8,
+    FmPalette, UiFont as _, FS_12, FS_13, FS_14, FW_STRONG, R_4, R_8, S_12, S_16, S_4, S_6, S_8,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,19 +35,44 @@ pub struct InlineRun {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MdBlock {
-    Heading { level: u8, text: String },
-    Paragraph { text: String },
-    Bullet { text: String },
-    Ordered { num: String, text: String },
-    Quote { text: String },
-    CodeBlock { lang: String, code: String },
-    Rule,
-    SummaryCard(Vec<(String, String)>),
+pub enum ListItemKind {
+    Bullet,
+    Ordered(String),
 }
 
-/// 将行内 `**粗体**`、`*斜体*`、`` `代码` `` 解析为纯文本 + 有序不重叠的 UTF-8 字节高亮区间。
-/// 未闭合的标记（如流式输出中）原样保留，避免闪烁或吞字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListEntry {
+    pub depth: u8,
+    pub kind: ListItemKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MdBlock {
+    Heading {
+        level: u8,
+        text: String,
+    },
+    Paragraph {
+        text: String,
+    },
+    List(Vec<ListEntry>),
+    Quote {
+        text: String,
+    },
+    CodeBlock {
+        lang: String,
+        code: String,
+    },
+    Table {
+        headers: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+    Rule,
+    FooterNotes(Vec<(String, String)>),
+}
+
+/// 将行内 `**粗体**`、`*斜体*`、`` `代码` `` 解析为纯文本 + 有序不重叠 UTF-8 高亮区间。
 pub fn parse_inline_spans(raw: &str) -> (String, Vec<InlineRun>) {
     let mut out = String::with_capacity(raw.len());
     let mut runs = Vec::new();
@@ -49,15 +80,12 @@ pub fn parse_inline_spans(raw: &str) -> (String, Vec<InlineRun>) {
     let mut i = 0usize;
 
     while i < bytes.len() {
-        // 行内代码 `...`
         if bytes[i] == b'`' {
             if let Some(rel_end) = raw[i + 1..].find('`') {
                 let inner = &raw[i + 1..i + 1 + rel_end];
                 if !inner.is_empty() {
                     let start = out.len();
-                    out.push(' ');
                     out.push_str(inner);
-                    out.push(' ');
                     let end = out.len();
                     runs.push(InlineRun {
                         range: start..end,
@@ -68,7 +96,6 @@ pub fn parse_inline_spans(raw: &str) -> (String, Vec<InlineRun>) {
                 }
             }
         }
-        // 行内粗体 **...**
         if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'*') {
             if let Some(rel_end) = raw[i + 2..].find("**") {
                 let inner = &raw[i + 2..i + 2 + rel_end];
@@ -85,7 +112,6 @@ pub fn parse_inline_spans(raw: &str) -> (String, Vec<InlineRun>) {
                 }
             }
         }
-        // 行内斜体 *...*（避免吞掉未闭合 **）
         if bytes[i] == b'*' && bytes.get(i + 1) != Some(&b'*') {
             if let Some(rel_end) = raw[i + 1..].find('*') {
                 let inner = &raw[i + 1..i + 1 + rel_end];
@@ -113,7 +139,7 @@ pub fn parse_inline_spans(raw: &str) -> (String, Vec<InlineRun>) {
     (out, runs)
 }
 
-fn parse_summary_line(trimmed: &str) -> Option<(String, String)> {
+fn parse_footer_line(trimmed: &str) -> Option<(String, String)> {
     let rest = trimmed.strip_prefix('【')?;
     let end = rest.find('】')?;
     let tag = rest[..end].trim();
@@ -127,14 +153,59 @@ fn parse_summary_line(trimmed: &str) -> Option<(String, String)> {
     None
 }
 
-fn parse_ordered_prefix(trimmed: &str) -> Option<(&str, &str)> {
-    let dot = trimmed.find(". ")?;
-    let num = &trimmed[..dot];
-    if !num.is_empty() && num.len() <= 3 && num.bytes().all(|b| b.is_ascii_digit()) {
-        Some((num, trimmed[dot + 2..].trim_start()))
-    } else {
-        None
+fn parse_list_entry(raw_line: &str) -> Option<ListEntry> {
+    let leading_spaces = raw_line
+        .bytes()
+        .take_while(|b| *b == b' ' || *b == b'\t')
+        .map(|b| if b == b'\t' { 2usize } else { 1usize })
+        .sum::<usize>();
+    let depth = (leading_spaces / 2).min(3) as u8;
+    let trimmed = raw_line.trim_start();
+
+    if let Some(item) = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+        .or_else(|| trimmed.strip_prefix("• "))
+    {
+        return Some(ListEntry {
+            depth,
+            kind: ListItemKind::Bullet,
+            text: item.trim_end().to_owned(),
+        });
     }
+    if let Some(dot) = trimmed.find(". ") {
+        let num = &trimmed[..dot];
+        if !num.is_empty() && num.len() <= 3 && num.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(ListEntry {
+                depth,
+                kind: ListItemKind::Ordered(num.to_owned()),
+                text: trimmed[dot + 2..].trim_start().trim_end().to_owned(),
+            });
+        }
+    }
+    None
+}
+
+fn is_table_line(trimmed: &str) -> bool {
+    trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.matches('|').count() >= 3
+}
+
+fn is_table_separator(trimmed: &str) -> bool {
+    let inner = trimmed.trim_matches('|');
+    !inner.is_empty()
+        && inner.split('|').all(|cell| {
+            let c = cell.trim();
+            !c.is_empty() && c.bytes().all(|b| b == b'-' || b == b':' || b == b' ')
+        })
+}
+
+fn split_table_cells(trimmed: &str) -> Vec<String> {
+    trimmed
+        .trim_start_matches('|')
+        .trim_end_matches('|')
+        .split('|')
+        .map(|c| c.trim().to_owned())
+        .collect()
 }
 
 /// 将 `ChatMessageItem::Assistant.parts` 解析为结构化 Markdown 块列表。
@@ -150,12 +221,14 @@ pub fn parse_markdown_blocks(parts: &[(bool, String)]) -> Vec<MdBlock> {
         }
     }
 
+    let lines: Vec<&str> = joined.lines().collect();
     let mut blocks = Vec::new();
     let mut in_code = false;
     let mut code_lang = String::new();
     let mut code_lines: Vec<&str> = Vec::new();
-    let mut summary_buf: Vec<(String, String)> = Vec::new();
     let mut para_buf: Vec<String> = Vec::new();
+    let mut list_buf: Vec<ListEntry> = Vec::new();
+    let mut footer_buf: Vec<(String, String)> = Vec::new();
 
     let flush_para = |blocks: &mut Vec<MdBlock>, buf: &mut Vec<String>| {
         if !buf.is_empty() {
@@ -165,17 +238,27 @@ pub fn parse_markdown_blocks(parts: &[(bool, String)]) -> Vec<MdBlock> {
             buf.clear();
         }
     };
-    let flush_summary = |blocks: &mut Vec<MdBlock>, buf: &mut Vec<(String, String)>| {
+    let flush_list = |blocks: &mut Vec<MdBlock>, buf: &mut Vec<ListEntry>| {
         if !buf.is_empty() {
-            blocks.push(MdBlock::SummaryCard(std::mem::take(buf)));
+            blocks.push(MdBlock::List(std::mem::take(buf)));
+        }
+    };
+    let flush_footer = |blocks: &mut Vec<MdBlock>, buf: &mut Vec<(String, String)>| {
+        if !buf.is_empty() {
+            blocks.push(MdBlock::FooterNotes(std::mem::take(buf)));
         }
     };
 
-    for raw_line in joined.lines() {
+    let mut i = 0usize;
+    while i < lines.len() {
+        let raw_line = lines[i];
         let trimmed = raw_line.trim();
+        i += 1;
+
         if let Some(after_fence) = trimmed.strip_prefix("```") {
             flush_para(&mut blocks, &mut para_buf);
-            flush_summary(&mut blocks, &mut summary_buf);
+            flush_list(&mut blocks, &mut list_buf);
+            flush_footer(&mut blocks, &mut footer_buf);
             if in_code {
                 blocks.push(MdBlock::CodeBlock {
                     lang: std::mem::take(&mut code_lang),
@@ -195,64 +278,68 @@ pub fn parse_markdown_blocks(parts: &[(bool, String)]) -> Vec<MdBlock> {
         }
         if trimmed.is_empty() {
             flush_para(&mut blocks, &mut para_buf);
-            flush_summary(&mut blocks, &mut summary_buf);
+            flush_list(&mut blocks, &mut list_buf);
+            flush_footer(&mut blocks, &mut footer_buf);
             continue;
         }
-        if let Some(row) = parse_summary_line(trimmed) {
+        if let Some(row) = parse_footer_line(trimmed) {
             flush_para(&mut blocks, &mut para_buf);
-            summary_buf.push(row);
+            flush_list(&mut blocks, &mut list_buf);
+            footer_buf.push(row);
             continue;
         }
-        flush_summary(&mut blocks, &mut summary_buf);
+        flush_footer(&mut blocks, &mut footer_buf);
+
+        // Markdown 表格：至少有表头行 + 分隔行
+        if is_table_line(trimmed)
+            && lines
+                .get(i)
+                .is_some_and(|next| is_table_separator(next.trim()))
+        {
+            flush_para(&mut blocks, &mut para_buf);
+            flush_list(&mut blocks, &mut list_buf);
+            let headers = split_table_cells(trimmed);
+            i += 1; // 跳过 | --- | --- |
+            let mut rows = Vec::new();
+            while let Some(row_line) = lines.get(i) {
+                let rt = row_line.trim();
+                if !is_table_line(rt) {
+                    break;
+                }
+                rows.push(split_table_cells(rt));
+                i += 1;
+            }
+            blocks.push(MdBlock::Table { headers, rows });
+            continue;
+        }
 
         if trimmed == "---" || trimmed == "***" {
             flush_para(&mut blocks, &mut para_buf);
+            flush_list(&mut blocks, &mut list_buf);
             blocks.push(MdBlock::Rule);
             continue;
         }
-        if let Some(h) = trimmed.strip_prefix("### ") {
-            flush_para(&mut blocks, &mut para_buf);
-            blocks.push(MdBlock::Heading {
-                level: 3,
-                text: h.trim().to_owned(),
-            });
-            continue;
-        }
-        if let Some(h) = trimmed.strip_prefix("## ") {
-            flush_para(&mut blocks, &mut para_buf);
-            blocks.push(MdBlock::Heading {
-                level: 2,
-                text: h.trim().to_owned(),
-            });
-            continue;
-        }
-        if let Some(h) = trimmed.strip_prefix("# ") {
-            flush_para(&mut blocks, &mut para_buf);
-            blocks.push(MdBlock::Heading {
-                level: 1,
-                text: h.trim().to_owned(),
-            });
-            continue;
-        }
-        if let Some(item) = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
-            .or_else(|| trimmed.strip_prefix("• "))
+        if let Some(h) = trimmed
+            .strip_prefix("### ")
+            .map(|t| (3u8, t))
+            .or_else(|| trimmed.strip_prefix("## ").map(|t| (2u8, t)))
+            .or_else(|| trimmed.strip_prefix("# ").map(|t| (1u8, t)))
         {
             flush_para(&mut blocks, &mut para_buf);
-            blocks.push(MdBlock::Bullet {
-                text: item.trim().to_owned(),
+            flush_list(&mut blocks, &mut list_buf);
+            blocks.push(MdBlock::Heading {
+                level: h.0,
+                text: h.1.trim().to_owned(),
             });
             continue;
         }
-        if let Some((num, item)) = parse_ordered_prefix(trimmed) {
+        if let Some(entry) = parse_list_entry(raw_line) {
             flush_para(&mut blocks, &mut para_buf);
-            blocks.push(MdBlock::Ordered {
-                num: num.to_owned(),
-                text: item.to_owned(),
-            });
+            list_buf.push(entry);
             continue;
         }
+        flush_list(&mut blocks, &mut list_buf);
+
         if let Some(q) = trimmed.strip_prefix("> ") {
             flush_para(&mut blocks, &mut para_buf);
             blocks.push(MdBlock::Quote {
@@ -270,7 +357,8 @@ pub fn parse_markdown_blocks(parts: &[(bool, String)]) -> Vec<MdBlock> {
         });
     }
     flush_para(&mut blocks, &mut para_buf);
-    flush_summary(&mut blocks, &mut summary_buf);
+    flush_list(&mut blocks, &mut list_buf);
+    flush_footer(&mut blocks, &mut footer_buf);
     blocks
 }
 
@@ -279,6 +367,11 @@ fn build_styled_text(raw: &str, palette: &FmPalette) -> StyledText {
     if runs.is_empty() {
         return StyledText::new(plain);
     }
+    let code_fg = if palette.is_dark {
+        rgb(0x93c5fd)
+    } else {
+        rgb(0x1d4ed8)
+    };
     let highlights = runs.into_iter().map(|run| {
         let style = match run.kind {
             InlineKind::Bold => HighlightStyle {
@@ -291,8 +384,8 @@ fn build_styled_text(raw: &str, palette: &FmPalette) -> StyledText {
                 ..Default::default()
             },
             InlineKind::Code => HighlightStyle {
-                color: Some(palette.text().into()),
-                background_color: Some(palette.wash_strong().into()),
+                // GPUI HighlightStyle::background_color 仅支持全行高直角底色，移除以避免正文出现硬边矩形阴影
+                color: Some(code_fg.into()),
                 font_weight: Some(FontWeight::MEDIUM),
                 ..Default::default()
             },
@@ -302,230 +395,361 @@ fn build_styled_text(raw: &str, palette: &FmPalette) -> StyledText {
     StyledText::new(plain).with_highlights(highlights)
 }
 
-fn summary_badge_colors(tag: &str, palette: &FmPalette) -> (gpui::Rgba, gpui::Rgba) {
+fn footer_tag_color(tag: &str, palette: &FmPalette) -> gpui::Rgba {
     let dark = palette.is_dark;
     match tag {
         "本次遵守" => {
             if dark {
-                (rgb(0x1b3329), rgb(0x6ee7b7))
+                rgb(0x6ee7b7)
             } else {
-                (rgb(0xe6f6ee), rgb(0x0f6b47))
+                rgb(0x0f6b47)
             }
         }
         "证据" => {
             if dark {
-                (rgb(0x1c2b3d), rgb(0x7cc4fa))
+                rgb(0x7cc4fa)
             } else {
-                (rgb(0xe8f1fc), rgb(0x1d5fa7))
+                rgb(0x1d5fa7)
             }
         }
         "待确认" => {
             if dark {
-                (rgb(0x3a2c18), rgb(0xfbbf6b))
+                rgb(0xfbbf6b)
             } else {
-                (rgb(0xfcf1df), rgb(0x9a5b13))
+                rgb(0x9a5b13)
             }
         }
-        _ => (palette.wash_strong(), palette.text_muted()),
+        _ => palette.text_subtle(),
     }
 }
 
-/// 渲染整段助手回复 Markdown（保证 100% 软换行不截断 + 美化收尾摘要卡）。
+/// 方案 A（Codex 桌面端风）：克制字号、柔化正文、组内紧组间松、真实表格、可复制代码块与安静脚注。
 pub fn render_assistant_markdown(
+    id_prefix: String,
     parts: &[(bool, String)],
     show_reply_dot: bool,
     palette: &FmPalette,
+    cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
     let blocks = parse_markdown_blocks(parts);
+    let body_fg = palette.text().alpha(0.88);
+    let heading_fg = palette.text();
+    let total_blocks = blocks.len();
 
-    div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(S_8))
-        .children(blocks.into_iter().map(|block| {
-            match block {
-                MdBlock::Heading { level, text } => {
-                    let sz = match level {
-                        1 => 18.0,
-                        2 => 16.0,
-                        _ => FS_15,
+    let mut container = div().w_full().min_w_0().flex().flex_col();
+
+    for (bi, block) in blocks.into_iter().enumerate() {
+        let is_first = bi == 0;
+        let is_last = bi + 1 == total_blocks;
+        let bottom_gap = if is_last {
+            0.0
+        } else {
+            match &block {
+                MdBlock::Heading { .. } => 6.0,
+                MdBlock::Paragraph { .. } => 11.0,
+                MdBlock::List(_) => 10.0,
+                MdBlock::CodeBlock { .. } | MdBlock::Table { .. } => 11.0,
+                MdBlock::Quote { .. } => 10.0,
+                MdBlock::Rule => 10.0,
+                MdBlock::FooterNotes(_) => 6.0,
+            }
+        };
+
+        let elem = match block {
+            MdBlock::Heading { level, text } => {
+                let (sz, lh, top_pad) = match level {
+                    1 => (18.0, 26.0, if is_first { 0.0 } else { 18.0 }),
+                    2 => (16.0, 24.0, if is_first { 0.0 } else { 16.0 }),
+                    _ => (14.5, 22.0, if is_first { 0.0 } else { 12.0 }),
+                };
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .pt(px(top_pad))
+                    .pb(px(bottom_gap))
+                    .text_size(px(sz))
+                    .line_height(px(lh))
+                    .font_weight(FW_STRONG)
+                    .text_color(heading_fg)
+                    .child(build_styled_text(&text, palette))
+                    .into_any_element()
+            }
+            MdBlock::Paragraph { text } => div()
+                .w_full()
+                .min_w_0()
+                .pb(px(bottom_gap))
+                .text_size(px(FS_14))
+                .line_height(px(22.5))
+                .text_color(body_fg)
+                .child(build_styled_text(&text, palette))
+                .into_any_element(),
+            MdBlock::List(items) => div()
+                .w_full()
+                .min_w_0()
+                .pb(px(bottom_gap))
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .children(items.into_iter().map(|entry| {
+                    let indent = 6.0 + f32::from(entry.depth) * 18.0;
+                    let marker = match entry.kind {
+                        ListItemKind::Bullet => {
+                            let dot = div().size(px(4.5)).rounded_full();
+                            let dot = if entry.depth == 0 {
+                                dot.bg(palette.text_subtle())
+                            } else {
+                                dot.border_1().border_color(palette.text_subtle())
+                            };
+                            div().pt(px(9.0)).flex_none().child(dot).into_any_element()
+                        }
+                        ListItemKind::Ordered(num) => div()
+                            .flex_none()
+                            .min_w(px(18.0))
+                            .text_size(px(FS_13))
+                            .line_height(px(22.0))
+                            .text_color(palette.text_subtle())
+                            .child(format!("{num}."))
+                            .into_any_element(),
                     };
                     div()
                         .w_full()
                         .min_w_0()
-                        .pt(px(S_4))
-                        .text_size(px(sz))
-                        .line_height(px(sz * 1.45))
-                        .font_weight(FW_STRONG)
-                        .text_color(palette.text())
-                        .child(build_styled_text(&text, palette))
-                        .into_any_element()
-                }
-                MdBlock::Paragraph { text } => div()
-                    .w_full()
-                    .min_w_0()
-                    .text_size(px(FS_15))
-                    .line_height(px(23.5))
-                    .text_color(palette.text())
-                    .child(build_styled_text(&text, palette))
-                    .into_any_element(),
-                MdBlock::Bullet { text } => div()
-                    .w_full()
-                    .min_w_0()
-                    .pl(px(6.0))
-                    .flex()
-                    .items_start()
-                    .gap(px(S_8))
-                    .child(
-                        div()
-                            .pt(px(9.0))
-                            .flex_none()
-                            .size(px(5.0))
-                            .rounded_full()
-                            .bg(palette.text_subtle()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(FS_15))
-                            .line_height(px(23.0))
-                            .text_color(palette.text())
-                            .child(build_styled_text(&text, palette)),
-                    )
-                    .into_any_element(),
-                MdBlock::Ordered { num, text } => div()
-                    .w_full()
-                    .min_w_0()
-                    .pl(px(4.0))
-                    .flex()
-                    .items_start()
-                    .gap(px(S_8))
-                    .child(
-                        div()
-                            .flex_none()
-                            .min_w(px(18.0))
-                            .text_size(px(FS_14))
-                            .line_height(px(23.0))
-                            .text_color(palette.text_subtle())
-                            .child(format!("{num}.")),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(FS_15))
-                            .line_height(px(23.0))
-                            .text_color(palette.text())
-                            .child(build_styled_text(&text, palette)),
-                    )
-                    .into_any_element(),
-                MdBlock::Quote { text } => div()
-                    .w_full()
-                    .min_w_0()
-                    .pl(px(S_12))
-                    .border_l_2()
-                    .border_color(palette.line_strong())
-                    .text_size(px(FS_14))
-                    .line_height(px(22.0))
-                    .text_color(palette.text_muted())
-                    .child(build_styled_text(&text, palette))
-                    .into_any_element(),
-                MdBlock::CodeBlock { lang, code } => div()
-                    .w_full()
-                    .min_w_0()
-                    .rounded(px(R_8))
-                    .bg(palette.card())
-                    .border_1()
-                    .border_color(palette.line())
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .when(!lang.is_empty(), |el| {
-                        el.child(
+                        .pl(px(indent))
+                        .flex()
+                        .items_start()
+                        .gap(px(S_8))
+                        .child(marker)
+                        .child(
                             div()
-                                .px(px(S_12))
-                                .py(px(S_4))
-                                .border_b_1()
-                                .border_color(palette.line())
-                                .mono_font()
-                                .text_size(px(FS_12))
-                                .text_color(palette.text_subtle())
-                                .child(lang),
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(FS_14))
+                                .line_height(px(22.0))
+                                .text_color(body_fg)
+                                .child(build_styled_text(&entry.text, palette)),
                         )
-                    })
+                }))
+                .into_any_element(),
+            MdBlock::Quote { text } => div()
+                .w_full()
+                .min_w_0()
+                .pb(px(bottom_gap))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .pl(px(S_12))
+                        .py(px(2.0))
+                        .border_l_2()
+                        .border_color(palette.line_strong())
+                        .text_size(px(FS_14))
+                        .line_height(px(22.0))
+                        .text_color(palette.text_muted())
+                        .child(build_styled_text(&text, palette)),
+                )
+                .into_any_element(),
+            MdBlock::CodeBlock { lang, code } => {
+                let copy_text = code.clone();
+                let copy_id = SharedString::from(format!("{id_prefix}-copy-{bi}"));
+                let scroll_id = SharedString::from(format!("{id_prefix}-code-{bi}"));
+                let lang_label = if lang.is_empty() {
+                    "code".to_owned()
+                } else {
+                    lang
+                };
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .pb(px(bottom_gap))
                     .child(
                         div()
                             .w_full()
                             .min_w_0()
-                            .p(px(S_12))
-                            .mono_font()
-                            .text_size(px(FS_13))
-                            .line_height(px(20.0))
-                            .text_color(palette.text())
-                            .child(code),
-                    )
-                    .into_any_element(),
-                MdBlock::Rule => div()
-                    .w_full()
-                    .h(px(1.0))
-                    .my(px(S_4))
-                    .bg(palette.line())
-                    .into_any_element(),
-                MdBlock::SummaryCard(rows) => div()
-                    .w_full()
-                    .min_w_0()
-                    .mt(px(S_4))
-                    .p(px(S_12))
-                    .rounded(px(10.0))
-                    .bg(palette.card())
-                    .border_1()
-                    .border_color(palette.line())
-                    .flex()
-                    .flex_col()
-                    .gap(px(S_8))
-                    .children(rows.into_iter().map(|(tag, body)| {
-                        let (badge_bg, badge_fg) = summary_badge_colors(&tag, palette);
-                        div()
-                            .w_full()
-                            .min_w_0()
+                            .rounded(px(10.0))
+                            .bg(palette.card())
+                            .border_1()
+                            .border_color(palette.line())
+                            .overflow_hidden()
                             .flex()
-                            .items_start()
-                            .gap(px(S_8))
+                            .flex_col()
                             .child(
                                 div()
-                                    .flex_none()
-                                    .mt(px(2.0))
-                                    .px(px(S_6))
-                                    .py(px(2.0))
-                                    .rounded(px(R_4))
-                                    .bg(badge_bg)
-                                    .text_size(px(FS_12))
-                                    .font_weight(FW_STRONG)
-                                    .text_color(badge_fg)
-                                    .child(tag),
+                                    .h(px(30.0))
+                                    .w_full()
+                                    .rounded_t(px(9.0))
+                                    .px(px(S_12))
+                                    .bg(palette.wash())
+                                    .border_b_1()
+                                    .border_color(palette.line())
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .mono_font()
+                                            .text_size(px(FS_12))
+                                            .text_color(palette.text_subtle())
+                                            .child(lang_label),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(copy_id)
+                                            .px(px(S_6))
+                                            .py(px(2.0))
+                                            .rounded(px(R_4))
+                                            .text_size(px(FS_12))
+                                            .text_color(palette.text_muted())
+                                            .cursor_pointer()
+                                            .hover(|s| {
+                                                s.bg(palette.wash_strong())
+                                                    .text_color(palette.text())
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    copy_text.clone(),
+                                                ));
+                                                this.fm.toast = Some(ToastNotice {
+                                                    message: "已复制代码".to_owned(),
+                                                    can_undo: false,
+                                                });
+                                                cx.notify();
+                                            }))
+                                            .child("复制"),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .flex_1()
+                                    .id(scroll_id)
+                                    .w_full()
                                     .min_w_0()
+                                    .rounded_b(px(9.0))
+                                    .overflow_x_scroll()
+                                    .p(px(S_12))
+                                    .mono_font()
                                     .text_size(px(FS_13))
-                                    .line_height(px(21.0))
-                                    .text_color(palette.text_muted())
-                                    .child(build_styled_text(&body, palette)),
-                            )
-                    }))
-                    .into_any_element(),
+                                    .line_height(px(20.0))
+                                    .text_color(palette.text())
+                                    .child(code),
+                            ),
+                    )
+                    .into_any_element()
             }
-        }))
+            MdBlock::Table { headers, rows } => div()
+                .w_full()
+                .min_w_0()
+                .pb(px(bottom_gap))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .rounded(px(R_8))
+                        .border_1()
+                        .border_color(palette.line())
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .w_full()
+                                .rounded_t(px(R_8 - 1.0))
+                                .bg(palette.wash())
+                                .flex()
+                                .children(headers.into_iter().map(|h| {
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .px(px(S_12))
+                                        .py(px(S_6))
+                                        .text_size(px(FS_13))
+                                        .font_weight(FW_STRONG)
+                                        .text_color(heading_fg)
+                                        .child(build_styled_text(&h, palette))
+                                })),
+                        )
+                        .children(rows.into_iter().map(|row| {
+                            div()
+                                .w_full()
+                                .border_t_1()
+                                .border_color(palette.line())
+                                .flex()
+                                .children(row.into_iter().map(|cell| {
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .px(px(S_12))
+                                        .py(px(S_6))
+                                        .text_size(px(FS_13))
+                                        .line_height(px(20.0))
+                                        .text_color(body_fg)
+                                        .child(build_styled_text(&cell, palette))
+                                }))
+                        })),
+                )
+                .into_any_element(),
+            MdBlock::Rule => div()
+                .w_full()
+                .pt(px(S_4))
+                .pb(px(bottom_gap + S_4))
+                .child(div().w_full().h(px(1.0)).bg(palette.line()))
+                .into_any_element(),
+            // 方案 A：安静无框脚注区（细分割线 + 低饱和色微标签 + 12px 柔灰自动换行正文）
+            MdBlock::FooterNotes(rows) => div()
+                .w_full()
+                .min_w_0()
+                .mt(px(if is_first { 0.0 } else { S_16 }))
+                .pt(px(S_8))
+                .border_t_1()
+                .border_color(palette.line())
+                .flex()
+                .flex_col()
+                .gap(px(S_4))
+                .children(rows.into_iter().map(|(tag, body)| {
+                    let tag_fg = footer_tag_color(&tag, palette);
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_start()
+                        .gap(px(S_8))
+                        .child(
+                            div()
+                                .flex_none()
+                                .min_w(px(52.0))
+                                .text_size(px(FS_12))
+                                .line_height(px(19.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(tag_fg)
+                                .child(tag),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(FS_12))
+                                .line_height(px(19.0))
+                                .text_color(palette.text_subtle())
+                                .child(build_styled_text(&body, palette)),
+                        )
+                }))
+                .into_any_element(),
+        };
+
+        container = container.child(elem);
+    }
+
+    container
         .when(show_reply_dot, |el| {
-            el.child(div().pt(px(S_4)).child(animated_pulse_dot(
-                "live-reply-cursor-dot",
-                7.0,
-                palette.signal(),
-            )))
+            el.child(
+                div()
+                    .pt(px(S_4))
+                    .flex()
+                    .items_center()
+                    .child(animated_typing_cursor(
+                        "live-reply-cursor",
+                        15.0,
+                        palette.signal(),
+                    )),
+            )
         })
         .into_any_element()
 }
@@ -537,9 +761,7 @@ mod tests {
     #[test]
     fn inline_parser_handles_bold_code_italic_and_cjk_safely() {
         let (plain, runs) = parse_inline_spans("已读 `AGENTS.md` 与 **技术栈/边界**，*说明*。");
-        assert!(plain.contains("AGENTS.md"));
-        assert!(!plain.contains('`'));
-        assert!(!plain.contains("**"));
+        assert_eq!(plain, "已读 AGENTS.md 与 技术栈/边界，说明。");
         assert_eq!(runs.len(), 3);
         let mut prev_end = 0;
         for run in &runs {
@@ -559,12 +781,17 @@ mod tests {
     }
 
     #[test]
-    fn block_parser_groups_lists_code_blocks_and_summary_card() {
+    fn block_parser_groups_nested_lists_tables_code_and_footer_notes() {
         let sample = [
             "你好。已按 `AGENTS.md` 读完：",
             "",
             "- **技术栈**：Rust + GPUI",
+            "  - UI 层单向依赖",
             "- **工作树**：9 个修改",
+            "",
+            "| 项目 | 状态 |",
+            "| --- | --- |",
+            "| clippy | PASS |",
             "",
             "```rust",
             "fn main() {}",
@@ -578,20 +805,35 @@ mod tests {
 
         let blocks = parse_markdown_blocks(&[(false, sample)]);
         assert!(matches!(&blocks[0], MdBlock::Paragraph { .. }));
-        assert!(matches!(&blocks[1], MdBlock::Bullet { .. }));
-        assert!(matches!(&blocks[2], MdBlock::Bullet { .. }));
+        match &blocks[1] {
+            MdBlock::List(items) => {
+                assert_eq!(items.len(), 3);
+                assert_eq!(items[0].depth, 0);
+                assert_eq!(items[1].depth, 1);
+                assert_eq!(items[2].depth, 0);
+            }
+            other => panic!("expected List, got {other:?}"),
+        }
+        match &blocks[2] {
+            MdBlock::Table { headers, rows } => {
+                assert_eq!(headers, &["项目", "状态"]);
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0], &["clippy", "PASS"]);
+            }
+            other => panic!("expected Table, got {other:?}"),
+        }
         assert!(matches!(
             &blocks[3],
             MdBlock::CodeBlock { lang, code } if lang == "rust" && code == "fn main() {}"
         ));
         match &blocks[4] {
-            MdBlock::SummaryCard(rows) => {
+            MdBlock::FooterNotes(rows) => {
                 assert_eq!(rows.len(), 3);
                 assert_eq!(rows[0].0, "本次遵守");
                 assert_eq!(rows[1].0, "证据");
                 assert_eq!(rows[2].0, "待确认");
             }
-            other => panic!("expected SummaryCard, got {other:?}"),
+            other => panic!("expected FooterNotes, got {other:?}"),
         }
     }
 }

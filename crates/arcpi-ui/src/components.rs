@@ -3,7 +3,8 @@ use gpui::{
     SharedString, Stateful,
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use crate::icons::{lucide, LucideIcon};
 use crate::theme::{
@@ -476,6 +477,85 @@ pub fn blinking_caret(
             Animation::new(Duration::from_millis(1060)).repeat(),
             |el, t| el.opacity(if t < 0.55 { 1.0 } else { 0.0 }),
         )
+}
+
+/// 极细竖线呼吸打字光标（用于方案 A「正在回复」流式末尾）。
+pub fn animated_typing_cursor(
+    id: impl Into<SharedString>,
+    height_px: f32,
+    color: Rgba,
+) -> impl IntoElement {
+    div()
+        .w(px(2.0))
+        .h(px(height_px))
+        .rounded(px(R_FULL))
+        .bg(color)
+        .flex_none()
+        .with_animation(
+            id.into(),
+            Animation::new(Duration::from_millis(820)).repeat(),
+            |el, t| {
+                let wave = 0.5 - 0.5 * (t * TAU).cos();
+                el.opacity(0.2 + 0.8 * wave)
+            },
+        )
+}
+
+/// 极简旋转矢量圆弧（方案 A 无框单行状态指示器；仅在挂载时逐帧重绘，空闲零开销）。
+pub fn animated_arc_spinner(size_px: f32, color: Rgba) -> impl IntoElement {
+    static SPIN_EPOCH: OnceLock<Instant> = OnceLock::new();
+    let track = Rgba {
+        a: color.a * 0.18,
+        ..color
+    };
+    canvas(
+        move |_b, _w, _cx| (),
+        move |bounds, (), window, _cx| {
+            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let r = (f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.5 - 1.2)
+                .max(2.0);
+            let elapsed = SPIN_EPOCH.get_or_init(Instant::now).elapsed().as_secs_f32();
+            let start = (elapsed * TAU / 0.92).rem_euclid(TAU);
+
+            // 底圈极淡轨道
+            let mut ring = PathBuilder::stroke(px(1.5));
+            let ring_segs = 28usize;
+            for i in 0..=ring_segs {
+                let a = (i as f32 / ring_segs as f32) * TAU;
+                let pt = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
+                if i == 0 {
+                    ring.move_to(pt);
+                } else {
+                    ring.line_to(pt);
+                }
+            }
+            if let Ok(built) = ring.build() {
+                window.paint_path(built, track);
+            }
+
+            // 235° 旋转前弧
+            let sweep = TAU * 0.65;
+            let arc_segs = 20usize;
+            let mut arc = PathBuilder::stroke(px(1.6));
+            for i in 0..=arc_segs {
+                let a = start + (i as f32 / arc_segs as f32) * sweep;
+                let pt = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
+                if i == 0 {
+                    arc.move_to(pt);
+                } else {
+                    arc.line_to(pt);
+                }
+            }
+            if let Ok(built) = arc.build() {
+                window.paint_path(built, color);
+            }
+
+            window.request_animation_frame();
+        },
+    )
+    .size(px(size_px))
+    .flex_none()
 }
 
 /// 呼吸脉冲圆点（用于正在回复尾部光标与底部状态条）。

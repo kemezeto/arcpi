@@ -1,15 +1,16 @@
 use gpui::{
-    canvas, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, svg, Context,
-    ScrollHandle, SharedString,
+    canvas, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, svg, Animation,
+    AnimationExt as _, Context, ScrollHandle, SharedString,
 };
+use std::time::Duration;
 
 use crate::components::{
-    animated_dot_wave, animated_pulse_dot, animated_shimmer_bar, blinking_caret,
-    circular_progress_ring, icon, icon_button, IconButtonSize,
+    animated_arc_spinner, blinking_caret, circular_progress_ring, icon, icon_button, IconButtonSize,
 };
 use crate::file_changes_view::{render_file_changes_card, ChangeAnimState};
 use crate::fm_state::{
-    ChatMessageItem, ComposerProbes, FmOverlay, FmState, HostKind, LivePhase, ToastNotice,
+    format_elapsed, ChatMessageItem, ComposerProbes, FmOverlay, FmState, HostKind, LivePhase,
+    ToastNotice,
 };
 use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
@@ -169,6 +170,9 @@ pub fn render_active_chat_page(
     let is_streaming = thread.is_streaming;
     let live_phase = thread.live_phase;
     let live_status_hint = thread.live_status_hint.clone();
+    let live_elapsed_label = thread
+        .stream_started_at
+        .map(|t| format_elapsed(t.elapsed().as_secs_f32()));
     let pending_approvals = thread.pending_approvals;
 
     let tick_count = nav_item_count;
@@ -336,7 +340,13 @@ pub fn render_active_chat_page(
                                 .flex_col()
                                 .gap(px(S_12))
                                 .when_some(trace_elem, |el, te| el.child(te))
-                                .child(render_assistant_markdown(&parts, show_reply_dot, &palette))
+                                .child(render_assistant_markdown(
+                                    format!("md-{asst_mi}"),
+                                    &parts,
+                                    show_reply_dot,
+                                    &palette,
+                                    cx,
+                                ))
                                 .when_some(
                                     changes.as_ref().filter(|s| !s.files.is_empty()),
                                     |el, set| {
@@ -406,7 +416,7 @@ pub fn render_active_chat_page(
                         .flex()
                         .justify_center()
                         .pb(px(S_20))
-                        .child(div().w_full().min_w_0().max_w(px(820.0)).child(inner))
+                        .child(div().w_full().min_w_0().max_w(px(720.0)).child(inner))
                 }))
                 .when(
                     matches!(
@@ -414,91 +424,79 @@ pub fn render_active_chat_page(
                         LivePhase::StartingSession | LivePhase::Processing
                     ),
                     |el| {
-                        let (phase_id, wave_id, title, hint) = match live_phase {
+                        let (row_id, title, detail) = match live_phase {
                             LivePhase::StartingSession => (
-                                "live-card-starting",
-                                "live-wave-starting",
+                                "live-row-starting",
                                 "正在启动会话…",
                                 if live_status_hint.is_empty() {
-                                    "初始化本地 Claude 进程与工具环境".to_owned()
+                                    "初始化本地进程与工具环境".to_owned()
                                 } else {
                                     live_status_hint.clone()
                                 },
                             ),
                             _ => (
-                                "live-card-processing",
-                                "live-wave-processing",
-                                "正在处理中…",
-                                if live_status_hint.is_empty() {
-                                    "正在思考与分析任务".to_owned()
-                                } else {
-                                    live_status_hint.clone()
-                                },
+                                "live-row-processing",
+                                "正在思考…",
+                                live_status_hint.clone(),
                             ),
                         };
-                        let card = div()
-                            .id(phase_id)
+                        let spinner_color = match live_phase {
+                            LivePhase::StartingSession => palette.signal(),
+                            _ => palette.text_muted(),
+                        };
+                        let show_detail = !detail.is_empty() && detail != title;
+                        let row = div()
+                            .id(row_id)
                             .w_full()
-                            .max_w(px(460.0))
-                            .px(px(S_16))
-                            .py(px(S_12))
-                            .rounded(px(12.0))
-                            .bg(palette.card())
-                            .border_1()
-                            .border_color(palette.line())
+                            .min_w_0()
+                            .h(px(28.0))
                             .flex()
-                            .flex_col()
+                            .items_center()
                             .gap(px(S_8))
+                            .child(animated_arc_spinner(14.0, spinner_color))
                             .child(
                                 div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(S_12))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(S_8))
-                                            .child(animated_dot_wave(wave_id, palette.signal()))
-                                            .child(
-                                                div()
-                                                    .text_size(px(FS_14))
-                                                    .text_color(palette.text())
-                                                    .child(title),
-                                            ),
-                                    ),
+                                    .flex_none()
+                                    .text_size(px(FS_13))
+                                    .text_color(palette.text_muted())
+                                    .with_animation(
+                                        SharedString::from(format!("{row_id}-pulse")),
+                                        Animation::new(Duration::from_millis(1400)).repeat(),
+                                        |txt, t| {
+                                            let w =
+                                                0.5 - 0.5 * (t * std::f32::consts::TAU).cos();
+                                            txt.opacity(0.62 + 0.38 * w)
+                                        },
+                                    )
+                                    .child(title),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(FS_12))
-                                    .text_color(palette.text_subtle())
-                                    .truncate()
-                                    .child(hint),
-                            )
-                            .when(live_phase == LivePhase::StartingSession, |c| {
-                                c.child(animated_shimmer_bar(
-                                    "live-starting-shimmer",
-                                    260.0,
-                                    palette.wash_strong(),
-                                    palette.signal(),
-                                ))
+                            .when_some(live_elapsed_label.clone(), |r, elapsed| {
+                                r.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text_subtle())
+                                        .child(elapsed),
+                                )
                             })
-                            .when(live_phase == LivePhase::Processing, |c| {
-                                c.child(animated_shimmer_bar(
-                                    "live-processing-shimmer",
-                                    200.0,
-                                    palette.wash_strong(),
-                                    palette.signal(),
-                                ))
+                            .when(show_detail, |r| {
+                                r.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text_disabled())
+                                        .truncate()
+                                        .child(format!("· {detail}")),
+                                )
                             });
                         el.child(
-                            div().w_full().flex().justify_center().pb(px(S_20)).child(
+                            div().w_full().flex().justify_center().pb(px(S_16)).child(
                                 div()
                                     .w_full()
-                                    .max_w(px(820.0))
-                                    .child(fade_in(card, "live-phase-fade", MENU)),
+                                    .min_w_0()
+                                    .max_w(px(720.0))
+                                    .child(fade_in(row, "live-phase-fade", MENU)),
                             ),
                         )
                     },
@@ -782,7 +780,7 @@ pub fn render_active_chat_page(
                     div()
                         .relative()
                         .w_full()
-                        .max_w(px(820.0))
+                        .max_w(px(720.0))
                         .flex()
                         .flex_col()
                         .items_center()
@@ -907,57 +905,6 @@ pub fn render_active_chat_page(
                                         ),
                                 )
                         }))
-                        // 实时流式阶段状态条 + 停止按钮
-                        .when(is_streaming, |el| {
-                            let stop_tab = tab_key.clone();
-                            let bar_label = if live_phase != LivePhase::Idle {
-                                live_phase.label()
-                            } else {
-                                "Claude 正在响应…"
-                            };
-                            el.child(
-                                div()
-                                    .w_full()
-                                    .px(px(S_12))
-                                    .py(px(S_6))
-                                    .rounded(px(R_8))
-                                    .bg(palette.wash())
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(S_8))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(S_8))
-                                            .text_size(px(FS_12))
-                                            .text_color(palette.text_muted())
-                                            .child(animated_pulse_dot(
-                                                "ac-live-status-dot",
-                                                6.0,
-                                                palette.signal(),
-                                            ))
-                                            .child(bar_label),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("ac-stop-stream")
-                                            .px(px(S_8))
-                                            .py(px(S_2))
-                                            .rounded(px(R_8))
-                                            .bg(palette.wash_strong())
-                                            .text_size(px(FS_12))
-                                            .text_color(palette.text())
-                                            .cursor_pointer()
-                                            .hover(|s| s.opacity(0.85))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.interrupt_active_chat(&stop_tab, cx);
-                                            }))
-                                            .child("停止"),
-                                    ),
-                            )
-                        })
                         .child(
                             div()
                                 .relative()
@@ -1252,12 +1199,15 @@ pub fn render_active_chat_page(
                                                             palette.text_subtle(),
                                                         )),
                                                 )
-                                                .child(
+                                                .child({
+                                                    let stop_tab = tab_key.clone();
                                                     div()
                                                         .id("ac-send-btn")
                                                         .size(px(30.0))
                                                         .rounded(px(R_FULL))
-                                                        .bg(if send_lit {
+                                                        .bg(if is_streaming {
+                                                            palette.text()
+                                                        } else if send_lit {
                                                             palette.signal()
                                                         } else {
                                                             palette.wash_strong()
@@ -1265,23 +1215,42 @@ pub fn render_active_chat_page(
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
-                                                        .when(send_lit, |el| {
+                                                        .when(is_streaming || send_lit, |el| {
                                                             el.cursor_pointer()
-                                                                .hover(|s| s.opacity(0.9))
+                                                                .hover(|s| s.opacity(0.86))
                                                         })
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.submit_active_chat_reply(cx);
-                                                        }))
-                                                        .child(icon(
-                                                            LucideIcon::ArrowUp,
-                                                            15.0,
-                                                            if send_lit {
-                                                                palette.on_accent
-                                                            } else {
-                                                                palette.text_disabled()
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if is_streaming {
+                                                                    this.interrupt_active_chat(
+                                                                        &stop_tab, cx,
+                                                                    );
+                                                                } else {
+                                                                    this.submit_active_chat_reply(
+                                                                        cx,
+                                                                    );
+                                                                }
                                                             },
-                                                        )),
-                                                ),
+                                                        ))
+                                                        .child(if is_streaming {
+                                                            div()
+                                                                .size(px(10.0))
+                                                                .rounded(px(2.5))
+                                                                .bg(palette.surface())
+                                                                .into_any_element()
+                                                        } else {
+                                                            icon(
+                                                                LucideIcon::ArrowUp,
+                                                                15.0,
+                                                                if send_lit {
+                                                                    palette.on_accent
+                                                                } else {
+                                                                    palette.text_disabled()
+                                                                },
+                                                            )
+                                                            .into_any_element()
+                                                        })
+                                                }),
                                         ),
                                 ),
                         )
