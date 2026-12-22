@@ -138,10 +138,46 @@ impl MockEntry {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TabStripPlace {
+    /// 标签栏在标题栏下方独立成一行（默认）。
+    #[default]
+    OwnRow,
+    /// 标签栏嵌入顶部 48px 标题栏中，释放垂直空间。
+    TitleBar,
+}
+
+impl TabStripPlace {
+    pub const ALL: [Self; 2] = [Self::TitleBar, Self::OwnRow];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TitleBar => "标题栏",
+            Self::OwnRow => "独立一行",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::TitleBar => "标签页与窗口按钮同行，更省纵向空间",
+            Self::OwnRow => "标签栏独立于标题栏下方，展示更多标题",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TabKind {
+    #[default]
+    Workspace,
+    Settings,
+}
+
 #[derive(Debug, Clone)]
 pub struct PaneTab {
     pub id: u64,
+    pub kind: TabKind,
     pub path: String,
+    pub agent: Option<String>,
     pub history: Vec<String>,
     pub history_idx: usize,
     pub selected: Option<String>,
@@ -152,14 +188,51 @@ impl PaneTab {
         let p = path.into();
         Self {
             id,
+            kind: TabKind::Workspace,
             history: vec![p.clone()],
             history_idx: 0,
             path: p,
+            agent: None,
+            selected: None,
+        }
+    }
+
+    pub fn new_settings(id: u64) -> Self {
+        Self {
+            id,
+            kind: TabKind::Settings,
+            path: "设置".to_owned(),
+            agent: None,
+            history: vec!["设置".to_owned()],
+            history_idx: 0,
+            selected: None,
+        }
+    }
+
+    pub fn new_session(id: u64, project_name: &str, session_title: &str, agent: &str) -> Self {
+        let path = format!("{project_name}/{session_title}");
+        Self {
+            id,
+            kind: TabKind::Workspace,
+            history: vec![path.clone()],
+            history_idx: 0,
+            path,
+            agent: Some(agent.to_owned()),
             selected: None,
         }
     }
 
     pub fn display_title(&self) -> String {
+        if self.kind == TabKind::Settings {
+            return "设置".to_owned();
+        }
+        if self.agent.is_some() {
+            if let Some((_, title)) = self.path.rsplit_once('/') {
+                if !title.is_empty() {
+                    return title.to_owned();
+                }
+            }
+        }
         if self.path == "D:\\" || self.path == "C:\\" {
             return self.path.clone();
         }
@@ -241,10 +314,27 @@ pub fn parent_of(path: &str) -> Option<String> {
 
 #[derive(Debug, Clone)]
 pub enum UndoAction {
-    RestoreCreated { parent_path: String, name: String },
-    RestoreDeleted { entry: MockEntry },
-    RestoreArchivedProject { project_id: u64 },
-    RestoreDeletedProject { project: HostProject },
+    RestoreCreated {
+        parent_path: String,
+        name: String,
+    },
+    RestoreDeleted {
+        entry: MockEntry,
+    },
+    RestoreArchivedProject {
+        project_id: u64,
+    },
+    RestoreDeletedProject {
+        project: HostProject,
+    },
+    RestoreArchivedSession {
+        project_id: u64,
+        session_id: u64,
+    },
+    RestoreDeletedSession {
+        project_id: u64,
+        session: ProjectSession,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -312,6 +402,44 @@ impl ProjectSortMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SessionSortMode {
+    #[default]
+    RecentActive,
+    CreatedTime,
+    Name,
+    Custom,
+}
+
+impl SessionSortMode {
+    pub const ALL: [Self; 4] = [
+        Self::RecentActive,
+        Self::CreatedTime,
+        Self::Name,
+        Self::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RecentActive => "最近活跃",
+            Self::CreatedTime => "创建时间",
+            Self::Name => "名称",
+            Self::Custom => "自定义排序",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectSession {
+    pub id: u64,
+    pub title: String,
+    pub agent: String,
+    pub created_rank: u64,
+    pub active_rank: u64,
+    pub pinned: bool,
+    pub archived: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostProject {
     pub id: u64,
@@ -323,7 +451,9 @@ pub struct HostProject {
     pub pinned_global: bool,
     pub archived: bool,
     pub expanded: bool,
-    pub sessions: Vec<(String, String)>,
+    pub session_sort: SessionSortMode,
+    pub show_archived_sessions: bool,
+    pub sessions: Vec<ProjectSession>,
 }
 
 fn default_host_projects() -> Vec<HostProject> {
@@ -338,9 +468,27 @@ fn default_host_projects() -> Vec<HostProject> {
             pinned_global: false,
             archived: false,
             expanded: false,
+            session_sort: SessionSortMode::RecentActive,
+            show_archived_sessions: false,
             sessions: vec![
-                ("复刻 Arke 工作台布局".to_owned(), "Claude Code".to_owned()),
-                ("优化 Lucide 按需图标".to_owned(), "Codex".to_owned()),
+                ProjectSession {
+                    id: 5001,
+                    title: "复刻 Arke 工作台布局".to_owned(),
+                    agent: "Claude Code".to_owned(),
+                    created_rank: 10,
+                    active_rank: 30,
+                    pinned: false,
+                    archived: false,
+                },
+                ProjectSession {
+                    id: 5002,
+                    title: "优化 Lucide 按需图标".to_owned(),
+                    agent: "Codex".to_owned(),
+                    created_rank: 20,
+                    active_rank: 20,
+                    pinned: false,
+                    archived: false,
+                },
             ],
         },
         HostProject {
@@ -353,9 +501,27 @@ fn default_host_projects() -> Vec<HostProject> {
             pinned_global: false,
             archived: false,
             expanded: false,
+            session_sort: SessionSortMode::RecentActive,
+            show_archived_sessions: false,
             sessions: vec![
-                ("修复响应式侧栏折叠".to_owned(), "Codex".to_owned()),
-                ("补齐登录页表单校验".to_owned(), "Pi".to_owned()),
+                ProjectSession {
+                    id: 5003,
+                    title: "修复响应式侧栏折叠".to_owned(),
+                    agent: "Codex".to_owned(),
+                    created_rank: 15,
+                    active_rank: 25,
+                    pinned: false,
+                    archived: false,
+                },
+                ProjectSession {
+                    id: 5004,
+                    title: "补齐登录页表单校验".to_owned(),
+                    agent: "Pi".to_owned(),
+                    created_rank: 18,
+                    active_rank: 12,
+                    pinned: false,
+                    archived: false,
+                },
             ],
         },
         HostProject {
@@ -368,7 +534,17 @@ fn default_host_projects() -> Vec<HostProject> {
             pinned_global: false,
             archived: false,
             expanded: false,
-            sessions: vec![("排查质控脚本内存峰值".to_owned(), "Claude Code".to_owned())],
+            session_sort: SessionSortMode::RecentActive,
+            show_archived_sessions: false,
+            sessions: vec![ProjectSession {
+                id: 5005,
+                title: "排查质控脚本内存峰值".to_owned(),
+                agent: "Claude Code".to_owned(),
+                created_rank: 5,
+                active_rank: 19,
+                pinned: false,
+                archived: false,
+            }],
         },
         HostProject {
             id: 201,
@@ -380,9 +556,230 @@ fn default_host_projects() -> Vec<HostProject> {
             pinned_global: false,
             archived: false,
             expanded: false,
-            sessions: vec![("构建 Linux 批处理容器".to_owned(), "Codex".to_owned())],
+            session_sort: SessionSortMode::RecentActive,
+            show_archived_sessions: false,
+            sessions: vec![ProjectSession {
+                id: 5006,
+                title: "构建 Linux 批处理容器".to_owned(),
+                agent: "Codex".to_owned(),
+                created_rank: 8,
+                active_rank: 22,
+                pinned: false,
+                archived: false,
+            }],
         },
     ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsCategory {
+    #[default]
+    General,
+    Appearance,
+    Chat,
+    Notifications,
+    Shortcuts,
+    Account,
+    Browser,
+    Remote,
+    Agents,
+    ModelApi,
+    Memory,
+    Bots,
+    DevTools,
+    Permissions,
+    Usage,
+    Storage,
+    Updates,
+    About,
+}
+
+impl SettingsCategory {
+    pub const GROUPS: [&'static [Self]; 3] = [
+        &[
+            Self::General,
+            Self::Appearance,
+            Self::Chat,
+            Self::Notifications,
+            Self::Shortcuts,
+            Self::Account,
+            Self::Browser,
+        ],
+        &[
+            Self::Remote,
+            Self::Agents,
+            Self::ModelApi,
+            Self::Memory,
+            Self::Bots,
+            Self::DevTools,
+            Self::Permissions,
+            Self::Usage,
+            Self::Storage,
+        ],
+        &[Self::Updates, Self::About],
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "通用",
+            Self::Appearance => "外观",
+            Self::Chat => "对话",
+            Self::Notifications => "通知",
+            Self::Shortcuts => "快捷键",
+            Self::Account => "账号",
+            Self::Browser => "浏览器",
+            Self::Remote => "远程控制",
+            Self::Agents => "智能体",
+            Self::ModelApi => "模型API",
+            Self::Memory => "记忆",
+            Self::Bots => "Bots",
+            Self::DevTools => "开发工具",
+            Self::Permissions => "权限",
+            Self::Usage => "用量",
+            Self::Storage => "存储",
+            Self::Updates => "更新",
+            Self::About => "关于",
+        }
+    }
+
+    pub fn keywords(self) -> &'static str {
+        match self {
+            Self::General => "通用 语言 启动 后台 托盘 重置",
+            Self::Appearance => "外观 主题 暗色 浅色 柔灰 字号 侧栏",
+            Self::Chat => "对话 流式 markdown 换行",
+            Self::Notifications => "通知 审批 声音 提示",
+            Self::Shortcuts => "快捷键 键位 ctrl",
+            Self::Account => "账号 登录 同步",
+            Self::Browser => "浏览器 链接 预览",
+            Self::Remote => "远程控制 wsl ssh 主机",
+            Self::Agents => "智能体 claude codex pi cli",
+            Self::ModelApi => "模型 api key 端点",
+            Self::Memory => "记忆 上下文 知识",
+            Self::Bots => "bots 机器人 自动化",
+            Self::DevTools => "开发工具 日志 终端 调试",
+            Self::Permissions => "权限 审批 安全 manual",
+            Self::Usage => "用量 token 配额 统计",
+            Self::Storage => "存储 sqlite 数据库 缓存",
+            Self::Updates => "更新 版本 检查",
+            Self::About => "关于 arcpi 许可 mit",
+        }
+    }
+
+    pub fn all() -> Vec<Self> {
+        Self::GROUPS.into_iter().flatten().copied().collect()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SettingsState {
+    pub active: SettingsCategory,
+    pub search: TextFieldState,
+    pub search_focused: bool,
+    pub tab_strip_place: TabStripPlace,
+    pub launch_on_startup: bool,
+    pub show_tray_icon: bool,
+    pub keep_running_in_bg: bool,
+    pub stream_markdown: bool,
+    pub enter_to_send: bool,
+    pub notify_on_approval: bool,
+    pub notify_on_complete: bool,
+    pub browser_open_external: bool,
+    pub remote_wsl_auto_detect: bool,
+    pub remember_memory_across_sessions: bool,
+    pub auto_check_updates: bool,
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        Self {
+            active: SettingsCategory::General,
+            search: TextFieldState::new("查找设置"),
+            search_focused: false,
+            tab_strip_place: TabStripPlace::OwnRow,
+            launch_on_startup: true,
+            show_tray_icon: true,
+            keep_running_in_bg: true,
+            stream_markdown: true,
+            enter_to_send: true,
+            notify_on_approval: true,
+            notify_on_complete: true,
+            browser_open_external: true,
+            remote_wsl_auto_detect: true,
+            remember_memory_across_sessions: true,
+            auto_check_updates: true,
+        }
+    }
+}
+
+impl SettingsState {
+    pub fn matches_query(&self, cat: SettingsCategory) -> bool {
+        let q = self.search.value.trim().to_lowercase();
+        if q.is_empty() {
+            return true;
+        }
+        cat.label().to_lowercase().contains(&q) || cat.keywords().to_lowercase().contains(&q)
+    }
+
+    pub fn filtered_groups(&self) -> Vec<Vec<SettingsCategory>> {
+        SettingsCategory::GROUPS
+            .into_iter()
+            .map(|group| {
+                group
+                    .iter()
+                    .copied()
+                    .filter(|c| self.matches_query(*c))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|g| !g.is_empty())
+            .collect()
+    }
+
+    pub fn general_modified_count(&self) -> usize {
+        let mut n = 0;
+        if self.launch_on_startup {
+            n += 1;
+        }
+        if !self.show_tray_icon {
+            n += 1;
+        }
+        if !self.keep_running_in_bg {
+            n += 1;
+        }
+        n
+    }
+
+    pub fn appearance_modified_count(&self) -> usize {
+        usize::from(self.tab_strip_place != TabStripPlace::default())
+    }
+
+    pub fn reset_category(&mut self, cat: SettingsCategory) {
+        let def = Self::default();
+        match cat {
+            SettingsCategory::General => {
+                self.launch_on_startup = false;
+                self.show_tray_icon = def.show_tray_icon;
+                self.keep_running_in_bg = def.keep_running_in_bg;
+            }
+            SettingsCategory::Appearance => {
+                self.tab_strip_place = def.tab_strip_place;
+            }
+            SettingsCategory::Chat => {
+                self.stream_markdown = def.stream_markdown;
+                self.enter_to_send = def.enter_to_send;
+            }
+            SettingsCategory::Notifications => {
+                self.notify_on_approval = def.notify_on_approval;
+                self.notify_on_complete = def.notify_on_complete;
+            }
+            SettingsCategory::Browser => self.browser_open_external = def.browser_open_external,
+            SettingsCategory::Remote => self.remote_wsl_auto_detect = def.remote_wsl_auto_detect,
+            SettingsCategory::Memory => {
+                self.remember_memory_across_sessions = def.remember_memory_across_sessions;
+            }
+            SettingsCategory::Updates => self.auto_check_updates = def.auto_check_updates,
+            _ => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -390,11 +787,22 @@ pub enum FmOverlay {
     SortMenu,
     ViewMenu,
     SearchOptions,
+    LayoutMenu,
     HostSortMenu {
         host: HostKind,
     },
     ProjectMenu {
         project_id: u64,
+        sort_submenu_open: bool,
+    },
+    SessionMenu {
+        project_id: u64,
+        session_id: u64,
+    },
+    RenameSessionModal {
+        project_id: u64,
+        session_id: u64,
+        input: TextFieldState,
     },
     AddProjectModal {
         host: HostKind,
@@ -414,7 +822,6 @@ pub enum FmOverlay {
     NewFolderModal {
         input: TextFieldState,
     },
-    SettingsModal,
 }
 
 /// 仿文件管理器 Mock 状态机（独立于 arcpi-core，方便后期替换为 Agent 会话数据源）。
@@ -444,6 +851,9 @@ pub struct FmState {
     pub operations: Vec<OperationLog>,
     pub toast: Option<ToastNotice>,
     pub overlay: Option<FmOverlay>,
+    pub menu_anchor: Option<(f32, f32)>,
+    pub settings_open: bool,
+    pub settings: SettingsState,
     pub new_folder_counter: usize,
 }
 
@@ -516,6 +926,9 @@ impl FmState {
             }],
             toast: None,
             overlay: None,
+            menu_anchor: None,
+            settings_open: false,
+            settings: SettingsState::default(),
             new_folder_counter: 1,
         };
         // 默认选中 D:\ 的首条以演示预览面板
@@ -551,13 +964,83 @@ impl FmState {
         self.folder_prefs.entry(path.to_owned()).or_default()
     }
 
+    fn sync_settings_flag(&mut self) {
+        self.settings_open = self.active_tab().kind == TabKind::Settings;
+        if !self.settings_open {
+            self.settings.search_focused = false;
+        }
+    }
+
+    pub fn select_tab(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        self.active_tab_idx = idx;
+        self.focused_secondary = false;
+        self.sync_settings_flag();
+    }
+
+    pub fn open_settings_page(&mut self) {
+        if let Some(idx) = self.tabs.iter().position(|t| t.kind == TabKind::Settings) {
+            self.active_tab_idx = idx;
+        } else {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.tabs.push(PaneTab::new_settings(id));
+            self.active_tab_idx = self.tabs.len() - 1;
+        }
+        self.focused_secondary = false;
+        self.settings_open = true;
+        self.overlay = None;
+        self.menu_anchor = None;
+        self.search_focused = false;
+    }
+
+    pub fn open_session_tab(&mut self, project_name: &str, session_title: &str, agent: &str) {
+        let target = format!("{project_name}/{session_title}");
+        if let Some(idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.kind == TabKind::Workspace && t.path == target)
+        {
+            self.active_tab_idx = idx;
+        } else {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.tabs
+                .push(PaneTab::new_session(id, project_name, session_title, agent));
+            self.active_tab_idx = self.tabs.len() - 1;
+        }
+        self.focused_secondary = false;
+        self.search_query.value.clear();
+        self.sync_settings_flag();
+    }
+
     pub fn navigate_current(&mut self, target: impl Into<String>) {
         let t = target.into();
+        if self.active_tab().kind == TabKind::Settings {
+            if let Some(idx) = self
+                .tabs
+                .iter()
+                .rposition(|tab| tab.kind == TabKind::Workspace)
+            {
+                self.active_tab_idx = idx;
+            } else {
+                let id = self.next_id;
+                self.next_id += 1;
+                self.tabs.push(PaneTab::new(id, t.clone()));
+                self.active_tab_idx = self.tabs.len() - 1;
+            }
+        }
+        self.settings_open = false;
+        self.settings.search_focused = false;
         if self.dual_pane_enabled && self.focused_secondary {
             self.secondary_path = t;
             self.secondary_selected = None;
         } else {
-            self.active_tab_mut().navigate(t);
+            let tab = self.active_tab_mut();
+            tab.agent = None;
+            tab.navigate(t);
         }
         self.search_query.value.clear();
     }
@@ -568,6 +1051,7 @@ impl FmState {
         self.tabs.push(PaneTab::new(id, path));
         self.active_tab_idx = self.tabs.len() - 1;
         self.focused_secondary = false;
+        self.sync_settings_flag();
     }
 
     pub fn close_tab(&mut self, idx: usize) {
@@ -577,6 +1061,14 @@ impl FmState {
         self.tabs.remove(idx);
         if self.active_tab_idx >= self.tabs.len() {
             self.active_tab_idx = self.tabs.len() - 1;
+        }
+        self.sync_settings_flag();
+    }
+
+    pub fn set_tab_strip_place(&mut self, place: TabStripPlace) {
+        self.settings.tab_strip_place = place;
+        if place == TabStripPlace::TitleBar {
+            self.search_focused = false;
         }
     }
 
@@ -701,6 +1193,8 @@ impl FmState {
             pinned_global: false,
             archived: false,
             expanded: false,
+            session_sort: SessionSortMode::RecentActive,
+            show_archived_sessions: false,
             sessions: Vec::new(),
         };
         self.host_projects.push(project);
@@ -787,6 +1281,146 @@ impl FmState {
         let item = self.host_projects.remove(from_idx);
         self.host_projects.insert(to_idx, item);
         self.set_host_sort_mode(host, ProjectSortMode::Manual);
+    }
+
+    pub fn visible_sessions_for(project: &HostProject) -> Vec<ProjectSession> {
+        let mut items: Vec<ProjectSession> = project
+            .sessions
+            .iter()
+            .filter(|s| project.show_archived_sessions || !s.archived)
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| {
+            let pin_ord = b.pinned.cmp(&a.pinned);
+            if pin_ord != std::cmp::Ordering::Equal {
+                return pin_ord;
+            }
+            match project.session_sort {
+                SessionSortMode::RecentActive => b.active_rank.cmp(&a.active_rank),
+                SessionSortMode::CreatedTime => b.created_rank.cmp(&a.created_rank),
+                SessionSortMode::Name => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                SessionSortMode::Custom => std::cmp::Ordering::Equal,
+            }
+        });
+        items
+    }
+
+    pub fn create_session_in_project(&mut self, project_id: u64, agent: &str) -> Option<u64> {
+        let sid = 6000 + self.next_id;
+        self.next_id += 1;
+        self.project_rank_seq += 1;
+        let rank = self.project_rank_seq;
+        let project = self.host_projects.iter_mut().find(|p| p.id == project_id)?;
+        let idx = project.sessions.len() + 1;
+        let title = format!("新会话 {idx}");
+        let proj_name = project.name.clone();
+        project.expanded = true;
+        project.sessions.insert(
+            0,
+            ProjectSession {
+                id: sid,
+                title: title.clone(),
+                agent: agent.to_owned(),
+                created_rank: rank,
+                active_rank: rank,
+                pinned: false,
+                archived: false,
+            },
+        );
+        self.navigate_current(format!("{proj_name}/{title}"));
+        self.record_op("新建会话", format!("{proj_name} · {title}"));
+        Some(sid)
+    }
+
+    pub fn set_project_session_sort(&mut self, project_id: u64, mode: SessionSortMode) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+            p.session_sort = mode;
+        }
+    }
+
+    pub fn toggle_project_show_archived(&mut self, project_id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+            p.show_archived_sessions = !p.show_archived_sessions;
+        }
+    }
+
+    pub fn toggle_session_pin(&mut self, project_id: u64, session_id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+            if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
+                s.pinned = !s.pinned;
+                let title = s.title.clone();
+                let label = if s.pinned {
+                    "已置顶会话"
+                } else {
+                    "已取消置顶会话"
+                };
+                self.record_op(label, title.clone());
+                self.toast = Some(ToastNotice {
+                    message: format!("{label}「{title}」"),
+                    can_undo: false,
+                });
+            }
+        }
+    }
+
+    pub fn rename_session(&mut self, project_id: u64, session_id: u64, new_title: String) -> bool {
+        let trimmed = new_title.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+            if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
+                let old = s.title.clone();
+                s.title = trimmed.to_owned();
+                self.record_op("重命名会话", format!("{old} → {trimmed}"));
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn toggle_session_archive(&mut self, project_id: u64, session_id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+            if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
+                s.archived = !s.archived;
+                let title = s.title.clone();
+                if s.archived {
+                    self.undo_stack.push(UndoAction::RestoreArchivedSession {
+                        project_id,
+                        session_id,
+                    });
+                    self.record_op("归档会话", title.clone());
+                    self.toast = Some(ToastNotice {
+                        message: format!("已归档会话「{title}」"),
+                        can_undo: true,
+                    });
+                } else {
+                    self.record_op("恢复归档会话", title.clone());
+                    self.toast = Some(ToastNotice {
+                        message: format!("已取消归档「{title}」"),
+                        can_undo: false,
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn delete_session(&mut self, project_id: u64, session_id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+            if let Some(pos) = p.sessions.iter().position(|s| s.id == session_id) {
+                let removed = p.sessions.remove(pos);
+                let title = removed.title.clone();
+                self.undo_stack.push(UndoAction::RestoreDeletedSession {
+                    project_id,
+                    session: removed,
+                });
+                self.record_op("删除会话", title.clone());
+                self.toast = Some(ToastNotice {
+                    message: format!("已删除会话「{title}」"),
+                    can_undo: true,
+                });
+            }
+        }
     }
 
     pub fn visible_entries_for(&self, path: &str) -> Vec<MockEntry> {
@@ -962,6 +1596,36 @@ impl FmState {
                     message: format!("已恢复项目「{name}」"),
                     can_undo: !self.undo_stack.is_empty(),
                 });
+            }
+            UndoAction::RestoreArchivedSession {
+                project_id,
+                session_id,
+            } => {
+                if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+                    if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
+                        s.archived = false;
+                        let title = s.title.clone();
+                        self.record_op("已撤销归档会话", title.clone());
+                        self.toast = Some(ToastNotice {
+                            message: format!("已恢复会话「{title}」"),
+                            can_undo: !self.undo_stack.is_empty(),
+                        });
+                    }
+                }
+            }
+            UndoAction::RestoreDeletedSession {
+                project_id,
+                session,
+            } => {
+                let title = session.title.clone();
+                if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+                    p.sessions.push(session);
+                    self.record_op("已撤销删除会话", title.clone());
+                    self.toast = Some(ToastNotice {
+                        message: format!("已恢复会话「{title}」"),
+                        can_undo: !self.undo_stack.is_empty(),
+                    });
+                }
             }
         }
         true
@@ -1187,6 +1851,27 @@ fn build_mock_entries() -> Vec<MockEntry> {
     ]
 }
 
+/// 计算弹出菜单相对于触发按钮的窗口坐标，并在靠近边缘时自动内收/翻转。
+pub fn clamp_menu_pos(
+    anchor: (f32, f32),
+    menu_size: (f32, f32),
+    viewport: (f32, f32),
+) -> (f32, f32) {
+    let margin = 8.0;
+    let mut x = anchor.0 + 4.0;
+    let mut y = anchor.1 + 10.0;
+    if x + menu_size.0 > viewport.0 - margin {
+        x = (anchor.0 - menu_size.0 - 4.0).max(margin);
+    }
+    if y + menu_size.1 > viewport.1 - margin {
+        y = (anchor.1 - menu_size.1 - 8.0).max(margin);
+    }
+    (
+        x.clamp(margin, (viewport.0 - menu_size.0 - margin).max(margin)),
+        y.clamp(margin, (viewport.1 - menu_size.1 - margin).max(margin)),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1313,5 +1998,155 @@ mod tests {
         assert!(state.host_project_by_id(new_id).is_none());
         assert!(state.undo_last());
         assert!(state.host_project_by_id(new_id).is_some());
+    }
+
+    #[test]
+    fn clamp_menu_pos_keeps_popover_inside_viewport() {
+        // 正常区域：就在按钮右下方弹出
+        assert_eq!(
+            clamp_menu_pos((180.0, 220.0), (224.0, 190.0), (1240.0, 780.0)),
+            (184.0, 230.0)
+        );
+        // 靠近右侧和底部边缘：自动翻向左侧 / 上方，避免裁切
+        let (x, y) = clamp_menu_pos((1180.0, 720.0), (224.0, 190.0), (1240.0, 780.0));
+        assert!(x + 224.0 <= 1240.0 - 8.0);
+        assert!(y + 190.0 <= 780.0 - 8.0);
+        assert!(x >= 8.0 && y >= 8.0);
+    }
+
+    #[test]
+    fn project_sessions_create_sort_pin_archive_delete_and_undo() {
+        let mut state = FmState::new();
+        let pid = 101;
+        let sid = state
+            .create_session_in_project(pid, "Codex")
+            .expect("should create session");
+        assert_eq!(
+            FmState::visible_sessions_for(state.host_project_by_id(pid).unwrap()).len(),
+            3
+        );
+
+        // 置顶会话排在最前
+        state.toggle_session_pin(pid, 5002);
+        assert_eq!(
+            FmState::visible_sessions_for(state.host_project_by_id(pid).unwrap())[0].id,
+            5002
+        );
+
+        // 切换 4 种排序方式
+        for mode in SessionSortMode::ALL {
+            state.set_project_session_sort(pid, mode);
+            assert_eq!(state.host_project_by_id(pid).unwrap().session_sort, mode);
+        }
+
+        // 重命名、归档 + 显示已归档、撤销归档
+        assert!(state.rename_session(pid, sid, "重构会话菜单".to_owned()));
+        state.toggle_session_archive(pid, sid);
+        assert_eq!(
+            FmState::visible_sessions_for(state.host_project_by_id(pid).unwrap()).len(),
+            2
+        );
+        state.toggle_project_show_archived(pid);
+        assert_eq!(
+            FmState::visible_sessions_for(state.host_project_by_id(pid).unwrap()).len(),
+            3
+        );
+        assert!(state.undo_last());
+        state.toggle_project_show_archived(pid);
+        assert_eq!(
+            FmState::visible_sessions_for(state.host_project_by_id(pid).unwrap()).len(),
+            3
+        );
+
+        // 删除会话与撤销
+        state.delete_session(pid, sid);
+        assert_eq!(
+            FmState::visible_sessions_for(state.host_project_by_id(pid).unwrap()).len(),
+            2
+        );
+        assert!(state.undo_last());
+        assert_eq!(
+            FmState::visible_sessions_for(state.host_project_by_id(pid).unwrap()).len(),
+            3
+        );
+    }
+
+    #[test]
+    fn settings_categories_groups_search_and_reset_work() {
+        assert_eq!(SettingsCategory::all().len(), 18);
+        assert_eq!(SettingsCategory::GROUPS[0].len(), 7);
+        assert_eq!(SettingsCategory::GROUPS[1].len(), 9);
+        assert_eq!(SettingsCategory::GROUPS[2].len(), 2);
+
+        let mut state = FmState::new();
+        state.open_settings_page();
+        assert!(state.settings_open);
+
+        state.settings.search.value = "模型".to_owned();
+        let groups = state.settings.filtered_groups();
+        assert_eq!(groups, vec![vec![SettingsCategory::ModelApi]]);
+
+        state.settings.search.value.clear();
+        assert_eq!(state.settings.general_modified_count(), 1);
+        state.settings.reset_category(SettingsCategory::General);
+        assert_eq!(state.settings.general_modified_count(), 0);
+
+        state.navigate_current("主页");
+        assert!(!state.settings_open);
+    }
+
+    #[test]
+    fn tab_strip_place_and_unified_tabs_work() {
+        let mut state = FmState::new();
+        assert_eq!(state.settings.tab_strip_place, TabStripPlace::OwnRow);
+        assert_eq!(state.settings.appearance_modified_count(), 0);
+
+        state.set_tab_strip_place(TabStripPlace::TitleBar);
+        assert_eq!(state.settings.tab_strip_place, TabStripPlace::TitleBar);
+        assert_eq!(state.settings.appearance_modified_count(), 1);
+
+        state.settings.reset_category(SettingsCategory::Appearance);
+        assert_eq!(state.settings.tab_strip_place, TabStripPlace::OwnRow);
+        assert_eq!(state.settings.appearance_modified_count(), 0);
+
+        // 设置页作为统一标签页打开与复用
+        state.open_settings_page();
+        assert!(state.settings_open);
+        assert_eq!(state.tabs.len(), 2);
+        let settings_idx = state.active_tab_idx;
+        assert_eq!(state.active_tab().kind, TabKind::Settings);
+        assert_eq!(state.active_tab().display_title(), "设置");
+
+        // 再次打开设置页不会重复创建标签
+        state.open_settings_page();
+        assert_eq!(state.tabs.len(), 2);
+
+        // 会话打开为独立标签页并展示会话标题与 Agent 标识
+        state.open_session_tab("arcpi-core", "实现会话菜单", "Claude");
+        assert!(!state.settings_open);
+        assert_eq!(state.tabs.len(), 3);
+        assert_eq!(state.active_tab().display_title(), "实现会话菜单");
+        assert_eq!(state.active_tab().agent.as_deref(), Some("Claude"));
+
+        // 再次打开同一会话复用标签
+        state.open_session_tab("arcpi-core", "实现会话菜单", "Claude");
+        assert_eq!(state.tabs.len(), 3);
+
+        // 切回设置标签后同步 settings_open；在设置页导航会切回工作区标签而保留设置标签
+        state.select_tab(settings_idx);
+        assert!(state.settings_open);
+        state.navigate_current("主页");
+        assert!(!state.settings_open);
+        assert!(state.tabs.iter().any(|t| t.kind == TabKind::Settings));
+        assert_eq!(state.active_tab().path, "主页");
+
+        // 关闭设置标签后同步状态
+        let s_idx = state
+            .tabs
+            .iter()
+            .position(|t| t.kind == TabKind::Settings)
+            .unwrap();
+        state.close_tab(s_idx);
+        assert!(!state.settings_open);
     }
 }

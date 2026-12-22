@@ -1,24 +1,26 @@
 use arcpi_core::{AppCore, ThemeMode};
 use gpui::{
-    actions, div, img, prelude::*, px, rgb, Context, FocusHandle, Focusable, KeyBinding,
+    actions, div, img, prelude::*, px, rgb, svg, Context, FocusHandle, Focusable, KeyBinding,
     KeyDownEvent, MouseButton, Rgba, SharedString, Window, WindowControlArea,
 };
 
 use crate::components::{
     button, dialog_surface, icon, icon_button, keycap, menu_row, menu_surface, segment_item,
-    segmented_track, side_rule, switch, ButtonSize, ButtonVariant, IconButtonSize,
+    segmented_track, side_rule, ButtonSize, ButtonVariant, IconButtonSize,
 };
 use crate::fm_state::{
-    AuxiliaryPanel, FmOverlay, FmState, HostKind, MockEntry, PaletteTarget, ProjectSortMode,
-    SidebarSectionConfig, SidebarSectionId, SortDir, SortField, ViewMode,
+    clamp_menu_pos, AuxiliaryPanel, FmOverlay, FmState, HostKind, MockEntry, PaletteTarget,
+    ProjectSortMode, SessionSortMode, SidebarSectionConfig, SidebarSectionId, SortDir, SortField,
+    TabKind, TabStripPlace, ViewMode,
 };
 use crate::fm_views::{
-    render_alt_view, render_details_view, render_entry_icon, render_home_view,
-    render_operations_panel, render_preview_panel,
+    render_alt_view, render_details_view, render_entry_icon, render_folder_icon,
+    render_folder_open_icon, render_home_view, render_operations_panel, render_preview_panel,
 };
-use crate::icons::LucideIcon;
+use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::TextFieldState;
 use crate::runtime::SessionRuntime;
+use crate::settings_page::{render_settings_page, render_tab_strip_layout_choices};
 use crate::theme::{
     ArkeTheme, FmPalette, UiFont as _, DIALOG_W, DIALOG_W_WIDE, FS_12, FS_13, FS_14, FS_15,
     FW_STRONG, H_BAR, H_CTL, H_ROW_SIDE, PAPER_GAP, RAIL_W, R_12, R_8, R_PAPER, R_ROW, SIDEBAR_W,
@@ -90,7 +92,7 @@ pub struct ArcPiShell {
     _runtime: Box<dyn SessionRuntime>,
     focus_handle: FocusHandle,
     theme: ArkeTheme,
-    fm: FmState,
+    pub(crate) fm: FmState,
 }
 
 impl Focusable for ArcPiShell {
@@ -120,6 +122,10 @@ impl ArcPiShell {
         self.theme = next;
         let _ = self.core.set_theme(next.to_mode());
         cx.notify();
+    }
+
+    pub(crate) fn set_arke_theme_pub(&mut self, next: ArkeTheme, cx: &mut Context<Self>) {
+        self.set_arke_theme(next, cx);
     }
 
     fn toggle_sort(&mut self, field: SortField, cx: &mut Context<Self>) {
@@ -201,7 +207,7 @@ impl ArcPiShell {
                 self.fm.sidebar_collapsed = !self.fm.sidebar_collapsed;
             }
             PaletteTarget::Command("open_settings") => {
-                self.fm.overlay = Some(FmOverlay::SettingsModal);
+                self.fm.open_settings_page();
             }
             PaletteTarget::Command("theme_dark") => {
                 self.set_arke_theme(ArkeTheme::Dark, cx);
@@ -288,6 +294,27 @@ impl ArcPiShell {
             return;
         }
 
+        if let Some(FmOverlay::RenameSessionModal {
+            project_id,
+            session_id,
+            mut input,
+        }) = self.fm.overlay.take()
+        {
+            if key == "enter" {
+                self.fm.rename_session(project_id, session_id, input.value);
+                cx.notify();
+                return;
+            }
+            input.apply_keystroke(key, ev.keystroke.key_char.as_deref(), ctrl, alt);
+            self.fm.overlay = Some(FmOverlay::RenameSessionModal {
+                project_id,
+                session_id,
+                input,
+            });
+            cx.notify();
+            return;
+        }
+
         if let Some(FmOverlay::NewFolderModal { mut input }) = self.fm.overlay.take() {
             if key == "enter" {
                 let name = input.value;
@@ -297,6 +324,21 @@ impl ArcPiShell {
             }
             input.apply_keystroke(key, ev.keystroke.key_char.as_deref(), ctrl, alt);
             self.fm.overlay = Some(FmOverlay::NewFolderModal { input });
+            cx.notify();
+            return;
+        }
+
+        if self.fm.settings_open && self.fm.settings.search_focused {
+            if key == "enter" {
+                self.fm.settings.search_focused = false;
+            } else {
+                self.fm.settings.search.apply_keystroke(
+                    key,
+                    ev.keystroke.key_char.as_deref(),
+                    ctrl,
+                    alt,
+                );
+            }
             cx.notify();
             return;
         }
@@ -316,10 +358,32 @@ impl ArcPiShell {
         }
     }
 
-    /// 顶部全局栏（48px Arke `h_bar`，保留用户精简：品牌标 + 侧栏折叠 + 居中搜索框 + 窗口控制）。
+    /// 顶部全局栏（48px Arke `h_bar`）：`TitleBar` 模式下直接承载标签栏，`OwnRow` 模式下承载搜索框与设置标题。
     fn render_titlebar(&self, palette: FmPalette, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs_in_title = self.fm.settings.tab_strip_place == TabStripPlace::TitleBar;
+        let in_settings = self.fm.settings_open;
         let cur_path = self.fm.current_path();
-        let search_placeholder = format!("搜索 \"{cur_path}\" (Ctrl+F)");
+        let search_placeholder = if in_settings {
+            "查找设置".to_owned()
+        } else {
+            format!("搜索 \"{cur_path}\" (Ctrl+F)")
+        };
+        let search_value = if in_settings {
+            &self.fm.settings.search.value
+        } else {
+            &self.fm.search_query.value
+        };
+        let search_active = if in_settings {
+            self.fm.settings.search_focused
+        } else {
+            self.fm.search_focused
+        };
+
+        let lead_w = if self.fm.sidebar_collapsed {
+            RAIL_W
+        } else {
+            SIDEBAR_W
+        };
 
         div()
             .h(px(H_BAR))
@@ -328,27 +392,34 @@ impl ArcPiShell {
             .flex_none()
             .items_center()
             .justify_between()
-            .pl(px(S_12))
             .bg(palette.frame())
             .child(
                 div()
-                    .flex()
+                    .w(px(lead_w))
+                    .h_full()
                     .flex_none()
+                    .pl(px(S_12))
+                    .pr(px(S_8))
+                    .flex()
                     .items_center()
-                    .gap(px(S_8))
-                    .child(
-                        div()
-                            .size(px(28.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                img("brand/arcpi-mark.svg")
-                                    .w(px(20.0))
-                                    .h(px(20.0))
-                                    .flex_shrink_0(),
-                            ),
-                    )
+                    .when(self.fm.sidebar_collapsed, |el| el.justify_center())
+                    .when(!self.fm.sidebar_collapsed, |el| el.justify_between())
+                    .when(!self.fm.sidebar_collapsed, |el| {
+                        el.child(
+                            div()
+                                .size(px(28.0))
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    img("brand/arcpi-mark.svg")
+                                        .w(px(20.0))
+                                        .h(px(20.0))
+                                        .flex_shrink_0(),
+                                ),
+                        )
+                    })
                     .child(
                         icon_button(
                             "nav-sidebar-toggle",
@@ -364,86 +435,132 @@ impl ArcPiShell {
                         })),
                     ),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .window_control_area(WindowControlArea::Drag),
-            )
-            .child(
-                div()
-                    .id("global-search-bar")
-                    .w(px(460.0))
-                    .h(px(H_CTL))
-                    .px(px(S_12))
-                    .rounded(px(R_8))
-                    .bg(palette.wash())
-                    .border_1()
-                    .border_color(if self.fm.search_focused {
-                        palette.signal_line()
-                    } else {
-                        palette.line()
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(S_8))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.fm.search_focused = true;
-                        this.fm.overlay = None;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(S_8))
-                            .overflow_hidden()
-                            .child(icon(LucideIcon::Search, 14.0, palette.text_subtle()))
-                            .child(
-                                div()
-                                    .text_size(px(FS_14))
-                                    .text_color(if self.fm.search_query.value.is_empty() {
-                                        palette.text_subtle()
-                                    } else {
-                                        palette.text()
-                                    })
-                                    .truncate()
-                                    .child(if self.fm.search_query.value.is_empty() {
-                                        search_placeholder
-                                    } else if self.fm.search_focused {
-                                        format!("{}|", self.fm.search_query.value)
-                                    } else {
-                                        self.fm.search_query.value.clone()
-                                    }),
-                            ),
-                    )
-                    .child(
-                        icon_button(
-                            "search-opts-btn",
-                            LucideIcon::ChevronDown,
-                            IconButtonSize::Small,
-                            matches!(self.fm.overlay, Some(FmOverlay::SearchOptions)),
-                            true,
-                            &palette,
-                        )
+            .when(tabs_in_title, |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .pr(px(S_8))
+                        .flex()
+                        .items_center()
+                        .child(self.render_tab_strip(true, palette, cx)),
+                )
+            })
+            .when(!tabs_in_title && in_settings, |el| {
+                el.child(
+                    div()
+                        .pl(px(S_12))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(S_8))
+                        .text_size(px(FS_14))
+                        .font_weight(FW_STRONG)
+                        .text_color(palette.text())
+                        .child(icon(LucideIcon::Settings, 15.0, palette.text_muted()))
+                        .child("设置"),
+                )
+            })
+            .when(!tabs_in_title, |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .window_control_area(WindowControlArea::Drag),
+                )
+                .child(
+                    div()
+                        .id("global-search-bar")
+                        .w(px(460.0))
+                        .h(px(H_CTL))
+                        .px(px(S_12))
+                        .rounded(px(R_8))
+                        .bg(palette.wash())
+                        .border_1()
+                        .border_color(if search_active {
+                            palette.signal_line()
+                        } else {
+                            palette.line()
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(S_8))
+                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.fm.overlay = match this.fm.overlay {
-                                Some(FmOverlay::SearchOptions) => None,
-                                _ => Some(FmOverlay::SearchOptions),
-                            };
+                            if this.fm.settings_open {
+                                this.fm.settings.search_focused = true;
+                                this.fm.search_focused = false;
+                            } else {
+                                this.fm.search_focused = true;
+                            }
+                            this.fm.overlay = None;
                             cx.notify();
-                        })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .window_control_area(WindowControlArea::Drag),
-            )
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_8))
+                                .overflow_hidden()
+                                .child(icon(LucideIcon::Search, 14.0, palette.text_subtle()))
+                                .child(
+                                    div()
+                                        .text_size(px(FS_14))
+                                        .text_color(if search_value.is_empty() {
+                                            palette.text_subtle()
+                                        } else {
+                                            palette.text()
+                                        })
+                                        .truncate()
+                                        .child(if search_value.is_empty() {
+                                            search_placeholder
+                                        } else if search_active {
+                                            format!("{search_value}|")
+                                        } else {
+                                            search_value.clone()
+                                        }),
+                                ),
+                        )
+                        .when(!in_settings, |el| {
+                            el.child(
+                                icon_button(
+                                    "search-opts-btn",
+                                    LucideIcon::ChevronDown,
+                                    IconButtonSize::Small,
+                                    matches!(self.fm.overlay, Some(FmOverlay::SearchOptions)),
+                                    true,
+                                    &palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, ev: &gpui::ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        let pos = ev.position();
+                                        this.fm.overlay = match this.fm.overlay {
+                                            Some(FmOverlay::SearchOptions) => {
+                                                this.fm.menu_anchor = None;
+                                                None
+                                            }
+                                            _ => {
+                                                this.fm.menu_anchor =
+                                                    Some((f32::from(pos.x), f32::from(pos.y)));
+                                                Some(FmOverlay::SearchOptions)
+                                            }
+                                        };
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .window_control_area(WindowControlArea::Drag),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -535,12 +652,12 @@ impl ArcPiShell {
                     "rail-settings",
                     LucideIcon::Settings,
                     IconButtonSize::Large,
-                    matches!(self.fm.overlay, Some(FmOverlay::SettingsModal)),
+                    self.fm.settings_open,
                     false,
                     &palette,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.fm.overlay = Some(FmOverlay::SettingsModal);
+                    this.fm.open_settings_page();
                     cx.notify();
                 })),
             )
@@ -593,12 +710,23 @@ impl ArcPiShell {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .bg(if self.fm.settings_open {
+                                palette.selection()
+                            } else {
+                                palette.clear().into()
+                            })
                             .text_size(px(FS_14))
-                            .text_color(palette.text_muted())
+                            .text_color(if self.fm.settings_open {
+                                palette.text()
+                            } else {
+                                palette.text_muted()
+                            })
                             .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg).text_color(text_hi))
+                            .when(!self.fm.settings_open, |el| {
+                                el.hover(move |s| s.bg(hover_bg).text_color(text_hi))
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.fm.overlay = Some(FmOverlay::SettingsModal);
+                                this.fm.open_settings_page();
                                 cx.notify();
                             }))
                             .child(
@@ -606,7 +734,15 @@ impl ArcPiShell {
                                     .flex()
                                     .items_center()
                                     .gap(px(S_8))
-                                    .child(icon(LucideIcon::Settings, 16.0, palette.text_muted()))
+                                    .child(icon(
+                                        LucideIcon::Settings,
+                                        16.0,
+                                        if self.fm.settings_open {
+                                            palette.signal()
+                                        } else {
+                                            palette.text_muted()
+                                        },
+                                    ))
                                     .child("设置"),
                             )
                             .child(keycap("Ctrl+T", &palette)),
@@ -864,9 +1000,22 @@ impl ArcPiShell {
                                     &palette,
                                 )
                                 .on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                    move |this, ev: &gpui::ClickEvent, _, cx| {
                                         cx.stop_propagation();
-                                        this.fm.overlay = Some(FmOverlay::HostSortMenu { host });
+                                        let pos = ev.position();
+                                        let same_open = matches!(
+                                            this.fm.overlay,
+                                            Some(FmOverlay::HostSortMenu { host: h }) if h == host
+                                        );
+                                        if same_open {
+                                            this.fm.overlay = None;
+                                            this.fm.menu_anchor = None;
+                                        } else {
+                                            this.fm.menu_anchor =
+                                                Some((f32::from(pos.x), f32::from(pos.y)));
+                                            this.fm.overlay =
+                                                Some(FmOverlay::HostSortMenu { host });
+                                        }
                                         cx.notify();
                                     },
                                 )),
@@ -908,6 +1057,11 @@ impl ArcPiShell {
                     let proj_name: SharedString = proj.name.clone().into();
                     let nav_name = proj.name.clone();
                     let is_proj_active = cur_path == proj.path || cur_path == proj.name;
+                    let menu_open = matches!(
+                        self.fm.overlay,
+                        Some(FmOverlay::ProjectMenu { project_id, .. }) if project_id == proj_id
+                    );
+                    let row_group: SharedString = format!("proj-row-{proj_id}").into();
                     let drag_payload = DraggedHostProject {
                         host,
                         id: proj_id,
@@ -921,6 +1075,7 @@ impl ArcPiShell {
                         .child(
                             div()
                                 .id(SharedString::from(format!("host-proj-{proj_id}")))
+                                .group(row_group.clone())
                                 .h(px(28.0))
                                 .pl(px(S_8))
                                 .pr(px(S_4))
@@ -970,11 +1125,17 @@ impl ArcPiShell {
                                         .items_center()
                                         .gap(px(S_2))
                                         .when(sort_mode == ProjectSortMode::Manual, |el| {
-                                            el.child(icon(
-                                                LucideIcon::GripVertical,
-                                                12.0,
-                                                palette.text_disabled(),
-                                            ))
+                                            el.child(
+                                                div()
+                                                    .flex_none()
+                                                    .invisible()
+                                                    .group_hover(row_group.clone(), |s| s.visible())
+                                                    .child(icon(
+                                                        LucideIcon::GripVertical,
+                                                        12.0,
+                                                        palette.text_disabled(),
+                                                    )),
+                                            )
                                         })
                                         .child(
                                             div()
@@ -1003,15 +1164,13 @@ impl ArcPiShell {
                                                     palette.text_subtle(),
                                                 )),
                                         )
-                                        .child(icon(
-                                            LucideIcon::FolderCode,
-                                            14.0,
-                                            if is_proj_active || proj.pinned_global {
-                                                palette.signal()
-                                            } else {
-                                                palette.text_muted()
-                                            },
-                                        ))
+                                        .child(if proj.expanded {
+                                            render_folder_open_icon(&palette, 15.0)
+                                                .into_any_element()
+                                        } else {
+                                            render_folder_icon(&palette, 15.0, false)
+                                                .into_any_element()
+                                        })
                                         .child(div().truncate().child(proj_name)),
                                 )
                                 .child(
@@ -1020,46 +1179,65 @@ impl ArcPiShell {
                                         .flex_none()
                                         .items_center()
                                         .gap(px(S_2))
-                                        .child(
-                                            icon_button(
-                                                format!("proj-pin-{proj_id}"),
-                                                LucideIcon::Pin,
-                                                IconButtonSize::Small,
-                                                proj.pinned_local,
-                                                true,
-                                                &palette,
-                                            )
-                                            .when(proj.pinned_local, |b| {
-                                                b.text_color(palette.signal())
-                                            })
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.fm.toggle_project_pin_local(proj_id);
-                                                    cx.notify();
-                                                }),
-                                            ),
-                                        )
+                                        .when(!menu_open, |el| {
+                                            el.invisible()
+                                                .group_hover(row_group.clone(), |s| s.visible())
+                                        })
                                         .child(
                                             icon_button(
                                                 format!("proj-more-{proj_id}"),
                                                 LucideIcon::Ellipsis,
                                                 IconButtonSize::Small,
-                                                matches!(
-                                                    self.fm.overlay,
-                                                    Some(FmOverlay::ProjectMenu { project_id })
-                                                        if project_id == proj_id
+                                                menu_open,
+                                                true,
+                                                &palette,
+                                            )
+                                            .on_click(
+                                                cx.listener(
+                                                    move |this, ev: &gpui::ClickEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let pos = ev.position();
+                                                        let same_open = matches!(
+                                                            this.fm.overlay,
+                                                            Some(FmOverlay::ProjectMenu {
+                                                                project_id,
+                                                                ..
+                                                            }) if project_id == proj_id
+                                                        );
+                                                        if same_open {
+                                                            this.fm.overlay = None;
+                                                            this.fm.menu_anchor = None;
+                                                        } else {
+                                                            this.fm.menu_anchor = Some((
+                                                                f32::from(pos.x),
+                                                                f32::from(pos.y),
+                                                            ));
+                                                            this.fm.overlay =
+                                                                Some(FmOverlay::ProjectMenu {
+                                                                    project_id: proj_id,
+                                                                    sort_submenu_open: false,
+                                                                });
+                                                        }
+                                                        cx.notify();
+                                                    },
                                                 ),
+                                            ),
+                                        )
+                                        .child(
+                                            icon_button(
+                                                format!("proj-new-sess-{proj_id}"),
+                                                LucideIcon::Plus,
+                                                IconButtonSize::Small,
+                                                false,
                                                 true,
                                                 &palette,
                                             )
                                             .on_click(
                                                 cx.listener(move |this, _, _, cx| {
                                                     cx.stop_propagation();
-                                                    this.fm.overlay =
-                                                        Some(FmOverlay::ProjectMenu {
-                                                            project_id: proj_id,
-                                                        });
+                                                    this.fm.create_session_in_project(
+                                                        proj_id, "Codex",
+                                                    );
                                                     cx.notify();
                                                 }),
                                             ),
@@ -1067,66 +1245,155 @@ impl ArcPiShell {
                                 ),
                         )
                         .when(proj.expanded, |el| {
-                            el.children(proj.sessions.iter().enumerate().map(
-                                |(si, (title, agent))| {
-                                    let target = format!("{}/{}", proj.name, title);
-                                    let is_sess_active = cur_path == target;
-                                    let nav_target = target;
-                                    div()
-                                        .id(SharedString::from(format!("host-sess-{proj_id}-{si}")))
-                                        .h(px(26.0))
-                                        .pl(px(34.0))
-                                        .pr(px(S_8))
-                                        .rounded(px(R_ROW))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(S_6))
-                                        .bg(if is_sess_active {
-                                            palette.selection()
-                                        } else {
-                                            palette.clear().into()
-                                        })
-                                        .text_size(px(FS_13))
-                                        .text_color(if is_sess_active {
-                                            palette.text()
-                                        } else {
-                                            palette.text_subtle()
-                                        })
-                                        .cursor_pointer()
-                                        .when(!is_sess_active, |el| {
-                                            el.hover(move |s| s.bg(hover_bg).text_color(text_hi))
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.fm.navigate_current(nav_target.clone());
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(S_6))
-                                                .overflow_hidden()
-                                                .child(icon(
-                                                    LucideIcon::Bot,
-                                                    12.0,
-                                                    if is_sess_active {
-                                                        palette.signal()
-                                                    } else {
-                                                        palette.text_subtle()
+                            let sessions = FmState::visible_sessions_for(&proj);
+                            el.children(sessions.into_iter().map(|sess| {
+                                let sess_id = sess.id;
+                                let target = format!("{}/{}", proj.name, sess.title);
+                                let is_sess_active = !self.fm.settings_open && cur_path == target;
+                                let proj_name_tab = proj.name.clone();
+                                let sess_title_tab = sess.title.clone();
+                                let sess_agent_tab = sess.agent.clone();
+                                let sess_menu_open = matches!(
+                                    self.fm.overlay,
+                                    Some(FmOverlay::SessionMenu {
+                                        project_id,
+                                        session_id,
+                                    }) if project_id == proj_id && session_id == sess_id
+                                );
+                                let sess_group: SharedString =
+                                    format!("sess-row-{proj_id}-{sess_id}").into();
+                                let lower = sess.agent.to_lowercase();
+                                let agent_color = if lower.contains("claude") {
+                                    rgb(0xd97757)
+                                } else if lower.contains("pi") {
+                                    rgb(0xa78bfa)
+                                } else {
+                                    palette.text_muted()
+                                };
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "host-sess-{proj_id}-{sess_id}"
+                                    )))
+                                    .group(sess_group.clone())
+                                    .h(px(26.0))
+                                    .pl(px(30.0))
+                                    .pr(px(S_4))
+                                    .rounded(px(R_ROW))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(S_4))
+                                    .bg(if is_sess_active {
+                                        palette.selection()
+                                    } else {
+                                        palette.clear().into()
+                                    })
+                                    .text_size(px(FS_13))
+                                    .text_color(if sess.archived {
+                                        palette.text_disabled()
+                                    } else if is_sess_active {
+                                        palette.text()
+                                    } else {
+                                        palette.text_subtle()
+                                    })
+                                    .cursor_pointer()
+                                    .when(!is_sess_active, |el| {
+                                        el.hover(move |s| s.bg(hover_bg).text_color(text_hi))
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.fm.open_session_tab(
+                                            &proj_name_tab,
+                                            &sess_title_tab,
+                                            &sess_agent_tab,
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(S_6))
+                                            .overflow_hidden()
+                                            .child(
+                                                svg()
+                                                    .path(agent_icon_path(&sess.agent))
+                                                    .size(px(13.0))
+                                                    .flex_none()
+                                                    .text_color(agent_color),
+                                            )
+                                            .child(div().truncate().child(sess.title.clone())),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_none()
+                                            .items_center()
+                                            .gap(px(S_2))
+                                            .when(!sess_menu_open, |el| {
+                                                el.invisible()
+                                                    .group_hover(sess_group, |s| s.visible())
+                                            })
+                                            .child(
+                                                icon_button(
+                                                    format!("sess-more-{sess_id}"),
+                                                    LucideIcon::Ellipsis,
+                                                    IconButtonSize::Small,
+                                                    sess_menu_open,
+                                                    true,
+                                                    &palette,
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |this, ev: &gpui::ClickEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let pos = ev.position();
+                                                        let same_open = matches!(
+                                                            this.fm.overlay,
+                                                            Some(FmOverlay::SessionMenu {
+                                                                project_id,
+                                                                session_id,
+                                                            }) if project_id == proj_id
+                                                                && session_id == sess_id
+                                                        );
+                                                        if same_open {
+                                                            this.fm.overlay = None;
+                                                            this.fm.menu_anchor = None;
+                                                        } else {
+                                                            this.fm.menu_anchor = Some((
+                                                                f32::from(pos.x),
+                                                                f32::from(pos.y),
+                                                            ));
+                                                            this.fm.overlay =
+                                                                Some(FmOverlay::SessionMenu {
+                                                                    project_id: proj_id,
+                                                                    session_id: sess_id,
+                                                                });
+                                                        }
+                                                        cx.notify();
                                                     },
-                                                ))
-                                                .child(div().truncate().child(title.clone())),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .text_size(px(11.0))
-                                                .text_color(palette.text_disabled())
-                                                .child(agent.clone()),
-                                        )
-                                },
-                            ))
+                                                )),
+                                            )
+                                            .child(
+                                                icon_button(
+                                                    format!("sess-pin-{sess_id}"),
+                                                    LucideIcon::Pin,
+                                                    IconButtonSize::Small,
+                                                    sess.pinned,
+                                                    true,
+                                                    &palette,
+                                                )
+                                                .when(sess.pinned, |b| {
+                                                    b.text_color(palette.signal())
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.fm.toggle_session_pin(proj_id, sess_id);
+                                                    cx.notify();
+                                                })),
+                                            ),
+                                    )
+                            }))
                         })
                 }))
             })
@@ -1258,7 +1525,7 @@ impl ArcPiShell {
             })
     }
 
-    /// 右侧工作区：上方标签栏 + 下方留 `paper_gap` (4px) 的完整圆角纸面画布。
+    /// 右侧工作区纸面区域（标签栏已在主布局中统一置于对话页与设置页上方或标题栏内）。
     fn render_workspace(&self, palette: FmPalette, cx: &mut Context<Self>) -> impl IntoElement {
         let entries_primary = self.fm.visible_entries_for(&self.fm.active_tab().path);
         let active_path = self.fm.active_tab().path.clone();
@@ -1266,53 +1533,45 @@ impl ArcPiShell {
         div()
             .flex_1()
             .min_w_0()
-            .h_full()
+            .min_h_0()
+            .w_full()
             .flex()
-            .flex_col()
+            .gap(px(PAPER_GAP))
             .pr(px(PAPER_GAP))
             .pb(px(PAPER_GAP))
-            .child(self.render_tab_strip(palette, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .gap(px(PAPER_GAP))
-                    .child(self.render_paper_pane(
-                        "primary",
-                        &active_path,
-                        &entries_primary,
-                        self.fm.active_tab().selected.as_deref(),
-                        !self.fm.focused_secondary,
-                        false,
-                        palette,
-                        cx,
-                    ))
-                    .when(self.fm.dual_pane_enabled, |el| {
-                        let sec_entries = self.fm.visible_entries_for(&self.fm.secondary_path);
-                        el.child(self.render_paper_pane(
-                            "secondary",
-                            &self.fm.secondary_path,
-                            &sec_entries,
-                            self.fm.secondary_selected.as_deref(),
-                            self.fm.focused_secondary,
-                            true,
-                            palette,
-                            cx,
-                        ))
-                    })
-                    .when(self.fm.aux_panel == AuxiliaryPanel::Preview, |el| {
-                        let sel = self.fm.selected_entry();
-                        el.child(render_preview_panel(sel.as_ref(), &palette))
-                    })
-                    .when(self.fm.aux_panel == AuxiliaryPanel::Operations, |el| {
-                        el.child(render_operations_panel(&self.fm, &palette))
-                    }),
-            )
+            .child(self.render_paper_pane(
+                "primary",
+                &active_path,
+                &entries_primary,
+                self.fm.active_tab().selected.as_deref(),
+                !self.fm.focused_secondary,
+                false,
+                palette,
+                cx,
+            ))
+            .when(self.fm.dual_pane_enabled, |el| {
+                let sec_entries = self.fm.visible_entries_for(&self.fm.secondary_path);
+                el.child(self.render_paper_pane(
+                    "secondary",
+                    &self.fm.secondary_path,
+                    &sec_entries,
+                    self.fm.secondary_selected.as_deref(),
+                    self.fm.focused_secondary,
+                    true,
+                    palette,
+                    cx,
+                ))
+            })
+            .when(self.fm.aux_panel == AuxiliaryPanel::Preview, |el| {
+                let sel = self.fm.selected_entry();
+                el.child(render_preview_panel(sel.as_ref(), &palette))
+            })
+            .when(self.fm.aux_panel == AuxiliaryPanel::Operations, |el| {
+                el.child(render_operations_panel(&self.fm, &palette))
+            })
     }
 
-    /// 独立圆角纸面画布（对齐 Arke `paper()` + `r_paper` 8px + `elev_2()` 阴影）。
+    /// 独立圆角纸面画布（无外框与外阴影，直接与底色区分）。
     #[allow(clippy::too_many_arguments)]
     fn render_paper_pane(
         &self,
@@ -1335,7 +1594,6 @@ impl ArcPiShell {
             .h_full()
             .rounded(px(R_PAPER))
             .bg(palette.surface())
-            .shadow(palette.elev_2())
             .when(show_active_ring, |el| {
                 el.border_1().border_color(palette.signal_line())
             })
@@ -1356,20 +1614,31 @@ impl ArcPiShell {
             .child(self.render_status_bar(entries.len(), hidden_count, palette, cx))
     }
 
-    fn render_tab_strip(&self, palette: FmPalette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tab_strip(
+        &self,
+        in_title: bool,
+        palette: FmPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let hover_bg = palette.wash();
+        let tab_h = if in_title { 30.0 } else { 32.0 };
+        let tab_min_w = if in_title { 104.0 } else { 148.0 };
+        let layout_menu_open = matches!(self.fm.overlay, Some(FmOverlay::LayoutMenu));
+        let in_settings = self.fm.settings_open;
+
         div()
-            .h(px(38.0))
             .w_full()
+            .h(px(if in_title { H_BAR } else { 38.0 }))
             .flex()
-            .flex_none()
+            .when(in_title, |el| el.flex_1().min_w_0())
+            .when(!in_title, |el| el.flex_none().pb(px(S_4)))
             .items_center()
             .justify_between()
             .gap(px(S_8))
-            .pb(px(S_4))
             .child(
                 div()
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .gap(px(S_4))
                     .overflow_hidden()
@@ -1377,10 +1646,50 @@ impl ArcPiShell {
                         let is_active = idx == self.fm.active_tab_idx;
                         let title = tab.display_title();
                         let show_close = self.fm.tabs.len() > 1 || is_active;
+                        let tab_icon = if tab.kind == TabKind::Settings {
+                            icon(
+                                LucideIcon::Settings,
+                                14.0,
+                                if is_active {
+                                    palette.text()
+                                } else {
+                                    palette.text_subtle()
+                                },
+                            )
+                            .into_any_element()
+                        } else if let Some(agent) = tab.agent.as_deref() {
+                            let lower = agent.to_lowercase();
+                            let agent_color = if lower.contains("claude") {
+                                rgb(0xd97757)
+                            } else if lower.contains("pi") {
+                                rgb(0xa78bfa)
+                            } else {
+                                palette.text_muted()
+                            };
+                            svg()
+                                .path(agent_icon_path(agent))
+                                .size(px(13.0))
+                                .flex_none()
+                                .text_color(agent_color)
+                                .into_any_element()
+                        } else {
+                            icon(
+                                LucideIcon::HardDrive,
+                                14.0,
+                                if is_active {
+                                    palette.text()
+                                } else {
+                                    palette.text_subtle()
+                                },
+                            )
+                            .into_any_element()
+                        };
+
                         div()
                             .id(SharedString::from(format!("tab-{}", tab.id)))
-                            .h(px(32.0))
-                            .min_w(px(156.0))
+                            .h(px(tab_h))
+                            .min_w(px(tab_min_w))
+                            .max_w(px(220.0))
                             .px(px(S_8))
                             .rounded(px(R_8))
                             .bg(if is_active {
@@ -1394,7 +1703,6 @@ impl ArcPiShell {
                             } else {
                                 palette.clear().into()
                             })
-                            .when(is_active, |el| el.shadow(palette.elev_1()))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -1402,28 +1710,21 @@ impl ArcPiShell {
                             .cursor_pointer()
                             .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.fm.active_tab_idx = idx;
-                                this.fm.focused_secondary = false;
+                                this.fm.select_tab(idx);
                                 cx.notify();
                             }))
                             .child(
                                 div()
                                     .flex()
+                                    .flex_1()
+                                    .min_w_0()
                                     .items_center()
                                     .gap(px(S_6))
                                     .overflow_hidden()
-                                    .child(icon(
-                                        LucideIcon::HardDrive,
-                                        14.0,
-                                        if is_active {
-                                            palette.text()
-                                        } else {
-                                            palette.text_subtle()
-                                        },
-                                    ))
+                                    .child(tab_icon)
                                     .child(
                                         div()
-                                            .text_size(px(FS_14))
+                                            .text_size(px(FS_13))
                                             .text_color(if is_active {
                                                 palette.text()
                                             } else {
@@ -1467,6 +1768,15 @@ impl ArcPiShell {
                         })),
                     ),
             )
+            .when(in_title, |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(48.0))
+                        .h_full()
+                        .window_control_area(WindowControlArea::Drag),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -1475,34 +1785,64 @@ impl ArcPiShell {
                     .gap(px(S_4))
                     .child(
                         icon_button(
-                            "tab-dual-pane",
-                            LucideIcon::Columns2,
+                            "tab-layout-btn",
+                            LucideIcon::Pencil,
                             IconButtonSize::Medium,
-                            self.fm.dual_pane_enabled,
+                            layout_menu_open,
                             true,
                             &palette,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fm.dual_pane_enabled = !this.fm.dual_pane_enabled;
-                            if !this.fm.dual_pane_enabled {
-                                this.fm.focused_secondary = false;
-                            }
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            |this, ev: &gpui::ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                let pos = ev.position();
+                                this.fm.overlay = match this.fm.overlay {
+                                    Some(FmOverlay::LayoutMenu) => {
+                                        this.fm.menu_anchor = None;
+                                        None
+                                    }
+                                    _ => {
+                                        this.fm.menu_anchor =
+                                            Some((f32::from(pos.x), f32::from(pos.y)));
+                                        Some(FmOverlay::LayoutMenu)
+                                    }
+                                };
+                                cx.notify();
+                            },
+                        )),
                     )
-                    .child(
-                        icon_button(
-                            "tab-preview-toggle",
-                            LucideIcon::PanelRight,
-                            IconButtonSize::Medium,
-                            self.fm.aux_panel == AuxiliaryPanel::Preview,
-                            true,
-                            &palette,
+                    .when(!in_settings, |el| {
+                        el.child(
+                            icon_button(
+                                "tab-dual-pane",
+                                LucideIcon::Columns2,
+                                IconButtonSize::Medium,
+                                self.fm.dual_pane_enabled,
+                                true,
+                                &palette,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.fm.dual_pane_enabled = !this.fm.dual_pane_enabled;
+                                if !this.fm.dual_pane_enabled {
+                                    this.fm.focused_secondary = false;
+                                }
+                                cx.notify();
+                            })),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_aux_panel(AuxiliaryPanel::Preview, cx);
-                        })),
-                    ),
+                        .child(
+                            icon_button(
+                                "tab-preview-toggle",
+                                LucideIcon::PanelRight,
+                                IconButtonSize::Medium,
+                                self.fm.aux_panel == AuxiliaryPanel::Preview,
+                                true,
+                                &palette,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_aux_panel(AuxiliaryPanel::Preview, cx);
+                            })),
+                        )
+                    }),
             )
     }
 
@@ -1655,13 +1995,23 @@ impl ArcPiShell {
                             true,
                             &palette,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fm.overlay = match this.fm.overlay {
-                                Some(FmOverlay::SortMenu) => None,
-                                _ => Some(FmOverlay::SortMenu),
-                            };
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            |this, ev: &gpui::ClickEvent, _, cx| {
+                                let pos = ev.position();
+                                this.fm.overlay = match this.fm.overlay {
+                                    Some(FmOverlay::SortMenu) => {
+                                        this.fm.menu_anchor = None;
+                                        None
+                                    }
+                                    _ => {
+                                        this.fm.menu_anchor =
+                                            Some((f32::from(pos.x), f32::from(pos.y)));
+                                        Some(FmOverlay::SortMenu)
+                                    }
+                                };
+                                cx.notify();
+                            },
+                        )),
                     )
                     .child(
                         segmented_track(&palette)
@@ -1715,13 +2065,23 @@ impl ArcPiShell {
                             true,
                             &palette,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fm.overlay = match this.fm.overlay {
-                                Some(FmOverlay::ViewMenu) => None,
-                                _ => Some(FmOverlay::ViewMenu),
-                            };
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            |this, ev: &gpui::ClickEvent, _, cx| {
+                                let pos = ev.position();
+                                this.fm.overlay = match this.fm.overlay {
+                                    Some(FmOverlay::ViewMenu) => {
+                                        this.fm.menu_anchor = None;
+                                        None
+                                    }
+                                    _ => {
+                                        this.fm.menu_anchor =
+                                            Some((f32::from(pos.x), f32::from(pos.y)));
+                                        Some(FmOverlay::ViewMenu)
+                                    }
+                                };
+                                cx.notify();
+                            },
+                        )),
                     ),
             )
     }
@@ -1895,6 +2255,7 @@ impl ArcPiShell {
 
     fn render_overlay(
         &self,
+        window: &Window,
         palette: FmPalette,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
@@ -1903,6 +2264,28 @@ impl ArcPiShell {
         let prefs = self.fm.prefs_for(&cur_path);
 
         let content = match overlay {
+            FmOverlay::LayoutMenu => menu_surface(204.0, &palette)
+                .child(
+                    div()
+                        .px(px(S_8))
+                        .py(px(S_4))
+                        .text_size(px(FS_12))
+                        .font_weight(FW_STRONG)
+                        .text_color(palette.text_subtle())
+                        .child("标签栏位置"),
+                )
+                .child(
+                    div()
+                        .px(px(S_8))
+                        .py(px(S_4))
+                        .child(render_tab_strip_layout_choices(
+                            "pop-tab-place",
+                            self.fm.settings.tab_strip_place,
+                            &palette,
+                            cx,
+                        )),
+                )
+                .into_any_element(),
             FmOverlay::HostSortMenu { host } => {
                 let current_mode = self.fm.host_sort_mode(*host);
                 let host = *host;
@@ -1942,65 +2325,44 @@ impl ArcPiShell {
                     )
                     .into_any_element()
             }
-            FmOverlay::ProjectMenu { project_id } => {
+            FmOverlay::ProjectMenu {
+                project_id,
+                sort_submenu_open,
+            } => {
                 let pid = *project_id;
+                let submenu_open = *sort_submenu_open;
                 let proj = self.fm.host_project_by_id(pid).cloned();
-                let (pinned_local, pinned_global, proj_name) = proj
-                    .map(|p| (p.pinned_local, p.pinned_global, p.name))
-                    .unwrap_or((false, false, String::new()));
-                menu_surface(224.0, &palette)
-                    .child(
-                        div()
-                            .px(px(S_8))
-                            .py(px(S_4))
-                            .text_size(px(FS_12))
-                            .font_weight(FW_STRONG)
-                            .text_color(palette.text_subtle())
-                            .truncate()
-                            .child(proj_name.clone()),
-                    )
+                let (pinned_local, show_archived, session_sort, proj_name) = proj
+                    .map(|p| {
+                        (
+                            p.pinned_local,
+                            p.show_archived_sessions,
+                            p.session_sort,
+                            p.name,
+                        )
+                    })
+                    .unwrap_or((false, false, SessionSortMode::RecentActive, String::new()));
+                let main_menu = menu_surface(208.0, &palette)
                     .child(
                         menu_row(
-                            "pm-pin-local",
-                            if pinned_local {
-                                "取消项目置顶"
-                            } else {
-                                "置顶到项目顶部"
-                            },
-                            Some(LucideIcon::Pin),
-                            pinned_local,
+                            "pm-new-session",
+                            "新建会话",
+                            Some(LucideIcon::Plus),
+                            false,
                             None,
                             &palette,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.fm.toggle_project_pin_local(pid);
+                            this.fm.create_session_in_project(pid, "Codex");
                             this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
                             cx.notify();
                         })),
                     )
                     .child(
                         menu_row(
-                            "pm-pin-global",
-                            if pinned_global {
-                                "从常用取消置顶"
-                            } else {
-                                "全局置顶到常用"
-                            },
-                            Some(LucideIcon::Star),
-                            pinned_global,
-                            None,
-                            &palette,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.fm.toggle_project_pin_global(pid);
-                            this.fm.overlay = None;
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        menu_row(
-                            "pm-rename",
-                            "重命名",
+                            "pm-edit",
+                            "编辑项目",
                             Some(LucideIcon::Pencil),
                             false,
                             None,
@@ -2018,8 +2380,91 @@ impl ArcPiShell {
                     )
                     .child(
                         menu_row(
+                            "pm-pin-local",
+                            if pinned_local {
+                                "取消置顶项目"
+                            } else {
+                                "置顶项目"
+                            },
+                            Some(LucideIcon::Pin),
+                            pinned_local,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.toggle_project_pin_local(pid);
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        div()
+                            .id("pm-sort-row")
+                            .h(px(30.0))
+                            .px(px(S_8))
+                            .rounded(px(8.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(S_8))
+                            .bg(if submenu_open {
+                                palette.wash_strong()
+                            } else {
+                                palette.clear().into()
+                            })
+                            .text_size(px(FS_14))
+                            .text_color(if submenu_open {
+                                palette.text()
+                            } else {
+                                palette.text_muted()
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.wash()).text_color(palette.text()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.fm.overlay = Some(FmOverlay::ProjectMenu {
+                                    project_id: pid,
+                                    sort_submenu_open: !submenu_open,
+                                });
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(S_8))
+                                    .child(icon(
+                                        LucideIcon::ArrowUpDown,
+                                        14.0,
+                                        palette.text_subtle(),
+                                    ))
+                                    .child("排序方式"),
+                            )
+                            .child(icon(LucideIcon::ChevronRight, 13.0, palette.text_subtle())),
+                    )
+                    .child(
+                        menu_row(
+                            "pm-show-archived",
+                            "显示已归档",
+                            Some(if show_archived {
+                                LucideIcon::SquareCheck
+                            } else {
+                                LucideIcon::Square
+                            }),
+                            show_archived,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.toggle_project_show_archived(pid);
+                            cx.notify();
+                        })),
+                    )
+                    .child(div().h(px(1.0)).my(px(S_4)).bg(palette.line()))
+                    .child(
+                        menu_row(
                             "pm-archive",
-                            "归档",
+                            "归档项目",
                             Some(LucideIcon::Archive),
                             false,
                             None,
@@ -2028,13 +2473,14 @@ impl ArcPiShell {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.fm.archive_host_project(pid);
                             this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
                             cx.notify();
                         })),
                     )
                     .child(
                         menu_row(
-                            "pm-delete",
-                            "删除",
+                            "pm-remove",
+                            "移出项目",
                             Some(LucideIcon::Trash),
                             false,
                             None,
@@ -2043,11 +2489,189 @@ impl ArcPiShell {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.fm.delete_host_project(pid);
                             this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            cx.notify();
+                        })),
+                    );
+
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(S_4))
+                    .child(main_menu)
+                    .when(submenu_open, |el| {
+                        el.child(
+                            div()
+                                .mt(px(90.0))
+                                .child(menu_surface(168.0, &palette).children(
+                                    SessionSortMode::ALL.into_iter().map(|mode| {
+                                        menu_row(
+                                            format!("pm-sort-opt-{}", mode.label()),
+                                            mode.label(),
+                                            None,
+                                            session_sort == mode,
+                                            None,
+                                            &palette,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.fm.set_project_session_sort(pid, mode);
+                                                this.fm.overlay = None;
+                                                this.fm.menu_anchor = None;
+                                                cx.notify();
+                                            }),
+                                        )
+                                    }),
+                                )),
+                        )
+                    })
+                    .into_any_element()
+            }
+            FmOverlay::SessionMenu {
+                project_id,
+                session_id,
+            } => {
+                let (pid, sid) = (*project_id, *session_id);
+                let sess = self
+                    .fm
+                    .host_project_by_id(pid)
+                    .and_then(|p| p.sessions.iter().find(|s| s.id == sid))
+                    .cloned();
+                let (pinned, archived, title) = sess
+                    .map(|s| (s.pinned, s.archived, s.title))
+                    .unwrap_or((false, false, String::new()));
+                menu_surface(196.0, &palette)
+                    .child(
+                        menu_row(
+                            "sm-pin",
+                            if pinned {
+                                "取消置顶"
+                            } else {
+                                "置顶会话"
+                            },
+                            Some(LucideIcon::Pin),
+                            pinned,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.toggle_session_pin(pid, sid);
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        menu_row(
+                            "sm-rename",
+                            "重命名",
+                            Some(LucideIcon::Pencil),
+                            false,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut input = TextFieldState::new("输入新的会话标题");
+                            input.value = title.clone();
+                            this.fm.overlay = Some(FmOverlay::RenameSessionModal {
+                                project_id: pid,
+                                session_id: sid,
+                                input,
+                            });
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        menu_row(
+                            "sm-archive",
+                            if archived {
+                                "取消归档"
+                            } else {
+                                "归档会话"
+                            },
+                            Some(LucideIcon::Archive),
+                            archived,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.toggle_session_archive(pid, sid);
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        menu_row(
+                            "sm-delete",
+                            "删除会话",
+                            Some(LucideIcon::Trash),
+                            false,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.delete_session(pid, sid);
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
                             cx.notify();
                         })),
                     )
                     .into_any_element()
             }
+            FmOverlay::RenameSessionModal { input, .. } => dialog_surface(380.0, &palette)
+                .p(px(S_20))
+                .gap(px(S_16))
+                .child(
+                    div()
+                        .text_size(px(FS_15))
+                        .font_weight(FW_STRONG)
+                        .text_color(palette.text())
+                        .child("重命名会话"),
+                )
+                .child(input.render_box(&palette, true))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(S_8))
+                        .child(
+                            button(
+                                "rs-cancel",
+                                "取消",
+                                None,
+                                ButtonVariant::Standard,
+                                ButtonSize::Regular,
+                                &palette,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.fm.overlay = None;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            button(
+                                "rs-ok",
+                                "保存",
+                                None,
+                                ButtonVariant::Primary,
+                                ButtonSize::Regular,
+                                &palette,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(FmOverlay::RenameSessionModal {
+                                    project_id,
+                                    session_id,
+                                    input,
+                                }) = this.fm.overlay.take()
+                                {
+                                    this.fm.rename_session(project_id, session_id, input.value);
+                                    cx.notify();
+                                }
+                            })),
+                        ),
+                )
+                .into_any_element(),
             FmOverlay::AddProjectModal { host, input } => dialog_surface(DIALOG_W, &palette)
                 .p(px(S_20))
                 .gap(px(S_16))
@@ -2402,205 +3026,54 @@ impl ArcPiShell {
                         ),
                 )
                 .into_any_element(),
-            FmOverlay::SettingsModal => dialog_surface(DIALOG_W_WIDE, &palette)
-                .p(px(S_20))
-                .gap(px(S_16))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(FS_15))
-                                .font_weight(FW_STRONG)
-                                .text_color(palette.text())
-                                .child("设置 · 外观与侧栏布局"),
-                        )
-                        .child(
-                            button(
-                                "st-close",
-                                "完成",
-                                None,
-                                ButtonVariant::Primary,
-                                ButtonSize::Small,
-                                &palette,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.fm.overlay = None;
-                                cx.notify();
-                            })),
-                        ),
-                )
-                .child(
-                    div()
-                        .p(px(S_12))
-                        .rounded(px(R_8))
-                        .bg(palette.card())
-                        .border_1()
-                        .border_color(palette.line())
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(S_2))
-                                .child(
-                                    div()
-                                        .text_size(px(FS_14))
-                                        .text_color(palette.text())
-                                        .child("界面主题"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(FS_12))
-                                        .text_color(palette.text_subtle())
-                                        .child("Arke 三套配色方案（Dark / Gray / Light）"),
-                                ),
-                        )
-                        .child(
-                            segmented_track(&palette).children(ArkeTheme::ALL.into_iter().map(
-                                |t| {
-                                    segment_item(
-                                        format!("theme-opt-{}", t.label()),
-                                        match t {
-                                            ArkeTheme::Light => Some(LucideIcon::Sun),
-                                            _ => Some(LucideIcon::Moon),
-                                        },
-                                        Some(t.label()),
-                                        self.theme == t,
-                                        &palette,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.set_arke_theme(t, cx);
-                                        },
-                                    ))
-                                },
-                            )),
-                        ),
-                )
-                .child(
-                    div()
-                        .p(px(S_12))
-                        .rounded(px(R_8))
-                        .bg(palette.card())
-                        .border_1()
-                        .border_color(palette.line())
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(S_2))
-                                .child(
-                                    div()
-                                        .text_size(px(FS_14))
-                                        .text_color(palette.text())
-                                        .child("显示隐藏项目"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(FS_12))
-                                        .text_color(palette.text_subtle())
-                                        .child("快捷键 Ctrl+H 随时切换"),
-                                ),
-                        )
-                        .child(
-                            switch("st-hidden-switch", self.fm.show_hidden, &palette).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.fm.show_hidden = !this.fm.show_hidden;
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(S_6))
-                        .child(
-                            div()
-                                .text_size(px(FS_12))
-                                .font_weight(FW_STRONG)
-                                .text_color(palette.text_subtle())
-                                .child("侧栏区块（显示 / 隐藏 / 上下重排）"),
-                        )
-                        .children(self.fm.sidebar_sections.iter().enumerate().map(|(i, sec)| {
-                            div()
-                                .px(px(S_12))
-                                .py(px(S_6))
-                                .rounded(px(R_8))
-                                .bg(palette.card())
-                                .border_1()
-                                .border_color(palette.line())
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(FS_14))
-                                        .text_color(palette.text())
-                                        .child(sec.id.label()),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(S_4))
-                                        .child(
-                                            icon_button(
-                                                format!("sec-up-{i}"),
-                                                LucideIcon::ChevronUp,
-                                                IconButtonSize::Compact,
-                                                false,
-                                                true,
-                                                &palette,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.fm.move_sidebar_section(i, -1);
-                                                    cx.notify();
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            icon_button(
-                                                format!("sec-dn-{i}"),
-                                                LucideIcon::ChevronDown,
-                                                IconButtonSize::Compact,
-                                                false,
-                                                true,
-                                                &palette,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.fm.move_sidebar_section(i, 1);
-                                                    cx.notify();
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            switch(format!("sec-vis-{i}"), sec.visible, &palette)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if let Some(s) =
-                                                        this.fm.sidebar_sections.get_mut(i)
-                                                    {
-                                                        s.visible = !s.visible;
-                                                    }
-                                                    cx.notify();
-                                                })),
-                                        ),
-                                )
-                        })),
-                )
-                .into_any_element(),
         };
+
+        let menu_size: Option<(f32, f32)> = match overlay {
+            FmOverlay::HostSortMenu { .. } => Some((216.0, 96.0)),
+            FmOverlay::ProjectMenu {
+                sort_submenu_open: true,
+                ..
+            } => Some((384.0, 232.0)),
+            FmOverlay::ProjectMenu { .. } => Some((208.0, 232.0)),
+            FmOverlay::SessionMenu { .. } => Some((196.0, 134.0)),
+            FmOverlay::SortMenu => Some((216.0, 132.0)),
+            FmOverlay::ViewMenu => Some((216.0, 162.0)),
+            FmOverlay::LayoutMenu => Some((204.0, 128.0)),
+            FmOverlay::SearchOptions => Some((256.0, 98.0)),
+            _ => None,
+        };
+
+        if let Some(size) = menu_size {
+            let vp = window.viewport_size();
+            let anchor = self.fm.menu_anchor.unwrap_or((240.0, 120.0));
+            let (mx, my) =
+                clamp_menu_pos(anchor, size, (f32::from(vp.width), f32::from(vp.height)));
+            return Some(
+                div()
+                    .id("popover-backdrop")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(mx))
+                            .top(px(my))
+                            .rounded(px(R_12))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(content),
+                    ),
+            );
+        }
 
         let is_palette = matches!(overlay, FmOverlay::CommandPalette { .. });
         Some(
@@ -2624,6 +3097,7 @@ impl ArcPiShell {
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         this.fm.overlay = None;
+                        this.fm.menu_anchor = None;
                         cx.notify();
                     }),
                 )
@@ -2638,7 +3112,7 @@ impl ArcPiShell {
 }
 
 impl Render for ArcPiShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = FmPalette::for_arke_theme(self.theme);
 
         div()
@@ -2652,7 +3126,11 @@ impl Render for ArcPiShell {
             .text_color(palette.text())
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &FocusSearch, _, cx| {
-                this.fm.search_focused = true;
+                if this.fm.settings_open {
+                    this.fm.settings.search_focused = true;
+                } else {
+                    this.fm.search_focused = true;
+                }
                 this.fm.overlay = None;
                 cx.notify();
             }))
@@ -2700,6 +3178,7 @@ impl Render for ArcPiShell {
             .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
                 this.fm.overlay = None;
                 this.fm.search_focused = false;
+                this.fm.settings.search_focused = false;
                 cx.notify();
             }))
             .on_key_down(cx.listener(Self::on_key_down))
@@ -2717,8 +3196,33 @@ impl Render for ArcPiShell {
                     .when(!self.fm.sidebar_collapsed, |el| {
                         el.child(self.render_sidebar(palette, cx))
                     })
-                    .child(self.render_workspace(palette, cx)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .when(
+                                self.fm.settings.tab_strip_place == TabStripPlace::OwnRow,
+                                |el| {
+                                    el.child(
+                                        div()
+                                            .pr(px(PAPER_GAP))
+                                            .child(self.render_tab_strip(false, palette, cx)),
+                                    )
+                                },
+                            )
+                            .when(self.fm.settings_open, |el| {
+                                el.child(render_settings_page(&self.fm, self.theme, palette, cx))
+                            })
+                            .when(!self.fm.settings_open, |el| {
+                                el.child(self.render_workspace(palette, cx))
+                            }),
+                    ),
             )
-            .when_some(self.render_overlay(palette, cx), |el, ov| el.child(ov))
+            .when_some(self.render_overlay(window, palette, cx), |el, ov| {
+                el.child(ov)
+            })
     }
 }

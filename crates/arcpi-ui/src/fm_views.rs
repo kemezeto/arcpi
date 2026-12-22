@@ -89,6 +89,71 @@ pub fn render_folder_icon(palette: &FmPalette, size_px: f32, dimmed: bool) -> im
         )
 }
 
+/// 打开态双层立体暖黄文件夹（露出夹层浅白纸张 + 下翻前盖，与收起态一目了然区分）。
+pub fn render_folder_open_icon(palette: &FmPalette, size_px: f32) -> impl IntoElement {
+    let h = size_px * 0.84;
+    let tab_w = size_px * 0.42;
+    let tab_h = h * 0.24;
+    let open_front_h = h * 0.48;
+    let corner = (size_px * 0.12).clamp(1.5, 4.5);
+    let back_c = palette.folder_back();
+    let front_c = palette.folder_front();
+    let paper_inset = (size_px * 0.10).max(1.5);
+
+    div()
+        .relative()
+        .w(px(size_px))
+        .h(px(h))
+        .flex_none()
+        // 左上角折耳
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(px(tab_w))
+                .h(px(tab_h + corner))
+                .rounded_t(px(corner))
+                .bg(back_c),
+        )
+        // 完整背板
+        .child(
+            div()
+                .absolute()
+                .top(px(tab_h * 0.62))
+                .left_0()
+                .w(px(size_px))
+                .h(px(h - tab_h * 0.62))
+                .rounded(px(corner))
+                .rounded_tl(px(0.0))
+                .bg(back_c),
+        )
+        // 露出可见的夹层纸张，明确表达“已打开”
+        .child(
+            div()
+                .absolute()
+                .top(px(tab_h * 0.92))
+                .left(px(paper_inset))
+                .right(px(paper_inset))
+                .h(px(h * 0.46))
+                .rounded_t(px((corner * 0.65).max(1.0)))
+                .bg(palette.folder_paper()),
+        )
+        // 下翻变矮的亮暖黄前盖（含顶部受光沿）
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .w(px(size_px))
+                .h(px(open_front_h))
+                .rounded(px(corner))
+                .bg(front_c)
+                .border_t_1()
+                .border_color(palette.folder_lip()),
+        )
+}
+
 /// 渲染按需 Lucide 文件图标。
 pub fn render_file_icon(palette: &FmPalette, size_px: f32) -> impl IntoElement {
     icon(LucideIcon::FileText, size_px, palette.text_muted())
@@ -825,7 +890,6 @@ pub fn render_preview_panel(entry: Option<&MockEntry>, palette: &FmPalette) -> i
         .h_full()
         .rounded(px(R_8))
         .bg(palette.surface())
-        .shadow(palette.elev_2())
         .p(px(S_16))
         .flex()
         .flex_col()
@@ -910,7 +974,6 @@ pub fn render_operations_panel(fm: &FmState, palette: &FmPalette) -> impl IntoEl
         .h_full()
         .rounded(px(R_8))
         .bg(palette.surface())
-        .shadow(palette.elev_2())
         .p(px(S_16))
         .flex()
         .flex_col()

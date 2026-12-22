@@ -5,7 +5,10 @@ use std::path::PathBuf;
 
 use arcpi_contract::{AgentKind, AppResult, PermissionMode};
 use arcpi_core::AppCore;
-use arcpi_ui::{default_key_bindings, list_lucide_assets, load_lucide_asset, ArcPiShell};
+use arcpi_ui::{
+    default_key_bindings, list_agent_assets, list_lucide_assets, load_agent_asset,
+    load_lucide_asset, ArcPiShell,
+};
 use gpui::{
     prelude::*, px, size, App, AssetSource, Bounds, Result as GpuiResult, SharedString,
     TitlebarOptions, WindowBounds, WindowOptions,
@@ -25,7 +28,9 @@ impl AssetSource for ArcPiAssetSource {
         match path {
             BRAND_LOGO_ASSET => Ok(Some(Cow::Borrowed(BRAND_LOGO_SVG))),
             BRAND_MARK_ASSET => Ok(Some(Cow::Borrowed(BRAND_MARK_SVG))),
-            _ => Ok(load_lucide_asset(path).map(Cow::Borrowed)),
+            _ => Ok(load_lucide_asset(path)
+                .or_else(|| load_agent_asset(path))
+                .map(Cow::Borrowed)),
         }
     }
 
@@ -35,6 +40,9 @@ impl AssetSource for ArcPiAssetSource {
         }
         if path == "icons/lucide" || path == "icons/lucide/" {
             return Ok(list_lucide_assets().into_iter().map(Into::into).collect());
+        }
+        if path == "icons/agents" || path == "icons/agents/" {
+            return Ok(list_agent_assets().into_iter().map(Into::into).collect());
         }
         Ok(Vec::new())
     }
@@ -178,7 +186,24 @@ mod tests {
         let lucide_list = source
             .list("icons/lucide")
             .expect("lucide list should succeed");
-        assert_eq!(lucide_list.len(), 40);
+        assert_eq!(lucide_list.len(), 55);
+        let agent_list = source
+            .list("icons/agents")
+            .expect("agent list should succeed");
+        assert_eq!(agent_list.len(), 3);
+        for path in [
+            "icons/agents/claude.svg",
+            "icons/agents/codex.svg",
+            "icons/agents/pi.svg",
+        ] {
+            assert!(
+                source
+                    .load(path)
+                    .expect("agent load should succeed")
+                    .is_some(),
+                "{path} must resolve from ArcPiAssetSource"
+            );
+        }
         for path in ["icons/lucide/house.svg", "icons/lucide/terminal.svg"] {
             let bytes = source
                 .load(path)
