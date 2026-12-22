@@ -48,7 +48,7 @@ use crate::right_panel::{
 };
 use crate::runtime::{PlatformEvent, PlatformSettings, SessionRuntime, SystemNotification};
 use crate::settings_page::{render_settings_page, render_tab_strip_layout_choices};
-use crate::terminal_text::{normalize_terminal_output, resolve_cd_command};
+use crate::terminal_text::normalize_terminal_output;
 use crate::theme::{
     ArkeTheme, FmPalette, UiFont as _, DIALOG_W, DIALOG_W_WIDE, FS_12, FS_13, FS_14, FS_15,
     FW_STRONG, H_BAR, H_CTL, H_CTL_SM, H_ROW_SIDE, PAPER_GAP, RAIL_W, R_12, R_8, R_FULL, R_PAPER,
@@ -79,6 +79,13 @@ actions!(
     ]
 );
 
+mod file_ops;
+mod git_ops;
+mod panels;
+mod split_ops;
+mod terminal_ops;
+mod titlebar;
+
 #[derive(Clone, Copy)]
 enum TextMenuAction {
     Cut,
@@ -107,7 +114,7 @@ struct DragProjectGhost {
 }
 
 #[derive(Clone)]
-struct DraggedSession {
+pub(crate) struct DraggedSession {
     project_name: String,
     title: String,
     agent: String,
@@ -1193,233 +1200,6 @@ impl ArcPiShell {
         }
     }
 
-    pub(crate) fn stop_right_terminal_tab(&mut self, tab_id: u64) {
-        let term_id = format!("right-term-{tab_id}");
-        self.runtime.terminal_stop(&term_id);
-        if let Some(tab) = self.fm.right_panel.tabs.iter_mut().find(|t| t.id == tab_id) {
-            tab.term_running = false;
-            tab.term_started = false;
-        }
-    }
-
-    pub(crate) fn stop_all_right_terminals(&mut self) {
-        let ids: Vec<u64> = self
-            .fm
-            .right_panel
-            .tabs
-            .iter()
-            .filter(|tab| tab.mode == RightPanelMode::Terminal)
-            .map(|tab| tab.id)
-            .collect();
-        for id in ids {
-            self.stop_right_terminal_tab(id);
-        }
-        self.fm.right_terminal_focused = false;
-    }
-
-    pub(crate) fn stop_active_right_terminal(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.fm.right_panel.active_tab_mut() {
-            if tab.mode != RightPanelMode::Terminal {
-                return;
-            }
-            let term_id = format!("right-term-{}", tab.id);
-            self.runtime.terminal_stop(&term_id);
-            tab.term_running = false;
-            tab.term_started = false;
-            tab.term_exit_code = None;
-            tab.term_output.push_str("\n[终端已停止]\n");
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn restart_active_right_terminal(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.fm.right_panel.active_tab_mut() {
-            if tab.mode != RightPanelMode::Terminal {
-                return;
-            }
-            let term_id = format!("right-term-{}", tab.id);
-            self.runtime.terminal_stop(&term_id);
-            tab.term_running = false;
-            tab.term_started = false;
-            tab.term_exit_code = None;
-            tab.term_history_idx = None;
-            tab.term_output
-                .push_str("\n[终端已重启，下一次命令将启动新会话]\n");
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn clear_active_right_terminal(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.fm.right_panel.active_tab_mut() {
-            if tab.mode == RightPanelMode::Terminal {
-                tab.term_output.clear();
-                tab.term_input.clear();
-                tab.term_search.clear();
-                tab.term_search_focused = false;
-            }
-        }
-        self.fm.toast = Some(ToastNotice {
-            message: "已清空终端输出（不影响正在运行的命令）".to_owned(),
-            can_undo: false,
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn copy_active_right_terminal_output(&mut self, cx: &mut Context<Self>) {
-        let output = self
-            .fm
-            .right_panel
-            .active_tab()
-            .filter(|tab| tab.mode == RightPanelMode::Terminal)
-            .map(|tab| tab.term_output.clone())
-            .unwrap_or_default();
-        if output.trim().is_empty() {
-            self.fm.toast = Some(ToastNotice {
-                message: "终端暂无输出可复制".to_owned(),
-                can_undo: false,
-            });
-        } else {
-            let len = output.len();
-            cx.write_to_clipboard(ClipboardItem::new_string(output));
-            self.fm.toast = Some(ToastNotice {
-                message: format!("已复制终端输出（{len} 字节）"),
-                can_undo: false,
-            });
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn run_right_terminal_command(&mut self, cx: &mut Context<Self>) {
-        let Some((tab_id, line)) = self
-            .fm
-            .right_panel
-            .active_tab()
-            .filter(|tab| tab.mode == RightPanelMode::Terminal)
-            .map(|tab| (tab.id, tab.term_input.value.trim().to_owned()))
-        else {
-            return;
-        };
-        if line.is_empty() {
-            return;
-        }
-        let term_id = format!("right-term-{tab_id}");
-        let shell_name = self.fm.settings.terminal_shell.clone();
-        let cwd = self
-            .fm
-            .right_panel
-            .active_tab()
-            .and_then(|tab| tab.term_cwd.clone())
-            .or_else(|| self.fm.active_project_path());
-        let started = self
-            .fm
-            .right_panel
-            .active_tab()
-            .is_some_and(|tab| tab.term_started);
-        if !started {
-            match self
-                .runtime
-                .terminal_start_with_shell(&term_id, cwd.as_deref(), &shell_name)
-            {
-                Ok(()) => {
-                    let shell_label = if shell_name == "powershell" {
-                        "PowerShell"
-                    } else {
-                        "cmd"
-                    };
-                    if let Some(tab) = self
-                        .fm
-                        .right_panel
-                        .tabs
-                        .iter_mut()
-                        .find(|tab| tab.id == tab_id)
-                    {
-                        tab.term_started = true;
-                        tab.term_running = true;
-                        tab.term_exit_code = None;
-                        tab.term_cwd = cwd.clone();
-                        tab.term_output.push_str(&format!(
-                            "ArcPi 终端（{shell_label}） · 工作目录：{}\n",
-                            cwd.as_deref().unwrap_or("默认")
-                        ));
-                    }
-                }
-                Err(err) => {
-                    if let Some(tab) = self
-                        .fm
-                        .right_panel
-                        .tabs
-                        .iter_mut()
-                        .find(|tab| tab.id == tab_id)
-                    {
-                        tab.term_output
-                            .push_str(&format!("启动终端失败：{}\n", err.message));
-                    }
-                    cx.notify();
-                    return;
-                }
-            }
-        }
-        if let Some(tab) = self
-            .fm
-            .right_panel
-            .tabs
-            .iter_mut()
-            .find(|tab| tab.id == tab_id)
-        {
-            tab.term_input.clear();
-            if tab.term_history.last().map(String::as_str) != Some(line.as_str()) {
-                tab.term_history.push(line.clone());
-                if tab.term_history.len() > 200 {
-                    tab.term_history.remove(0);
-                }
-            }
-            tab.term_history_idx = None;
-            tab.term_output.push_str(&format!("> {line}\n"));
-            if tab.term_output.len() > 200_000 {
-                let mut cut = tab.term_output.len() - 200_000;
-                while cut < tab.term_output.len() && !tab.term_output.is_char_boundary(cut) {
-                    cut += 1;
-                }
-                tab.term_output.drain(..cut);
-            }
-        }
-        if let Err(err) = self.runtime.terminal_send_line(&term_id, &line) {
-            if let Some(tab) = self
-                .fm
-                .right_panel
-                .tabs
-                .iter_mut()
-                .find(|tab| tab.id == tab_id)
-            {
-                tab.term_output
-                    .push_str(&format!("发送命令失败：{}\n", err.message));
-                tab.term_running = false;
-            }
-        } else {
-            let current = self
-                .fm
-                .right_panel
-                .tabs
-                .iter()
-                .find(|tab| tab.id == tab_id)
-                .and_then(|tab| tab.term_cwd.clone())
-                .or_else(|| self.fm.active_project_path());
-            if let Some(next_cwd) = resolve_cd_command(current.as_deref(), &line) {
-                if let Some(tab) = self
-                    .fm
-                    .right_panel
-                    .tabs
-                    .iter_mut()
-                    .find(|tab| tab.id == tab_id)
-                {
-                    tab.term_cwd = Some(next_cwd);
-                }
-            }
-        }
-        self.ensure_runtime_poller(cx);
-        cx.notify();
-    }
-
     fn update_mention_overlay(&mut self, target: MentionTarget) {
         let (value, focused) = match target {
             MentionTarget::NewChat => (
@@ -2053,137 +1833,8 @@ impl ArcPiShell {
         cx.notify();
     }
 
-    pub(crate) fn refresh_active_git_panel(&mut self, cx: &mut Context<Self>) {
-        let key = self.fm.active_tab().chat_key().to_owned();
-        if let Some(thread) = self.fm.chat_threads.get_mut(&key) {
-            thread.git_probed = false;
-        }
-        self.spawn_git_probe_if_needed(cx);
-        self.fm.toast = Some(ToastNotice {
-            message: "正在刷新 Git 状态…".to_owned(),
-            can_undo: false,
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn open_external_url(&mut self, url: &str, cx: &mut Context<Self>) {
-        if !self.fm.settings.browser_open_external {
-            self.fm.toast = Some(ToastNotice {
-                message: "已在设置中关闭外部链接打开".to_owned(),
-                can_undo: false,
-            });
-            cx.notify();
-            return;
-        }
-        match self.runtime.open_external_url(url) {
-            Ok(()) => {
-                self.fm.toast = Some(ToastNotice {
-                    message: format!("已在系统浏览器打开：{url}"),
-                    can_undo: false,
-                });
-            }
-            Err(err) => {
-                self.fm.toast = Some(ToastNotice {
-                    message: format!("打开链接失败：{}", err.message),
-                    can_undo: false,
-                });
-            }
-        }
-        cx.notify();
-    }
-
     /// 异步探测当前会话关联项目的本地 Git 状态，彻底消除主线程 spawn `git.exe` 导致的打开会话卡顿。
-    pub(crate) fn spawn_git_probe_if_needed(&mut self, cx: &mut Context<Self>) {
-        let Some((thread_key, dir_str)) = self.fm.pending_git_probe_for_active() else {
-            return;
-        };
-        if let Some(t) = self.fm.chat_threads.get_mut(&thread_key) {
-            // 先标记已发起探测，避免连续点击或渲染重复触发
-            t.git_probed = true;
-        }
-        let dir_for_worker = dir_str.clone();
-        cx.spawn(async move |this, cx| {
-            let info =
-                cx.background_executor()
-                    .spawn(async move {
-                        arcpi_core::detect_git_repo(std::path::Path::new(&dir_for_worker))
-                    })
-                    .await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(t) = this.fm.chat_threads.get_mut(&thread_key) {
-                    t.apply_git_info(&dir_str, info);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     /// 异步切换或新建真实本地 Git 分支，避免阻塞 UI 渲染线程。
-    pub(crate) fn spawn_git_checkout(
-        &mut self,
-        thread_key: String,
-        raw_name: String,
-        create: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let repo_path = self
-            .fm
-            .chat_threads
-            .get(&thread_key)
-            .and_then(|t| t.git_repo_path.clone());
-        let Some(dir_str) = repo_path else {
-            self.fm
-                .set_chat_git_branch(&thread_key, raw_name.trim().to_owned());
-            cx.notify();
-            return;
-        };
-        let dir_for_worker = dir_str.clone();
-        let name_for_worker = raw_name.clone();
-        cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_executor()
-                .spawn(async move {
-                    let dir = std::path::Path::new(&dir_for_worker);
-                    let res = arcpi_core::checkout_or_create_branch(dir, &name_for_worker, create);
-                    let info = res
-                        .is_ok()
-                        .then(|| arcpi_core::detect_git_repo(dir))
-                        .flatten();
-                    (res, info)
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                match outcome {
-                    (Ok(()), info) => {
-                        if let Some(t) = this.fm.chat_threads.get_mut(&thread_key) {
-                            t.apply_git_info(&dir_str, info);
-                            t.git_search.clear();
-                            t.git_search_focused = false;
-                        }
-                        let action = if create {
-                            "已创建并切换分支"
-                        } else {
-                            "已切换分支"
-                        };
-                        this.fm.toast = Some(crate::fm_state::ToastNotice {
-                            message: format!("{action}「{}」", raw_name.trim()),
-                            can_undo: false,
-                        });
-                    }
-                    (Err(err), _) => {
-                        this.fm.toast = Some(crate::fm_state::ToastNotice {
-                            message: err.message,
-                            can_undo: false,
-                        });
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn toggle_sort(&mut self, field: SortField, cx: &mut Context<Self>) {
         let path = self.fm.current_path();
         let prefs = self.fm.prefs_mut(&path);
@@ -2225,131 +1876,6 @@ impl ArcPiShell {
             };
             self.fm.overlay = Some(FmOverlay::QuickPreview { entry, preview });
         }
-        cx.notify();
-    }
-
-    pub(crate) fn backup_database_now(&mut self, cx: &mut Context<Self>) {
-        let base = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        let dir = base.join("ArcPi").join("backups");
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let dest = dir.join(format!("arcpi-backup-{stamp}.db"));
-        match self.core.backup_database(&dest) {
-            Ok(()) => {
-                self.fm.toast = Some(ToastNotice {
-                    message: format!("已备份数据库：{}", dest.display()),
-                    can_undo: false,
-                });
-            }
-            Err(err) => {
-                self.fm.toast = Some(ToastNotice {
-                    message: format!("数据库备份失败：{}", err.message),
-                    can_undo: false,
-                });
-            }
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn check_database_integrity_now(&mut self, cx: &mut Context<Self>) {
-        match self.core.integrity_check() {
-            Ok(result) => {
-                let _ = self.core.checkpoint_wal();
-                self.fm.toast = Some(ToastNotice {
-                    message: if result == "ok" {
-                        "数据库完整性检查通过（ok），已完成 WAL checkpoint".to_owned()
-                    } else {
-                        format!("数据库完整性检查异常：{result}")
-                    },
-                    can_undo: false,
-                });
-            }
-            Err(err) => {
-                self.fm.toast = Some(ToastNotice {
-                    message: format!("数据库完整性检查失败：{}", err.message),
-                    can_undo: false,
-                });
-            }
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn refresh_active_file_workspace(&mut self, cx: &mut Context<Self>) {
-        let path = self.fm.current_path();
-        self.fm.invalidate_dir_cache(Some(&path));
-        self.fm.toast = Some(ToastNotice {
-            message: "已刷新当前目录".to_owned(),
-            can_undo: false,
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn copy_path_to_clipboard(&mut self, path: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-        self.fm.toast = Some(ToastNotice {
-            message: format!("已复制路径：{path}"),
-            can_undo: false,
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn open_path_in_right_files(&mut self, path: String, cx: &mut Context<Self>) {
-        let path_buf = PathBuf::from(&path);
-        let dir = if path_buf.is_dir() {
-            path
-        } else {
-            path_buf
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or(path)
-        };
-        self.fm.set_right_panel_mode(RightPanelMode::Files);
-        self.fm.refresh_right_panel_files(Some(dir.clone()));
-        self.fm.toast = Some(ToastNotice {
-            message: format!("已在右侧文件面板打开：{dir}"),
-            can_undo: false,
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn open_path_in_right_terminal(&mut self, dir: String, cx: &mut Context<Self>) {
-        self.fm.set_right_panel_mode(RightPanelMode::Terminal);
-        let target = if PathBuf::from(&dir).is_dir() {
-            dir
-        } else {
-            PathBuf::from(&dir)
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or(dir)
-        };
-        let tab_id = self.fm.right_panel.active_tab().map(|tab| tab.id);
-        if let Some(id) = tab_id {
-            let started = self
-                .fm
-                .right_panel
-                .tabs
-                .iter()
-                .find(|tab| tab.id == id)
-                .is_some_and(|tab| tab.term_started);
-            if started {
-                self.stop_right_terminal_tab(id);
-            }
-            if let Some(tab) = self.fm.right_panel.tabs.iter_mut().find(|tab| tab.id == id) {
-                tab.term_cwd = Some(target.clone());
-                tab.term_exit_code = None;
-                tab.term_output
-                    .push_str(&format!("[工作目录已切换到 {target}]\n"));
-            }
-        }
-        self.fm.right_terminal_focused = true;
-        self.fm.toast = Some(ToastNotice {
-            message: format!("右侧终端工作目录：{target}"),
-            can_undo: false,
-        });
         cx.notify();
     }
 
@@ -2482,63 +2008,6 @@ impl ArcPiShell {
                 message: "存在等待审批的会话，请从侧栏打开".to_owned(),
                 can_undo: false,
             });
-            cx.notify();
-        }
-    }
-
-    fn drop_session_into_split(&mut self, dragged: DraggedSession, cx: &mut Context<Self>) {
-        let key = dragged
-            .db_session_id
-            .as_ref()
-            .map(|id| id.as_str().to_owned())
-            .unwrap_or_else(|| {
-                FmState::session_chat_key(&dragged.project_name, &dragged.title, None)
-            });
-        let before_active = self.fm.active_tab().id;
-        if let Some(db_id) = dragged.db_session_id.clone() {
-            self.open_persisted_session(
-                &dragged.project_name,
-                &dragged.title,
-                &dragged.agent,
-                &db_id,
-                cx,
-            );
-        } else {
-            self.fm
-                .open_session_tab(&dragged.project_name, &dragged.title, &dragged.agent);
-            self.fm.chat_threads.entry(key.clone()).or_insert_with(|| {
-                let mut thread = crate::fm_state::ChatThread::sample_for("开始实现吧");
-                thread.set_agent_label(&dragged.agent);
-                thread.sync_nav_items();
-                thread
-            });
-        }
-        let new_tab_id = self
-            .fm
-            .tabs
-            .iter()
-            .find(|tab| tab.chat_key() == key || tab.path == key)
-            .map(|tab| tab.id);
-        if let Some(new_id) = new_tab_id {
-            if self.fm.is_split_active() {
-                self.fm.add_pane_tab(new_id);
-            } else if before_active != new_id {
-                self.fm.start_split_with(before_active, new_id);
-            }
-            if let Some(thread) = self.fm.chat_threads.get_mut(&key) {
-                thread.sync_nav_items();
-            }
-            self.fm.toast = Some(ToastNotice {
-                message: "已将会话拖入分屏".to_owned(),
-                can_undo: false,
-            });
-        }
-        cx.notify();
-    }
-
-    fn focus_split_slot(&mut self, slot: usize, cx: &mut Context<Self>) {
-        if self.fm.focus_pane_slot(slot) {
-            self.fm.chat_reply_focused = self.fm.active_tab().agent.is_some();
             cx.notify();
         }
     }
@@ -2867,6 +2336,10 @@ impl ArcPiShell {
                 mut selected,
             }) = self.fm.overlay.take()
             {
+                if key == "escape" {
+                    cx.notify();
+                    return;
+                }
                 let candidates = self.fm.palette_candidates(&input.value);
                 match key {
                     "down" => {
@@ -2900,6 +2373,10 @@ impl ArcPiShell {
 
         if matches!(self.fm.overlay, Some(FmOverlay::AddProjectModal { .. })) {
             if let Some(FmOverlay::AddProjectModal { host, mut input }) = self.fm.overlay.take() {
+                if key == "escape" {
+                    cx.notify();
+                    return;
+                }
                 if key == "enter" {
                     self.add_project_persisted(host, input.value);
                     cx.notify();
@@ -2918,6 +2395,10 @@ impl ArcPiShell {
                 mut input,
             }) = self.fm.overlay.take()
             {
+                if key == "escape" {
+                    cx.notify();
+                    return;
+                }
                 if key == "enter" {
                     self.rename_project_persisted(project_id, input.value);
                     cx.notify();
@@ -2937,6 +2418,10 @@ impl ArcPiShell {
                 mut input,
             }) = self.fm.overlay.take()
             {
+                if key == "escape" {
+                    cx.notify();
+                    return;
+                }
                 if key == "enter" {
                     self.rename_session_persisted(project_id, session_id, input.value);
                     cx.notify();
@@ -2990,6 +2475,10 @@ impl ArcPiShell {
 
         if matches!(self.fm.overlay, Some(FmOverlay::NewFolderModal { .. })) {
             if let Some(FmOverlay::NewFolderModal { mut input }) = self.fm.overlay.take() {
+                if key == "escape" {
+                    cx.notify();
+                    return;
+                }
                 if key == "enter" {
                     let name = input.value;
                     self.fm.create_folder(Some(name));
@@ -3341,475 +2830,6 @@ impl ArcPiShell {
                     ),
             )
             .into_any_element()
-    }
-
-    /// 顶部全局栏（48px Arke `h_bar`）：`TitleBar` 模式下直接承载标签栏，`OwnRow` 模式下承载搜索框与设置标题。
-    fn render_titlebar(
-        &self,
-        window: &Window,
-        palette: FmPalette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let tabs_in_title = self.fm.settings.tab_strip_place == TabStripPlace::TitleBar;
-        let in_settings = self.fm.settings_open;
-        let cur_path = self.fm.current_path();
-        let search_placeholder = if in_settings {
-            "查找设置".to_owned()
-        } else {
-            format!("搜索 \"{cur_path}\" (Ctrl+F)")
-        };
-        let search_value = if in_settings {
-            &self.fm.settings.search.value
-        } else {
-            &self.fm.search_query.value
-        };
-        let search_active = if in_settings {
-            self.fm.settings.search_focused
-        } else {
-            self.fm.search_focused
-        };
-
-        let layout_menu_open = matches!(self.fm.overlay, Some(FmOverlay::LayoutMenu));
-        let lead_w = self.effective_sidebar_w(window);
-        let pending_approvals = self
-            .fm
-            .chat_threads
-            .values()
-            .filter(|thread| !thread.pending_approvals.is_empty())
-            .count();
-
-        div()
-            .h(px(H_BAR))
-            .w_full()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .bg(palette.frame())
-            .child(
-                div()
-                    .w(px(lead_w))
-                    .h_full()
-                    .flex_none()
-                    .pl(px(S_12))
-                    .pr(px(S_8))
-                    .flex()
-                    .items_center()
-                    .when(self.fm.sidebar_collapsed, |el| el.justify_center())
-                    .when(!self.fm.sidebar_collapsed, |el| el.justify_between())
-                    .when(!self.fm.sidebar_collapsed, |el| {
-                        el.child(
-                            div()
-                                .size(px(28.0))
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    img("brand/arcpi-mark-small.svg")
-                                        .w(px(24.0))
-                                        .h(px(24.0))
-                                        .flex_shrink_0(),
-                                ),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(S_4))
-                            .when(!self.fm.sidebar_collapsed, |el| {
-                                el.child(
-                                    icon_button(
-                                        "tab-layout-btn",
-                                        LucideIcon::Pencil,
-                                        IconButtonSize::Large,
-                                        layout_menu_open,
-                                        false,
-                                        &palette,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, ev: &gpui::ClickEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            let pos = ev.position();
-                                            this.fm.overlay = match this.fm.overlay {
-                                                Some(FmOverlay::LayoutMenu) => {
-                                                    this.fm.menu_anchor = None;
-                                                    None
-                                                }
-                                                _ => {
-                                                    this.fm.menu_anchor =
-                                                        Some((f32::from(pos.x), f32::from(pos.y)));
-                                                    Some(FmOverlay::LayoutMenu)
-                                                }
-                                            };
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                            })
-                            .child(
-                                icon_button(
-                                    "nav-sidebar-toggle",
-                                    LucideIcon::PanelLeft,
-                                    IconButtonSize::Large,
-                                    self.fm.sidebar_collapsed,
-                                    false,
-                                    &palette,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.fm.sidebar_collapsed = !this.fm.sidebar_collapsed;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    ),
-            )
-            .when(tabs_in_title, |el| {
-                el.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .pr(px(S_8))
-                        .flex()
-                        .items_center()
-                        .child(self.render_tab_strip(true, palette, cx)),
-                )
-            })
-            .when(!tabs_in_title && in_settings, |el| {
-                el.child(
-                    div()
-                        .pl(px(S_12))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(S_8))
-                        .text_size(px(FS_14))
-                        .font_weight(FW_STRONG)
-                        .text_color(palette.text())
-                        .child(icon(LucideIcon::Settings, 15.0, palette.text_muted()))
-                        .child("设置"),
-                )
-            })
-            .when(!tabs_in_title, |el| {
-                el.child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .window_control_area(WindowControlArea::Drag),
-                )
-                .child(
-                    div()
-                        .id("global-search-bar")
-                        .w(px(460.0))
-                        .h(px(H_CTL))
-                        .px(px(S_12))
-                        .rounded(px(R_8))
-                        .bg(palette.wash())
-                        .border_1()
-                        .border_color(if search_active {
-                            palette.signal_line()
-                        } else {
-                            palette.line()
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(S_8))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.fm.settings_open {
-                                this.fm.settings.search_focused = true;
-                                this.fm.search_focused = false;
-                            } else {
-                                this.fm.search_focused = true;
-                            }
-                            this.fm.overlay = None;
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(S_8))
-                                .overflow_hidden()
-                                .child(icon(LucideIcon::Search, 14.0, palette.text_subtle()))
-                                .child(
-                                    div()
-                                        .text_size(px(FS_14))
-                                        .text_color(if search_value.is_empty() {
-                                            palette.text_subtle()
-                                        } else {
-                                            palette.text()
-                                        })
-                                        .truncate()
-                                        .child(if search_value.is_empty() {
-                                            search_placeholder
-                                        } else if search_active {
-                                            format!("{search_value}|")
-                                        } else {
-                                            search_value.clone()
-                                        }),
-                                ),
-                        )
-                        .when(!in_settings, |el| {
-                            el.child(
-                                icon_button(
-                                    "search-opts-btn",
-                                    LucideIcon::ChevronDown,
-                                    IconButtonSize::Small,
-                                    matches!(self.fm.overlay, Some(FmOverlay::SearchOptions)),
-                                    true,
-                                    &palette,
-                                )
-                                .on_click(cx.listener(
-                                    |this, ev: &gpui::ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        let pos = ev.position();
-                                        this.fm.overlay = match this.fm.overlay {
-                                            Some(FmOverlay::SearchOptions) => {
-                                                this.fm.menu_anchor = None;
-                                                None
-                                            }
-                                            _ => {
-                                                this.fm.menu_anchor =
-                                                    Some((f32::from(pos.x), f32::from(pos.y)));
-                                                Some(FmOverlay::SearchOptions)
-                                            }
-                                        };
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .window_control_area(WindowControlArea::Drag),
-                )
-            })
-            .when(pending_approvals > 0, |el| {
-                el.child(
-                    div()
-                        .id("title-pending-approvals")
-                        .h(px(H_CTL_SM))
-                        .px(px(S_8))
-                        .mr(px(S_6))
-                        .rounded(px(R_FULL))
-                        .bg(palette.signal_wash())
-                        .border_1()
-                        .border_color(palette.signal_line())
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(S_4))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(palette.signal_wash()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.jump_to_first_pending_approval(cx);
-                        }))
-                        .child(icon(LucideIcon::Shield, 12.0, palette.signal()))
-                        .child(
-                            div()
-                                .text_size(px(FS_12))
-                                .text_color(palette.signal())
-                                .child(format!("待审批 {pending_approvals}")),
-                        ),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(S_4))
-                    .pl(px(S_4))
-                    .pr(px(S_8))
-                    .h_full()
-                    .child(
-                        div()
-                            .id("win-min")
-                            .relative()
-                            .group("win-min-grp")
-                            .size(px(H_CTL))
-                            .rounded(px(R_8))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(palette.wash_strong()))
-                            .active(|s| s.bg(palette.wash_strong()))
-                            .window_control_area(WindowControlArea::Min)
-                            .on_click(|_, window, _| window.minimize_window())
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .group_hover("win-min-grp", |s| s.invisible())
-                                    .child(icon(LucideIcon::Minus, 16.0, palette.text_muted())),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .invisible()
-                                    .group_hover("win-min-grp", |s| s.visible())
-                                    .child(icon(LucideIcon::Minus, 16.0, palette.text())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("win-max")
-                            .relative()
-                            .group("win-max-grp")
-                            .size(px(H_CTL))
-                            .rounded(px(R_8))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(palette.wash_strong()))
-                            .active(|s| s.bg(palette.wash_strong()))
-                            .window_control_area(WindowControlArea::Max)
-                            .on_click(|_, window, _| window.zoom_window())
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .group_hover("win-max-grp", |s| s.invisible())
-                                    .child(icon(LucideIcon::Square, 12.5, palette.text_muted())),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .invisible()
-                                    .group_hover("win-max-grp", |s| s.visible())
-                                    .child(icon(LucideIcon::Square, 12.5, palette.text())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("win-close")
-                            .relative()
-                            .group("win-close-grp")
-                            .size(px(H_CTL))
-                            .rounded(px(R_8))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(palette.danger_wash(false)))
-                            .active(|s| s.bg(palette.danger_wash(true)))
-                            .window_control_area(WindowControlArea::Close)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.fm.settings.keep_running_in_bg
-                                    && this.fm.settings.show_tray_icon
-                                {
-                                    window.minimize_window();
-                                    this.fm.toast = Some(ToastNotice {
-                                        message: "已最小化到后台，可从系统托盘重新打开".to_owned(),
-                                        can_undo: false,
-                                    });
-                                    cx.notify();
-                                } else {
-                                    window.remove_window();
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .group_hover("win-close-grp", |s| s.invisible())
-                                    .child(icon(LucideIcon::X, 16.0, palette.text_muted())),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .invisible()
-                                    .group_hover("win-close-grp", |s| s.visible())
-                                    .child(icon(LucideIcon::X, 16.0, palette.danger)),
-                            ),
-                    ),
-            )
-    }
-
-    /// 折叠态左侧 52px 图标轨（对齐 Arke `rail_w = 52`）。
-    fn render_sidebar_rail(&self, palette: FmPalette, cx: &mut Context<Self>) -> impl IntoElement {
-        let cur = self.fm.current_path();
-        let rail_btn = |id: &'static str, glyph: LucideIcon, target: &'static str| {
-            let active = cur == target;
-            icon_button(id, glyph, IconButtonSize::Large, active, false, &palette).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    if target == "此电脑" || target == "WSL" {
-                        this.fm.show_last_chat_or_new();
-                    } else {
-                        this.fm.navigate_current(target);
-                    }
-                    cx.notify();
-                }),
-            )
-        };
-
-        div()
-            .relative()
-            .w(px(RAIL_W))
-            .h_full()
-            .flex()
-            .flex_none()
-            .flex_col()
-            .items_center()
-            .justify_between()
-            .py(px(S_8))
-            .bg(palette.frame())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(S_4))
-                    .child(rail_btn("rail-home", LucideIcon::House, "主页"))
-                    .child(rail_btn("rail-fav", LucideIcon::FolderCode, "主页"))
-                    .child(rail_btn("rail-bot", LucideIcon::Bot, "bot"))
-                    .child(rail_btn("rail-pc", LucideIcon::Laptop, "此电脑"))
-                    .child(rail_btn("rail-wsl", LucideIcon::Terminal, "WSL")),
-            )
-            .child(self.render_sidebar_splitter(true, RAIL_W, &palette, cx))
-            .child(
-                icon_button(
-                    "rail-settings",
-                    LucideIcon::Settings,
-                    IconButtonSize::Large,
-                    self.fm.settings_open,
-                    false,
-                    &palette,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.fm.open_settings_page();
-                    cx.notify();
-                })),
-            )
     }
 
     /// 展开态左侧导航栏（默认 248px，支持拖动调宽；拖低于最小阈值自动收起为图标轨）。
@@ -4432,6 +3452,9 @@ impl ArcPiShell {
                                     .id(SharedString::from(format!(
                                         "host-sess-{proj_id}-{sess_id}"
                                     )))
+                                    .role(gpui::Role::ListItem)
+                                    .aria_label(sess.title.clone())
+                                    .aria_selected(is_sess_active)
                                     .group(sess_group.clone())
                                     .on_drag(drag_session, |dragged, _, _, cx| {
                                         cx.new(|_| DragSessionGhost {
@@ -5157,181 +4180,6 @@ impl ArcPiShell {
             .child(self.render_status_bar(entries.len(), hidden_count, palette, cx))
     }
 
-    fn render_tab_strip(
-        &self,
-        in_title: bool,
-        palette: FmPalette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let hover_bg = palette.wash();
-        let tab_h = if in_title { 30.0 } else { 32.0 };
-        let tab_min_w = if in_title { 104.0 } else { 148.0 };
-
-        div()
-            .w_full()
-            .h(px(if in_title { H_BAR } else { 38.0 }))
-            .flex()
-            .when(in_title, |el| el.flex_1().min_w_0())
-            .when(!in_title, |el| el.flex_none().pb(px(S_4)))
-            .items_center()
-            .justify_between()
-            .gap(px(S_8))
-            .child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(S_4))
-                    .overflow_hidden()
-                    .children(self.fm.tabs.iter().enumerate().map(|(idx, tab)| {
-                        let is_active = idx == self.fm.active_tab_idx;
-                        let title = tab.display_title();
-                        let show_close = self.fm.tabs.len() > 1 || is_active;
-                        let tab_icon = if tab.kind == TabKind::Settings {
-                            icon(
-                                LucideIcon::Settings,
-                                14.0,
-                                if is_active {
-                                    palette.text()
-                                } else {
-                                    palette.text_subtle()
-                                },
-                            )
-                            .into_any_element()
-                        } else if tab.kind == TabKind::NewChat {
-                            icon(
-                                LucideIcon::MessageSquare,
-                                14.0,
-                                if is_active {
-                                    palette.text()
-                                } else {
-                                    palette.text_subtle()
-                                },
-                            )
-                            .into_any_element()
-                        } else if let Some(agent) = tab.agent.as_deref() {
-                            let lower = agent.to_lowercase();
-                            let agent_color = if lower.contains("claude") {
-                                rgb(0xd97757)
-                            } else if lower.contains("pi") {
-                                rgb(0xa78bfa)
-                            } else {
-                                palette.text_muted()
-                            };
-                            svg()
-                                .path(agent_icon_path(agent))
-                                .size(px(13.0))
-                                .flex_none()
-                                .text_color(agent_color)
-                                .into_any_element()
-                        } else {
-                            icon(
-                                LucideIcon::HardDrive,
-                                14.0,
-                                if is_active {
-                                    palette.text()
-                                } else {
-                                    palette.text_subtle()
-                                },
-                            )
-                            .into_any_element()
-                        };
-
-                        div()
-                            .id(SharedString::from(format!("tab-{}", tab.id)))
-                            .h(px(tab_h))
-                            .min_w(px(tab_min_w))
-                            .max_w(px(220.0))
-                            .px(px(S_8))
-                            .rounded(px(R_8))
-                            .bg(if is_active {
-                                palette.surface()
-                            } else {
-                                palette.clear().into()
-                            })
-                            .border_1()
-                            .border_color(if is_active {
-                                palette.line()
-                            } else {
-                                palette.clear().into()
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(S_8))
-                            .cursor_pointer()
-                            .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.fm.select_tab(idx);
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap(px(S_6))
-                                    .overflow_hidden()
-                                    .child(tab_icon)
-                                    .child(
-                                        div()
-                                            .text_size(px(FS_13))
-                                            .text_color(if is_active {
-                                                palette.text()
-                                            } else {
-                                                palette.text_muted()
-                                            })
-                                            .truncate()
-                                            .child(title),
-                                    ),
-                            )
-                            .when(show_close, |el| {
-                                el.child(
-                                    icon_button(
-                                        format!("tab-close-{}", tab.id),
-                                        LucideIcon::X,
-                                        IconButtonSize::Small,
-                                        false,
-                                        true,
-                                        &palette,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.fm.close_tab(idx);
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                            })
-                    }))
-                    .child(
-                        icon_button(
-                            "new-tab-btn",
-                            LucideIcon::Plus,
-                            IconButtonSize::Medium,
-                            false,
-                            true,
-                            &palette,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fm.open_new_chat_tab(None);
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .when(in_title, |el| {
-                el.child(
-                    div()
-                        .flex_1()
-                        .min_w(px(48.0))
-                        .h_full()
-                        .window_control_area(WindowControlArea::Drag),
-                )
-            })
-    }
-
     /// 纸面内工具栏（44px Arke `h_ctx`，含地址栏 + Quiet 操作 + 凹陷轨道分段视图切换器）。
     fn render_toolbar(
         &self,
@@ -5868,66 +4716,6 @@ impl ArcPiShell {
             })
     }
 
-    fn render_status_bar(
-        &self,
-        visible_count: usize,
-        hidden_count: usize,
-        palette: FmPalette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let hidden_text = if hidden_count > 0 && !self.fm.show_hidden {
-            format!("{visible_count} 个项目 · 另有 {hidden_count} 个隐藏项 (Ctrl+H 显示)")
-        } else {
-            format!("{visible_count} 个项目")
-        };
-
-        div()
-            .h(px(28.0))
-            .w_full()
-            .px(px(S_16))
-            .border_t_1()
-            .border_color(palette.line())
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .text_size(px(FS_12))
-            .text_color(palette.text_subtle())
-            .child(hidden_text)
-            .when_some(self.fm.toast.clone(), |el, toast| {
-                el.child(
-                    div()
-                        .px(px(S_8))
-                        .py(px(S_2))
-                        .rounded(px(R_8))
-                        .bg(palette.overlay())
-                        .shadow(palette.elev_float())
-                        .flex()
-                        .items_center()
-                        .gap(px(S_8))
-                        .child(div().text_color(palette.text()).child(toast.message))
-                        .when(toast.can_undo, |el| {
-                            el.child(
-                                button(
-                                    "toast-undo-btn",
-                                    "撤销",
-                                    Some(LucideIcon::Undo2),
-                                    ButtonVariant::Subtle,
-                                    ButtonSize::Small,
-                                    &palette,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.undo_last_persisted();
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                        }),
-                )
-            })
-    }
-
     fn render_overlay(
         &self,
         window: &Window,
@@ -6198,6 +4986,8 @@ impl ArcPiShell {
                     ("Space", "快速预览选中文件"),
                     ("Enter / Shift+Enter", "发送消息 / 输入框换行"),
                     ("Ctrl+Enter", "分屏模式下广播到全部会话"),
+                    ("Ctrl+1~4", "聚焦分屏第 1~4 栏"),
+                    ("F5", "刷新当前文件工作区"),
                     ("@", "输入框内触发项目路径补全"),
                     ("Esc", "关闭弹窗/菜单或取消输入"),
                 ];
@@ -7604,47 +6394,6 @@ impl ArcPiShell {
     }
 
     /// 左侧栏右缘拖动条（绝对定位贴边，零偏移；低于最小阈值拖动自动收起为图标轨）。
-    fn render_sidebar_splitter(
-        &self,
-        absolute_edge: bool,
-        cur_w: f32,
-        palette: &FmPalette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let dragging = self.sidebar_drag.is_some();
-        let line_hover = palette.line_strong();
-        let pill = div()
-            .w(px(2.0))
-            .h(px(if dragging { 56.0 } else { 36.0 }))
-            .rounded_full()
-            .when(dragging, |el| el.bg(palette.signal()))
-            .when(!dragging, |el| {
-                el.group_hover("sb-splitter", move |s| s.bg(line_hover))
-            });
-
-        div()
-            .id("sidebar-splitter")
-            .group("sb-splitter")
-            .when(absolute_edge, |el| el.absolute().top_0().right_0())
-            .w(px(SIDEBAR_SPLITTER_W))
-            .h_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_col_resize()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.right_panel_drag = None;
-                    this.sidebar_drag = Some((f32::from(ev.position.x), cur_w));
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
-            .child(pill)
-    }
-
     fn right_panel_target_width(&self, container_w: f32) -> f32 {
         let preset = if self.fm.right_panel.expanded {
             RIGHT_PANEL_WIDTH_WIDE
@@ -7655,46 +6404,6 @@ impl ArcPiShell {
             self.fm.right_panel.custom_width.unwrap_or(preset),
             container_w,
         )
-    }
-
-    /// 主内容区与右侧拓展栏之间的可拖动分隔条（悬浮显示细线、拖动时高亮为信号色）。
-    fn render_right_splitter(
-        &self,
-        width: f32,
-        cur_panel_w: f32,
-        palette: &FmPalette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let dragging = self.right_panel_drag.is_some();
-        let line_hover = palette.line_strong();
-        let pill = div()
-            .w(px(2.0))
-            .h(px(if dragging { 56.0 } else { 36.0 }))
-            .rounded_full()
-            .when(dragging, |el| el.bg(palette.signal()))
-            .when(!dragging, |el| {
-                el.group_hover("rp-splitter", move |s| s.bg(line_hover))
-            });
-
-        div()
-            .id("right-panel-splitter")
-            .group("rp-splitter")
-            .w(px(width.max(0.0)))
-            .h_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_col_resize()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.right_panel_drag = Some((f32::from(ev.position.x), cur_panel_w));
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
-            .child(pill)
     }
 }
 

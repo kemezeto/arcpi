@@ -255,6 +255,9 @@ pub fn render_settings_page(
                                             "settings-cat-{}",
                                             cat.label()
                                         )))
+                                        .role(gpui::Role::Button)
+                                        .aria_label(cat.label())
+                                        .aria_selected(is_active)
                                         .h(px(H_ROW_SIDE))
                                         .px(px(S_8))
                                         .rounded(px(R_ROW))
@@ -725,6 +728,9 @@ fn render_category_body(
                 shortcut_row("命令面板（直接搜索命令）", "Ctrl+Shift+P", palette),
                 shortcut_row("折叠 / 展开左侧导航栏", "Ctrl+B", palette),
                 shortcut_row("显示 / 隐藏隐藏项", "Ctrl+H", palette),
+                shortcut_row("聚焦分屏第 1~4 栏", "Ctrl+1~4", palette),
+                shortcut_row("分屏广播到全部会话", "Ctrl+Enter", palette),
+                shortcut_row("刷新当前文件工作区", "F5", palette),
                 shortcut_row("撤销上一操作", "Ctrl+Z", palette),
                 shortcut_row("快速预览选中项", "Space", palette),
                 shortcut_row("关闭浮层 / 退出输入", "Esc", palette),

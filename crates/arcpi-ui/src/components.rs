@@ -37,6 +37,67 @@ pub enum ButtonSize {
     Regular,
 }
 
+/// 图标按钮的无障碍语义标签（避免仅图标按钮对读屏不可理解）。
+pub fn icon_aria_label(glyph: LucideIcon) -> &'static str {
+    match glyph {
+        LucideIcon::Archive => "归档",
+        LucideIcon::ArrowUp => "向上",
+        LucideIcon::ArrowUpDown => "排序或 Git",
+        LucideIcon::Bell => "通知",
+        LucideIcon::Bot => "Agent",
+        LucideIcon::Brain => "记忆",
+        LucideIcon::ChartColumn => "统计",
+        LucideIcon::ChevronDown => "展开",
+        LucideIcon::ChevronRight => "下一级",
+        LucideIcon::ChevronUp => "收起",
+        LucideIcon::ClipboardPaste => "剪贴板",
+        LucideIcon::Columns2 => "双栏",
+        LucideIcon::Columns3 => "多栏",
+        LucideIcon::Cpu => "智能体",
+        LucideIcon::Ellipsis => "更多",
+        LucideIcon::FileText => "文件",
+        LucideIcon::Folder => "文件夹",
+        LucideIcon::FolderCode => "项目",
+        LucideIcon::FolderPlus => "新建文件夹",
+        LucideIcon::Globe => "网页",
+        LucideIcon::GripVertical => "拖动排序",
+        LucideIcon::HardDrive => "磁盘",
+        LucideIcon::House => "主页",
+        LucideIcon::Info => "信息",
+        LucideIcon::KeyRound => "密钥",
+        LucideIcon::Keyboard => "键盘",
+        LucideIcon::Laptop => "本机",
+        LucideIcon::LayoutGrid => "网格",
+        LucideIcon::LayoutList => "平铺",
+        LucideIcon::List => "列表",
+        LucideIcon::MessageSquare => "消息",
+        LucideIcon::Minus => "最小化",
+        LucideIcon::Moon => "深色主题",
+        LucideIcon::Palette => "外观",
+        LucideIcon::PanelLeft => "侧栏",
+        LucideIcon::PanelRight => "右侧面板",
+        LucideIcon::Pencil => "编辑",
+        LucideIcon::Pin => "置顶",
+        LucideIcon::Plus => "新增",
+        LucideIcon::Radio => "远程",
+        LucideIcon::RefreshCw => "刷新",
+        LucideIcon::Search => "搜索",
+        LucideIcon::Settings => "设置",
+        LucideIcon::Shield => "权限",
+        LucideIcon::Square => "最大化",
+        LucideIcon::SquareCheck => "已选择",
+        LucideIcon::Star => "收藏",
+        LucideIcon::Sun => "浅色主题",
+        LucideIcon::Terminal => "终端",
+        LucideIcon::TextAlignJustify => "紧凑列表",
+        LucideIcon::Trash => "删除",
+        LucideIcon::Undo2 => "撤销",
+        LucideIcon::User => "账号",
+        LucideIcon::Wrench => "工具",
+        LucideIcon::X => "关闭",
+    }
+}
+
 /// Arke 文本按钮（可选前置 Lucide 图标）。
 pub fn button(
     id: impl Into<SharedString>,
@@ -104,8 +165,12 @@ pub fn button(
         _ => palette.wash_strong(),
     };
 
+    let label: SharedString = label.into();
+    let aria = label.clone();
     div()
         .id(id.into())
+        .role(gpui::Role::Button)
+        .aria_label(aria)
         .h(px(h))
         .px(px(pad_x))
         .rounded(px(radius))
@@ -123,7 +188,7 @@ pub fn button(
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .active(move |s| s.bg(active_bg))
         .when_some(lead, |el, glyph| el.child(icon(glyph, icon_sz, fg)))
-        .child(label.into())
+        .child(label)
 }
 
 /// Arke 纯图标按钮尺寸（对齐 `arke-ui-src/components/icon_button.rs`）。
@@ -172,6 +237,9 @@ pub fn icon_button(
 
     div()
         .id(id.into())
+        .role(gpui::Role::Button)
+        .aria_label(icon_aria_label(glyph))
+        .aria_selected(selected)
         .size(px(side))
         .rounded(px(radius))
         .flex()
@@ -221,6 +289,9 @@ pub fn segment_item(
 
     let mut el = div()
         .id(id.into())
+        .role(gpui::Role::RadioButton)
+        .aria_selected(active)
+        .aria_label(label.unwrap_or("选项"))
         .h(px(H_CTL_SM))
         .px(px(pad_x))
         .rounded(px(SEGMENT_RADIUS))
@@ -298,9 +369,14 @@ pub fn menu_row(
     };
     let hover_bg = palette.wash();
     let text_hi = palette.text();
+    let label: SharedString = label.into();
+    let aria = label.clone();
 
     div()
         .id(id.into())
+        .role(gpui::Role::MenuItem)
+        .aria_label(aria)
+        .aria_selected(checked)
         .h(px(H_CTL_MD))
         .px(px(S_8))
         .rounded(px(R_8))
@@ -333,7 +409,7 @@ pub fn menu_row(
                         },
                     ))
                 })
-                .child(label.into()),
+                .child(label),
         )
         .when_some(shortcut, |el, k| el.child(keycap(k, palette)))
 }
@@ -342,6 +418,9 @@ pub fn menu_row(
 pub fn switch(id: impl Into<SharedString>, on: bool, palette: &FmPalette) -> Stateful<Div> {
     div()
         .id(id.into())
+        .role(gpui::Role::Switch)
+        .aria_label("开关")
+        .aria_value(if on { "开" } else { "关" })
         .w(px(SWITCH_W))
         .h(px(SWITCH_H))
         .px(px(3.0))
@@ -372,6 +451,9 @@ pub fn switch_disabled(
 ) -> Stateful<Div> {
     div()
         .id(id.into())
+        .role(gpui::Role::Switch)
+        .aria_label("未接入的开关")
+        .aria_value(if on { "开" } else { "关" })
         .w(px(SWITCH_W))
         .h(px(SWITCH_H))
         .px(px(3.0))
@@ -744,5 +826,12 @@ mod tests {
 
         let (x75, y75, l75) = ring_arc_endpoint(10.0, 10.0, 5.0, 75.0);
         assert!((x75 - 5.0).abs() < 1e-4 && (y75 - 10.0).abs() < 1e-4 && l75);
+    }
+
+    #[test]
+    fn icon_aria_labels_cover_every_lucide_icon() {
+        for glyph in LucideIcon::ALL {
+            assert!(!icon_aria_label(*glyph).trim().is_empty());
+        }
     }
 }
