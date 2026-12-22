@@ -1,13 +1,34 @@
-use gpui::{div, prelude::*, px, rgb, svg, AnyElement, Context, SharedString};
+use gpui::{
+    canvas, div, point, prelude::*, px, rgb, svg, AnyElement, Context, PathBuilder, SharedString,
+};
 
-use crate::components::icon;
+use crate::components::{circular_progress_ring, icon};
 use crate::fm_state::{FmState, ToastNotice};
 use crate::icons::{agent_icon_path, LucideIcon};
+use crate::motion::{fade_in_slide, FAST};
 use crate::shell::ArcPiShell;
 use crate::theme::{
-    FmPalette, UiFont as _, FS_12, FS_13, FS_14, FS_15, FS_24, FW_STRONG, R_4, R_8, R_FULL, S_12,
+    FmPalette, UiFont as _, FS_12, FS_13, FS_14, FS_24, FW_STRONG, R_12, R_4, R_8, R_FULL, S_12,
     S_2, S_4, S_6, S_8,
 };
+
+/// 计算柱状速度图均值参考线的归一化高度比例（`0.0..=1.0`）。
+pub(crate) fn speed_avg_ratio(bars: &[u8]) -> f32 {
+    if bars.is_empty() {
+        return 0.0;
+    }
+    let max_val = bars.iter().copied().max().unwrap_or(1).max(1) as f32;
+    let avg = bars.iter().map(|v| *v as f32).sum::<f32>() / bars.len() as f32;
+    (avg / max_val).clamp(0.05, 0.95)
+}
+
+/// 按总占比 `pct` 切分上下文 5 段比例（总和严格等于 `pct.clamp(0.0, 100.0)`）。
+pub(crate) fn context_segment_shares(pct: u8) -> [f32; 5] {
+    let total = (pct as f32).clamp(0.0, 100.0);
+    // 系统与指令 / 工具定义 / 对话历史 / 文件上下文 / 输出预留
+    let weights = [0.68, 0.07, 0.07, 0.11, 0.07];
+    weights.map(|w| total * w)
+}
 
 fn close_chat_popover(this: &mut ArcPiShell) {
     this.fm.overlay = None;
@@ -52,10 +73,10 @@ pub(crate) fn render_git_menu(
 
     div()
         .w(px(300.0))
-        .rounded(px(12.0))
+        .rounded(px(R_12))
         .bg(palette.overlay())
         .border_1()
-        .border_color(palette.line_strong())
+        .border_color(palette.line())
         .shadow(palette.elev_menu())
         .flex()
         .flex_col()
@@ -254,12 +275,12 @@ pub(crate) fn render_git_menu(
         .into_any_element()
 }
 
-/// 图 9：对话右下角「输出速度」统计弹窗。
+/// 图 9：对话右下角「输出速度」统计弹窗（已适配 ArcPi 令牌、等宽数字与动态虚线均速参考线）。
 pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement {
     let tab_key = fm.active_tab().path.clone();
     let thread = fm.ensure_chat_thread(&tab_key);
     let bar_soft = if palette.is_dark {
-        rgb(0x4b637c)
+        rgb(0x3f546b)
     } else {
         rgb(0xc6d4e3)
     };
@@ -273,15 +294,20 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
     } else {
         rgb(0xb88435)
     };
+    let ref_line_color = palette.text_subtle();
+    let chart_h: f32 = 52.0;
+    let max_bar = thread.speed_bars.iter().copied().max().unwrap_or(1).max(1) as f32;
+    let avg_ratio = speed_avg_ratio(&thread.speed_bars);
+    let gen_bar_w = (276.0_f32 * (0.1 / 3.7)).max(6.0);
 
     div()
-        .w(px(300.0))
-        .rounded(px(12.0))
+        .w(px(308.0))
+        .rounded(px(R_12))
         .bg(palette.overlay())
         .border_1()
-        .border_color(palette.line_strong())
+        .border_color(palette.line())
         .shadow(palette.elev_menu())
-        .p(px(14.0))
+        .p(px(16.0))
         .flex()
         .flex_col()
         .gap(px(S_12))
@@ -298,7 +324,16 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
                         .text_color(palette.text())
                         .child("输出速度"),
                 )
-                .child(icon(LucideIcon::Info, 15.0, palette.text_subtle())),
+                .child(
+                    div()
+                        .size(px(22.0))
+                        .rounded(px(R_FULL))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(|s| s.bg(palette.wash()))
+                        .child(icon(LucideIcon::Info, 14.0, palette.text_subtle())),
+                ),
         )
         // 主数字 + 副标题
         .child(
@@ -313,6 +348,7 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
                         .gap(px(S_6))
                         .child(
                             div()
+                                .ui_font()
                                 .text_size(px(FS_24))
                                 .font_weight(FW_STRONG)
                                 .text_color(palette.text())
@@ -320,40 +356,64 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
                         )
                         .child(
                             div()
-                                .text_size(px(FS_15))
+                                .text_size(px(FS_14))
                                 .text_color(palette.text_subtle())
                                 .child("tok/s"),
                         ),
                 )
                 .child(
                     div()
+                        .ui_font()
                         .text_size(px(FS_13))
                         .text_color(palette.text_muted())
                         .child("本轮 2 次请求 · 169 tokens"),
                 ),
         )
-        // 12 柱状速度图
+        // 12 柱状速度图 + 动态虚线均速参考线
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(S_6))
+                .gap(px(S_8))
                 .child(
                     div()
-                        .h(px(48.0))
+                        .relative()
+                        .h(px(chart_h))
+                        .w_full()
                         .border_b_1()
-                        .border_color(palette.line_strong())
+                        .border_color(palette.line())
                         .flex()
                         .items_end()
                         .gap(px(4.0))
                         .children(thread.speed_bars.iter().enumerate().map(|(i, h)| {
                             let is_last = i + 1 == thread.speed_bars.len();
+                            let bar_h = ((*h as f32 / max_bar) * (chart_h - 4.0)).max(3.0);
                             div()
                                 .flex_1()
-                                .h(px((*h as f32 * 5.0).max(3.0)))
-                                .rounded_t(px(2.0))
+                                .h(px(bar_h))
+                                .rounded_t(px(2.5))
                                 .bg(if is_last { bar_strong } else { bar_soft })
-                        })),
+                        }))
+                        .child(
+                            canvas(
+                                move |_b, _w, _cx| avg_ratio,
+                                move |bounds, ratio, window, _cx| {
+                                    let y = f32::from(bounds.origin.y)
+                                        + f32::from(bounds.size.height) * (1.0 - ratio);
+                                    let mut line = PathBuilder::stroke(px(1.0))
+                                        .dash_array(&[px(3.0), px(3.0)]);
+                                    line.move_to(point(bounds.origin.x, px(y)));
+                                    line.line_to(point(bounds.origin.x + bounds.size.width, px(y)));
+                                    if let Ok(path) = line.build() {
+                                        window.paint_path(path, ref_line_color);
+                                    }
+                                },
+                            )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                        ),
                 )
                 .child(
                     div()
@@ -363,7 +423,34 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
                         .text_size(px(FS_12))
                         .text_color(palette.text_subtle())
                         .child("最近 12 次请求")
-                        .child("---- 本轮均速"),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_4))
+                                .child(
+                                    canvas(
+                                        |_b, _w, _cx| (),
+                                        move |bounds, (), window, _cx| {
+                                            let y = f32::from(bounds.origin.y)
+                                                + f32::from(bounds.size.height) * 0.5;
+                                            let mut line = PathBuilder::stroke(px(1.2))
+                                                .dash_array(&[px(2.5), px(2.0)]);
+                                            line.move_to(point(bounds.origin.x, px(y)));
+                                            line.line_to(point(
+                                                bounds.origin.x + bounds.size.width,
+                                                px(y),
+                                            ));
+                                            if let Ok(path) = line.build() {
+                                                window.paint_path(path, ref_line_color);
+                                            }
+                                        },
+                                    )
+                                    .w(px(14.0))
+                                    .h(px(6.0)),
+                                )
+                                .child("本轮均速"),
+                        ),
                 ),
         )
         .child(div().h(px(1.0)).w_full().bg(palette.line()))
@@ -387,6 +474,7 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
                         )
                         .child(
                             div()
+                                .ui_font()
                                 .text_color(palette.text_subtle())
                                 .child("65 tokens · 3.7 秒"),
                         ),
@@ -394,20 +482,21 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
                 .child(
                     div()
                         .w_full()
-                        .h(px(5.0))
+                        .h(px(6.0))
                         .rounded(px(R_FULL))
                         .overflow_hidden()
+                        .bg(palette.wash_strong())
                         .flex()
                         .gap(px(2.0))
                         .child(div().flex_1().h_full().bg(amber))
-                        .child(div().w(px(12.0)).h_full().bg(bar_strong)),
+                        .child(div().w(px(gen_bar_w)).flex_none().h_full().bg(bar_strong)),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .text_size(px(FS_13))
+                        .text_size(px(FS_12))
                         .child(
                             div()
                                 .flex()
@@ -415,7 +504,13 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
                                 .gap(px(S_6))
                                 .child(div().size(px(6.0)).rounded(px(R_FULL)).bg(amber))
                                 .child(div().text_color(palette.text_muted()).child("等首 token"))
-                                .child(div().text_color(palette.text()).child("3.6 秒")),
+                                .child(
+                                    div()
+                                        .ui_font()
+                                        .font_weight(FW_STRONG)
+                                        .text_color(palette.text())
+                                        .child("3.6 秒"),
+                                ),
                         )
                         .child(
                             div()
@@ -424,7 +519,13 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
                                 .gap(px(S_6))
                                 .child(div().size(px(6.0)).rounded(px(R_FULL)).bg(bar_strong))
                                 .child(div().text_color(palette.text_muted()).child("生成"))
-                                .child(div().text_color(palette.text()).child("0.1 秒")),
+                                .child(
+                                    div()
+                                        .ui_font()
+                                        .font_weight(FW_STRONG)
+                                        .text_color(palette.text())
+                                        .child("0.1 秒"),
+                                ),
                         ),
                 ),
         )
@@ -439,6 +540,7 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
                 .child(div().text_color(palette.text_muted()).child("本会话均速"))
                 .child(
                     div()
+                        .ui_font()
                         .font_weight(FW_STRONG)
                         .text_color(palette.text())
                         .child("188 tok/s · 90 次请求"),
@@ -447,8 +549,12 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
         .into_any_element()
 }
 
-/// 图 10：对话右下角「上下文占用」明细弹窗。
-pub(crate) fn render_context_menu(fm: &FmState, palette: &FmPalette) -> AnyElement {
+/// 图 10：对话右下角「上下文占用」明细弹窗（圆形进度环呼应 + 等比多段条 + 可展开明细 + 三列对齐统计）。
+pub(crate) fn render_context_menu(
+    fm: &FmState,
+    palette: &FmPalette,
+    cx: &mut Context<ArcPiShell>,
+) -> AnyElement {
     let tab_key = fm.active_tab().path.clone();
     let thread = fm.ensure_chat_thread(&tab_key);
     let agent = &fm.new_chat.agent;
@@ -460,22 +566,44 @@ pub(crate) fn render_context_menu(fm: &FmState, palette: &FmPalette) -> AnyEleme
     } else {
         rgb(0x60a5fa)
     };
-    let blue = rgb(0x7ca1c4);
-    let purple = rgb(0x8e6fb3);
-    let yellow = rgb(0xcab66e);
-    let teal = rgb(0x68ab9f);
-    let coral = rgb(0xc87f68);
+    let ring_color = if thread.context_pct >= 90 {
+        palette.danger
+    } else if thread.context_pct >= 70 {
+        if palette.is_dark {
+            rgb(0xf59e0b)
+        } else {
+            rgb(0xd97706)
+        }
+    } else {
+        palette.signal()
+    };
+    let blue = rgb(0x6c96be);
+    let purple = rgb(0x9577bd);
+    let yellow = rgb(0xcab364);
+    let teal = rgb(0x5fa89b);
+    let coral = rgb(0xc97b63);
+    let seg_shares = context_segment_shares(thread.context_pct);
+    let seg_meta = [
+        ("系统与指令", blue, seg_shares[0], "13.5万"),
+        ("工具定义", purple, seg_shares[1], "1.4万"),
+        ("对话历史", yellow, seg_shares[2], "1.4万"),
+        ("文件上下文", teal, seg_shares[3], "2.2万"),
+        ("输出预留", coral, seg_shares[4], "1.4万"),
+    ];
+    let inner_bar_w: f32 = 320.0;
+    let key_detail = tab_key.clone();
+    let detail_open = thread.context_detail_open;
 
     div()
-        .w(px(336.0))
-        .rounded(px(12.0))
+        .w(px(348.0))
+        .rounded(px(R_12))
         .bg(palette.overlay())
         .border_1()
-        .border_color(palette.line_strong())
+        .border_color(palette.line())
         .shadow(palette.elev_menu())
         .flex()
         .flex_col()
-        // 上部：标题 + 模型徽章 + 多段进度条
+        // 上部：标题 + 模型徽章 + 等比多段进度条 + 环形百分比与可展开详情
         .child(
             div()
                 .p(px(14.0))
@@ -492,7 +620,7 @@ pub(crate) fn render_context_menu(fm: &FmState, palette: &FmPalette) -> AnyEleme
                             div()
                                 .text_size(px(FS_14))
                                 .font_weight(FW_STRONG)
-                                .text_color(palette.text_muted())
+                                .text_color(palette.text())
                                 .child("上下文"),
                         )
                         .child(
@@ -501,6 +629,8 @@ pub(crate) fn render_context_menu(fm: &FmState, palette: &FmPalette) -> AnyEleme
                                 .py(px(3.0))
                                 .rounded(px(R_4 + 2.0))
                                 .bg(palette.wash())
+                                .border_1()
+                                .border_color(palette.line())
                                 .flex()
                                 .items_center()
                                 .gap(px(S_6))
@@ -510,11 +640,18 @@ pub(crate) fn render_context_menu(fm: &FmState, palette: &FmPalette) -> AnyEleme
                                     svg()
                                         .path(agent_icon_path(agent))
                                         .size(px(12.0))
+                                        .flex_none()
                                         .text_color(agent_color),
                                 )
-                                .child(fm.new_chat.model_button_label()),
+                                .child(
+                                    div()
+                                        .max_w(px(192.0))
+                                        .truncate()
+                                        .child(fm.new_chat.model_button_label()),
+                                ),
                         ),
                 )
+                // 与真实 context_pct 严格等比的多段进度条（内宽 320px）
                 .child(
                     div()
                         .w_full()
@@ -524,11 +661,12 @@ pub(crate) fn render_context_menu(fm: &FmState, palette: &FmPalette) -> AnyEleme
                         .overflow_hidden()
                         .flex()
                         .gap(px(1.0))
-                        .child(div().w(px(58.0)).h_full().bg(blue))
-                        .child(div().w(px(6.0)).h_full().bg(purple))
-                        .child(div().w(px(6.0)).h_full().bg(yellow))
-                        .child(div().w(px(8.0)).h_full().bg(teal))
-                        .child(div().w(px(5.0)).h_full().bg(coral)),
+                        .children(seg_meta.iter().filter(|(_, _, s, _)| *s > 0.2).map(
+                            |(_, color, share, _)| {
+                                let seg_w = ((share / 100.0) * inner_bar_w).max(3.0);
+                                div().w(px(seg_w)).flex_none().h_full().bg(*color)
+                            },
+                        )),
                 )
                 .child(
                     div()
@@ -540,32 +678,118 @@ pub(crate) fn render_context_menu(fm: &FmState, palette: &FmPalette) -> AnyEleme
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(S_6))
+                                .gap(px(S_8))
+                                .child(circular_progress_ring(
+                                    thread.context_pct,
+                                    15.0,
+                                    2.0,
+                                    palette.line_strong(),
+                                    ring_color,
+                                ))
                                 .child(
                                     div()
+                                        .ui_font()
                                         .font_weight(FW_STRONG)
                                         .text_color(palette.text())
                                         .child(format!("{}%", thread.context_pct)),
                                 )
                                 .child(
                                     div()
+                                        .ui_font()
                                         .text_color(palette.text_subtle())
                                         .child(format!("· {}", thread.context_used_label)),
                                 ),
                         )
                         .child(
                             div()
+                                .id("ctx-detail-toggle")
+                                .px(px(S_6))
+                                .py(px(2.0))
+                                .rounded(px(R_4))
                                 .flex()
                                 .items_center()
                                 .gap(px(S_2))
-                                .text_color(rgb(0x4a7bb0))
-                                .child("详情")
-                                .child(icon(LucideIcon::ChevronDown, 12.0, rgb(0x4a7bb0))),
+                                .text_size(px(FS_12))
+                                .font_weight(FW_STRONG)
+                                .text_color(palette.signal())
+                                .cursor_pointer()
+                                .hover(|s| s.bg(palette.wash()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.fm.toggle_chat_context_detail(&key_detail);
+                                    cx.notify();
+                                }))
+                                .child(if detail_open { "收起" } else { "详情" })
+                                .child(icon(
+                                    if detail_open {
+                                        LucideIcon::ChevronUp
+                                    } else {
+                                        LucideIcon::ChevronDown
+                                    },
+                                    12.0,
+                                    palette.signal(),
+                                )),
                         ),
-                ),
+                )
+                .when(detail_open, |el| {
+                    el.child(fade_in_slide(
+                        div()
+                            .relative()
+                            .p(px(S_8))
+                            .rounded(px(R_8))
+                            .bg(palette.wash())
+                            .flex()
+                            .flex_col()
+                            .gap(px(S_4))
+                            .children(seg_meta.iter().map(|(label, color, share, tok)| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .text_size(px(FS_12))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(S_6))
+                                            .child(
+                                                div().size(px(7.0)).rounded(px(R_FULL)).bg(*color),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_color(palette.text_muted())
+                                                    .child(*label),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .ui_font()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(S_8))
+                                            .child(
+                                                div()
+                                                    .text_color(palette.text_subtle())
+                                                    .child(format!("{share:.1}%")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(44.0))
+                                                    .flex()
+                                                    .justify_end()
+                                                    .text_color(palette.text())
+                                                    .child(*tok),
+                                            ),
+                                    )
+                            })),
+                        "ctx-detail-drawer",
+                        0.0,
+                        -4.0,
+                        FAST,
+                    ))
+                }),
         )
         .child(div().h(px(1.0)).w_full().bg(palette.line()))
-        // 中部：本会话 + 上次请求
+        // 中部：本会话 + 上次请求（三列等宽对齐）
         .child(
             div()
                 .p(px(14.0))
@@ -576,13 +800,13 @@ pub(crate) fn render_context_menu(fm: &FmState, palette: &FmPalette) -> AnyEleme
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(S_4))
+                        .gap(px(S_6))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .text_size(px(FS_14))
+                                .text_size(px(FS_13))
                                 .child(
                                     div()
                                         .font_weight(FW_STRONG)
@@ -591,35 +815,35 @@ pub(crate) fn render_context_menu(fm: &FmState, palette: &FmPalette) -> AnyEleme
                                 )
                                 .child(
                                     div()
-                                        .mono_font()
-                                        .text_size(px(FS_13))
+                                        .ui_font()
+                                        .text_size(px(FS_12))
                                         .text_color(palette.text_muted())
                                         .child("16.3亿 tokens · ≈ US$131.17"),
                                 ),
                         )
                         .child(
                             div()
+                                .ui_font()
                                 .flex()
                                 .items_center()
-                                .justify_between()
-                                .text_size(px(FS_13))
+                                .text_size(px(FS_12))
                                 .text_color(palette.text_subtle())
-                                .child("输入 16.3亿")
-                                .child("输出 221.9万")
-                                .child("缓存命中 99%"),
+                                .child(div().flex_1().child("输入 16.3亿"))
+                                .child(div().flex_1().flex().justify_center().child("输出 221.9万"))
+                                .child(div().flex_1().flex().justify_end().child("缓存命中 99%")),
                         ),
                 )
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(S_4))
+                        .gap(px(S_6))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .text_size(px(FS_14))
+                                .text_size(px(FS_13))
                                 .child(
                                     div()
                                         .font_weight(FW_STRONG)
@@ -628,22 +852,22 @@ pub(crate) fn render_context_menu(fm: &FmState, palette: &FmPalette) -> AnyEleme
                                 )
                                 .child(
                                     div()
-                                        .mono_font()
-                                        .text_size(px(FS_13))
+                                        .ui_font()
+                                        .text_size(px(FS_12))
                                         .text_color(palette.text_muted())
                                         .child("20.6万 tokens"),
                                 ),
                         )
                         .child(
                             div()
+                                .ui_font()
                                 .flex()
                                 .items_center()
-                                .justify_between()
-                                .text_size(px(FS_13))
+                                .text_size(px(FS_12))
                                 .text_color(palette.text_subtle())
-                                .child("输入 20.6万")
-                                .child("输出 65")
-                                .child("缓存命中 —"),
+                                .child(div().flex_1().child("输入 20.6万"))
+                                .child(div().flex_1().flex().justify_center().child("输出 65"))
+                                .child(div().flex_1().flex().justify_end().child("缓存命中 —")),
                         ),
                 ),
         )
@@ -651,13 +875,25 @@ pub(crate) fn render_context_menu(fm: &FmState, palette: &FmPalette) -> AnyEleme
         // 底部：每次请求 >
         .child(
             div()
+                .id("ctx-per-request-row")
                 .h(px(40.0))
                 .px(px(14.0))
+                .rounded_b(px(R_12))
                 .flex()
                 .items_center()
                 .justify_between()
                 .text_size(px(FS_13))
                 .text_color(palette.text())
+                .cursor_pointer()
+                .hover(|s| s.bg(palette.wash()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.fm.toast = Some(ToastNotice {
+                        message: "每次请求明细面板将于接入真实会话计量后开放".to_owned(),
+                        can_undo: false,
+                    });
+                    close_chat_popover(this);
+                    cx.notify();
+                }))
                 .child(
                     div()
                         .flex()
@@ -669,4 +905,20 @@ pub(crate) fn render_context_menu(fm: &FmState, palette: &FmPalette) -> AnyEleme
                 .child(icon(LucideIcon::ChevronRight, 14.0, palette.text_subtle())),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_avg_and_context_segments_are_proportional() {
+        let ratio = speed_avg_ratio(&[2, 2, 1, 2, 2, 1, 8, 1, 1, 1, 1, 1]);
+        assert!(ratio > 0.2 && ratio < 0.3);
+        assert_eq!(speed_avg_ratio(&[]), 0.0);
+
+        let segs = context_segment_shares(20);
+        let sum: f32 = segs.iter().sum();
+        assert!((sum - 20.0).abs() < 1e-4);
+    }
 }

@@ -1,6 +1,6 @@
 use gpui::{div, prelude::*, px, rgb, svg, AnyElement, Context, SharedString};
 
-use crate::components::{icon, keycap, menu_surface, switch};
+use crate::components::{check_mark, icon, keycap, menu_surface, switch};
 use crate::fm_state::{
     ApprovalMode, EffortLevel, FmOverlay, FmState, HostKind, SettingsCategory, ToastNotice,
     AGENT_TABS, MODEL_PRESETS,
@@ -9,7 +9,10 @@ use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::TextFieldState;
 use crate::shell::ArcPiShell;
-use crate::theme::{FmPalette, FS_11, FS_12, FS_13, FW_STRONG, R_4, R_8, S_12, S_2, S_4, S_6, S_8};
+use crate::theme::{
+    FmPalette, UiFont as _, FS_11, FS_12, FS_13, FW_STRONG, R_12, R_8, R_FULL, SEGMENT_RADIUS,
+    S_12, S_2, S_4, S_6, S_8,
+};
 
 fn agent_brand_color(agent: &str, palette: &FmPalette) -> gpui::Rgba {
     let lower = agent.to_lowercase();
@@ -30,18 +33,15 @@ fn rating_meter(
     accent: gpui::Rgba,
     palette: &FmPalette,
 ) -> impl IntoElement {
-    let fill = if active {
-        accent
-    } else {
-        palette.text_subtle()
-    };
-    let track = palette.wash_strong();
+    let fill = if active { accent } else { palette.text_muted() };
+    let track = palette.line_strong();
     div()
-        .w(px(44.0))
+        .w(px(42.0))
+        .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(2.0))
+        .gap(px(2.5))
         .children((0..5u8).map(|i| {
             div()
                 .w(px(6.0))
@@ -367,17 +367,17 @@ pub(crate) fn render_model_menu(
         .collect();
 
     div()
-        .w(px(436.0))
-        .rounded(px(12.0))
+        .w(px(452.0))
+        .rounded(px(R_12))
         .bg(palette.overlay())
         .border_1()
-        .border_color(palette.line_strong())
+        .border_color(palette.line())
         .shadow(palette.elev_menu())
         .flex()
         // 左侧 Agent 图标轨
         .child(
             div()
-                .w(px(48.0))
+                .w(px(50.0))
                 .flex_none()
                 .py(px(S_8))
                 .border_r_1()
@@ -388,6 +388,7 @@ pub(crate) fn render_model_menu(
                 .justify_between()
                 .child(
                     div()
+                        .w_full()
                         .flex()
                         .flex_col()
                         .items_center()
@@ -396,40 +397,60 @@ pub(crate) fn render_model_menu(
                             let is_active = active_agent == agent_key;
                             let color = agent_brand_color(agent_key, palette);
                             div()
-                                .id(SharedString::from(format!("nc-agent-tab-{agent_key}")))
-                                .size(px(34.0))
-                                .rounded(px(R_8))
-                                .bg(if is_active {
-                                    palette.wash_strong()
-                                } else {
-                                    palette.clear().into()
-                                })
+                                .relative()
+                                .w_full()
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .cursor_pointer()
-                                .when(!is_active, |el| el.hover(|s| s.bg(palette.wash())))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.fm.new_chat.agent = agent_key.to_owned();
-                                    if let Some(first) =
-                                        MODEL_PRESETS.iter().find(|p| p.agent == agent_key)
-                                    {
-                                        this.fm.new_chat.model_name = first.model_name.to_owned();
-                                    }
-                                    cx.notify();
-                                }))
+                                .when(is_active, |el| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .w(px(2.5))
+                                            .h(px(18.0))
+                                            .rounded_r(px(R_FULL))
+                                            .bg(color),
+                                    )
+                                })
                                 .child(
-                                    svg()
-                                        .path(agent_icon_path(agent_key))
-                                        .size(px(16.0))
-                                        .text_color(color),
+                                    div()
+                                        .id(SharedString::from(format!("nc-agent-tab-{agent_key}")))
+                                        .size(px(34.0))
+                                        .rounded(px(R_8))
+                                        .bg(if is_active {
+                                            palette.wash_strong()
+                                        } else {
+                                            palette.clear().into()
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .when(!is_active, |el| el.hover(|s| s.bg(palette.wash())))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.fm.new_chat.agent = agent_key.to_owned();
+                                            if let Some(first) =
+                                                MODEL_PRESETS.iter().find(|p| p.agent == agent_key)
+                                            {
+                                                this.fm.new_chat.model_name =
+                                                    first.model_name.to_owned();
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            svg()
+                                                .path(agent_icon_path(agent_key))
+                                                .size(px(16.0))
+                                                .text_color(color),
+                                        ),
                                 )
                         })),
                 )
                 .child(
                     div()
                         .id("nc-agent-settings")
-                        .size(px(30.0))
+                        .size(px(32.0))
                         .rounded(px(R_8))
                         .flex()
                         .items_center()
@@ -452,10 +473,10 @@ pub(crate) fn render_model_menu(
                 .min_w_0()
                 .flex()
                 .flex_col()
-                // 表头：Agent 名 + 速度 / 质量 / 成本
+                // 表头：Agent 名 + 速度 / 质量 / 成本（与下方评分条严格 14px 右边距对齐）
                 .child(
                     div()
-                        .px(px(S_12))
+                        .px(px(14.0))
                         .pt(px(10.0))
                         .pb(px(S_6))
                         .flex()
@@ -471,20 +492,22 @@ pub(crate) fn render_model_menu(
                         .child(
                             div()
                                 .flex()
+                                .flex_none()
                                 .items_center()
-                                .gap(px(S_6))
-                                .text_size(px(FS_11))
+                                .gap(px(S_8))
+                                .text_size(px(FS_12))
                                 .text_color(palette.text_subtle())
-                                .child(div().w(px(44.0)).flex().justify_center().child("速度"))
-                                .child(div().w(px(44.0)).flex().justify_center().child("质量"))
-                                .child(div().w(px(44.0)).flex().justify_center().child("成本")),
+                                .child(div().w(px(42.0)).flex().justify_center().child("速度"))
+                                .child(div().w(px(42.0)).flex().justify_center().child("质量"))
+                                .child(div().w(px(42.0)).flex().justify_center().child("成本")),
                         ),
                 )
-                // 模型列表
+                // 模型列表（固定最小高度防止切换 Agent 时弹窗垂直跳动）
                 .child(
                     div()
                         .px(px(S_6))
                         .pb(px(S_8))
+                        .min_h(px(164.0))
                         .flex()
                         .flex_col()
                         .gap(px(S_2))
@@ -496,7 +519,7 @@ pub(crate) fn render_model_menu(
                                     preset.model_name
                                 )))
                                 .px(px(S_8))
-                                .py(px(7.0))
+                                .py(px(8.0))
                                 .rounded(px(R_8))
                                 .bg(if selected {
                                     palette.wash_strong()
@@ -524,7 +547,7 @@ pub(crate) fn render_model_menu(
                                         .child(
                                             svg()
                                                 .path(agent_icon_path(preset.agent))
-                                                .size(px(15.0))
+                                                .size(px(16.0))
                                                 .flex_none()
                                                 .text_color(active_accent),
                                         )
@@ -533,6 +556,7 @@ pub(crate) fn render_model_menu(
                                                 .min_w_0()
                                                 .flex()
                                                 .flex_col()
+                                                .gap(px(1.0))
                                                 .child(
                                                     div()
                                                         .flex()
@@ -541,19 +565,21 @@ pub(crate) fn render_model_menu(
                                                         .text_size(px(FS_13))
                                                         .font_weight(FW_STRONG)
                                                         .text_color(palette.text())
-                                                        .child(preset.model_name)
+                                                        .child(
+                                                            div()
+                                                                .truncate()
+                                                                .child(preset.model_name),
+                                                        )
                                                         .when(selected, |el| {
-                                                            el.child(
-                                                                div()
-                                                                    .text_size(px(FS_11))
-                                                                    .text_color(active_accent)
-                                                                    .child("✓"),
-                                                            )
+                                                            el.child(check_mark(
+                                                                12.0,
+                                                                active_accent,
+                                                            ))
                                                         }),
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(FS_11))
+                                                        .text_size(px(FS_12))
                                                         .text_color(palette.text_subtle())
                                                         .truncate()
                                                         .child(preset.desc),
@@ -565,7 +591,7 @@ pub(crate) fn render_model_menu(
                                         .flex()
                                         .flex_none()
                                         .items_center()
-                                        .gap(px(S_6))
+                                        .gap(px(S_8))
                                         .child(rating_meter(
                                             preset.speed,
                                             selected,
@@ -589,10 +615,10 @@ pub(crate) fn render_model_menu(
                 )
                 // 分割线
                 .child(div().h(px(1.0)).w_full().bg(palette.line()))
-                // Effort 分段选择
+                // Effort 分段选择（对齐 Arke segmented 浮起阴影）
                 .child(
                     div()
-                        .px(px(S_12))
+                        .px(px(14.0))
                         .pt(px(10.0))
                         .pb(px(S_8))
                         .flex()
@@ -606,6 +632,7 @@ pub(crate) fn render_model_menu(
                                 .child(
                                     div()
                                         .text_size(px(FS_12))
+                                        .font_weight(FW_STRONG)
                                         .text_color(palette.text_muted())
                                         .child("Effort"),
                                 )
@@ -624,21 +651,17 @@ pub(crate) fn render_model_menu(
                                 .bg(palette.segment_track())
                                 .flex()
                                 .items_center()
+                                .gap(px(S_2))
                                 .children(EffortLevel::ALL.into_iter().map(|lvl| {
                                     let on = lvl == active_effort;
-                                    div()
+                                    let mut item = div()
                                         .id(SharedString::from(format!(
                                             "nc-effort-{}",
                                             lvl.label()
                                         )))
                                         .flex_1()
                                         .h(px(26.0))
-                                        .rounded(px(R_4 + 2.0))
-                                        .bg(if on {
-                                            palette.segment_thumb()
-                                        } else {
-                                            palette.clear().into()
-                                        })
+                                        .rounded(px(SEGMENT_RADIUS))
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -658,14 +681,24 @@ pub(crate) fn render_model_menu(
                                             this.fm.new_chat.effort = lvl;
                                             cx.notify();
                                         }))
-                                        .child(lvl.label())
+                                        .child(lvl.label());
+                                    if on {
+                                        item = item
+                                            .bg(palette.segment_thumb())
+                                            .shadow(palette.elev_thumb());
+                                    } else {
+                                        item = item.hover(|s| {
+                                            s.bg(palette.wash()).text_color(palette.text())
+                                        });
+                                    }
+                                    item
                                 })),
                         ),
                 )
                 // Fast mode / Ultracode 开关行
                 .child(
                     div()
-                        .px(px(S_12))
+                        .px(px(14.0))
                         .pb(px(10.0))
                         .flex()
                         .items_center()
@@ -674,10 +707,14 @@ pub(crate) fn render_model_menu(
                         .child(
                             div()
                                 .flex_1()
+                                .px(px(S_6))
+                                .py(px(4.0))
+                                .rounded(px(R_8))
                                 .flex()
                                 .items_center()
                                 .justify_between()
                                 .gap(px(S_6))
+                                .hover(|s| s.bg(palette.wash()))
                                 .child(
                                     div()
                                         .flex()
@@ -700,10 +737,14 @@ pub(crate) fn render_model_menu(
                         .child(
                             div()
                                 .flex_1()
+                                .px(px(S_6))
+                                .py(px(4.0))
+                                .rounded(px(R_8))
                                 .flex()
                                 .items_center()
                                 .justify_between()
                                 .gap(px(S_6))
+                                .hover(|s| s.bg(palette.wash()))
                                 .child(
                                     div()
                                         .flex()
@@ -729,20 +770,26 @@ pub(crate) fn render_model_menu(
                     div()
                         .border_t_1()
                         .border_color(palette.line())
-                        .px(px(S_12))
-                        .py(px(7.0))
+                        .px(px(14.0))
+                        .py(px(8.0))
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(px(S_8))
                         .child(
                             div()
-                                .text_size(px(FS_11))
+                                .ui_font()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(FS_12))
                                 .text_color(palette.text_subtle())
+                                .truncate()
                                 .child(fm.new_chat.active_model_desc()),
                         )
                         .child(
                             div()
                                 .flex()
+                                .flex_none()
                                 .items_center()
                                 .gap(px(S_4))
                                 .child(keycap("↑↓", palette))

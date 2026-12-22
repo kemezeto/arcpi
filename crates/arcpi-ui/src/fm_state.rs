@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::input::TextFieldState;
 
@@ -445,6 +447,7 @@ pub struct ChatThread {
     pub git_probed: bool,
     pub git_search: TextFieldState,
     pub git_search_focused: bool,
+    pub context_detail_open: bool,
 }
 
 impl ChatThread {
@@ -644,6 +647,7 @@ impl ChatThread {
             git_probed: false,
             git_search: TextFieldState::new("查找或新建分支"),
             git_search_focused: false,
+            context_detail_open: false,
         }
     }
 
@@ -1815,6 +1819,14 @@ impl FmState {
         thread.git_search_focused = false;
     }
 
+    pub fn toggle_chat_context_detail(&mut self, key: &str) {
+        let thread = self
+            .chat_threads
+            .entry(key.to_owned())
+            .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
+        thread.context_detail_open = !thread.context_detail_open;
+    }
+
     /// 切换或新建真实本地 Git 分支（通过 `arcpi_core::checkout_or_create_branch` 安全执行）。
     pub fn switch_or_create_chat_branch(&mut self, key: &str, raw_name: &str, create: bool) {
         let repo_path = self
@@ -2811,6 +2823,81 @@ pub fn clamp_menu_pos_above(
     )
 }
 
+/// 优先在锚点上方弹出菜单并右对齐锚点（贴近底部右侧模型/速度/上下文按钮），空间不足时自动翻向下方。
+pub fn clamp_menu_pos_above_right(
+    anchor: (f32, f32),
+    menu_size: (f32, f32),
+    viewport: (f32, f32),
+) -> (f32, f32) {
+    let margin = 10.0;
+    let x = anchor.0 - menu_size.0 + 28.0;
+    let mut y = anchor.1 - menu_size.1 - 14.0;
+    if y < margin {
+        y = (anchor.1 + 14.0).min((viewport.1 - menu_size.1 - margin).max(margin));
+    }
+    (
+        x.clamp(margin, (viewport.0 - menu_size.0 - margin).max(margin)),
+        y.clamp(margin, (viewport.1 - menu_size.1 - margin).max(margin)),
+    )
+}
+
+/// 输入框托盘与内部按钮行的实时窗口坐标探测句柄（零开销、无跨帧滞后）。
+#[derive(Clone, Debug, Default)]
+pub struct ComposerProbes {
+    pub tray: Rc<Cell<Option<[f32; 4]>>>,
+    pub card_bottom: Rc<Cell<Option<f32>>>,
+    pub inner_bar_top: Rc<Cell<Option<f32>>>,
+}
+
+/// 底部输入框弹窗水平对齐策略。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopoverAlign {
+    /// 左边缘对齐输入框左侧（如 `+`、主机）。
+    Left,
+    /// 右边缘对齐输入框右侧（如模型、输出速度、上下文）。
+    Right,
+    /// 以点击位置为基准并在输入框宽度内夹紧（如权限、项目、Git 分支）。
+    AnchorClamped,
+}
+
+/// 底部输入框弹窗垂直锚定基准线。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopoverBaseline {
+    /// 输入框内部按钮行顶边上方一点点（用于 `+`、权限、模型，留出 6px 净空）。
+    InnerBarTop,
+    /// 输入框下边框上方一点点（用于托盘底栏按钮：本机、项目、Git、速度、上下文，留出 6px 净空）。
+    CardBottom,
+}
+
+/// 基于输入框托盘真实边界计算「底部向上弹出」坐标 `(left, bottom)`。
+/// 通过 GPUI `.bottom(px(bottom))` 锚定，`baseline_y` 取对应基准线 Y 坐标，弹窗底边永远停在其上方 `6px`。
+pub fn composer_popover_pos(
+    composer: [f32; 4],
+    baseline_y: f32,
+    anchor_x: f32,
+    menu_w: f32,
+    viewport: (f32, f32),
+    align: PopoverAlign,
+) -> (f32, f32) {
+    let [comp_left, _comp_top, comp_right, _comp_bottom] = composer;
+    let margin = 10.0;
+    let gap = 6.0;
+
+    let raw_x = match align {
+        PopoverAlign::Left => comp_left,
+        PopoverAlign::Right => comp_right - menu_w,
+        PopoverAlign::AnchorClamped => {
+            (anchor_x - 36.0).clamp(comp_left, (comp_right - menu_w).max(comp_left))
+        }
+    };
+    let left = raw_x.clamp(margin, (viewport.0 - menu_w - margin).max(margin));
+
+    let min_bottom = 16.0;
+    let max_bottom = (viewport.1 - 80.0).max(min_bottom);
+    let bottom = (viewport.1 - baseline_y + gap).clamp(min_bottom, max_bottom);
+    (left, bottom)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3164,5 +3251,51 @@ mod tests {
             state.ensure_chat_thread(&key).git_branch.as_deref(),
             Some("main")
         );
+        assert!(!state.ensure_chat_thread(&key).context_detail_open);
+        state.toggle_chat_context_detail(&key);
+        assert!(state.ensure_chat_thread(&key).context_detail_open);
+
+        let (rx, ry) = clamp_menu_pos_above_right((1120.0, 680.0), (344.0, 296.0), (1240.0, 780.0));
+        assert!(ry < 680.0);
+        assert!(rx + 344.0 <= 1230.0);
+
+        // 基于输入框真实边界的 bottom 锚定：
+        // - 内部按钮锚在对应按钮行顶边上方 6px；
+        // - 托盘底栏按钮锚在输入框下边框上方 6px。
+        let comp = [300.0, 560.0, 1120.0, 700.0];
+        let inner_bar_top = 616.0;
+        let card_bottom = 656.0;
+        let (lx, lb) = composer_popover_pos(
+            comp,
+            inner_bar_top,
+            320.0,
+            356.0,
+            (1280.0, 760.0),
+            PopoverAlign::Left,
+        );
+        assert_eq!(lx, 300.0);
+        assert_eq!(lb, 760.0 - inner_bar_top + 6.0);
+
+        let (rx2, rb2) = composer_popover_pos(
+            comp,
+            card_bottom,
+            1080.0,
+            348.0,
+            (1280.0, 760.0),
+            PopoverAlign::Right,
+        );
+        assert_eq!(rx2, 1120.0 - 348.0);
+        assert_eq!(rb2, 760.0 - card_bottom + 6.0);
+
+        let (cx, cb) = composer_popover_pos(
+            comp,
+            card_bottom,
+            520.0,
+            300.0,
+            (1280.0, 760.0),
+            PopoverAlign::AnchorClamped,
+        );
+        assert!(cx >= comp[0] && cx + 300.0 <= comp[2]);
+        assert_eq!(cb, rb2);
     }
 }

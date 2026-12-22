@@ -1,4 +1,5 @@
-use gpui::{div, prelude::*, px, Div, Rgba, SharedString, Stateful};
+use gpui::{canvas, div, point, prelude::*, px, Div, PathBuilder, Rgba, SharedString, Stateful};
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 use crate::icons::{lucide, LucideIcon};
 use crate::theme::{
@@ -370,6 +371,90 @@ pub fn keycap(label: impl Into<SharedString>, palette: &FmPalette) -> impl IntoE
         .child(label.into())
 }
 
+/// 计算圆形进度环在 `0..=100` 百分比下的终点坐标（12 点钟起顺时针）。
+pub fn ring_arc_endpoint(cx: f32, cy: f32, radius: f32, pct: f32) -> (f32, f32, bool) {
+    let clamped = pct.clamp(0.0, 100.0);
+    let angle = -FRAC_PI_2 + (clamped / 100.0) * TAU;
+    let ex = cx + radius * angle.cos();
+    let ey = cy + radius * angle.sin();
+    let large_arc = clamped > 50.0;
+    (ex, ey, large_arc)
+}
+
+/// 矢量圆形进度环（零新增依赖，基于 GPUI 原生 `canvas` + `PathBuilder::stroke`）。
+pub fn circular_progress_ring(
+    pct: u8,
+    size_px: f32,
+    stroke_px: f32,
+    track_color: Rgba,
+    fill_color: Rgba,
+) -> impl IntoElement {
+    let p = (pct as f32).clamp(0.0, 100.0);
+    canvas(
+        move |_bounds, _window, _cx| p,
+        move |bounds, pct_val, window, _cx| {
+            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let side = f32::from(bounds.size.width).min(f32::from(bounds.size.height));
+            let r = ((side - stroke_px) * 0.5).max(1.0);
+
+            let top = point(px(cx), px(cy - r));
+            let bottom = point(px(cx), px(cy + r));
+            let radii = point(px(r), px(r));
+
+            let mut track = PathBuilder::stroke(px(stroke_px));
+            track.move_to(top);
+            track.arc_to(radii, px(0.0), false, true, bottom);
+            track.arc_to(radii, px(0.0), false, true, top);
+            if let Ok(path) = track.build() {
+                window.paint_path(path, track_color);
+            }
+
+            if pct_val >= 99.5 {
+                let mut full = PathBuilder::stroke(px(stroke_px));
+                full.move_to(top);
+                full.arc_to(radii, px(0.0), false, true, bottom);
+                full.arc_to(radii, px(0.0), false, true, top);
+                if let Ok(path) = full.build() {
+                    window.paint_path(path, fill_color);
+                }
+            } else if pct_val > 0.5 {
+                let (ex, ey, large_arc) = ring_arc_endpoint(cx, cy, r, pct_val);
+                let mut arc = PathBuilder::stroke(px(stroke_px));
+                arc.move_to(top);
+                arc.arc_to(radii, px(0.0), large_arc, true, point(px(ex), px(ey)));
+                if let Ok(path) = arc.build() {
+                    window.paint_path(path, fill_color);
+                }
+            }
+        },
+    )
+    .size(px(size_px))
+    .flex_none()
+}
+
+/// 矢量细线对勾图标（跨平台字体一致，不依赖 Unicode `✓` 字形）。
+pub fn check_mark(size_px: f32, color: Rgba) -> impl IntoElement {
+    canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds, (), window, _cx| {
+            let ox = f32::from(bounds.origin.x);
+            let oy = f32::from(bounds.origin.y);
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            let mut path = PathBuilder::stroke(px(1.6));
+            path.move_to(point(px(ox + w * 0.16), px(oy + h * 0.52)));
+            path.line_to(point(px(ox + w * 0.40), px(oy + h * 0.76)));
+            path.line_to(point(px(ox + w * 0.84), px(oy + h * 0.24)));
+            if let Ok(built) = path.build() {
+                window.paint_path(built, color);
+            }
+        },
+    )
+    .size(px(size_px))
+    .flex_none()
+}
+
 /// Arke 侧栏分区极细分割线（9px 高区域内居中 1px hairline）。
 pub fn side_rule(palette: &FmPalette) -> impl IntoElement {
     div()
@@ -391,5 +476,20 @@ mod tests {
         assert_eq!(IconButtonSize::Compact.metrics(), (24.0, 4.0, 16.0));
         assert_eq!(IconButtonSize::Medium.metrics(), (26.0, 8.0, 16.0));
         assert_eq!(IconButtonSize::Large.metrics(), (32.0, 8.0, 16.0));
+    }
+
+    #[test]
+    fn ring_arc_endpoint_starts_at_top_and_sweeps_clockwise() {
+        let (x0, y0, l0) = ring_arc_endpoint(10.0, 10.0, 5.0, 0.0);
+        assert!((x0 - 10.0).abs() < 1e-4 && (y0 - 5.0).abs() < 1e-4 && !l0);
+
+        let (x25, y25, l25) = ring_arc_endpoint(10.0, 10.0, 5.0, 25.0);
+        assert!((x25 - 15.0).abs() < 1e-4 && (y25 - 10.0).abs() < 1e-4 && !l25);
+
+        let (x50, y50, l50) = ring_arc_endpoint(10.0, 10.0, 5.0, 50.0);
+        assert!((x50 - 10.0).abs() < 1e-4 && (y50 - 15.0).abs() < 1e-4 && !l50);
+
+        let (x75, y75, l75) = ring_arc_endpoint(10.0, 10.0, 5.0, 75.0);
+        assert!((x75 - 5.0).abs() < 1e-4 && (y75 - 10.0).abs() < 1e-4 && l75);
     }
 }

@@ -1,7 +1,7 @@
-use gpui::{div, prelude::*, px, rgb, svg, Context};
+use gpui::{canvas, div, prelude::*, px, rgb, svg, Context};
 
 use crate::components::{icon, icon_button, IconButtonSize};
-use crate::fm_state::{AuxiliaryPanel, FmOverlay, FmState, HostKind};
+use crate::fm_state::{AuxiliaryPanel, ComposerProbes, FmOverlay, FmState, HostKind};
 use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::shell::ArcPiShell;
@@ -13,6 +13,7 @@ use crate::theme::{
 /// 新建对话页（精简居中任务卡片；按需去掉「对话/工作流」与「接着上次继续」，外围保留极细 1px 边框）。
 pub fn render_new_chat_page(
     fm: &FmState,
+    probes: ComposerProbes,
     palette: FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
@@ -125,7 +126,7 @@ pub fn render_new_chat_page(
                 .min_h_0()
                 .w_full()
                 .px(px(S_24))
-                .pb(px(56.0))
+                .pb(px(76.0))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -148,6 +149,7 @@ pub fn render_new_chat_page(
                         .child(
                             // 外层一体式托盘：上方纯白/亮面输入卡 + 下方微 tinted 底座（含「本机 / 项目」），对齐参考图
                             div()
+                                .relative()
                                 .w_full()
                                 .rounded(px(16.0))
                                 .bg(palette.segment_track())
@@ -160,9 +162,29 @@ pub fn render_new_chat_page(
                                 .overflow_hidden()
                                 .flex()
                                 .flex_col()
+                                .child(
+                                    canvas(
+                                        {
+                                            let tray = probes.tray.clone();
+                                            move |bounds, _w, _cx| {
+                                                let l = f32::from(bounds.origin.x);
+                                                let t = f32::from(bounds.origin.y);
+                                                let r = l + f32::from(bounds.size.width);
+                                                let b = t + f32::from(bounds.size.height);
+                                                tray.set(Some([l, t, r, b]));
+                                            }
+                                        },
+                                        |_bounds, (), _w, _cx| {},
+                                    )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
+                                )
                                 // 内层任务输入主卡片（圆角下沿嵌入托盘底座）
                                 .child(
                                     div()
+                                        .relative()
                                         .w_full()
                                         .rounded(px(15.0))
                                         .bg(if palette.is_dark {
@@ -178,6 +200,23 @@ pub fn render_new_chat_page(
                                         .flex()
                                         .flex_col()
                                         .gap(px(S_16))
+                                        .child(
+                                            canvas(
+                                                {
+                                                    let card_bottom = probes.card_bottom.clone();
+                                                    move |bounds, _w, _cx| {
+                                                        let b = f32::from(bounds.origin.y)
+                                                            + f32::from(bounds.size.height);
+                                                        card_bottom.set(Some(b));
+                                                    }
+                                                },
+                                                |_bounds, (), _w, _cx| {},
+                                            )
+                                            .absolute()
+                                            .top_0()
+                                            .left_0()
+                                            .size_full(),
+                                        )
                                         .child(
                                             div()
                                                 .id("nc-prompt-input")
@@ -202,11 +241,30 @@ pub fn render_new_chat_page(
                                         // 卡片底部操作栏：左（+ / 审批模式）· 右（Agent 模型 / 发送按钮）
                                         .child(
                                             div()
+                                                .relative()
                                                 .w_full()
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
                                                 .gap(px(S_8))
+                                                .child(
+                                                    canvas(
+                                                        {
+                                                            let inner_bar_top =
+                                                                probes.inner_bar_top.clone();
+                                                            move |bounds, _w, _cx| {
+                                                                inner_bar_top.set(Some(f32::from(
+                                                                    bounds.origin.y,
+                                                                )));
+                                                            }
+                                                        },
+                                                        |_bounds, (), _w, _cx| {},
+                                                    )
+                                                    .absolute()
+                                                    .top_0()
+                                                    .left_0()
+                                                    .size_full(),
+                                                )
                                                 .child(
                                                     div()
                                                         .flex()
@@ -293,9 +351,17 @@ pub fn render_new_chat_page(
                                                         .child(
                                                             div()
                                                                 .id("nc-model-btn")
-                                                                .h(px(26.0))
+                                                                .h(px(28.0))
                                                                 .px(px(S_8))
                                                                 .rounded(px(R_8))
+                                                                .bg(if matches!(
+                                                                    fm.overlay,
+                                                                    Some(FmOverlay::NewChatModelMenu)
+                                                                ) {
+                                                                    palette.wash_strong()
+                                                                } else {
+                                                                    palette.clear().into()
+                                                                })
                                                                 .flex()
                                                                 .items_center()
                                                                 .gap(px(S_6))

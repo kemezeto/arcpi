@@ -11,9 +11,10 @@ use crate::components::{
     segmented_track, side_rule, ButtonSize, ButtonVariant, IconButtonSize,
 };
 use crate::fm_state::{
-    clamp_menu_pos, clamp_menu_pos_above, AuxiliaryPanel, FmOverlay, FmState, HostKind, MockEntry,
-    PaletteTarget, ProjectSortMode, SessionSortMode, SidebarSectionConfig, SidebarSectionId,
-    SortDir, SortField, TabKind, TabStripPlace, ViewMode,
+    clamp_menu_pos, clamp_menu_pos_above, clamp_menu_pos_above_right, composer_popover_pos,
+    AuxiliaryPanel, ComposerProbes, FmOverlay, FmState, HostKind, MockEntry, PaletteTarget,
+    PopoverAlign, PopoverBaseline, ProjectSortMode, SessionSortMode, SidebarSectionConfig,
+    SidebarSectionId, SortDir, SortField, TabKind, TabStripPlace, ViewMode,
 };
 use crate::fm_views::{
     render_alt_view, render_details_view, render_entry_icon, render_folder_icon,
@@ -104,6 +105,7 @@ pub struct ArcPiShell {
     pub(crate) chat_scroll: ScrollHandle,
     pub(crate) nav_wave_spring: SpringValue,
     pub(crate) nav_open_spring: SpringValue,
+    pub(crate) composer_probes: ComposerProbes,
 }
 
 impl Focusable for ArcPiShell {
@@ -131,6 +133,7 @@ impl ArcPiShell {
             chat_scroll: ScrollHandle::new(),
             nav_wave_spring: SpringValue::new(0.0, SpringSpec::SNAPPY),
             nav_open_spring: SpringValue::new(0.0, SpringSpec::SMOOTH),
+            composer_probes: ComposerProbes::default(),
         }
     }
 
@@ -745,48 +748,117 @@ impl ArcPiShell {
                     .flex()
                     .flex_none()
                     .items_center()
+                    .gap(px(S_4))
+                    .pl(px(S_4))
+                    .pr(px(S_8))
                     .h_full()
                     .child(
                         div()
                             .id("win-min")
-                            .w(px(46.0))
-                            .h_full()
+                            .relative()
+                            .group("win-min-grp")
+                            .size(px(H_CTL))
+                            .rounded(px(R_8))
                             .flex()
+                            .flex_none()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(palette.wash_strong()))
+                            .active(|s| s.bg(palette.wash_strong()))
                             .window_control_area(WindowControlArea::Min)
                             .on_click(|_, window, _| window.minimize_window())
-                            .child(icon(LucideIcon::Minus, 14.0, palette.text_muted())),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .group_hover("win-min-grp", |s| s.invisible())
+                                    .child(icon(LucideIcon::Minus, 16.0, palette.text_muted())),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .invisible()
+                                    .group_hover("win-min-grp", |s| s.visible())
+                                    .child(icon(LucideIcon::Minus, 16.0, palette.text())),
+                            ),
                     )
                     .child(
                         div()
                             .id("win-max")
-                            .w(px(46.0))
-                            .h_full()
+                            .relative()
+                            .group("win-max-grp")
+                            .size(px(H_CTL))
+                            .rounded(px(R_8))
                             .flex()
+                            .flex_none()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(palette.wash_strong()))
+                            .active(|s| s.bg(palette.wash_strong()))
                             .window_control_area(WindowControlArea::Max)
                             .on_click(|_, window, _| window.zoom_window())
-                            .child(icon(LucideIcon::Square, 11.0, palette.text_muted())),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .group_hover("win-max-grp", |s| s.invisible())
+                                    .child(icon(LucideIcon::Square, 12.5, palette.text_muted())),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .invisible()
+                                    .group_hover("win-max-grp", |s| s.visible())
+                                    .child(icon(LucideIcon::Square, 12.5, palette.text())),
+                            ),
                     )
                     .child(
                         div()
                             .id("win-close")
-                            .w(px(46.0))
-                            .h_full()
+                            .relative()
+                            .group("win-close-grp")
+                            .size(px(H_CTL))
+                            .rounded(px(R_8))
                             .flex()
+                            .flex_none()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(|s| s.bg(palette.danger).text_color(rgb(0xffffff)))
+                            .hover(|s| s.bg(palette.danger_wash(false)))
+                            .active(|s| s.bg(palette.danger_wash(true)))
                             .window_control_area(WindowControlArea::Close)
                             .on_click(|_, window, _| window.remove_window())
-                            .child(icon(LucideIcon::X, 15.0, palette.text_muted())),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .group_hover("win-close-grp", |s| s.invisible())
+                                    .child(icon(LucideIcon::X, 16.0, palette.text_muted())),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .invisible()
+                                    .group_hover("win-close-grp", |s| s.visible())
+                                    .child(icon(LucideIcon::X, 16.0, palette.danger)),
+                            ),
                     ),
             )
     }
@@ -2465,7 +2537,7 @@ impl ArcPiShell {
             FmOverlay::NewChatProjectMenu => render_project_menu(&self.fm, &palette, cx),
             FmOverlay::ChatGitMenu => render_git_menu(&self.fm, &palette, cx),
             FmOverlay::ChatSpeedMenu => render_speed_menu(&self.fm, &palette),
-            FmOverlay::ChatContextMenu => render_context_menu(&self.fm, &palette),
+            FmOverlay::ChatContextMenu => render_context_menu(&self.fm, &palette, cx),
             FmOverlay::LayoutMenu => menu_surface(204.0, &palette)
                 .child(
                     div()
@@ -3241,35 +3313,121 @@ impl ArcPiShell {
             FmOverlay::LayoutMenu => Some((204.0, 128.0)),
             FmOverlay::NewChatAttachMenu => Some((356.0, 224.0)),
             FmOverlay::NewChatApprovalMenu => Some((356.0, 326.0)),
-            FmOverlay::NewChatModelMenu => Some((436.0, 378.0)),
+            FmOverlay::NewChatModelMenu => Some((452.0, 396.0)),
             FmOverlay::NewChatHostMenu => Some((272.0, 114.0)),
             FmOverlay::NewChatProjectMenu => Some((296.0, 260.0)),
             FmOverlay::ChatGitMenu => Some((300.0, 290.0)),
-            FmOverlay::ChatSpeedMenu => Some((300.0, 300.0)),
-            FmOverlay::ChatContextMenu => Some((336.0, 300.0)),
+            FmOverlay::ChatSpeedMenu => Some((308.0, 314.0)),
+            FmOverlay::ChatContextMenu => {
+                let key = self.fm.active_tab().path.clone();
+                let detail_open = self
+                    .fm
+                    .chat_threads
+                    .get(&key)
+                    .is_some_and(|t| t.context_detail_open);
+                Some((348.0, if detail_open { 422.0 } else { 306.0 }))
+            }
             FmOverlay::SearchOptions => Some((256.0, 98.0)),
             _ => None,
         };
 
         if let Some(size) = menu_size {
             let vp = window.viewport_size();
+            let vp_size = (f32::from(vp.width), f32::from(vp.height));
             let anchor = self.fm.menu_anchor.unwrap_or((240.0, 120.0));
-            let prefer_above = matches!(
-                overlay,
-                FmOverlay::NewChatAttachMenu
-                    | FmOverlay::NewChatApprovalMenu
-                    | FmOverlay::NewChatModelMenu
-                    | FmOverlay::NewChatHostMenu
-                    | FmOverlay::ChatGitMenu
-                    | FmOverlay::ChatSpeedMenu
-                    | FmOverlay::ChatContextMenu
-            ) || (matches!(overlay, FmOverlay::NewChatProjectMenu)
-                && self.fm.active_tab().agent.is_some());
-            let (mx, my) = if prefer_above {
-                clamp_menu_pos_above(anchor, size, (f32::from(vp.width), f32::from(vp.height)))
-            } else {
-                clamp_menu_pos(anchor, size, (f32::from(vp.width), f32::from(vp.height)))
+            let composer_spec = match overlay {
+                FmOverlay::NewChatAttachMenu => {
+                    Some((PopoverAlign::Left, PopoverBaseline::InnerBarTop))
+                }
+                FmOverlay::NewChatApprovalMenu => {
+                    Some((PopoverAlign::AnchorClamped, PopoverBaseline::InnerBarTop))
+                }
+                FmOverlay::NewChatModelMenu => {
+                    Some((PopoverAlign::Right, PopoverBaseline::InnerBarTop))
+                }
+                FmOverlay::NewChatHostMenu => {
+                    Some((PopoverAlign::Left, PopoverBaseline::CardBottom))
+                }
+                FmOverlay::ChatSpeedMenu | FmOverlay::ChatContextMenu => {
+                    Some((PopoverAlign::Right, PopoverBaseline::CardBottom))
+                }
+                FmOverlay::ChatGitMenu => {
+                    Some((PopoverAlign::AnchorClamped, PopoverBaseline::CardBottom))
+                }
+                FmOverlay::NewChatProjectMenu => {
+                    // 只有从底部托盘点开的「项目」按钮才向上锚定；右上角图标按钮仍向下弹出
+                    if let Some(comp) = self.composer_probes.tray.get() {
+                        if anchor.1 >= comp[1] - 8.0 {
+                            Some((PopoverAlign::AnchorClamped, PopoverBaseline::CardBottom))
+                        } else {
+                            None
+                        }
+                    } else if self.fm.active_tab().agent.is_some() {
+                        Some((PopoverAlign::AnchorClamped, PopoverBaseline::CardBottom))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
             };
+
+            let positioned = if let (Some((align, baseline)), Some(comp)) =
+                (composer_spec, self.composer_probes.tray.get())
+            {
+                let card_bottom = self
+                    .composer_probes
+                    .card_bottom
+                    .get()
+                    .unwrap_or(comp[3] - 42.0);
+                let inner_bar_top = self
+                    .composer_probes
+                    .inner_bar_top
+                    .get()
+                    .unwrap_or(card_bottom - 40.0);
+                let baseline_y = match baseline {
+                    PopoverBaseline::InnerBarTop => inner_bar_top,
+                    PopoverBaseline::CardBottom => card_bottom,
+                };
+                let (lx, bottom) =
+                    composer_popover_pos(comp, baseline_y, anchor.0, size.0, vp_size, align);
+                div()
+                    .absolute()
+                    .left(px(lx))
+                    .bottom(px(bottom))
+                    .rounded(px(R_12))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(content)
+            } else {
+                let prefer_above_right = matches!(
+                    overlay,
+                    FmOverlay::NewChatModelMenu
+                        | FmOverlay::ChatSpeedMenu
+                        | FmOverlay::ChatContextMenu
+                );
+                let prefer_above = matches!(
+                    overlay,
+                    FmOverlay::NewChatAttachMenu
+                        | FmOverlay::NewChatApprovalMenu
+                        | FmOverlay::NewChatHostMenu
+                        | FmOverlay::ChatGitMenu
+                ) || (matches!(overlay, FmOverlay::NewChatProjectMenu)
+                    && self.fm.active_tab().agent.is_some());
+                let (mx, my) = if prefer_above_right {
+                    clamp_menu_pos_above_right(anchor, size, vp_size)
+                } else if prefer_above {
+                    clamp_menu_pos_above(anchor, size, vp_size)
+                } else {
+                    clamp_menu_pos(anchor, size, vp_size)
+                };
+                div()
+                    .absolute()
+                    .left(px(mx))
+                    .top(px(my))
+                    .rounded(px(R_12))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(content)
+            };
+
             return Some(
                 div()
                     .id("popover-backdrop")
@@ -3285,17 +3443,7 @@ impl ArcPiShell {
                             cx.notify();
                         }),
                     )
-                    .child(fade_in(
-                        div()
-                            .absolute()
-                            .left(px(mx))
-                            .top(px(my))
-                            .rounded(px(R_12))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(content),
-                        "popover-fade-in",
-                        MENU,
-                    )),
+                    .child(fade_in(positioned, "popover-fade-in", MENU)),
             );
         }
 
@@ -3476,7 +3624,12 @@ impl Render for ArcPiShell {
                                             .gap(px(PAPER_GAP))
                                             .pr(px(PAPER_GAP))
                                             .pb(px(PAPER_GAP))
-                                            .child(render_new_chat_page(&self.fm, palette, cx))
+                                            .child(render_new_chat_page(
+                                                &self.fm,
+                                                self.composer_probes.clone(),
+                                                palette,
+                                                cx,
+                                            ))
                                             .when(
                                                 self.fm.aux_panel == AuxiliaryPanel::Preview,
                                                 |el| {
@@ -3508,6 +3661,7 @@ impl Render for ArcPiShell {
                                             .child(render_active_chat_page(
                                                 &self.fm,
                                                 &self.chat_scroll,
+                                                self.composer_probes.clone(),
                                                 nav_wave_center,
                                                 nav_open_t,
                                                 palette,

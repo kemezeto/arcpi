@@ -1,7 +1,7 @@
-use gpui::{div, prelude::*, px, rgb, svg, Context, ScrollHandle, SharedString};
+use gpui::{canvas, div, prelude::*, px, rgb, svg, Context, ScrollHandle, SharedString};
 
-use crate::components::{icon, icon_button, IconButtonSize};
-use crate::fm_state::{ChatMessageItem, FmOverlay, FmState, HostKind, ToastNotice};
+use crate::components::{circular_progress_ring, icon, icon_button, IconButtonSize};
+use crate::fm_state::{ChatMessageItem, ComposerProbes, FmOverlay, FmState, HostKind, ToastNotice};
 use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::motion::fisheye_weight;
@@ -23,6 +23,7 @@ fn copy_toast(this: &mut ArcPiShell, msg: &'static str) {
 pub fn render_active_chat_page(
     fm: &FmState,
     chat_scroll: &ScrollHandle,
+    probes: ComposerProbes,
     nav_wave_center: f32,
     nav_open_t: f32,
     palette: FmPalette,
@@ -424,56 +425,65 @@ pub fn render_active_chat_page(
                     el.child(card)
                 }),
         )
-        // 底部一体式「回复...」托盘区 + 悬浮回底按钮
+        // 底部一体式「回复...」托盘区（整体上移留出呼吸空间，回底按钮悬浮在托盘上方且零遮挡）
         .child(
             div()
                 .relative()
                 .w_full()
                 .flex_none()
                 .px(px(S_24))
-                .pb(px(S_16))
+                .pt(px(22.0))
+                .pb(px(30.0))
                 .flex()
                 .flex_col()
                 .items_center()
                 .child(
                     div()
-                        .id("chat-scroll-bottom")
-                        .absolute()
-                        .top(px(-14.0))
-                        .size(px(28.0))
-                        .rounded(px(R_FULL))
-                        .bg(palette.overlay())
-                        .border_1()
-                        .border_color(palette.line())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(palette.wash_strong()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.chat_scroll.scroll_to_item(last_msg_idx);
-                            cx.notify();
-                        }))
-                        .child(icon(LucideIcon::ChevronDown, 14.0, palette.text_muted())),
-                )
-                .child(
-                    div()
+                        .relative()
                         .w_full()
                         .max_w(px(820.0))
-                        .rounded(px(16.0))
-                        .bg(palette.segment_track())
-                        .border_1()
-                        .border_color(if fm.chat_reply_focused {
-                            palette.line_strong()
-                        } else {
-                            palette.line()
-                        })
-                        .overflow_hidden()
                         .flex()
                         .flex_col()
-                        // 内层回复输入卡片
+                        .items_center()
                         .child(
                             div()
+                                .relative()
+                                .w_full()
+                                .rounded(px(16.0))
+                                .bg(palette.segment_track())
+                                .border_1()
+                                .border_color(if fm.chat_reply_focused {
+                                    palette.line_strong()
+                                } else {
+                                    palette.line()
+                                })
+                                .overflow_hidden()
+                                .flex()
+                                .flex_col()
+                                // 零开销边界探测：记录托盘在窗口中的真实 [left, top, right, bottom]，供弹窗底部向上锚定
+                                .child(
+                                    canvas(
+                                        {
+                                            let tray = probes.tray.clone();
+                                            move |bounds, _w, _cx| {
+                                                let l = f32::from(bounds.origin.x);
+                                                let t = f32::from(bounds.origin.y);
+                                                let r = l + f32::from(bounds.size.width);
+                                                let b = t + f32::from(bounds.size.height);
+                                                tray.set(Some([l, t, r, b]));
+                                            }
+                                        },
+                                        |_bounds, (), _w, _cx| {},
+                                    )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
+                                )
+                                // 内层回复输入卡片
+                        .child(
+                            div()
+                                .relative()
                                 .w_full()
                                 .rounded(px(15.0))
                                 .bg(if palette.is_dark {
@@ -489,6 +499,23 @@ pub fn render_active_chat_page(
                                 .flex()
                                 .flex_col()
                                 .gap(px(S_12))
+                                .child(
+                                    canvas(
+                                        {
+                                            let card_bottom = probes.card_bottom.clone();
+                                            move |bounds, _w, _cx| {
+                                                let b = f32::from(bounds.origin.y)
+                                                    + f32::from(bounds.size.height);
+                                                card_bottom.set(Some(b));
+                                            }
+                                        },
+                                        |_bounds, (), _w, _cx| {},
+                                    )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
+                                )
                                 .child(
                                     div()
                                         .id("chat-reply-input")
@@ -513,11 +540,28 @@ pub fn render_active_chat_page(
                                 )
                                 .child(
                                     div()
+                                        .relative()
                                         .w_full()
                                         .flex()
                                         .items_center()
                                         .justify_between()
                                         .gap(px(S_8))
+                                        .child(
+                                            canvas(
+                                                {
+                                                    let inner_bar_top = probes.inner_bar_top.clone();
+                                                    move |bounds, _w, _cx| {
+                                                        inner_bar_top
+                                                            .set(Some(f32::from(bounds.origin.y)));
+                                                    }
+                                                },
+                                                |_bounds, (), _w, _cx| {},
+                                            )
+                                            .absolute()
+                                            .top_0()
+                                            .left_0()
+                                            .size_full(),
+                                        )
                                         .child(
                                             div()
                                                 .flex()
@@ -613,6 +657,14 @@ pub fn render_active_chat_page(
                                                         .h(px(28.0))
                                                         .px(px(S_8))
                                                         .rounded(px(R_8))
+                                                        .bg(if matches!(
+                                                            fm.overlay,
+                                                            Some(FmOverlay::NewChatModelMenu)
+                                                        ) {
+                                                            palette.wash_strong()
+                                                        } else {
+                                                            palette.clear().into()
+                                                        })
                                                         .flex()
                                                         .items_center()
                                                         .gap(px(S_6))
@@ -834,18 +886,37 @@ pub fn render_active_chat_page(
                                                     13.0,
                                                     palette.text_subtle(),
                                                 ))
-                                                .child(format!("{} tok/s", thread.tok_per_sec)),
+                                                .child(
+                                                    div()
+                                                        .ui_font()
+                                                        .child(format!("{} tok/s", thread.tok_per_sec)),
+                                                ),
                                         )
-                                        .child(
+                                        .child({
+                                            let ctx_open = matches!(
+                                                fm.overlay,
+                                                Some(FmOverlay::ChatContextMenu)
+                                            );
+                                            let ring_fill = if thread.context_pct >= 90 {
+                                                palette.danger
+                                            } else if thread.context_pct >= 70 {
+                                                if palette.is_dark {
+                                                    rgb(0xf59e0b)
+                                                } else {
+                                                    rgb(0xd97706)
+                                                }
+                                            } else if ctx_open {
+                                                palette.signal()
+                                            } else {
+                                                palette.text_muted()
+                                            };
+                                            let ring_track = palette.line_strong();
                                             div()
                                                 .id("ac-context-btn")
                                                 .h(px(26.0))
                                                 .px(px(S_8))
                                                 .rounded(px(R_8))
-                                                .bg(if matches!(
-                                                    fm.overlay,
-                                                    Some(FmOverlay::ChatContextMenu)
-                                                ) {
+                                                .bg(if ctx_open {
                                                     palette.wash_strong()
                                                 } else {
                                                     palette.clear().into()
@@ -854,7 +925,11 @@ pub fn render_active_chat_page(
                                                 .items_center()
                                                 .gap(px(S_6))
                                                 .text_size(px(FS_13))
-                                                .text_color(palette.text_muted())
+                                                .text_color(if ctx_open {
+                                                    palette.text()
+                                                } else {
+                                                    palette.text_muted()
+                                                })
                                                 .cursor_pointer()
                                                 .hover(|s| {
                                                     s.bg(palette.wash()).text_color(palette.text())
@@ -876,25 +951,63 @@ pub fn render_active_chat_page(
                                                         cx.notify();
                                                     },
                                                 ))
+                                                .child(circular_progress_ring(
+                                                    thread.context_pct,
+                                                    14.0,
+                                                    1.8,
+                                                    ring_track,
+                                                    ring_fill,
+                                                ))
                                                 .child(
                                                     div()
-                                                        .size(px(12.0))
-                                                        .rounded(px(R_FULL))
-                                                        .border_1()
-                                                        .border_color(palette.line_strong())
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .child(
-                                                            div()
-                                                                .size(px(5.0))
-                                                                .rounded(px(R_FULL))
-                                                                .bg(palette.text_subtle()),
-                                                        ),
+                                                        .ui_font()
+                                                        .child(format!("{}%", thread.context_pct)),
                                                 )
-                                                .child(format!("{}%", thread.context_pct)),
-                                        ),
+                                        }),
                                 ),
+                        ),
+                        )
+                        // 悬浮回底按钮：放在托盘上方 10px 净空处（top = -38px），弹窗打开时隐藏以免穿帮
+                        .when(
+                            !matches!(
+                                fm.overlay,
+                                Some(
+                                    FmOverlay::NewChatAttachMenu
+                                        | FmOverlay::NewChatApprovalMenu
+                                        | FmOverlay::NewChatModelMenu
+                                        | FmOverlay::ChatGitMenu
+                                        | FmOverlay::ChatSpeedMenu
+                                        | FmOverlay::ChatContextMenu
+                                )
+                            ),
+                            |el| {
+                                el.child(
+                                    div()
+                                        .id("chat-scroll-bottom")
+                                        .absolute()
+                                        .top(px(-38.0))
+                                        .size(px(28.0))
+                                        .rounded(px(R_FULL))
+                                        .bg(palette.overlay())
+                                        .border_1()
+                                        .border_color(palette.line())
+                                        .shadow(palette.elev_float())
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(palette.wash_strong()))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.chat_scroll.scroll_to_item(last_msg_idx);
+                                            cx.notify();
+                                        }))
+                                        .child(icon(
+                                            LucideIcon::ChevronDown,
+                                            14.0,
+                                            palette.text_muted(),
+                                        )),
+                                )
+                            },
                         ),
                 ),
         )

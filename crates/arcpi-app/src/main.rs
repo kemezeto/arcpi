@@ -21,6 +21,12 @@ const BRAND_MARK_ASSET: &str = "brand/arcpi-mark.svg";
 const BRAND_LOGO_SVG: &[u8] = include_bytes!("../../../assets/arcpi-logo.svg");
 const BRAND_MARK_SVG: &[u8] = include_bytes!("../../../assets/arcpi-mark.svg");
 
+const DEFAULT_WINDOW_WIDTH: f32 = 1240.0;
+const DEFAULT_WINDOW_HEIGHT: f32 = 780.0;
+/// 最小窗口尺寸：保证顶栏（48px）+ 输入框托盘（~182px）+ 最高弹窗（模型切换 ~396px）+ 净空完整显示不被裁切。
+const MIN_WINDOW_WIDTH: f32 = 960.0;
+const MIN_WINDOW_HEIGHT: f32 = 680.0;
+
 struct ArcPiAssetSource;
 
 impl AssetSource for ArcPiAssetSource {
@@ -100,9 +106,14 @@ fn launch_window(core: AppCore) {
         .with_assets(ArcPiAssetSource)
         .run(move |cx: &mut App| {
             cx.bind_keys(default_key_bindings());
-            let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
+            let bounds = Bounds::centered(
+                None,
+                size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+                cx,
+            );
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("ArcPi".into()),
                     appears_transparent: true,
@@ -223,5 +234,16 @@ mod tests {
             .load("brand/missing.svg")
             .expect("unknown asset should not error")
             .is_none());
+    }
+
+    #[test]
+    fn window_min_size_fits_layout_and_tallest_popover() {
+        const {
+            assert!(DEFAULT_WINDOW_WIDTH >= MIN_WINDOW_WIDTH);
+            assert!(DEFAULT_WINDOW_HEIGHT >= MIN_WINDOW_HEIGHT);
+            // 48 顶栏 + 12 顶边距 + 396 模型弹窗 + 12 间隙 + 182 输入托盘区 = 650
+            assert!(MIN_WINDOW_HEIGHT >= 650.0);
+            assert!(MIN_WINDOW_WIDTH >= 900.0);
+        }
     }
 }
