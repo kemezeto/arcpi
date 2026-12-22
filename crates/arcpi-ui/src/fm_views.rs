@@ -1,6 +1,7 @@
 use gpui::{div, prelude::*, px, SharedString};
 
 use crate::components::{card, icon};
+use crate::file_icons::render_file_icon_for_name;
 use crate::fm_state::{FmState, FolderPrefs, MockEntry, SortDir, SortField, ViewMode};
 use crate::icons::LucideIcon;
 use crate::theme::{
@@ -154,16 +155,16 @@ pub fn render_folder_open_icon(palette: &FmPalette, size_px: f32) -> impl IntoEl
         )
 }
 
-/// 渲染按需 Lucide 文件图标。
-pub fn render_file_icon(palette: &FmPalette, size_px: f32) -> impl IntoElement {
-    icon(LucideIcon::FileText, size_px, palette.text_muted())
+/// 渲染按文件名区分类型的彩色扁平文件图标。
+pub fn render_file_icon(_palette: &FmPalette, size_px: f32) -> impl IntoElement {
+    render_file_icon_for_name("file.txt", size_px)
 }
 
 pub fn render_entry_icon(entry: &MockEntry, palette: &FmPalette, size_px: f32) -> impl IntoElement {
     if entry.is_dir {
         render_folder_icon(palette, size_px, entry.hidden).into_any_element()
     } else {
-        render_file_icon(palette, size_px).into_any_element()
+        render_file_icon_for_name(&entry.name, size_px)
     }
 }
 

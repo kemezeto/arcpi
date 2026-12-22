@@ -2,6 +2,7 @@ pub mod active_chat_page;
 pub mod active_chat_popovers;
 pub mod components;
 pub mod file_changes_view;
+pub mod file_icons;
 pub mod fm_state;
 pub mod fm_views;
 pub mod icons;

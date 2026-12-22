@@ -1,8 +1,8 @@
 use arcpi_core::{AppCore, ThemeMode};
 use gpui::{
     actions, div, img, point, prelude::*, px, rgb, svg, Context, FocusHandle, Focusable,
-    KeyBinding, KeyDownEvent, MouseButton, Rgba, ScrollEvent, ScrollHandle, SharedString, Window,
-    WindowControlArea,
+    KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Rgba, ScrollEvent,
+    ScrollHandle, SharedString, Window, WindowControlArea,
 };
 use std::collections::HashMap;
 
@@ -31,7 +31,10 @@ use crate::new_chat_popovers::{
     render_approval_menu, render_attach_menu, render_host_menu, render_model_menu,
     render_project_menu,
 };
-use crate::right_panel::{render_right_panel, RIGHT_PANEL_WIDTH, RIGHT_PANEL_WIDTH_WIDE};
+use crate::right_panel::{
+    clamp_right_panel_width, render_right_panel, RIGHT_PANEL_WIDTH, RIGHT_PANEL_WIDTH_WIDE,
+    SPLITTER_W,
+};
 use crate::runtime::SessionRuntime;
 use crate::settings_page::{render_settings_page, render_tab_strip_layout_choices};
 use crate::theme::{
@@ -115,6 +118,7 @@ pub struct ArcPiShell {
     pub(crate) changes_springs: HashMap<String, SpringValue>,
     pub(crate) trace_springs: HashMap<String, SpringValue>,
     pub(crate) right_panel_spring: SpringValue,
+    pub(crate) right_panel_drag: Option<(f32, f32)>,
     pub(crate) composer_probes: ComposerProbes,
 }
 
@@ -148,6 +152,7 @@ impl ArcPiShell {
             changes_springs: HashMap::new(),
             trace_springs: HashMap::new(),
             right_panel_spring: SpringValue::new(0.0, SpringSpec::SMOOTH),
+            right_panel_drag: None,
             composer_probes: ComposerProbes::default(),
         }
     }
@@ -3637,6 +3642,66 @@ impl ArcPiShell {
                 ),
         )
     }
+    fn chat_area_width(&self, window: &Window) -> f32 {
+        let sidebar_w = if self.fm.sidebar_collapsed {
+            RAIL_W
+        } else {
+            SIDEBAR_W
+        };
+        (f32::from(window.viewport_size().width) - sidebar_w - PAPER_GAP).max(0.0)
+    }
+
+    fn right_panel_target_width(&self, container_w: f32) -> f32 {
+        let preset = if self.fm.right_panel.expanded {
+            RIGHT_PANEL_WIDTH_WIDE
+        } else {
+            RIGHT_PANEL_WIDTH
+        };
+        clamp_right_panel_width(
+            self.fm.right_panel.custom_width.unwrap_or(preset),
+            container_w,
+        )
+    }
+
+    /// 主内容区与右侧拓展栏之间的可拖动分隔条（悬浮显示细线、拖动时高亮为信号色）。
+    fn render_right_splitter(
+        &self,
+        width: f32,
+        cur_panel_w: f32,
+        palette: &FmPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let dragging = self.right_panel_drag.is_some();
+        let line_hover = palette.line_strong();
+        let pill = div()
+            .w(px(2.0))
+            .h(px(if dragging { 56.0 } else { 36.0 }))
+            .rounded_full()
+            .when(dragging, |el| el.bg(palette.signal()))
+            .when(!dragging, |el| {
+                el.group_hover("rp-splitter", move |s| s.bg(line_hover))
+            });
+
+        div()
+            .id("right-panel-splitter")
+            .group("rp-splitter")
+            .w(px(width.max(0.0)))
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_col_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.right_panel_drag = Some((f32::from(ev.position.x), cur_panel_w));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child(pill)
+    }
 }
 
 impl Render for ArcPiShell {
@@ -3646,18 +3711,35 @@ impl Render for ArcPiShell {
             && (self.fm.active_tab().kind == TabKind::NewChat
                 || (self.fm.active_tab().kind == TabKind::Workspace
                     && self.fm.active_tab().agent.is_some()));
+        if !in_chat_view || !self.fm.right_panel.open {
+            self.right_panel_drag = None;
+        }
+        let container_w = self.chat_area_width(window);
+        let is_dragging_rp = self.right_panel_drag.is_some();
+        let rp_max_w = clamp_right_panel_width(f32::MAX, container_w);
         let right_panel_target = if in_chat_view && self.fm.right_panel.open {
-            if self.fm.right_panel.expanded {
-                RIGHT_PANEL_WIDTH_WIDE
-            } else {
-                RIGHT_PANEL_WIDTH
-            }
+            self.right_panel_target_width(container_w)
         } else {
             0.0
         };
-        self.right_panel_spring.set_target(right_panel_target);
-        let right_panel_w = self.right_panel_spring.tick(window);
+        let right_panel_w = if is_dragging_rp {
+            self.right_panel_spring.snap_to(right_panel_target);
+            right_panel_target
+        } else {
+            self.right_panel_spring.set_target(right_panel_target);
+            self.right_panel_spring.tick(window).min(rp_max_w)
+        };
         let show_right_panel = in_chat_view && right_panel_w > 1.0;
+        let rp_fixed_inner_w = if !is_dragging_rp && self.right_panel_spring.is_animating() {
+            Some(self.right_panel_target_width(container_w))
+        } else {
+            None
+        };
+        let splitter_w = if self.fm.right_panel.open {
+            SPLITTER_W
+        } else {
+            SPLITTER_W * (right_panel_w / 32.0).clamp(0.0, 1.0)
+        };
 
         let (nav_wave_center, nav_open_t, changes_anim, trace_anim) = if !self.fm.settings_open
             && self.fm.active_tab().kind == TabKind::Workspace
@@ -3710,6 +3792,41 @@ impl Render for ArcPiShell {
             .text_size(px(FS_14))
             .bg(palette.frame())
             .text_color(palette.text())
+            .when(is_dragging_rp, |el| el.cursor_col_resize())
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                let Some((start_x, start_w)) = this.right_panel_drag else {
+                    return;
+                };
+                if ev.pressed_button != Some(MouseButton::Left) || !this.fm.right_panel.open {
+                    this.right_panel_drag = None;
+                    cx.notify();
+                    return;
+                }
+                let container_w = this.chat_area_width(window);
+                let desired = start_w - (f32::from(ev.position.x) - start_x);
+                let next_w = clamp_right_panel_width(desired, container_w);
+                if this.fm.right_panel.custom_width != Some(next_w) {
+                    this.fm.right_panel.custom_width = Some(next_w);
+                    this.right_panel_spring.snap_to(next_w);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.right_panel_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.right_panel_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &FocusSearch, _, cx| {
                 if this.fm.settings_open {
@@ -3767,6 +3884,7 @@ impl Render for ArcPiShell {
                 this.fm.settings.search_focused = false;
                 this.fm.new_chat.project_search_focused = false;
                 this.fm.chat_reply_focused = false;
+                this.right_panel_drag = None;
                 cx.notify();
             }))
             .on_key_down(cx.listener(Self::on_key_down))
@@ -3815,7 +3933,6 @@ impl Render for ArcPiShell {
                                             .min_h_0()
                                             .w_full()
                                             .flex()
-                                            .gap(px(PAPER_GAP))
                                             .pr(px(PAPER_GAP))
                                             .pb(px(PAPER_GAP))
                                             .child(render_new_chat_page(
@@ -3825,9 +3942,16 @@ impl Render for ArcPiShell {
                                                 cx,
                                             ))
                                             .when(show_right_panel, |el| {
-                                                el.child(render_right_panel(
+                                                el.child(self.render_right_splitter(
+                                                    splitter_w,
+                                                    right_panel_w,
+                                                    &palette,
+                                                    cx,
+                                                ))
+                                                .child(render_right_panel(
                                                     &self.fm,
                                                     right_panel_w,
+                                                    rp_fixed_inner_w,
                                                     &palette,
                                                     cx,
                                                 ))
@@ -3847,7 +3971,6 @@ impl Render for ArcPiShell {
                                             .min_h_0()
                                             .w_full()
                                             .flex()
-                                            .gap(px(PAPER_GAP))
                                             .pr(px(PAPER_GAP))
                                             .pb(px(PAPER_GAP))
                                             .child(render_active_chat_page(
@@ -3864,9 +3987,16 @@ impl Render for ArcPiShell {
                                                 cx,
                                             ))
                                             .when(show_right_panel, |el| {
-                                                el.child(render_right_panel(
+                                                el.child(self.render_right_splitter(
+                                                    splitter_w,
+                                                    right_panel_w,
+                                                    &palette,
+                                                    cx,
+                                                ))
+                                                .child(render_right_panel(
                                                     &self.fm,
                                                     right_panel_w,
+                                                    rp_fixed_inner_w,
                                                     &palette,
                                                     cx,
                                                 ))

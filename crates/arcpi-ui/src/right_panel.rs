@@ -1,6 +1,7 @@
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
 
 use crate::components::{icon, icon_button, keycap, IconButtonSize};
+use crate::file_icons::render_file_icon_for_name;
 use crate::fm_state::{format_file_size, FmState, RightPanelMode};
 use crate::fm_views::render_folder_icon;
 use crate::icons::LucideIcon;
@@ -10,10 +11,21 @@ use crate::theme::{
     S_2, S_20, S_4, S_6, S_8,
 };
 
+pub const MAIN_MIN_WIDTH: f32 = 360.0;
+pub const RIGHT_PANEL_MIN_WIDTH: f32 = 280.0;
 pub const RIGHT_PANEL_WIDTH: f32 = 344.0;
 pub const RIGHT_PANEL_WIDTH_WIDE: f32 = 468.0;
+pub const RIGHT_PANEL_MAX_HARD: f32 = 900.0;
+pub const SPLITTER_W: f32 = 8.0;
 
-/// 新建对话页与进行中对话页共用的右上角 3 个拓展按钮（网格预留 / 项目文件目录 / 侧边面板启动器）。
+/// 按容器可用宽度钳制右侧拓展栏宽度，同时保证主内容区与拓展栏满足最小宽度限制。
+pub fn clamp_right_panel_width(desired: f32, container_w: f32) -> f32 {
+    let max_w = (container_w - MAIN_MIN_WIDTH - SPLITTER_W)
+        .clamp(RIGHT_PANEL_MIN_WIDTH, RIGHT_PANEL_MAX_HARD);
+    desired.clamp(RIGHT_PANEL_MIN_WIDTH, max_w)
+}
+
+/// 新建对话页与进行中对话页共用的右上角拓展按钮（网格预留 / 项目文件目录 / 未展开时显示侧边面板启动器）。
 pub fn render_chat_corner_actions(
     fm: &FmState,
     id_prefix: &'static str,
@@ -22,11 +34,6 @@ pub fn render_chat_corner_actions(
 ) -> impl IntoElement {
     let apps_active = fm.right_panel.open && fm.right_panel.mode == RightPanelMode::Apps;
     let files_active = fm.right_panel.open && fm.right_panel.mode == RightPanelMode::Files;
-    let panel_active = fm.right_panel.open
-        && !matches!(
-            fm.right_panel.mode,
-            RightPanelMode::Apps | RightPanelMode::Files
-        );
 
     div()
         .flex()
@@ -61,24 +68,22 @@ pub fn render_chat_corner_actions(
                 cx.notify();
             })),
         )
-        .child(
-            icon_button(
-                format!("{id_prefix}-top-panel"),
-                LucideIcon::PanelRight,
-                IconButtonSize::Medium,
-                panel_active,
-                true,
-                palette,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.fm.right_panel.open {
-                    this.fm.close_right_panel();
-                } else {
+        .when(!fm.right_panel.open, |el| {
+            el.child(
+                icon_button(
+                    format!("{id_prefix}-top-panel"),
+                    LucideIcon::PanelRight,
+                    IconButtonSize::Medium,
+                    false,
+                    true,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
                     this.fm.toggle_right_panel_mode(RightPanelMode::Launcher);
-                }
-                cx.notify();
-            })),
-        )
+                    cx.notify();
+                })),
+            )
+        })
 }
 
 enum LauncherHint {
@@ -434,8 +439,7 @@ fn render_files_browser(
                                 .child(if is_dir {
                                     render_folder_icon(palette, 15.0, false).into_any_element()
                                 } else {
-                                    icon(LucideIcon::FileText, 14.0, palette.text_subtle())
-                                        .into_any_element()
+                                    render_file_icon_for_name(&item.name, 16.0)
                                 })
                                 .child(
                                     div()
@@ -575,23 +579,25 @@ fn render_placeholder(fm: &FmState, mode: RightPanelMode, palette: &FmPalette) -
         .into_any_element()
 }
 
-/// 聊天右侧拓展面板（与主内容区并排、弹簧动画宽度裁剪，内部固定宽度防止滑开时内容抖动）。
+/// 聊天右侧拓展面板（与主内容区并排、弹簧动画宽度裁剪；拖动或静止时自适应铺满以消除边框裁剪）。
 pub fn render_right_panel(
     fm: &FmState,
     current_w: f32,
+    fixed_inner_w: Option<f32>,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
-    let target_w = if fm.right_panel.expanded {
-        RIGHT_PANEL_WIDTH_WIDE
-    } else {
-        RIGHT_PANEL_WIDTH
-    };
     let mode = fm.right_panel.mode;
     let body = match mode {
         RightPanelMode::Launcher => render_launcher(palette, cx),
         RightPanelMode::Files => render_files_browser(fm, palette, cx),
         other => render_placeholder(fm, other, palette),
+    };
+
+    let inner = div().h_full().flex().flex_col();
+    let inner = match fixed_inner_w {
+        Some(w) => inner.w(px(w)),
+        None => inner.w_full(),
     };
 
     div()
@@ -606,12 +612,8 @@ pub fn render_right_panel(
         .flex()
         .flex_col()
         .child(
-            div()
-                .w(px(target_w))
-                .h_full()
-                .flex()
-                .flex_col()
-                // 顶栏（对齐图 2：左 `+` 与当前标签，右加宽/还原与收起）
+            inner
+                // 顶栏（左 `+` 与当前标签，右保留收起按钮）
                 .child(
                     div()
                         .h(px(44.0))
@@ -660,44 +662,59 @@ pub fn render_right_panel(
                                 }),
                         )
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(S_4))
-                                .child(
-                                    icon_button(
-                                        "rp-expand-toggle",
-                                        LucideIcon::Columns2,
-                                        IconButtonSize::Medium,
-                                        fm.right_panel.expanded,
-                                        true,
-                                        palette,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.fm.toggle_right_panel_expand();
-                                            cx.notify();
-                                        },
-                                    )),
+                            div().flex().items_center().gap(px(S_4)).child(
+                                icon_button(
+                                    "rp-close-btn",
+                                    LucideIcon::PanelRight,
+                                    IconButtonSize::Medium,
+                                    true,
+                                    true,
+                                    palette,
                                 )
-                                .child(
-                                    icon_button(
-                                        "rp-close-btn",
-                                        LucideIcon::PanelRight,
-                                        IconButtonSize::Medium,
-                                        true,
-                                        true,
-                                        palette,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.fm.close_right_panel();
-                                            cx.notify();
-                                        },
-                                    )),
-                                ),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.right_panel_drag = None;
+                                        this.fm.close_right_panel();
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
                         ),
                 )
                 .child(body),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_right_panel_width_respects_both_min_widths() {
+        const {
+            assert!(RIGHT_PANEL_MIN_WIDTH <= RIGHT_PANEL_WIDTH);
+            assert!(RIGHT_PANEL_WIDTH <= RIGHT_PANEL_WIDTH_WIDE);
+            assert!(960.0 - 248.0 - 4.0 >= MAIN_MIN_WIDTH + SPLITTER_W + RIGHT_PANEL_MIN_WIDTH);
+        }
+
+        // 下限钳制
+        assert_eq!(
+            clamp_right_panel_width(120.0, 1200.0),
+            RIGHT_PANEL_MIN_WIDTH
+        );
+        // 上限钳制（为主内容区保留 MAIN_MIN_WIDTH）
+        assert_eq!(
+            clamp_right_panel_width(700.0, 900.0),
+            900.0 - MAIN_MIN_WIDTH - SPLITTER_W
+        );
+        // 正常区间原样保留
+        assert_eq!(clamp_right_panel_width(420.0, 1000.0), 420.0);
+        // 极窄容器兜底保持拓展栏最小宽度
+        assert_eq!(clamp_right_panel_width(400.0, 500.0), RIGHT_PANEL_MIN_WIDTH);
+        // 宽屏硬上限
+        assert_eq!(
+            clamp_right_panel_width(1200.0, 2400.0),
+            RIGHT_PANEL_MAX_HARD
+        );
+    }
 }

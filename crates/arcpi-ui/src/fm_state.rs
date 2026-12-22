@@ -108,6 +108,7 @@ pub struct LocalDirEntry {
 pub struct RightPanelState {
     pub open: bool,
     pub expanded: bool,
+    pub custom_width: Option<f32>,
     pub mode: RightPanelMode,
     pub browse_path: Option<String>,
     pub entries: Vec<LocalDirEntry>,
@@ -119,6 +120,7 @@ impl Default for RightPanelState {
         Self {
             open: false,
             expanded: false,
+            custom_width: None,
             mode: RightPanelMode::Launcher,
             browse_path: None,
             entries: Vec::new(),
@@ -2145,6 +2147,7 @@ impl FmState {
     }
 
     pub fn toggle_right_panel_expand(&mut self) {
+        self.right_panel.custom_width = None;
         self.right_panel.expanded = !self.right_panel.expanded;
     }
 
@@ -3735,7 +3738,9 @@ mod tests {
         assert!(!state.right_panel.open);
         state.toggle_right_panel_mode(RightPanelMode::Apps);
         assert!(state.right_panel.open && state.right_panel.mode == RightPanelMode::Apps);
+        state.right_panel.custom_width = Some(412.0);
         state.toggle_right_panel_expand();
         assert!(state.right_panel.expanded);
+        assert_eq!(state.right_panel.custom_width, None);
     }
 }
