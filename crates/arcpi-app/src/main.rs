@@ -101,6 +101,7 @@ fn bootstrap_core() -> AppResult<AppCore> {
         recovered_sessions = recovered.recovered_sessions,
         cancelled_approvals = recovered.cancelled_approvals,
         cancelled_tool_calls = recovered.cancelled_tool_calls,
+        interrupted_messages = recovered.interrupted_messages,
         ui_ready = arcpi_ui::UI_MODULE_READY,
         "arcpi core bootstrap complete"
     );

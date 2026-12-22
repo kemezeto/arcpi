@@ -618,6 +618,17 @@ pub fn restore_thread_from_core(
         items.push(ChatMessageItem::Trace(group));
     }
 
+    // 强杀/意外退出后恢复的会话：在对话末尾明确提示上次运行中断（避免只看到半截回复无感知）
+    if session.status == SessionStatus::Error {
+        if let Some(err) = session.last_error.clone() {
+            items.push(ChatMessageItem::Assistant {
+                parts: vec![(false, format!("上次会话异常中断：{err}"))],
+                meta: "系统 · 恢复提示".to_owned(),
+                changes: None,
+            });
+        }
+    }
+
     let pending_approvals = core
         .list_pending_approvals(session_id, 50)?
         .into_iter()
@@ -1065,6 +1076,15 @@ mod tests {
             .expect("assistant");
         assert_eq!(assistant.status, "interrupted");
         assert_eq!(assistant.content, "部分输出");
+
+        let mut next_id = 20_000;
+        let restored =
+            restore_thread_from_core(&core, &session.id, &mut next_id).expect("restore error");
+        assert!(matches!(
+            restored.items.last(),
+            Some(ChatMessageItem::Assistant { parts, meta, .. })
+                if meta.contains("恢复提示") && parts[0].1.contains("boom")
+        ));
     }
 
     #[test]

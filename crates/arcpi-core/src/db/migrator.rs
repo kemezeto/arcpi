@@ -20,6 +20,7 @@ pub struct RecoverySummary {
     pub cancelled_approvals: usize,
     pub cancelled_tool_calls: usize,
     pub recovered_sessions: usize,
+    pub interrupted_messages: usize,
 }
 
 fn now_unix_ms() -> i64 {
@@ -205,6 +206,18 @@ pub fn recover_orphans(conn: &mut Connection) -> AppResult<RecoverySummary> {
         recovered_sessions += changed;
     }
 
+    let interrupted_messages = tx
+        .execute(
+            "UPDATE messages SET status = 'interrupted', updated_at = ?1 WHERE status = 'streaming'",
+            params![now],
+        )
+        .map_err(|err| {
+            AppError::new(
+                AppErrorCode::DbWriteFailed,
+                format!("恢复未完成消息失败: {err}"),
+            )
+        })?;
+
     tx.commit().map_err(|err| {
         AppError::new(
             AppErrorCode::DbWriteFailed,
@@ -216,6 +229,7 @@ pub fn recover_orphans(conn: &mut Connection) -> AppResult<RecoverySummary> {
         cancelled_approvals,
         cancelled_tool_calls,
         recovered_sessions,
+        interrupted_messages,
     })
 }
 
@@ -296,10 +310,32 @@ mod tests {
         )
         .expect("insert running tool call");
 
+        conn.execute(
+            "INSERT INTO messages (id, session_id, seq, role, content, status, created_at, updated_at)
+             VALUES ('m1', 's1', 1, 'assistant', 'partial', 'streaming', 1, 1),
+                    ('m2', 's1', 2, 'assistant', 'done', 'complete', 1, 1)",
+            [],
+        )
+        .expect("insert messages");
+
         let summary = recover_orphans(&mut conn).expect("recover orphans");
         assert_eq!(summary.recovered_sessions, 2);
         assert_eq!(summary.cancelled_approvals, 1);
         assert_eq!(summary.cancelled_tool_calls, 1);
+        assert_eq!(summary.interrupted_messages, 1);
+
+        let m1_status: String = conn
+            .query_row("SELECT status FROM messages WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .expect("query interrupted message");
+        assert_eq!(m1_status, "interrupted");
+        let m2_status: String = conn
+            .query_row("SELECT status FROM messages WHERE id = 'm2'", [], |row| {
+                row.get(0)
+            })
+            .expect("query complete message");
+        assert_eq!(m2_status, "complete");
 
         let running_count: i64 = conn
             .query_row(
