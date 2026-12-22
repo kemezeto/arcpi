@@ -94,6 +94,11 @@ impl RightPanelMode {
             Self::Requests => "请求",
         }
     }
+
+    /// 文件 / 终端 / 网页支持多开标签；其余工具页优先复用已有标签。
+    pub fn allows_multiple(self) -> bool {
+        matches!(self, Self::Files | Self::Terminal | Self::Web)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,14 +110,50 @@ pub struct LocalDirEntry {
 }
 
 #[derive(Debug, Clone)]
-pub struct RightPanelState {
-    pub open: bool,
-    pub expanded: bool,
-    pub custom_width: Option<f32>,
+pub struct RightPanelTab {
+    pub id: u64,
     pub mode: RightPanelMode,
     pub browse_path: Option<String>,
     pub entries: Vec<LocalDirEntry>,
     pub load_error: Option<String>,
+}
+
+impl RightPanelTab {
+    pub fn new(id: u64, mode: RightPanelMode) -> Self {
+        Self {
+            id,
+            mode,
+            browse_path: None,
+            entries: Vec::new(),
+            load_error: None,
+        }
+    }
+
+    /// 标签短标题；`Files` 动态显示当前目录名（未关联时显示「文件」）。
+    pub fn title(&self) -> String {
+        if self.mode == RightPanelMode::Files {
+            if let Some(ref p) = self.browse_path {
+                let name = std::path::Path::new(p)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty());
+                if let Some(n) = name {
+                    return n;
+                }
+            }
+        }
+        self.mode.label().to_owned()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RightPanelState {
+    pub open: bool,
+    pub expanded: bool,
+    pub custom_width: Option<f32>,
+    pub next_tab_id: u64,
+    pub tabs: Vec<RightPanelTab>,
+    pub active_tab_idx: usize,
 }
 
 impl Default for RightPanelState {
@@ -121,10 +162,41 @@ impl Default for RightPanelState {
             open: false,
             expanded: false,
             custom_width: None,
-            mode: RightPanelMode::Launcher,
-            browse_path: None,
-            entries: Vec::new(),
-            load_error: None,
+            next_tab_id: 2,
+            tabs: vec![RightPanelTab::new(1, RightPanelMode::Launcher)],
+            active_tab_idx: 0,
+        }
+    }
+}
+
+impl RightPanelState {
+    pub fn active_tab(&self) -> Option<&RightPanelTab> {
+        self.tabs.get(self.active_tab_idx)
+    }
+
+    pub fn active_tab_mut(&mut self) -> Option<&mut RightPanelTab> {
+        self.tabs.get_mut(self.active_tab_idx)
+    }
+
+    pub fn active_mode(&self) -> RightPanelMode {
+        self.active_tab()
+            .map(|t| t.mode)
+            .unwrap_or(RightPanelMode::Launcher)
+    }
+
+    fn alloc_tab(&mut self, mode: RightPanelMode) -> usize {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(RightPanelTab::new(id, mode));
+        self.active_tab_idx = self.tabs.len() - 1;
+        self.active_tab_idx
+    }
+
+    fn ensure_non_empty(&mut self) {
+        if self.tabs.is_empty() {
+            self.alloc_tab(RightPanelMode::Launcher);
+        } else if self.active_tab_idx >= self.tabs.len() {
+            self.active_tab_idx = self.tabs.len() - 1;
         }
     }
 }
@@ -1620,6 +1692,7 @@ pub enum FmOverlay {
     ChatGitMenu,
     ChatSpeedMenu,
     ChatContextMenu,
+    RightPanelNewTabMenu,
     HostSortMenu {
         host: HostKind,
     },
@@ -2152,17 +2225,118 @@ impl FmState {
             .map(|p| p.path.clone())
     }
 
-    /// 切换右侧拓展面板；若已在同一模式则收起，切到 `Files` 时自动读取真实项目目录。
+    /// 切换右侧拓展面板：同模式已打开且激活时收起（保留标签），否则切换/新建对应标签。
     pub fn toggle_right_panel_mode(&mut self, mode: RightPanelMode) {
-        if self.right_panel.open && self.right_panel.mode == mode {
+        if self.right_panel.open
+            && !self.right_panel.tabs.is_empty()
+            && self.right_panel.active_mode() == mode
+        {
             self.right_panel.open = false;
             return;
         }
         self.right_panel.open = true;
-        self.right_panel.mode = mode;
-        if mode == RightPanelMode::Files {
+        self.right_panel.ensure_non_empty();
+        if let Some(idx) = self.right_panel.tabs.iter().position(|t| t.mode == mode) {
+            self.right_panel.active_tab_idx = idx;
+        } else if mode != RightPanelMode::Launcher
+            && self.right_panel.active_mode() == RightPanelMode::Launcher
+        {
+            if let Some(tab) = self.right_panel.active_tab_mut() {
+                tab.mode = mode;
+                tab.browse_path = None;
+                tab.entries.clear();
+                tab.load_error = None;
+            }
+        } else {
+            self.right_panel.alloc_tab(mode);
+        }
+        if mode == RightPanelMode::Files
+            && self
+                .right_panel
+                .active_tab()
+                .is_some_and(|t| t.browse_path.is_none())
+        {
             let root = self.active_project_path();
             self.refresh_right_panel_files(root);
+        }
+    }
+
+    /// 面板顶栏 `+` 按钮：复用已有空启动页标签，否则新建一个启动页标签并激活。
+    pub fn open_right_panel_launcher(&mut self) {
+        self.right_panel.open = true;
+        if let Some(idx) = self
+            .right_panel
+            .tabs
+            .iter()
+            .position(|t| t.mode == RightPanelMode::Launcher)
+        {
+            self.right_panel.active_tab_idx = idx;
+        } else {
+            self.right_panel.alloc_tab(RightPanelMode::Launcher);
+        }
+    }
+
+    /// 从启动页打开功能：`Launcher` 原地替换；非多开模式复用已有标签并移除多余启动页。
+    pub fn set_right_panel_mode(&mut self, mode: RightPanelMode) {
+        self.right_panel.open = true;
+        self.right_panel.ensure_non_empty();
+        let prev_idx = self.right_panel.active_tab_idx;
+        let prev_was_launcher = self.right_panel.active_mode() == RightPanelMode::Launcher;
+
+        if !mode.allows_multiple() {
+            if let Some(existing_idx) = self.right_panel.tabs.iter().position(|t| t.mode == mode) {
+                self.right_panel.active_tab_idx = existing_idx;
+                if prev_was_launcher && prev_idx != existing_idx {
+                    self.right_panel.tabs.remove(prev_idx);
+                    if prev_idx < self.right_panel.active_tab_idx {
+                        self.right_panel.active_tab_idx -= 1;
+                    }
+                }
+                return;
+            }
+        }
+
+        if prev_was_launcher {
+            if let Some(tab) = self.right_panel.active_tab_mut() {
+                tab.mode = mode;
+                tab.browse_path = None;
+                tab.entries.clear();
+                tab.load_error = None;
+            }
+        } else {
+            self.right_panel.alloc_tab(mode);
+        }
+
+        if mode == RightPanelMode::Files
+            && self
+                .right_panel
+                .active_tab()
+                .is_some_and(|t| t.browse_path.is_none())
+        {
+            let root = self.active_project_path();
+            self.refresh_right_panel_files(root);
+        }
+    }
+
+    pub fn select_right_panel_tab(&mut self, idx: usize) {
+        if idx < self.right_panel.tabs.len() {
+            self.right_panel.active_tab_idx = idx;
+        }
+    }
+
+    /// 关闭指定拓展栏标签；关闭最后一个标签时自动收起面板。
+    pub fn close_right_panel_tab(&mut self, idx: usize) {
+        if idx >= self.right_panel.tabs.len() {
+            return;
+        }
+        self.right_panel.tabs.remove(idx);
+        if self.right_panel.tabs.is_empty() {
+            self.right_panel.open = false;
+            self.right_panel.active_tab_idx = 0;
+        } else if idx < self.right_panel.active_tab_idx {
+            self.right_panel.active_tab_idx -= 1;
+        } else if self.right_panel.active_tab_idx >= self.right_panel.tabs.len() {
+            self.right_panel.active_tab_idx = self.right_panel.tabs.len() - 1;
         }
     }
 
@@ -2175,46 +2349,47 @@ impl FmState {
         self.right_panel.expanded = !self.right_panel.expanded;
     }
 
-    pub fn set_right_panel_mode(&mut self, mode: RightPanelMode) {
-        self.right_panel.open = true;
-        self.right_panel.mode = mode;
-        if mode == RightPanelMode::Files {
-            let dir = self
-                .right_panel
-                .browse_path
-                .clone()
-                .or_else(|| self.active_project_path());
-            self.refresh_right_panel_files(dir);
-        }
-    }
-
     pub fn refresh_right_panel_files(&mut self, target_dir: Option<String>) {
+        self.right_panel.ensure_non_empty();
+        let cur_dir = self
+            .right_panel
+            .active_tab()
+            .and_then(|t| t.browse_path.clone());
         let Some(dir_str) = target_dir
-            .or_else(|| self.right_panel.browse_path.clone())
+            .or(cur_dir)
             .or_else(|| self.active_project_path())
         else {
-            self.right_panel.browse_path = None;
-            self.right_panel.entries.clear();
-            self.right_panel.load_error = Some("当前未关联本地项目目录".to_owned());
+            if let Some(tab) = self.right_panel.active_tab_mut() {
+                tab.browse_path = None;
+                tab.entries.clear();
+                tab.load_error = Some("当前未关联本地项目目录".to_owned());
+            }
             return;
         };
         let path = std::path::Path::new(&dir_str);
-        match read_local_dir(path) {
-            Ok(entries) => {
-                self.right_panel.browse_path = Some(dir_str);
-                self.right_panel.entries = entries;
-                self.right_panel.load_error = None;
-            }
-            Err(err) => {
-                self.right_panel.browse_path = Some(dir_str);
-                self.right_panel.entries.clear();
-                self.right_panel.load_error = Some(err);
+        let result = read_local_dir(path);
+        if let Some(tab) = self.right_panel.active_tab_mut() {
+            match result {
+                Ok(entries) => {
+                    tab.browse_path = Some(dir_str);
+                    tab.entries = entries;
+                    tab.load_error = None;
+                }
+                Err(err) => {
+                    tab.browse_path = Some(dir_str);
+                    tab.entries.clear();
+                    tab.load_error = Some(err);
+                }
             }
         }
     }
 
     pub fn navigate_right_panel_parent(&mut self) {
-        let Some(cur) = self.right_panel.browse_path.clone() else {
+        let Some(cur) = self
+            .right_panel
+            .active_tab()
+            .and_then(|t| t.browse_path.clone())
+        else {
             return;
         };
         let path = std::path::Path::new(&cur);
@@ -3778,11 +3953,47 @@ mod tests {
 
         state.toggle_right_panel_mode(RightPanelMode::Launcher);
         assert!(state.right_panel.open);
-        assert_eq!(state.right_panel.mode, RightPanelMode::Launcher);
+        assert_eq!(state.right_panel.active_mode(), RightPanelMode::Launcher);
         state.toggle_right_panel_mode(RightPanelMode::Launcher);
         assert!(!state.right_panel.open);
+
+        // 启动页原地替换为 Git，再点 + 复开空启动页，点非多开模式（Git）复用并移除多余启动页
+        state.toggle_right_panel_mode(RightPanelMode::Launcher);
+        state.set_right_panel_mode(RightPanelMode::Git);
+        assert_eq!(state.right_panel.tabs.len(), 1);
+        assert_eq!(state.right_panel.active_mode(), RightPanelMode::Git);
+        state.open_right_panel_launcher();
+        assert_eq!(state.right_panel.tabs.len(), 2);
+        assert_eq!(state.right_panel.active_mode(), RightPanelMode::Launcher);
+        // 连点 + 复用现有 Launcher，不堆积空页
+        state.open_right_panel_launcher();
+        assert_eq!(state.right_panel.tabs.len(), 2);
+        state.set_right_panel_mode(RightPanelMode::Git);
+        assert_eq!(state.right_panel.tabs.len(), 1);
+        assert_eq!(state.right_panel.active_mode(), RightPanelMode::Git);
+
+        // 终端与文件支持多开并独立记住目录
+        state.open_right_panel_launcher();
+        state.set_right_panel_mode(RightPanelMode::Terminal);
+        state.open_right_panel_launcher();
+        state.set_right_panel_mode(RightPanelMode::Terminal);
+        assert_eq!(state.right_panel.tabs.len(), 3);
+        state.select_right_panel_tab(1);
+        assert_eq!(state.right_panel.active_tab_idx, 1);
+
+        // 关闭非激活标签修正激活索引；关闭最后一个标签自动收起面板
+        state.close_right_panel_tab(0);
+        assert_eq!(state.right_panel.tabs.len(), 2);
+        assert_eq!(state.right_panel.active_tab_idx, 0);
+        state.close_right_panel_tab(0);
+        state.close_right_panel_tab(0);
+        assert!(!state.right_panel.open);
+        assert!(state.right_panel.tabs.is_empty());
+
+        // 关闭全部后再次打开看板，自动恢复并创建看板标签
         state.toggle_right_panel_mode(RightPanelMode::Apps);
-        assert!(state.right_panel.open && state.right_panel.mode == RightPanelMode::Apps);
+        assert!(state.right_panel.open);
+        assert_eq!(state.right_panel.active_mode(), RightPanelMode::Apps);
         state.right_panel.custom_width = Some(412.0);
         state.toggle_right_panel_expand();
         assert!(state.right_panel.expanded);

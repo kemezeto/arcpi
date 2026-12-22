@@ -33,8 +33,8 @@ use crate::new_chat_popovers::{
     render_project_menu,
 };
 use crate::right_panel::{
-    clamp_right_panel_width, render_right_panel, RIGHT_PANEL_WIDTH, RIGHT_PANEL_WIDTH_WIDE,
-    SPLITTER_W,
+    clamp_right_panel_width, render_new_tab_menu, render_right_panel, MAIN_MIN_WIDTH,
+    RIGHT_PANEL_MIN_WIDTH, RIGHT_PANEL_WIDTH, RIGHT_PANEL_WIDTH_WIDE, SPLITTER_W,
 };
 use crate::runtime::SessionRuntime;
 use crate::settings_page::{render_settings_page, render_tab_strip_layout_choices};
@@ -104,6 +104,38 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
+const SIDEBAR_MIN_W: f32 = 196.0;
+const SIDEBAR_MAX_W: f32 = 420.0;
+const SIDEBAR_COLLAPSE_THRESHOLD: f32 = 148.0;
+const SIDEBAR_SPLITTER_W: f32 = 6.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SidebarDragResult {
+    Collapsed,
+    Width(f32),
+}
+
+fn sidebar_max_width(viewport_w: f32, right_panel_open: bool) -> f32 {
+    let rp_reserve = if right_panel_open {
+        RIGHT_PANEL_MIN_WIDTH + SPLITTER_W
+    } else {
+        0.0
+    };
+    (viewport_w - MAIN_MIN_WIDTH - rp_reserve - PAPER_GAP).clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W)
+}
+
+fn resolve_sidebar_drag(
+    desired_w: f32,
+    viewport_w: f32,
+    right_panel_open: bool,
+) -> SidebarDragResult {
+    if desired_w < SIDEBAR_COLLAPSE_THRESHOLD {
+        return SidebarDragResult::Collapsed;
+    }
+    let max_w = sidebar_max_width(viewport_w, right_panel_open);
+    SidebarDragResult::Width(desired_w.clamp(SIDEBAR_MIN_W, max_w))
+}
+
 /// 1:1 复刻 Arke 设计系统与「框架 + 圆角纸面」布局壳（保留用户定制的标题栏精简与侧栏命名）。
 pub struct ArcPiShell {
     core: AppCore,
@@ -120,6 +152,8 @@ pub struct ArcPiShell {
     pub(crate) trace_springs: HashMap<String, SpringValue>,
     pub(crate) right_panel_spring: SpringValue,
     pub(crate) right_panel_drag: Option<(f32, f32)>,
+    pub(crate) sidebar_width: f32,
+    pub(crate) sidebar_drag: Option<(f32, f32)>,
     pub(crate) composer_probes: ComposerProbes,
 }
 
@@ -154,6 +188,8 @@ impl ArcPiShell {
             trace_springs: HashMap::new(),
             right_panel_spring: SpringValue::new(0.0, SpringSpec::SMOOTH),
             right_panel_drag: None,
+            sidebar_width: SIDEBAR_W,
+            sidebar_drag: None,
             composer_probes: ComposerProbes::default(),
         }
     }
@@ -741,7 +777,12 @@ impl ArcPiShell {
     }
 
     /// 顶部全局栏（48px Arke `h_bar`）：`TitleBar` 模式下直接承载标签栏，`OwnRow` 模式下承载搜索框与设置标题。
-    fn render_titlebar(&self, palette: FmPalette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_titlebar(
+        &self,
+        window: &Window,
+        palette: FmPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let tabs_in_title = self.fm.settings.tab_strip_place == TabStripPlace::TitleBar;
         let in_settings = self.fm.settings_open;
         let cur_path = self.fm.current_path();
@@ -762,11 +803,7 @@ impl ArcPiShell {
         };
 
         let layout_menu_open = matches!(self.fm.overlay, Some(FmOverlay::LayoutMenu));
-        let lead_w = if self.fm.sidebar_collapsed {
-            RAIL_W
-        } else {
-            SIDEBAR_W
-        };
+        let lead_w = self.effective_sidebar_w(window);
 
         div()
             .h(px(H_BAR))
@@ -1121,6 +1158,7 @@ impl ArcPiShell {
         };
 
         div()
+            .relative()
             .w(px(RAIL_W))
             .h_full()
             .flex()
@@ -1142,6 +1180,7 @@ impl ArcPiShell {
                     .child(rail_btn("rail-pc", LucideIcon::Laptop, "此电脑"))
                     .child(rail_btn("rail-wsl", LucideIcon::Terminal, "WSL")),
             )
+            .child(self.render_sidebar_splitter(true, RAIL_W, &palette, cx))
             .child(
                 icon_button(
                     "rail-settings",
@@ -1158,8 +1197,13 @@ impl ArcPiShell {
             )
     }
 
-    /// 展开态左侧导航栏（248px Arke `SIDEBAR_W`，保留用户命名：常用/项目1-6/bot/WSL）。
-    fn render_sidebar(&self, palette: FmPalette, cx: &mut Context<Self>) -> impl IntoElement {
+    /// 展开态左侧导航栏（默认 248px，支持拖动调宽；拖低于最小阈值自动收起为图标轨）。
+    fn render_sidebar(
+        &self,
+        sidebar_w: f32,
+        palette: FmPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let sections: Vec<SidebarSectionConfig> = self
             .fm
             .sidebar_sections
@@ -1171,7 +1215,8 @@ impl ArcPiShell {
         let text_hi = palette.text();
 
         div()
-            .w(px(SIDEBAR_W))
+            .relative()
+            .w(px(sidebar_w))
             .h_full()
             .flex()
             .flex_none()
@@ -1182,6 +1227,7 @@ impl ArcPiShell {
             .pt(px(S_4))
             .pb(px(S_12))
             .bg(palette.frame())
+            .child(self.render_sidebar_splitter(true, sidebar_w, &palette, cx))
             .child(
                 div().flex().flex_col().gap(px(S_2)).children(
                     sections
@@ -2714,6 +2760,7 @@ impl ArcPiShell {
             FmOverlay::ChatGitMenu => render_git_menu(&self.fm, &palette, cx),
             FmOverlay::ChatSpeedMenu => render_speed_menu(&self.fm, &palette),
             FmOverlay::ChatContextMenu => render_context_menu(&self.fm, &palette, cx),
+            FmOverlay::RightPanelNewTabMenu => render_new_tab_menu(&palette, cx),
             FmOverlay::LayoutMenu => menu_surface(204.0, &palette)
                 .child(
                     div()
@@ -3494,6 +3541,7 @@ impl ArcPiShell {
             FmOverlay::NewChatProjectMenu => Some((296.0, 260.0)),
             FmOverlay::ChatGitMenu => Some((300.0, 290.0)),
             FmOverlay::ChatSpeedMenu => Some((308.0, 314.0)),
+            FmOverlay::RightPanelNewTabMenu => Some((252.0, 356.0)),
             FmOverlay::ChatContextMenu => {
                 let key = self.fm.active_tab().path.clone();
                 let detail_open = self
@@ -3657,13 +3705,63 @@ impl ArcPiShell {
                 ),
         )
     }
-    fn chat_area_width(&self, window: &Window) -> f32 {
-        let sidebar_w = if self.fm.sidebar_collapsed {
+    fn effective_sidebar_w(&self, window: &Window) -> f32 {
+        if self.fm.sidebar_collapsed {
             RAIL_W
         } else {
-            SIDEBAR_W
-        };
+            let max_w = sidebar_max_width(
+                f32::from(window.viewport_size().width),
+                self.fm.right_panel.open,
+            );
+            self.sidebar_width.clamp(SIDEBAR_MIN_W, max_w)
+        }
+    }
+
+    fn chat_area_width(&self, window: &Window) -> f32 {
+        let sidebar_w = self.effective_sidebar_w(window);
         (f32::from(window.viewport_size().width) - sidebar_w - PAPER_GAP).max(0.0)
+    }
+
+    /// 左侧栏右缘拖动条（绝对定位贴边，零偏移；低于最小阈值拖动自动收起为图标轨）。
+    fn render_sidebar_splitter(
+        &self,
+        absolute_edge: bool,
+        cur_w: f32,
+        palette: &FmPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let dragging = self.sidebar_drag.is_some();
+        let line_hover = palette.line_strong();
+        let pill = div()
+            .w(px(2.0))
+            .h(px(if dragging { 56.0 } else { 36.0 }))
+            .rounded_full()
+            .when(dragging, |el| el.bg(palette.signal()))
+            .when(!dragging, |el| {
+                el.group_hover("sb-splitter", move |s| s.bg(line_hover))
+            });
+
+        div()
+            .id("sidebar-splitter")
+            .group("sb-splitter")
+            .when(absolute_edge, |el| el.absolute().top_0().right_0())
+            .w(px(SIDEBAR_SPLITTER_W))
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_col_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.right_panel_drag = None;
+                    this.sidebar_drag = Some((f32::from(ev.position.x), cur_w));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child(pill)
     }
 
     fn right_panel_target_width(&self, container_w: f32) -> f32 {
@@ -3731,6 +3829,8 @@ impl Render for ArcPiShell {
         }
         let container_w = self.chat_area_width(window);
         let is_dragging_rp = self.right_panel_drag.is_some();
+        let is_dragging_sb = self.sidebar_drag.is_some();
+        let sidebar_w = self.effective_sidebar_w(window);
         let rp_max_w = clamp_right_panel_width(f32::MAX, container_w);
         let right_panel_target = if in_chat_view && self.fm.right_panel.open {
             self.right_panel_target_width(container_w)
@@ -3807,8 +3907,37 @@ impl Render for ArcPiShell {
             .text_size(px(FS_14))
             .bg(palette.frame())
             .text_color(palette.text())
-            .when(is_dragging_rp, |el| el.cursor_col_resize())
+            .when(is_dragging_rp || is_dragging_sb, |el| {
+                el.cursor_col_resize()
+            })
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if let Some((start_x, start_w)) = this.sidebar_drag {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        this.sidebar_drag = None;
+                        cx.notify();
+                        return;
+                    }
+                    let desired = start_w + (f32::from(ev.position.x) - start_x);
+                    let vp_w = f32::from(window.viewport_size().width);
+                    match resolve_sidebar_drag(desired, vp_w, this.fm.right_panel.open) {
+                        SidebarDragResult::Collapsed => {
+                            if !this.fm.sidebar_collapsed {
+                                this.fm.sidebar_collapsed = true;
+                                cx.notify();
+                            }
+                        }
+                        SidebarDragResult::Width(next_w) => {
+                            let changed = this.fm.sidebar_collapsed
+                                || (this.sidebar_width - next_w).abs() > 0.1;
+                            if changed {
+                                this.fm.sidebar_collapsed = false;
+                                this.sidebar_width = next_w;
+                                cx.notify();
+                            }
+                        }
+                    }
+                    return;
+                }
                 let Some((start_x, start_w)) = this.right_panel_drag else {
                     return;
                 };
@@ -3829,7 +3958,9 @@ impl Render for ArcPiShell {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.right_panel_drag.take().is_some() {
+                    let cleared_rp = this.right_panel_drag.take().is_some();
+                    let cleared_sb = this.sidebar_drag.take().is_some();
+                    if cleared_rp || cleared_sb {
                         cx.notify();
                     }
                 }),
@@ -3837,7 +3968,9 @@ impl Render for ArcPiShell {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.right_panel_drag.take().is_some() {
+                    let cleared_rp = this.right_panel_drag.take().is_some();
+                    let cleared_sb = this.sidebar_drag.take().is_some();
+                    if cleared_rp || cleared_sb {
                         cx.notify();
                     }
                 }),
@@ -3900,10 +4033,11 @@ impl Render for ArcPiShell {
                 this.fm.new_chat.project_search_focused = false;
                 this.fm.chat_reply_focused = false;
                 this.right_panel_drag = None;
+                this.sidebar_drag = None;
                 cx.notify();
             }))
             .on_key_down(cx.listener(Self::on_key_down))
-            .child(self.render_titlebar(palette, cx))
+            .child(self.render_titlebar(window, palette, cx))
             .child(
                 div()
                     .flex_1()
@@ -3915,7 +4049,7 @@ impl Render for ArcPiShell {
                         el.child(self.render_sidebar_rail(palette, cx))
                     })
                     .when(!self.fm.sidebar_collapsed, |el| {
-                        el.child(self.render_sidebar(palette, cx))
+                        el.child(self.render_sidebar(sidebar_w, palette, cx))
                     })
                     .child(
                         div()
@@ -4030,5 +4164,47 @@ impl Render for ArcPiShell {
             .when_some(self.render_overlay(window, palette, cx), |el, ov| {
                 el.child(ov)
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_drag_clamps_and_collapses_below_threshold() {
+        const {
+            assert!(SIDEBAR_COLLAPSE_THRESHOLD < SIDEBAR_MIN_W);
+            assert!(SIDEBAR_MIN_W <= SIDEBAR_W);
+            assert!(SIDEBAR_W <= SIDEBAR_MAX_W);
+        }
+
+        // 低于折叠阈值直接收起
+        assert_eq!(
+            resolve_sidebar_drag(SIDEBAR_COLLAPSE_THRESHOLD - 1.0, 1280.0, false),
+            SidebarDragResult::Collapsed
+        );
+        // 阈值与最小宽度之间钳制在最小宽度（保留手感阻力）
+        assert_eq!(
+            resolve_sidebar_drag(SIDEBAR_COLLAPSE_THRESHOLD + 5.0, 1280.0, false),
+            SidebarDragResult::Width(SIDEBAR_MIN_W)
+        );
+        // 正常区间自由缩放
+        assert_eq!(
+            resolve_sidebar_drag(290.0, 1280.0, false),
+            SidebarDragResult::Width(290.0)
+        );
+        // 宽屏受硬上限限制
+        assert_eq!(
+            resolve_sidebar_drag(600.0, 1600.0, false),
+            SidebarDragResult::Width(SIDEBAR_MAX_W)
+        );
+        // 最小窗口 + 右侧拓展栏打开时仍为双方保留最小宽度
+        assert_eq!(
+            resolve_sidebar_drag(400.0, 960.0, true),
+            SidebarDragResult::Width(
+                960.0 - MAIN_MIN_WIDTH - RIGHT_PANEL_MIN_WIDTH - SPLITTER_W - PAPER_GAP
+            )
+        );
     }
 }

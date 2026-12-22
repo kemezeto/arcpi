@@ -1,8 +1,8 @@
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
 
-use crate::components::{icon, icon_button, keycap, IconButtonSize};
+use crate::components::{icon, icon_button, keycap, menu_surface, IconButtonSize};
 use crate::file_icons::render_file_icon_for_name;
-use crate::fm_state::{format_file_size, FmState, RightPanelMode};
+use crate::fm_state::{format_file_size, FmOverlay, FmState, RightPanelMode};
 use crate::fm_views::render_folder_icon;
 use crate::icons::LucideIcon;
 use crate::shell::ArcPiShell;
@@ -32,8 +32,8 @@ pub fn render_chat_corner_actions(
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
-    let apps_active = fm.right_panel.open && fm.right_panel.mode == RightPanelMode::Apps;
-    let files_active = fm.right_panel.open && fm.right_panel.mode == RightPanelMode::Files;
+    let apps_active = fm.right_panel.open && fm.right_panel.active_mode() == RightPanelMode::Apps;
+    let files_active = fm.right_panel.open && fm.right_panel.active_mode() == RightPanelMode::Files;
 
     div()
         .flex()
@@ -91,16 +91,21 @@ enum LauncherHint {
     Disabled(&'static str),
 }
 
-fn launcher_row(
+struct LauncherSpec {
     id: &'static str,
     glyph: LucideIcon,
     label: &'static str,
     hint: LauncherHint,
     target: Option<RightPanelMode>,
+}
+
+fn launcher_row(
+    spec: LauncherSpec,
+    compact: bool,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let disabled = matches!(hint, LauncherHint::Disabled(_));
+    let disabled = matches!(spec.hint, LauncherHint::Disabled(_));
     let fg = if disabled {
         palette.text_disabled()
     } else {
@@ -113,26 +118,26 @@ fn launcher_row(
     };
 
     let mut row = div()
-        .id(id)
+        .id(spec.id)
         .w_full()
-        .h(px(36.0))
-        .px(px(S_12))
+        .h(px(if compact { 30.0 } else { 36.0 }))
+        .px(px(if compact { S_8 } else { S_12 }))
         .rounded(px(R_8))
         .flex()
         .items_center()
         .justify_between()
         .gap(px(S_8))
-        .text_size(px(FS_14))
+        .text_size(px(if compact { FS_13 } else { FS_14 }))
         .text_color(fg)
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(S_12))
-                .child(icon(glyph, 15.0, icon_fg))
-                .child(label),
+                .gap(px(if compact { S_8 } else { S_12 }))
+                .child(icon(spec.glyph, if compact { 14.0 } else { 15.0 }, icon_fg))
+                .child(spec.label),
         )
-        .child(match hint {
+        .child(match spec.hint {
             LauncherHint::Shortcut(k) => keycap(k, palette).into_any_element(),
             LauncherHint::Disabled(note) => div()
                 .text_size(px(FS_12))
@@ -141,17 +146,164 @@ fn launcher_row(
                 .into_any_element(),
         });
 
-    if let Some(mode) = target {
+    if let Some(mode) = spec.target {
         row = row
             .cursor_pointer()
             .hover(|s| s.bg(palette.wash()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.fm.set_right_panel_mode(mode);
+                if matches!(this.fm.overlay, Some(FmOverlay::RightPanelNewTabMenu)) {
+                    this.fm.overlay = None;
+                    this.fm.menu_anchor = None;
+                }
                 cx.notify();
             }));
     }
 
     row.into_any_element()
+}
+
+fn launcher_items_column(
+    id_prefix: &'static str,
+    compact: bool,
+    palette: &FmPalette,
+    cx: &mut Context<ArcPiShell>,
+) -> impl IntoElement {
+    let row = |suffix: &'static str,
+               glyph: LucideIcon,
+               label: &'static str,
+               hint: LauncherHint,
+               target: Option<RightPanelMode>,
+               cx: &mut Context<ArcPiShell>| {
+        let id = match (id_prefix, suffix) {
+            ("menu", "term") => "rp-menu-term",
+            ("menu", "web") => "rp-menu-web",
+            ("menu", "mobile") => "rp-menu-mobile",
+            ("menu", "files") => "rp-menu-files",
+            ("menu", "git") => "rp-menu-git",
+            ("menu", "board") => "rp-menu-board",
+            ("menu", "artifacts") => "rp-menu-artifacts",
+            ("menu", "sidechat") => "rp-menu-sidechat",
+            ("menu", "requests") => "rp-menu-requests",
+            ("menu", _) => "rp-menu-desktop",
+            (_, "term") => "rp-open-term",
+            (_, "web") => "rp-open-web",
+            (_, "mobile") => "rp-open-mobile",
+            (_, "files") => "rp-open-files",
+            (_, "git") => "rp-open-git",
+            (_, "board") => "rp-open-board",
+            (_, "artifacts") => "rp-open-artifacts",
+            (_, "sidechat") => "rp-open-sidechat",
+            (_, "requests") => "rp-open-requests",
+            _ => "rp-open-desktop",
+        };
+        launcher_row(
+            LauncherSpec {
+                id,
+                glyph,
+                label,
+                hint,
+                target,
+            },
+            compact,
+            palette,
+            cx,
+        )
+    };
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(S_2))
+        .child(row(
+            "term",
+            LucideIcon::Terminal,
+            "终端",
+            LauncherHint::Shortcut("T"),
+            Some(RightPanelMode::Terminal),
+            cx,
+        ))
+        .child(row(
+            "web",
+            LucideIcon::Globe,
+            "网页",
+            LauncherHint::Shortcut("P"),
+            Some(RightPanelMode::Web),
+            cx,
+        ))
+        .child(row(
+            "mobile",
+            LucideIcon::Laptop,
+            "移动设备",
+            LauncherHint::Disabled("仅这台电脑的项目"),
+            None,
+            cx,
+        ))
+        .child(div().h(px(1.0)).mx(px(S_6)).my(px(S_4)).bg(palette.line()))
+        .child(row(
+            "files",
+            LucideIcon::Folder,
+            "文件",
+            LauncherHint::Shortcut("F"),
+            Some(RightPanelMode::Files),
+            cx,
+        ))
+        .child(row(
+            "git",
+            LucideIcon::ArrowUpDown,
+            "Git",
+            LauncherHint::Shortcut("G"),
+            Some(RightPanelMode::Git),
+            cx,
+        ))
+        .child(row(
+            "board",
+            LucideIcon::LayoutGrid,
+            "看板",
+            LauncherHint::Shortcut("B"),
+            Some(RightPanelMode::Apps),
+            cx,
+        ))
+        .child(row(
+            "artifacts",
+            LucideIcon::Star,
+            "产物",
+            LauncherHint::Shortcut("A"),
+            Some(RightPanelMode::Artifacts),
+            cx,
+        ))
+        .child(row(
+            "sidechat",
+            LucideIcon::MessageSquare,
+            "侧聊",
+            LauncherHint::Shortcut("Ctrl+J"),
+            Some(RightPanelMode::SideChat),
+            cx,
+        ))
+        .child(row(
+            "requests",
+            LucideIcon::ChartColumn,
+            "请求",
+            LauncherHint::Shortcut("R"),
+            Some(RightPanelMode::Requests),
+            cx,
+        ))
+        .child(row(
+            "desktop",
+            LucideIcon::HardDrive,
+            "电脑",
+            LauncherHint::Disabled("智能体用电脑时"),
+            None,
+            cx,
+        ))
+}
+
+/// 右侧拓展栏顶栏 `+` 按钮点击后弹出的新建标签下拉菜单。
+pub fn render_new_tab_menu(palette: &FmPalette, cx: &mut Context<ArcPiShell>) -> AnyElement {
+    menu_surface(252.0, palette)
+        .child(launcher_items_column("menu", true, palette, cx))
+        .into_any_element()
 }
 
 fn render_launcher(palette: &FmPalette, cx: &mut Context<ArcPiShell>) -> AnyElement {
@@ -200,102 +352,23 @@ fn render_launcher(palette: &FmPalette, cx: &mut Context<ArcPiShell>) -> AnyElem
                 .border_1()
                 .border_color(palette.line())
                 .shadow(palette.elev_float())
-                .flex()
-                .flex_col()
-                .gap(px(S_2))
-                .child(launcher_row(
-                    "rp-open-term",
-                    LucideIcon::Terminal,
-                    "终端",
-                    LauncherHint::Shortcut("T"),
-                    Some(RightPanelMode::Terminal),
-                    palette,
-                    cx,
-                ))
-                .child(launcher_row(
-                    "rp-open-web",
-                    LucideIcon::Globe,
-                    "网页",
-                    LauncherHint::Shortcut("P"),
-                    Some(RightPanelMode::Web),
-                    palette,
-                    cx,
-                ))
-                .child(launcher_row(
-                    "rp-open-mobile",
-                    LucideIcon::Laptop,
-                    "移动设备",
-                    LauncherHint::Disabled("仅这台电脑的项目"),
-                    None,
-                    palette,
-                    cx,
-                ))
-                .child(div().h(px(1.0)).mx(px(S_6)).my(px(S_4)).bg(palette.line()))
-                .child(launcher_row(
-                    "rp-open-files",
-                    LucideIcon::Folder,
-                    "文件",
-                    LauncherHint::Shortcut("F"),
-                    Some(RightPanelMode::Files),
-                    palette,
-                    cx,
-                ))
-                .child(launcher_row(
-                    "rp-open-git",
-                    LucideIcon::ArrowUpDown,
-                    "Git",
-                    LauncherHint::Shortcut("G"),
-                    Some(RightPanelMode::Git),
-                    palette,
-                    cx,
-                ))
-                .child(launcher_row(
-                    "rp-open-board",
-                    LucideIcon::LayoutGrid,
-                    "看板",
-                    LauncherHint::Shortcut("B"),
-                    Some(RightPanelMode::Apps),
-                    palette,
-                    cx,
-                ))
-                .child(launcher_row(
-                    "rp-open-artifacts",
-                    LucideIcon::Star,
-                    "产物",
-                    LauncherHint::Shortcut("A"),
-                    Some(RightPanelMode::Artifacts),
-                    palette,
-                    cx,
-                ))
-                .child(launcher_row(
-                    "rp-open-sidechat",
-                    LucideIcon::MessageSquare,
-                    "侧聊",
-                    LauncherHint::Shortcut("Ctrl+J"),
-                    Some(RightPanelMode::SideChat),
-                    palette,
-                    cx,
-                ))
-                .child(launcher_row(
-                    "rp-open-requests",
-                    LucideIcon::ChartColumn,
-                    "请求",
-                    LauncherHint::Shortcut("R"),
-                    Some(RightPanelMode::Requests),
-                    palette,
-                    cx,
-                ))
-                .child(launcher_row(
-                    "rp-open-desktop",
-                    LucideIcon::HardDrive,
-                    "电脑",
-                    LauncherHint::Disabled("智能体用电脑时"),
-                    None,
-                    palette,
-                    cx,
-                )),
+                .child(launcher_items_column("open", false, palette, cx)),
         )
         .into_any_element()
+}
+
+fn tab_mode_icon(mode: RightPanelMode) -> LucideIcon {
+    match mode {
+        RightPanelMode::Launcher => LucideIcon::PanelRight,
+        RightPanelMode::Files => LucideIcon::Folder,
+        RightPanelMode::Apps => LucideIcon::LayoutGrid,
+        RightPanelMode::Terminal => LucideIcon::Terminal,
+        RightPanelMode::Web => LucideIcon::Globe,
+        RightPanelMode::Git => LucideIcon::ArrowUpDown,
+        RightPanelMode::Artifacts => LucideIcon::Star,
+        RightPanelMode::SideChat => LucideIcon::MessageSquare,
+        RightPanelMode::Requests => LucideIcon::ChartColumn,
+    }
 }
 
 fn render_files_browser(
@@ -303,13 +376,13 @@ fn render_files_browser(
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let browse_label = fm
-        .right_panel
-        .browse_path
-        .clone()
+    let active_tab = fm.right_panel.active_tab();
+    let browse_label = active_tab
+        .and_then(|t| t.browse_path.clone())
         .unwrap_or_else(|| "未选择项目目录".to_owned());
-    let entries = fm.right_panel.entries.clone();
-    let error = fm.right_panel.load_error.clone();
+    let entries = active_tab.map(|t| t.entries.clone()).unwrap_or_default();
+    let error = active_tab.and_then(|t| t.load_error.clone());
+    let has_error = error.is_some();
 
     div()
         .flex_1()
@@ -395,18 +468,15 @@ fn render_files_browser(
                             .child(msg),
                     )
                 })
-                .when(
-                    entries.is_empty() && fm.right_panel.load_error.is_none(),
-                    |el| {
-                        el.child(
-                            div()
-                                .p(px(S_16))
-                                .text_size(px(FS_13))
-                                .text_color(palette.text_subtle())
-                                .child("此目录为空"),
-                        )
-                    },
-                )
+                .when(entries.is_empty() && !has_error, |el| {
+                    el.child(
+                        div()
+                            .p(px(S_16))
+                            .text_size(px(FS_13))
+                            .text_color(palette.text_subtle())
+                            .child("此目录为空"),
+                    )
+                })
                 .children(entries.into_iter().enumerate().map(|(idx, item)| {
                     let is_dir = item.is_dir;
                     let next_path = item.path.clone();
@@ -579,7 +649,7 @@ fn render_placeholder(fm: &FmState, mode: RightPanelMode, palette: &FmPalette) -
         .into_any_element()
 }
 
-/// 聊天右侧拓展面板（与主内容区并排、弹簧动画宽度裁剪；拖动或静止时自适应铺满以消除边框裁剪）。
+/// 聊天右侧拓展面板（多标签页切换/关闭/新建 + 弹簧动画宽度裁剪）。
 pub fn render_right_panel(
     fm: &FmState,
     current_w: f32,
@@ -587,7 +657,14 @@ pub fn render_right_panel(
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
-    let mode = fm.right_panel.mode;
+    let mode = fm.right_panel.active_mode();
+    let active_idx = fm.right_panel.active_tab_idx;
+    let tabs_meta: Vec<(u64, RightPanelMode, String)> = fm
+        .right_panel
+        .tabs
+        .iter()
+        .map(|t| (t.id, t.mode, t.title()))
+        .collect();
     let body = match mode {
         RightPanelMode::Launcher => render_launcher(palette, cx),
         RightPanelMode::Files => render_files_browser(fm, palette, cx),
@@ -599,6 +676,9 @@ pub fn render_right_panel(
         Some(w) => inner.w(px(w)),
         None => inner.w_full(),
     };
+    let hover_bg = palette.wash();
+    let close_hover_bg = palette.wash_strong();
+    let text_hi = palette.text();
 
     div()
         .w(px(current_w.max(0.0)))
@@ -613,56 +693,141 @@ pub fn render_right_panel(
         .flex_col()
         .child(
             inner
-                // 顶栏（左 `+` 与当前标签，右保留收起按钮）
+                // 顶栏（左 `+` · 中间可滚动多标签条 · 右收起按钮）
                 .child(
                     div()
                         .h(px(44.0))
                         .w_full()
-                        .px(px(S_12))
+                        .px(px(S_8))
                         .border_b_1()
                         .border_color(palette.line())
                         .flex()
                         .flex_none()
                         .items_center()
-                        .justify_between()
-                        .gap(px(S_8))
+                        .gap(px(S_6))
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(S_6))
-                                .child(
-                                    icon_button(
-                                        "rp-new-launcher",
-                                        LucideIcon::Plus,
-                                        IconButtonSize::Medium,
-                                        mode == RightPanelMode::Launcher,
-                                        true,
-                                        palette,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.fm.set_right_panel_mode(RightPanelMode::Launcher);
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .when(mode != RightPanelMode::Launcher, |el| {
-                                    el.child(
-                                        div()
-                                            .px(px(S_8))
-                                            .py(px(3.0))
-                                            .rounded(px(R_8))
-                                            .bg(palette.wash_strong())
-                                            .text_size(px(FS_12))
-                                            .font_weight(FW_STRONG)
-                                            .text_color(palette.text())
-                                            .child(mode.label()),
-                                    )
-                                }),
+                            icon_button(
+                                "rp-new-launcher",
+                                LucideIcon::Plus,
+                                IconButtonSize::Medium,
+                                matches!(fm.overlay, Some(FmOverlay::RightPanelNewTabMenu)),
+                                true,
+                                palette,
+                            )
+                            .on_click(cx.listener(
+                                |this, ev: &gpui::ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    if matches!(
+                                        this.fm.overlay,
+                                        Some(FmOverlay::RightPanelNewTabMenu)
+                                    ) {
+                                        this.fm.overlay = None;
+                                        this.fm.menu_anchor = None;
+                                    } else {
+                                        let pos = ev.position();
+                                        this.fm.menu_anchor =
+                                            Some((f32::from(pos.x), f32::from(pos.y)));
+                                        this.fm.overlay = Some(FmOverlay::RightPanelNewTabMenu);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
                         )
                         .child(
-                            div().flex().items_center().gap(px(S_4)).child(
+                            div()
+                                .id("rp-tabs-scroll")
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .overflow_x_scroll()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_4))
+                                .children(tabs_meta.into_iter().enumerate().map(
+                                    |(idx, (tab_id, tab_mode, title))| {
+                                        let is_active = idx == active_idx;
+                                        let grp: SharedString =
+                                            format!("rp-tab-grp-{tab_id}").into();
+                                        let icon_color = if is_active {
+                                            palette.text()
+                                        } else {
+                                            palette.text_subtle()
+                                        };
+                                        div()
+                                            .id(SharedString::from(format!("rp-tab-{tab_id}")))
+                                            .group(grp.clone())
+                                            .h(px(28.0))
+                                            .max_w(px(136.0))
+                                            .flex_none()
+                                            .pl(px(S_8))
+                                            .pr(px(S_4))
+                                            .rounded(px(R_8))
+                                            .bg(if is_active {
+                                                palette.wash_strong()
+                                            } else {
+                                                palette.clear().into()
+                                            })
+                                            .text_size(px(FS_12))
+                                            .font_weight(if is_active {
+                                                FW_STRONG
+                                            } else {
+                                                gpui::FontWeight::NORMAL
+                                            })
+                                            .text_color(if is_active {
+                                                palette.text()
+                                            } else {
+                                                palette.text_muted()
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(S_6))
+                                            .cursor_pointer()
+                                            .when(!is_active, |el| {
+                                                el.hover(move |s| {
+                                                    s.bg(hover_bg).text_color(text_hi)
+                                                })
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.fm.select_right_panel_tab(idx);
+                                                cx.notify();
+                                            }))
+                                            .child(icon(tab_mode_icon(tab_mode), 13.0, icon_color))
+                                            .child(div().min_w_0().truncate().child(title))
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "rp-tab-close-{tab_id}"
+                                                    )))
+                                                    .size(px(16.0))
+                                                    .flex_none()
+                                                    .rounded(px(4.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .when(!is_active, |el| {
+                                                        el.invisible()
+                                                            .group_hover(grp, |s| s.visible())
+                                                    })
+                                                    .hover(move |s| s.bg(close_hover_bg))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.fm.close_right_panel_tab(idx);
+                                                        if !this.fm.right_panel.open {
+                                                            this.right_panel_drag = None;
+                                                        }
+                                                        cx.notify();
+                                                    }))
+                                                    .child(icon(
+                                                        LucideIcon::X,
+                                                        11.0,
+                                                        palette.text_subtle(),
+                                                    )),
+                                            )
+                                    },
+                                )),
+                        )
+                        .child(
+                            div().flex_none().flex().items_center().child(
                                 icon_button(
                                     "rp-close-btn",
                                     LucideIcon::PanelRight,
@@ -674,6 +839,13 @@ pub fn render_right_panel(
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.right_panel_drag = None;
+                                        if matches!(
+                                            this.fm.overlay,
+                                            Some(FmOverlay::RightPanelNewTabMenu)
+                                        ) {
+                                            this.fm.overlay = None;
+                                            this.fm.menu_anchor = None;
+                                        }
                                         this.fm.close_right_panel();
                                         cx.notify();
                                     },
