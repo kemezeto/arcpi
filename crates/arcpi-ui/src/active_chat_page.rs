@@ -1,6 +1,6 @@
 use gpui::{
     canvas, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, svg, Animation,
-    AnimationExt as _, Context, ScrollHandle, SharedString, Window,
+    AnimationExt as _, ClipboardItem, Context, ScrollHandle, SharedString, Window,
 };
 use std::time::Duration;
 
@@ -273,11 +273,15 @@ pub fn render_active_chat_page(
                                                 true,
                                                 &palette,
                                             )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.fm.chat_reply_focused = true;
-                                                copy_toast(this, "Mock：编辑历史输入占位");
-                                                cx.notify();
-                                            })),
+                                            .on_click({
+                                                let edit_text = forward_text_base.clone();
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.fm.chat_reply_input.set_value(edit_text.clone());
+                                                    this.fm.chat_reply_focused = true;
+                                                    this.fm.new_chat.focused = false;
+                                                    cx.notify();
+                                                })
+                                            }),
                                         )
                                         .child(
                                             icon_button(
@@ -288,10 +292,16 @@ pub fn render_active_chat_page(
                                                 true,
                                                 &palette,
                                             )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                copy_toast(this, "Mock：已复制用户输入");
-                                                cx.notify();
-                                            })),
+                                            .on_click({
+                                                let copy_text = forward_text_base.clone();
+                                                cx.listener(move |this, _, _, cx| {
+                                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                                        copy_text.clone(),
+                                                    ));
+                                                    copy_toast(this, "已复制用户输入");
+                                                    cx.notify();
+                                                })
+                                            }),
                                         )
                                         .child(
                                             icon_button(
@@ -416,10 +426,20 @@ pub fn render_active_chat_page(
                                                 true,
                                                 &palette,
                                             )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                copy_toast(this, "Mock：已复制输出内容");
-                                                cx.notify();
-                                            })),
+                                            .on_click({
+                                                let copy_text = parts
+                                                    .iter()
+                                                    .map(|(_, text)| text.as_str())
+                                                    .collect::<Vec<_>>()
+                                                    .join("\n");
+                                                cx.listener(move |this, _, _, cx| {
+                                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                                        copy_text.clone(),
+                                                    ));
+                                                    copy_toast(this, "已复制输出内容");
+                                                    cx.notify();
+                                                })
+                                            }),
                                         )
                                         .child(
                                             icon_button(
@@ -457,7 +477,7 @@ pub fn render_active_chat_page(
                                                 &palette,
                                             )
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                copy_toast(this, "Mock：分叉对话占位");
+                                                copy_toast(this, "分叉对话暂未接入");
                                                 cx.notify();
                                             })),
                                         )

@@ -1,7 +1,10 @@
 mod runtime;
 
 use std::borrow::Cow;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use arcpi_contract::{AgentKind, AppResult, PermissionMode};
 use arcpi_core::AppCore;
@@ -14,6 +17,7 @@ use gpui::{
     TitlebarOptions, WindowBounds, WindowOptions,
 };
 use runtime::ProcessRuntimeBridge;
+use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::EnvFilter;
 
 const BRAND_LOGO_ASSET: &str = "brand/arcpi-logo.svg";
@@ -61,8 +65,72 @@ impl AssetSource for ArcPiAssetSource {
     }
 }
 
+#[derive(Clone)]
+struct SharedLogFile(Arc<Mutex<File>>);
+
+struct LogFileHandle(Arc<Mutex<File>>);
+
+impl Write for LogFileHandle {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut file = self
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("log lock poisoned"))?;
+        file.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut file = self
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("log lock poisoned"))?;
+        file.flush()
+    }
+}
+
+impl<'a> MakeWriter<'a> for SharedLogFile {
+    type Writer = LogFileHandle;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        LogFileHandle(Arc::clone(&self.0))
+    }
+}
+
+fn log_file_path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    Some(base.join("ArcPi").join("logs").join("arcpi.log"))
+}
+
+fn open_log_file(path: &std::path::Path) -> io::Result<File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() >= MAX_LOG_BYTES {
+            let rotated = path.with_extension("log.1");
+            let _ = std::fs::remove_file(&rotated);
+            let _ = std::fs::rename(path, rotated);
+        }
+    }
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
 fn init_logging() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    if let Some(path) = log_file_path() {
+        if let Ok(file) = open_log_file(&path) {
+            let writer = SharedLogFile(Arc::new(Mutex::new(file)));
+            tracing_subscriber::fmt()
+                .json()
+                .with_env_filter(filter)
+                .with_writer(writer)
+                .init();
+            return;
+        }
+    }
     tracing_subscriber::fmt()
         .json()
         .with_env_filter(filter)

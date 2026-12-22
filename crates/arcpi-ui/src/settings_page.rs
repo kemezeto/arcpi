@@ -492,7 +492,7 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::Undo2,
                         "全部重置为默认值",
-                        Some("恢复本页与各模块的默认 Mock 偏好"),
+                        Some("恢复本页与各模块的默认偏好"),
                         false,
                         palette,
                         button(
@@ -870,7 +870,7 @@ fn render_category_body(
             vec![setting_row(
                 LucideIcon::Brain,
                 "跨会话项目记忆",
-                Some("按项目维度保留会话摘要与偏好（Mock 开关）"),
+                Some("按项目维度保留会话摘要与偏好（本地偏好）"),
                 false,
                 palette,
                 switch(
@@ -922,8 +922,8 @@ fn render_category_body(
             vec![(
                 LucideIcon::ChartColumn,
                 "Token 与会话统计",
-                "后续接入真实 Agent 流后在此汇总各模型消耗",
-                keycap("Mock", palette).into_any_element(),
+                "尚未接入真实用量统计",
+                keycap("未接入", palette).into_any_element(),
             )],
             palette,
         ),

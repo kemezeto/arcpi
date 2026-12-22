@@ -125,7 +125,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             false,
             Box::new(|this| {
                 this.fm.toast = Some(ToastNotice {
-                    message: "Mock：已打开文件/照片选择".to_owned(),
+                    message: "文件/照片选择暂未接入".to_owned(),
                     can_undo: false,
                 });
             }),
@@ -138,7 +138,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             false,
             Box::new(|this| {
                 this.fm.toast = Some(ToastNotice {
-                    message: "Mock：已添加目录上下文".to_owned(),
+                    message: "目录上下文暂未接入".to_owned(),
                     can_undo: false,
                 });
             }),
@@ -151,7 +151,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             false,
             Box::new(|this| {
                 this.fm.toast = Some(ToastNotice {
-                    message: "Mock：已添加产物引用".to_owned(),
+                    message: "产物引用暂未接入".to_owned(),
                     can_undo: false,
                 });
             }),
