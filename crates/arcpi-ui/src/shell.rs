@@ -9,9 +9,9 @@ use crate::components::{
     segmented_track, side_rule, ButtonSize, ButtonVariant, IconButtonSize,
 };
 use crate::fm_state::{
-    clamp_menu_pos, AuxiliaryPanel, FmOverlay, FmState, HostKind, MockEntry, PaletteTarget,
-    ProjectSortMode, SessionSortMode, SidebarSectionConfig, SidebarSectionId, SortDir, SortField,
-    TabKind, TabStripPlace, ViewMode,
+    clamp_menu_pos, ApprovalMode, AuxiliaryPanel, FmOverlay, FmState, HostKind, MockEntry,
+    PaletteTarget, ProjectSortMode, SessionSortMode, SidebarSectionConfig, SidebarSectionId,
+    SortDir, SortField, TabKind, TabStripPlace, ViewMode, AGENT_MODEL_PRESETS,
 };
 use crate::fm_views::{
     render_alt_view, render_details_view, render_entry_icon, render_folder_icon,
@@ -19,6 +19,7 @@ use crate::fm_views::{
 };
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::TextFieldState;
+use crate::new_chat_page::render_new_chat_page;
 use crate::runtime::SessionRuntime;
 use crate::settings_page::{render_settings_page, render_tab_strip_layout_choices};
 use crate::theme::{
@@ -109,12 +110,14 @@ impl ArcPiShell {
         _cx: &mut Context<Self>,
     ) -> Self {
         let mode = core.get_theme().unwrap_or(ThemeMode::Dark);
+        let mut fm = FmState::new();
+        fm.open_new_chat_tab(Some(101));
         Self {
             core,
             _runtime: runtime,
             focus_handle,
             theme: ArkeTheme::from_mode(mode),
-            fm: FmState::new(),
+            fm,
         }
     }
 
@@ -324,6 +327,21 @@ impl ArcPiShell {
             }
             input.apply_keystroke(key, ev.keystroke.key_char.as_deref(), ctrl, alt);
             self.fm.overlay = Some(FmOverlay::NewFolderModal { input });
+            cx.notify();
+            return;
+        }
+
+        if self.fm.active_tab().kind == TabKind::NewChat && self.fm.new_chat.focused {
+            if key == "enter" && !ev.keystroke.modifiers.shift {
+                self.fm.submit_new_chat_draft();
+            } else {
+                self.fm.new_chat.input.apply_keystroke(
+                    key,
+                    ev.keystroke.key_char.as_deref(),
+                    ctrl,
+                    alt,
+                );
+            }
             cx.notify();
             return;
         }
@@ -1235,9 +1253,7 @@ impl ArcPiShell {
                                             .on_click(
                                                 cx.listener(move |this, _, _, cx| {
                                                     cx.stop_propagation();
-                                                    this.fm.create_session_in_project(
-                                                        proj_id, "Codex",
-                                                    );
+                                                    this.fm.open_new_chat_tab(Some(proj_id));
                                                     cx.notify();
                                                 }),
                                             ),
@@ -1594,8 +1610,11 @@ impl ArcPiShell {
             .h_full()
             .rounded(px(R_PAPER))
             .bg(palette.surface())
-            .when(show_active_ring, |el| {
-                el.border_1().border_color(palette.signal_line())
+            .border_1()
+            .border_color(if show_active_ring {
+                palette.signal_line()
+            } else {
+                palette.line()
             })
             .overflow_hidden()
             .flex()
@@ -1649,6 +1668,17 @@ impl ArcPiShell {
                         let tab_icon = if tab.kind == TabKind::Settings {
                             icon(
                                 LucideIcon::Settings,
+                                14.0,
+                                if is_active {
+                                    palette.text()
+                                } else {
+                                    palette.text_subtle()
+                                },
+                            )
+                            .into_any_element()
+                        } else if tab.kind == TabKind::NewChat {
+                            icon(
+                                LucideIcon::MessageSquare,
                                 14.0,
                                 if is_active {
                                     palette.text()
@@ -1764,7 +1794,8 @@ impl ArcPiShell {
                             &palette,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_palette(false, cx);
+                            this.fm.open_new_chat_tab(None);
+                            cx.notify();
                         })),
                     ),
             )
@@ -2264,6 +2295,199 @@ impl ArcPiShell {
         let prefs = self.fm.prefs_for(&cur_path);
 
         let content = match overlay {
+            FmOverlay::NewChatApprovalMenu => menu_surface(244.0, &palette)
+                .child(
+                    div()
+                        .px(px(S_8))
+                        .py(px(S_4))
+                        .text_size(px(FS_12))
+                        .font_weight(FW_STRONG)
+                        .text_color(palette.text_subtle())
+                        .child("审批模式"),
+                )
+                .children(ApprovalMode::ALL.into_iter().map(|mode| {
+                    menu_row(
+                        format!("nc-appr-opt-{}", mode.label()),
+                        mode.label(),
+                        Some(LucideIcon::Shield),
+                        self.fm.new_chat.approval == mode,
+                        None,
+                        &palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.fm.new_chat.approval = mode;
+                        this.fm.overlay = None;
+                        this.fm.menu_anchor = None;
+                        cx.notify();
+                    }))
+                }))
+                .into_any_element(),
+            FmOverlay::NewChatModelMenu => menu_surface(248.0, &palette)
+                .child(
+                    div()
+                        .px(px(S_8))
+                        .py(px(S_4))
+                        .text_size(px(FS_12))
+                        .font_weight(FW_STRONG)
+                        .text_color(palette.text_subtle())
+                        .child("选择 Agent 与模型"),
+                )
+                .children(AGENT_MODEL_PRESETS.into_iter().map(|(agent, model)| {
+                    let selected =
+                        self.fm.new_chat.agent == agent && self.fm.new_chat.model_label == model;
+                    let lower = agent.to_lowercase();
+                    let agent_color = if lower.contains("claude") {
+                        rgb(0xd97757)
+                    } else if lower.contains("pi") {
+                        rgb(0xa78bfa)
+                    } else {
+                        palette.text_muted()
+                    };
+                    div()
+                        .id(SharedString::from(format!("nc-model-opt-{model}")))
+                        .h(px(30.0))
+                        .px(px(S_8))
+                        .rounded(px(R_8))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(S_8))
+                        .bg(if selected {
+                            palette.selection()
+                        } else {
+                            palette.clear().into()
+                        })
+                        .text_size(px(FS_13))
+                        .text_color(palette.text())
+                        .cursor_pointer()
+                        .when(!selected, |el| el.hover(|s| s.bg(palette.wash())))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.new_chat.agent = agent.to_owned();
+                            this.fm.new_chat.model_label = model.to_owned();
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_8))
+                                .child(
+                                    svg()
+                                        .path(agent_icon_path(agent))
+                                        .size(px(14.0))
+                                        .flex_none()
+                                        .text_color(agent_color),
+                                )
+                                .child(model),
+                        )
+                        .when(selected, |el| {
+                            el.child(icon(LucideIcon::SquareCheck, 13.0, palette.signal()))
+                        })
+                }))
+                .into_any_element(),
+            FmOverlay::NewChatHostMenu => menu_surface(180.0, &palette)
+                .child(
+                    div()
+                        .px(px(S_8))
+                        .py(px(S_4))
+                        .text_size(px(FS_12))
+                        .font_weight(FW_STRONG)
+                        .text_color(palette.text_subtle())
+                        .child("运行环境"),
+                )
+                .children([HostKind::ThisPc, HostKind::Wsl].into_iter().map(|host| {
+                    let label = match host {
+                        HostKind::ThisPc => "本机",
+                        HostKind::Wsl => "WSL",
+                    };
+                    menu_row(
+                        format!("nc-host-opt-{label}"),
+                        label,
+                        Some(match host {
+                            HostKind::ThisPc => LucideIcon::Laptop,
+                            HostKind::Wsl => LucideIcon::Terminal,
+                        }),
+                        self.fm.new_chat.host == host,
+                        None,
+                        &palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.fm.new_chat.host = host;
+                        if let Some(pid) = this.fm.new_chat.project_id {
+                            if this
+                                .fm
+                                .host_project_by_id(pid)
+                                .is_some_and(|p| p.host != host)
+                            {
+                                this.fm.new_chat.project_id = this
+                                    .fm
+                                    .host_projects
+                                    .iter()
+                                    .find(|p| p.host == host && !p.archived)
+                                    .map(|p| p.id);
+                            }
+                        }
+                        this.fm.overlay = None;
+                        this.fm.menu_anchor = None;
+                        cx.notify();
+                    }))
+                }))
+                .into_any_element(),
+            FmOverlay::NewChatProjectMenu => {
+                let projects: Vec<(u64, String, HostKind)> = self
+                    .fm
+                    .host_projects
+                    .iter()
+                    .filter(|p| !p.archived)
+                    .map(|p| (p.id, p.name.clone(), p.host))
+                    .collect();
+                menu_surface(228.0, &palette)
+                    .child(
+                        div()
+                            .px(px(S_8))
+                            .py(px(S_4))
+                            .text_size(px(FS_12))
+                            .font_weight(FW_STRONG)
+                            .text_color(palette.text_subtle())
+                            .child("关联项目"),
+                    )
+                    .child(
+                        menu_row(
+                            "nc-proj-none",
+                            "无项目",
+                            Some(LucideIcon::Folder),
+                            self.fm.new_chat.project_id.is_none(),
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.new_chat.project_id = None;
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            cx.notify();
+                        })),
+                    )
+                    .children(projects.into_iter().map(|(pid, name, host)| {
+                        menu_row(
+                            format!("nc-proj-opt-{pid}"),
+                            name,
+                            Some(LucideIcon::Folder),
+                            self.fm.new_chat.project_id == Some(pid),
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.new_chat.project_id = Some(pid);
+                            this.fm.new_chat.host = host;
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            cx.notify();
+                        }))
+                    }))
+                    .into_any_element()
+            }
             FmOverlay::LayoutMenu => menu_surface(204.0, &palette)
                 .child(
                     div()
@@ -2353,9 +2577,7 @@ impl ArcPiShell {
                             &palette,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.fm.create_session_in_project(pid, "Codex");
-                            this.fm.overlay = None;
-                            this.fm.menu_anchor = None;
+                            this.fm.open_new_chat_tab(Some(pid));
                             cx.notify();
                         })),
                     )
@@ -3039,6 +3261,10 @@ impl ArcPiShell {
             FmOverlay::SortMenu => Some((216.0, 132.0)),
             FmOverlay::ViewMenu => Some((216.0, 162.0)),
             FmOverlay::LayoutMenu => Some((204.0, 128.0)),
+            FmOverlay::NewChatApprovalMenu => Some((244.0, 134.0)),
+            FmOverlay::NewChatModelMenu => Some((248.0, 166.0)),
+            FmOverlay::NewChatHostMenu => Some((180.0, 102.0)),
+            FmOverlay::NewChatProjectMenu => Some((228.0, 220.0)),
             FmOverlay::SearchOptions => Some((256.0, 98.0)),
             _ => None,
         };
@@ -3143,7 +3369,7 @@ impl Render for ArcPiShell {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &NewTab, _, cx| {
-                this.fm.open_new_tab("主页");
+                this.fm.open_new_chat_tab(None);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenPalette, _, cx| {
@@ -3216,9 +3442,39 @@ impl Render for ArcPiShell {
                             .when(self.fm.settings_open, |el| {
                                 el.child(render_settings_page(&self.fm, self.theme, palette, cx))
                             })
-                            .when(!self.fm.settings_open, |el| {
-                                el.child(self.render_workspace(palette, cx))
-                            }),
+                            .when(
+                                !self.fm.settings_open
+                                    && self.fm.active_tab().kind == TabKind::NewChat,
+                                |el| {
+                                    el.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .min_h_0()
+                                            .w_full()
+                                            .flex()
+                                            .gap(px(PAPER_GAP))
+                                            .pr(px(PAPER_GAP))
+                                            .pb(px(PAPER_GAP))
+                                            .child(render_new_chat_page(&self.fm, palette, cx))
+                                            .when(
+                                                self.fm.aux_panel == AuxiliaryPanel::Preview,
+                                                |el| {
+                                                    let sel = self.fm.selected_entry();
+                                                    el.child(render_preview_panel(
+                                                        sel.as_ref(),
+                                                        &palette,
+                                                    ))
+                                                },
+                                            ),
+                                    )
+                                },
+                            )
+                            .when(
+                                !self.fm.settings_open
+                                    && self.fm.active_tab().kind != TabKind::NewChat,
+                                |el| el.child(self.render_workspace(palette, cx)),
+                            ),
                     ),
             )
             .when_some(self.render_overlay(window, palette, cx), |el, ov| {

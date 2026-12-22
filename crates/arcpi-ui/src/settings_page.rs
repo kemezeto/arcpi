@@ -69,6 +69,8 @@ pub fn render_settings_page(
                 .size_full()
                 .rounded(px(R_PAPER))
                 .bg(palette.surface())
+                .border_1()
+                .border_color(palette.line())
                 .overflow_hidden()
                 .flex()
                 // 左侧设置分类导航栏（直接落在统一 paper/surface 上，仅右侧 1px hairline 分割，对齐 Arke settings_panel.rs）

@@ -1,0 +1,442 @@
+use gpui::{div, prelude::*, px, rgb, svg, Context};
+
+use crate::components::{icon, icon_button, IconButtonSize};
+use crate::fm_state::{AuxiliaryPanel, FmOverlay, FmState, HostKind};
+use crate::fm_views::render_folder_icon;
+use crate::icons::{agent_icon_path, LucideIcon};
+use crate::shell::ArcPiShell;
+use crate::theme::{
+    FmPalette, FS_12, FS_13, FS_14, FW_STRONG, R_8, R_FULL, R_PAPER, S_12, S_16, S_20, S_24, S_4,
+    S_6, S_8,
+};
+
+/// 新建对话页（精简居中任务卡片；按需去掉「对话/工作流」与「接着上次继续」，外围保留极细 1px 边框）。
+pub fn render_new_chat_page(
+    fm: &FmState,
+    palette: FmPalette,
+    cx: &mut Context<ArcPiShell>,
+) -> impl IntoElement {
+    let draft = &fm.new_chat;
+    let has_text = !draft.input.value.trim().is_empty();
+    let input_text = if draft.input.value.is_empty() {
+        "描述一个任务...".to_owned()
+    } else if draft.focused {
+        format!("{}|", draft.input.value)
+    } else {
+        draft.input.value.clone()
+    };
+
+    let lower_agent = draft.agent.to_lowercase();
+    let agent_color = if lower_agent.contains("claude") {
+        rgb(0xd97757)
+    } else if lower_agent.contains("pi") {
+        rgb(0xa78bfa)
+    } else {
+        palette.text_muted()
+    };
+
+    let project_label = draft
+        .project_id
+        .and_then(|pid| fm.host_project_by_id(pid))
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "无项目".to_owned());
+
+    let host_label = match draft.host {
+        HostKind::ThisPc => "本机",
+        HostKind::Wsl => "WSL",
+    };
+    let host_icon = match draft.host {
+        HostKind::ThisPc => LucideIcon::Laptop,
+        HostKind::Wsl => LucideIcon::Terminal,
+    };
+
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .size_full()
+        .rounded(px(R_PAPER))
+        .bg(palette.surface())
+        .border_1()
+        .border_color(palette.line())
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        // 右上角极简图标区
+        .child(
+            div()
+                .w_full()
+                .px(px(S_16))
+                .pt(px(S_12))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_end()
+                .gap(px(S_4))
+                .child(icon_button(
+                    "nc-top-grid",
+                    LucideIcon::LayoutGrid,
+                    IconButtonSize::Medium,
+                    false,
+                    true,
+                    &palette,
+                ))
+                .child(
+                    icon_button(
+                        "nc-top-folder",
+                        LucideIcon::Folder,
+                        IconButtonSize::Medium,
+                        false,
+                        true,
+                        &palette,
+                    )
+                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        let pos = ev.position();
+                        this.fm.menu_anchor = Some((f32::from(pos.x), f32::from(pos.y)));
+                        this.fm.overlay = Some(FmOverlay::NewChatProjectMenu);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    icon_button(
+                        "nc-top-panel",
+                        LucideIcon::PanelRight,
+                        IconButtonSize::Medium,
+                        fm.aux_panel == AuxiliaryPanel::Preview,
+                        true,
+                        &palette,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.fm.aux_panel = if this.fm.aux_panel == AuxiliaryPanel::Preview {
+                            AuxiliaryPanel::None
+                        } else {
+                            AuxiliaryPanel::Preview
+                        };
+                        cx.notify();
+                    })),
+                ),
+        )
+        // 中央垂直居中：问候语 + 任务输入卡 + 精简元信息栏（仅左侧主机与项目）
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .px(px(S_24))
+                .pb(px(56.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(680.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(S_20))
+                        .child(
+                            div()
+                                .text_size(px(28.0))
+                                .font_weight(FW_STRONG)
+                                .text_color(palette.text())
+                                .child("早上好"),
+                        )
+                        .child(
+                            // 外层一体式托盘：上方纯白/亮面输入卡 + 下方微 tinted 底座（含「本机 / 项目」），对齐参考图
+                            div()
+                                .w_full()
+                                .rounded(px(16.0))
+                                .bg(palette.segment_track())
+                                .border_1()
+                                .border_color(if draft.focused {
+                                    palette.line_strong()
+                                } else {
+                                    palette.line()
+                                })
+                                .overflow_hidden()
+                                .flex()
+                                .flex_col()
+                                // 内层任务输入主卡片（圆角下沿嵌入托盘底座）
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .rounded(px(15.0))
+                                        .bg(if palette.is_dark {
+                                            palette.card()
+                                        } else {
+                                            palette.overlay()
+                                        })
+                                        .border_b_1()
+                                        .border_color(palette.line())
+                                        .px(px(S_16))
+                                        .pt(px(14.0))
+                                        .pb(px(S_12))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(S_16))
+                                        .child(
+                                            div()
+                                                .id("nc-prompt-input")
+                                                .w_full()
+                                                .min_h(px(58.0))
+                                                .text_size(px(FS_14))
+                                                .text_color(if has_text {
+                                                    palette.text()
+                                                } else {
+                                                    palette.text_subtle()
+                                                })
+                                                .cursor_text()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.fm.new_chat.focused = true;
+                                                    this.fm.search_focused = false;
+                                                    this.fm.settings.search_focused = false;
+                                                    this.fm.overlay = None;
+                                                    cx.notify();
+                                                }))
+                                                .child(input_text),
+                                        )
+                                        // 卡片底部操作栏：左（+ / 审批模式）· 右（Agent 模型 / 发送按钮）
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(S_8))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(S_4))
+                                                        .child(icon_button(
+                                                            "nc-attach-btn",
+                                                            LucideIcon::Plus,
+                                                            IconButtonSize::Medium,
+                                                            false,
+                                                            true,
+                                                            &palette,
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .id("nc-approval-btn")
+                                                                .h(px(26.0))
+                                                                .px(px(S_8))
+                                                                .rounded(px(R_8))
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(S_6))
+                                                                .text_size(px(FS_13))
+                                                                .text_color(palette.text_muted())
+                                                                .cursor_pointer()
+                                                                .hover(|s| {
+                                                                    s.bg(palette.wash())
+                                                                        .text_color(palette.text())
+                                                                })
+                                                                .on_click(cx.listener(
+                                                                    |this,
+                                                                     ev: &gpui::ClickEvent,
+                                                                     _,
+                                                                     cx| {
+                                                                        cx.stop_propagation();
+                                                                        let pos = ev.position();
+                                                                        this.fm.menu_anchor = Some((
+                                                                            f32::from(pos.x),
+                                                                            f32::from(pos.y),
+                                                                        ));
+                                                                        this.fm.overlay = match this.fm.overlay {
+                                                                            Some(FmOverlay::NewChatApprovalMenu) => None,
+                                                                            _ => Some(FmOverlay::NewChatApprovalMenu),
+                                                                        };
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child(icon(
+                                                                    LucideIcon::Shield,
+                                                                    14.0,
+                                                                    palette.text_subtle(),
+                                                                ))
+                                                                .child(draft.approval.label()),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(S_8))
+                                                        .child(
+                                                            div()
+                                                                .id("nc-model-btn")
+                                                                .h(px(26.0))
+                                                                .px(px(S_8))
+                                                                .rounded(px(R_8))
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(S_6))
+                                                                .text_size(px(FS_13))
+                                                                .text_color(palette.text())
+                                                                .cursor_pointer()
+                                                                .hover(|s| s.bg(palette.wash()))
+                                                                .on_click(cx.listener(
+                                                                    |this,
+                                                                     ev: &gpui::ClickEvent,
+                                                                     _,
+                                                                     cx| {
+                                                                        cx.stop_propagation();
+                                                                        let pos = ev.position();
+                                                                        this.fm.menu_anchor = Some((
+                                                                            f32::from(pos.x),
+                                                                            f32::from(pos.y),
+                                                                        ));
+                                                                        this.fm.overlay = match this.fm.overlay {
+                                                                            Some(FmOverlay::NewChatModelMenu) => None,
+                                                                            _ => Some(FmOverlay::NewChatModelMenu),
+                                                                        };
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child(
+                                                                    svg()
+                                                                        .path(agent_icon_path(
+                                                                            &draft.agent,
+                                                                        ))
+                                                                        .size(px(14.0))
+                                                                        .flex_none()
+                                                                        .text_color(agent_color),
+                                                                )
+                                                                .child(draft.model_label.clone())
+                                                                .child(icon(
+                                                                    LucideIcon::ChevronDown,
+                                                                    12.0,
+                                                                    palette.text_subtle(),
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id("nc-send-btn")
+                                                                .size(px(28.0))
+                                                                .rounded(px(R_FULL))
+                                                                .bg(if has_text {
+                                                                    palette.signal()
+                                                                } else {
+                                                                    palette.wash_strong()
+                                                                })
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .when(has_text, |el| {
+                                                                    el.cursor_pointer()
+                                                                })
+                                                                .on_click(cx.listener(
+                                                                    |this, _, _, cx| {
+                                                                        if this
+                                                                            .fm
+                                                                            .submit_new_chat_draft()
+                                                                            .is_some()
+                                                                        {
+                                                                            cx.notify();
+                                                                        }
+                                                                    },
+                                                                ))
+                                                                .child(icon(
+                                                                    LucideIcon::ArrowUp,
+                                                                    14.0,
+                                                                    if has_text {
+                                                                        palette.on_accent
+                                                                    } else {
+                                                                        palette.text_disabled()
+                                                                    },
+                                                                )),
+                                                        ),
+                                                ),
+                                        ),
+                                )
+                                // 托盘底座元信息行（内嵌于一体式浅底托盘中，仅保留主机与项目）
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .px(px(S_12))
+                                        .py(px(S_8))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(S_12))
+                                        .child(
+                                            div()
+                                                .id("nc-host-btn")
+                                                .h(px(24.0))
+                                                .px(px(S_6))
+                                                .rounded(px(R_8))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(S_6))
+                                                .text_size(px(FS_12))
+                                                .text_color(palette.text_muted())
+                                                .cursor_pointer()
+                                                .hover(|s| {
+                                                    s.bg(palette.wash()).text_color(palette.text())
+                                                })
+                                                .on_click(cx.listener(
+                                                    |this, ev: &gpui::ClickEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let pos = ev.position();
+                                                        this.fm.menu_anchor = Some((
+                                                            f32::from(pos.x),
+                                                            f32::from(pos.y),
+                                                        ));
+                                                        this.fm.overlay = match this.fm.overlay {
+                                                            Some(FmOverlay::NewChatHostMenu) => {
+                                                                None
+                                                            }
+                                                            _ => Some(FmOverlay::NewChatHostMenu),
+                                                        };
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                                .child(icon(host_icon, 13.0, palette.text_subtle()))
+                                                .child(host_label),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("nc-project-btn")
+                                                .h(px(24.0))
+                                                .px(px(S_6))
+                                                .rounded(px(R_8))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(S_6))
+                                                .text_size(px(FS_12))
+                                                .text_color(palette.text_muted())
+                                                .cursor_pointer()
+                                                .hover(|s| {
+                                                    s.bg(palette.wash()).text_color(palette.text())
+                                                })
+                                                .on_click(cx.listener(
+                                                    |this, ev: &gpui::ClickEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let pos = ev.position();
+                                                        this.fm.menu_anchor = Some((
+                                                            f32::from(pos.x),
+                                                            f32::from(pos.y),
+                                                        ));
+                                                        this.fm.overlay = match this.fm.overlay {
+                                                            Some(FmOverlay::NewChatProjectMenu) => {
+                                                                None
+                                                            }
+                                                            _ => {
+                                                                Some(FmOverlay::NewChatProjectMenu)
+                                                            }
+                                                        };
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                                .child(render_folder_icon(&palette, 13.0, false))
+                                                .child(project_label),
+                                        ),
+                                ),
+                        ),
+                ),
+        )
+}

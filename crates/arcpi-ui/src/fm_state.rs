@@ -140,10 +140,10 @@ impl MockEntry {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TabStripPlace {
-    /// 标签栏在标题栏下方独立成一行（默认）。
-    #[default]
+    /// 标签栏在标题栏下方独立成一行。
     OwnRow,
-    /// 标签栏嵌入顶部 48px 标题栏中，释放垂直空间。
+    /// 标签栏嵌入顶部 48px 标题栏中，释放垂直空间（默认）。
+    #[default]
     TitleBar,
 }
 
@@ -169,7 +169,69 @@ impl TabStripPlace {
 pub enum TabKind {
     #[default]
     Workspace,
+    NewChat,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ApprovalMode {
+    /// 默认手动审批（遵守 P8：严禁默认跳过审批）。
+    #[default]
+    Manual,
+    Auto,
+    ReadOnly,
+}
+
+impl ApprovalMode {
+    pub const ALL: [Self; 3] = [Self::Manual, Self::Auto, Self::ReadOnly];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "手动审批",
+            Self::Auto => "自动",
+            Self::ReadOnly => "只读",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Manual => "写入与命令执行前询问确认",
+            Self::Auto => "低风险操作自动继续，高风险仍拦截",
+            Self::ReadOnly => "仅分析与规划，不修改文件",
+        }
+    }
+}
+
+pub const AGENT_MODEL_PRESETS: [(&str, &str); 4] = [
+    ("Claude", "claude-opus-5.5 Medium"),
+    ("Claude", "claude-sonnet-4.5"),
+    ("Codex", "gpt-5.3-codex Medium"),
+    ("Pi", "pi-coder Default"),
+];
+
+#[derive(Debug, Clone)]
+pub struct NewChatDraft {
+    pub input: TextFieldState,
+    pub focused: bool,
+    pub host: HostKind,
+    pub project_id: Option<u64>,
+    pub approval: ApprovalMode,
+    pub agent: String,
+    pub model_label: String,
+}
+
+impl Default for NewChatDraft {
+    fn default() -> Self {
+        Self {
+            input: TextFieldState::new("描述一个任务..."),
+            focused: false,
+            host: HostKind::ThisPc,
+            project_id: Some(101),
+            approval: ApprovalMode::Manual,
+            agent: "Claude".to_owned(),
+            model_label: "claude-opus-5.5 Medium".to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +271,18 @@ impl PaneTab {
         }
     }
 
+    pub fn new_chat(id: u64) -> Self {
+        Self {
+            id,
+            kind: TabKind::NewChat,
+            path: "新对话".to_owned(),
+            agent: None,
+            history: vec!["新对话".to_owned()],
+            history_idx: 0,
+            selected: None,
+        }
+    }
+
     pub fn new_session(id: u64, project_name: &str, session_title: &str, agent: &str) -> Self {
         let path = format!("{project_name}/{session_title}");
         Self {
@@ -225,6 +299,9 @@ impl PaneTab {
     pub fn display_title(&self) -> String {
         if self.kind == TabKind::Settings {
             return "设置".to_owned();
+        }
+        if self.kind == TabKind::NewChat {
+            return "新对话".to_owned();
         }
         if self.agent.is_some() {
             if let Some((_, title)) = self.path.rsplit_once('/') {
@@ -695,7 +772,7 @@ impl Default for SettingsState {
             active: SettingsCategory::General,
             search: TextFieldState::new("查找设置"),
             search_focused: false,
-            tab_strip_place: TabStripPlace::OwnRow,
+            tab_strip_place: TabStripPlace::TitleBar,
             launch_on_startup: true,
             show_tray_icon: true,
             keep_running_in_bg: true,
@@ -788,6 +865,10 @@ pub enum FmOverlay {
     ViewMenu,
     SearchOptions,
     LayoutMenu,
+    NewChatApprovalMenu,
+    NewChatModelMenu,
+    NewChatHostMenu,
+    NewChatProjectMenu,
     HostSortMenu {
         host: HostKind,
     },
@@ -854,6 +935,7 @@ pub struct FmState {
     pub menu_anchor: Option<(f32, f32)>,
     pub settings_open: bool,
     pub settings: SettingsState,
+    pub new_chat: NewChatDraft,
     pub new_folder_counter: usize,
 }
 
@@ -929,6 +1011,7 @@ impl FmState {
             menu_anchor: None,
             settings_open: false,
             settings: SettingsState::default(),
+            new_chat: NewChatDraft::default(),
             new_folder_counter: 1,
         };
         // 默认选中 D:\ 的首条以演示预览面板
@@ -996,6 +1079,70 @@ impl FmState {
         self.search_focused = false;
     }
 
+    pub fn open_new_chat_tab(&mut self, project_id: Option<u64>) {
+        if let Some(pid) = project_id {
+            if let Some(proj) = self.host_project_by_id(pid).cloned() {
+                self.new_chat.host = proj.host;
+                self.new_chat.project_id = Some(pid);
+            }
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs.push(PaneTab::new_chat(id));
+        self.active_tab_idx = self.tabs.len() - 1;
+        self.focused_secondary = false;
+        self.settings_open = false;
+        self.settings.search_focused = false;
+        self.search_focused = false;
+        self.new_chat.focused = true;
+        self.overlay = None;
+        self.menu_anchor = None;
+    }
+
+    pub fn submit_new_chat_draft(&mut self) -> Option<(u64, u64)> {
+        let prompt = self.new_chat.input.value.trim().to_owned();
+        if prompt.is_empty() {
+            return None;
+        }
+        let title: String = prompt.chars().take(24).collect();
+        let target_pid = self
+            .new_chat
+            .project_id
+            .filter(|pid| self.host_project_by_id(*pid).is_some_and(|p| !p.archived))
+            .or_else(|| {
+                self.host_projects
+                    .iter()
+                    .find(|p| p.host == self.new_chat.host && !p.archived)
+                    .map(|p| p.id)
+            })
+            .or_else(|| {
+                self.host_projects
+                    .iter()
+                    .find(|p| !p.archived)
+                    .map(|p| p.id)
+            })?;
+        let agent = self.new_chat.agent.clone();
+        let sid = self.create_session_in_project(target_pid, &agent)?;
+        self.rename_session(target_pid, sid, title.clone());
+        let proj_name = self.host_project_by_id(target_pid)?.name.clone();
+        self.new_chat.input.value.clear();
+        self.new_chat.focused = false;
+
+        let active_idx = self.active_tab_idx.min(self.tabs.len() - 1);
+        if self.tabs[active_idx].kind == TabKind::NewChat {
+            let tab_id = self.tabs[active_idx].id;
+            self.tabs[active_idx] = PaneTab::new_session(tab_id, &proj_name, &title, &agent);
+        } else {
+            self.open_session_tab(&proj_name, &title, &agent);
+        }
+        self.sync_settings_flag();
+        self.toast = Some(ToastNotice {
+            message: format!("已创建会话「{title}」（{agent} · Mock）"),
+            can_undo: false,
+        });
+        Some((target_pid, sid))
+    }
+
     pub fn open_session_tab(&mut self, project_name: &str, session_title: &str, agent: &str) {
         let target = format!("{project_name}/{session_title}");
         if let Some(idx) = self
@@ -1018,7 +1165,7 @@ impl FmState {
 
     pub fn navigate_current(&mut self, target: impl Into<String>) {
         let t = target.into();
-        if self.active_tab().kind == TabKind::Settings {
+        if matches!(self.active_tab().kind, TabKind::Settings | TabKind::NewChat) {
             if let Some(idx) = self
                 .tabs
                 .iter()
@@ -1034,6 +1181,7 @@ impl FmState {
         }
         self.settings_open = false;
         self.settings.search_focused = false;
+        self.new_chat.focused = false;
         if self.dual_pane_enabled && self.focused_secondary {
             self.secondary_path = t;
             self.secondary_selected = None;
@@ -2098,15 +2246,15 @@ mod tests {
     #[test]
     fn tab_strip_place_and_unified_tabs_work() {
         let mut state = FmState::new();
-        assert_eq!(state.settings.tab_strip_place, TabStripPlace::OwnRow);
+        assert_eq!(state.settings.tab_strip_place, TabStripPlace::TitleBar);
         assert_eq!(state.settings.appearance_modified_count(), 0);
 
-        state.set_tab_strip_place(TabStripPlace::TitleBar);
-        assert_eq!(state.settings.tab_strip_place, TabStripPlace::TitleBar);
+        state.set_tab_strip_place(TabStripPlace::OwnRow);
+        assert_eq!(state.settings.tab_strip_place, TabStripPlace::OwnRow);
         assert_eq!(state.settings.appearance_modified_count(), 1);
 
         state.settings.reset_category(SettingsCategory::Appearance);
-        assert_eq!(state.settings.tab_strip_place, TabStripPlace::OwnRow);
+        assert_eq!(state.settings.tab_strip_place, TabStripPlace::TitleBar);
         assert_eq!(state.settings.appearance_modified_count(), 0);
 
         // 设置页作为统一标签页打开与复用
@@ -2148,5 +2296,25 @@ mod tests {
             .unwrap();
         state.close_tab(s_idx);
         assert!(!state.settings_open);
+    }
+
+    #[test]
+    fn new_chat_draft_defaults_manual_and_submits_into_session_tab() {
+        let mut state = FmState::new();
+        assert_eq!(state.new_chat.approval, ApprovalMode::Manual);
+        assert!(state.submit_new_chat_draft().is_none());
+
+        state.open_new_chat_tab(Some(101));
+        assert_eq!(state.active_tab().kind, TabKind::NewChat);
+        assert_eq!(state.active_tab().display_title(), "新对话");
+        assert_eq!(state.new_chat.project_id, Some(101));
+
+        state.new_chat.input.value = "分析 ArcPi 启动流程".to_owned();
+        let created = state.submit_new_chat_draft();
+        assert!(created.is_some());
+        assert_eq!(state.active_tab().kind, TabKind::Workspace);
+        assert_eq!(state.active_tab().display_title(), "分析 ArcPi 启动流程");
+        assert_eq!(state.active_tab().agent.as_deref(), Some("Claude"));
+        assert!(state.new_chat.input.value.is_empty());
     }
 }
