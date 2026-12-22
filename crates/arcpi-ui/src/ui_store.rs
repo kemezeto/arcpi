@@ -261,12 +261,9 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
                     .open_session_tab_with_core(&project_name, &title, &agent, active, core)
                     .is_ok()
                 {
-                    let target = format!("{project_name}/{title}");
-                    if let Some(idx) = fm
-                        .tabs
-                        .iter()
-                        .position(|tab| tab.kind == TabKind::Workspace && tab.path == target)
-                    {
+                    if let Some(idx) = fm.tabs.iter().position(|tab| {
+                        tab.kind == TabKind::Workspace && tab.chat_key() == active.as_str()
+                    }) {
                         fm.active_tab_idx = idx;
                     }
                 }
@@ -705,5 +702,33 @@ mod tests {
         let saved = prefs.get(&first.path).expect("project prefs");
         assert!(saved.archived);
         assert!(saved.pinned_global);
+    }
+
+    #[test]
+    fn same_title_sessions_use_distinct_session_thread_keys() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = cwd_string();
+        let first = create_persisted_session(&mut core, &cwd, "同名会话");
+        let second = create_persisted_session(&mut core, &cwd, "同名会话");
+        assert_ne!(first, second);
+
+        let mut fm = FmState::new();
+        fm.restore_sessions_from_core(&core);
+        for session_id in [&first, &second] {
+            let (project_name, title, agent) = fm
+                .find_project_session_by_db_id(session_id)
+                .expect("sidebar session");
+            fm.open_session_tab_with_core(&project_name, &title, &agent, session_id, &core)
+                .expect("open persisted session");
+        }
+        assert!(fm.chat_threads.contains_key(first.as_str()));
+        assert!(fm.chat_threads.contains_key(second.as_str()));
+        assert_eq!(fm.active_tab().chat_key(), second.as_str());
+        let session_tabs = fm
+            .tabs
+            .iter()
+            .filter(|tab| tab.kind == TabKind::Workspace && tab.agent.is_some())
+            .count();
+        assert_eq!(session_tabs, 2);
     }
 }

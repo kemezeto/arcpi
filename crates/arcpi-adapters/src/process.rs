@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -67,6 +68,9 @@ pub struct ProcessSession {
     stdin: ChildStdin,
     codec: Arc<Mutex<Box<dyn ProtocolCodec>>>,
     events_rx: Receiver<AgentEventEnvelope>,
+    stderr_buf: Arc<Mutex<String>>,
+    stdout_closed: Arc<AtomicBool>,
+    exit_emitted: bool,
 }
 
 impl ProcessSession {
@@ -131,9 +135,10 @@ impl ProcessSession {
         let reader_sid = session_id.clone();
 
         let stderr_buf: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
-        if let Some(err_stream) = stderr {
+        let stdout_closed = Arc::new(AtomicBool::new(false));
+        let stderr_handle = if let Some(err_stream) = stderr {
             let err_target = Arc::clone(&stderr_buf);
-            thread::spawn(move || {
+            Some(thread::spawn(move || {
                 let reader = BufReader::new(err_stream);
                 for line in reader.lines().map_while(Result::ok) {
                     if let Ok(mut buf) = err_target.lock() {
@@ -143,11 +148,12 @@ impl ProcessSession {
                         }
                     }
                 }
-            });
-        }
+            }))
+        } else {
+            None
+        };
 
-        let exit_tx = tx.clone();
-        let exit_sid = session_id.clone();
+        let stdout_closed_reader = Arc::clone(&stdout_closed);
         thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
@@ -159,19 +165,10 @@ impl ProcessSession {
                     send_event(&tx, &reader_sid, event);
                 }
             }
-            let summary = stderr_buf
-                .lock()
-                .ok()
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty());
-            send_event(
-                &exit_tx,
-                &exit_sid,
-                AgentEvent::ProcessExited {
-                    exit_code: None,
-                    stderr_summary: summary,
-                },
-            );
+            if let Some(handle) = stderr_handle {
+                let _ = handle.join();
+            }
+            stdout_closed_reader.store(true, Ordering::SeqCst);
         });
 
         let mut session = Self {
@@ -181,6 +178,9 @@ impl ProcessSession {
             stdin,
             codec: codec_shared,
             events_rx: rx,
+            stderr_buf,
+            stdout_closed,
+            exit_emitted: false,
         };
 
         // 对需要握手帧的协议（如 Codex app-server initialize）立即发送初始帧
@@ -196,10 +196,43 @@ impl ProcessSession {
         Ok(session)
     }
 
-    pub fn try_recv_events(&self) -> Vec<AgentEventEnvelope> {
+    pub fn try_recv_events(&mut self) -> Vec<AgentEventEnvelope> {
         let mut out = Vec::new();
         while let Ok(ev) = self.events_rx.try_recv() {
             out.push(ev);
+        }
+        if !self.exit_emitted && self.stdout_closed.load(Ordering::SeqCst) {
+            match self.child.try_wait() {
+                Ok(Some(status)) => {
+                    let stderr_summary = self
+                        .stderr_buf
+                        .lock()
+                        .ok()
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty());
+                    out.push(AgentEventEnvelope {
+                        session_id: self.session_id.clone(),
+                        received_at_ms: now_unix_ms(),
+                        event: AgentEvent::ProcessExited {
+                            exit_code: status.code(),
+                            stderr_summary,
+                        },
+                    });
+                    self.exit_emitted = true;
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    out.push(AgentEventEnvelope {
+                        session_id: self.session_id.clone(),
+                        received_at_ms: now_unix_ms(),
+                        event: AgentEvent::ProcessExited {
+                            exit_code: None,
+                            stderr_summary: None,
+                        },
+                    });
+                    self.exit_emitted = true;
+                }
+            }
         }
         out
     }
@@ -268,6 +301,7 @@ impl Drop for ProcessSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn resolve_windows_claude_exe_finds_native_npm_binary() {
@@ -287,5 +321,70 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
         assert!(resolve_windows_claude_exe_in_dir(&tmp).is_none());
+    }
+
+    struct ExitCodeCodec;
+
+    impl ProtocolCodec for ExitCodeCodec {
+        fn kind(&self) -> AgentKind {
+            AgentKind::Claude
+        }
+
+        fn build_spawn_args(&self, _cmd: &AgentCommand) -> AppResult<(String, Vec<String>)> {
+            #[cfg(windows)]
+            {
+                Ok((
+                    "cmd".to_owned(),
+                    vec!["/C".to_owned(), "exit".to_owned(), "3".to_owned()],
+                ))
+            }
+            #[cfg(not(windows))]
+            {
+                Ok(("sh".to_owned(), vec!["-c".to_owned(), "exit 3".to_owned()]))
+            }
+        }
+
+        fn encode_command(&mut self, _cmd: &AgentCommand) -> AppResult<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        fn parse_line(&mut self, _line: &str) -> Vec<AgentEvent> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn process_exited_reports_real_exit_code() {
+        let cwd = std::env::current_dir().expect("cwd");
+        let session_id = SessionId::new_v7();
+        let start_cmd = AgentCommand::StartSession {
+            session_id: session_id.clone(),
+            cwd,
+            executable: "ignored".to_owned(),
+            model: None,
+            permission_mode: arcpi_contract::PermissionMode::Manual,
+            extra_args: Vec::new(),
+            resume_external_id: None,
+        };
+        let mut session = ProcessSession::spawn(session_id, Box::new(ExitCodeCodec), &start_cmd)
+            .expect("spawn short-lived process");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut exit_code = None;
+        while Instant::now() < deadline {
+            for envelope in session.try_recv_events() {
+                if let AgentEvent::ProcessExited {
+                    exit_code: code, ..
+                } = envelope.event
+                {
+                    exit_code = Some(code);
+                }
+            }
+            if exit_code.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(exit_code, Some(Some(3)));
     }
 }

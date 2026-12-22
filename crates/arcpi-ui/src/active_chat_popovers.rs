@@ -33,7 +33,7 @@ pub(crate) fn context_segment_shares(pct: u8) -> [f32; 5] {
 fn close_chat_popover(this: &mut ArcPiShell) {
     this.fm.overlay = None;
     this.fm.menu_anchor = None;
-    let key = this.fm.active_tab().path.clone();
+    let key = this.fm.active_tab().chat_key().to_owned();
     if let Some(t) = this.fm.chat_threads.get_mut(&key) {
         t.git_search_focused = false;
     }
@@ -45,7 +45,7 @@ pub(crate) fn render_git_menu(
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let tab_key = fm.active_tab().path.clone();
+    let tab_key = fm.active_tab().chat_key().to_owned();
     let thread = fm.ensure_chat_thread(&tab_key);
     let current = thread
         .git_branch
@@ -277,7 +277,7 @@ pub(crate) fn render_git_menu(
 
 /// 图 9：对话右下角「输出速度」统计弹窗（已适配 ArcPi 令牌、等宽数字与动态虚线均速参考线）。
 pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement {
-    let tab_key = fm.active_tab().path.clone();
+    let tab_key = fm.active_tab().chat_key().to_owned();
     let thread = fm.ensure_chat_thread(&tab_key);
     let bar_soft = if palette.is_dark {
         rgb(0x3f546b)
@@ -555,7 +555,7 @@ pub(crate) fn render_context_menu(
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let tab_key = fm.active_tab().path.clone();
+    let tab_key = fm.active_tab().chat_key().to_owned();
     let thread = fm.ensure_chat_thread(&tab_key);
     let agent = &fm.new_chat.agent;
     let lower = agent.to_lowercase();

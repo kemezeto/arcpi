@@ -559,7 +559,7 @@ impl ArcPiShell {
 
     /// 提交当前对话页追加回复：若为真实 Claude 会话则发送到子进程，否则走 Mock。
     pub(crate) fn submit_active_chat_reply(&mut self, cx: &mut Context<Self>) {
-        let tab_key = self.fm.active_tab().path.clone();
+        let tab_key = self.fm.active_tab().chat_key().to_owned();
         let Some(session_id) = self.fm.active_thread_db_session(&tab_key) else {
             if self.fm.submit_chat_reply() {
                 cx.notify();
@@ -788,7 +788,7 @@ impl ArcPiShell {
                     .update(cx, |shell, cx| {
                         let events = shell.runtime.drain_events();
                         let had_events = !events.is_empty();
-                        let active_key = shell.fm.active_tab().path.clone();
+                        let active_key = shell.fm.active_tab().chat_key().to_owned();
                         let mut active_updated = false;
                         let now = std::time::Instant::now();
                         for env in events {
@@ -1140,7 +1140,7 @@ impl ArcPiShell {
                 return Some(&self.fm.new_chat.project_search);
             }
             Some(FmOverlay::ChatGitMenu) => {
-                let key_path = self.fm.active_tab().path.as_str();
+                let key_path = self.fm.active_tab().chat_key();
                 if let Some(t) = self.fm.chat_threads.get(key_path) {
                     if t.git_search_focused {
                         return Some(&t.git_search);
@@ -1197,7 +1197,7 @@ impl ArcPiShell {
             return Some(&mut self.fm.new_chat.project_search);
         }
         if matches!(self.fm.overlay, Some(FmOverlay::ChatGitMenu)) {
-            let key_path = self.fm.active_tab().path.clone();
+            let key_path = self.fm.active_tab().chat_key().to_owned();
             if self
                 .fm
                 .chat_threads
@@ -1350,7 +1350,7 @@ impl ArcPiShell {
         }
 
         if matches!(self.fm.overlay, Some(FmOverlay::ChatGitMenu)) {
-            let key_path = self.fm.active_tab().path.clone();
+            let key_path = self.fm.active_tab().chat_key().to_owned();
             if self
                 .fm
                 .chat_threads
@@ -2469,8 +2469,13 @@ impl ArcPiShell {
                             let sessions = FmState::visible_sessions_for(&proj);
                             el.children(sessions.into_iter().map(|sess| {
                                 let sess_id = sess.id;
-                                let target = format!("{}/{}", proj.name, sess.title);
-                                let is_sess_active = !self.fm.settings_open && cur_path == target;
+                                let target = FmState::session_chat_key(
+                                    &proj.name,
+                                    &sess.title,
+                                    sess.db_session_id.as_ref(),
+                                );
+                                let is_sess_active = !self.fm.settings_open
+                                    && self.fm.active_tab().chat_key() == target;
                                 let proj_name_tab = proj.name.clone();
                                 let sess_title_tab = sess.title.clone();
                                 let sess_agent_tab = sess.agent.clone();
@@ -4243,7 +4248,7 @@ impl ArcPiShell {
             FmOverlay::ChatSpeedMenu => Some((308.0, 314.0)),
             FmOverlay::RightPanelNewTabMenu => Some((252.0, 356.0)),
             FmOverlay::ChatContextMenu => {
-                let key = self.fm.active_tab().path.clone();
+                let key = self.fm.active_tab().chat_key().to_owned();
                 let detail_open = self
                     .fm
                     .chat_threads
@@ -4561,7 +4566,7 @@ impl Render for ArcPiShell {
             && self.fm.active_tab().kind == TabKind::Workspace
             && self.fm.active_tab().agent.is_some()
         {
-            let key = self.fm.active_tab().path.clone();
+            let key = self.fm.active_tab().chat_key().to_owned();
             if self.chat_scroll_tab_key != key {
                 self.chat_scroll_tab_key = key.clone();
                 let cur_y = f32::from(self.chat_scroll.offset().y);
@@ -4707,7 +4712,7 @@ impl Render for ArcPiShell {
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
                 let idx = this.fm.active_tab_idx;
                 if let Some(tab) = this.fm.tabs.get(idx) {
-                    let key = tab.path.clone();
+                    let key = tab.chat_key().to_owned();
                     if let Some(sid) = this.live_sessions.remove(&key) {
                         this.session_to_tab.remove(&sid);
                         if let Err(err) = this.live_store.interrupt(&mut this.core, &sid) {

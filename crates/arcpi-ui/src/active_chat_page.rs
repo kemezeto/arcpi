@@ -52,7 +52,7 @@ pub fn render_active_chat_page(
     let nav_open_t = anim.nav_open_t;
     let changes_anim = anim.changes;
     let trace_anim = anim.traces;
-    let tab_key = fm.active_tab().path.clone();
+    let tab_key = fm.active_tab().chat_key().to_owned();
     let thread = fm.ensure_chat_thread(&tab_key);
     let draft = &fm.new_chat;
     let reply_value = &fm.chat_reply_input.value;

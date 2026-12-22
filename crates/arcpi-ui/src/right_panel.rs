@@ -556,7 +556,7 @@ fn render_placeholder(fm: &FmState, mode: RightPanelMode, palette: &FmPalette) -
             "用于并排查看本地开发服务或文档。",
         ),
         RightPanelMode::Git => {
-            let tab_key = fm.active_tab().path.clone();
+            let tab_key = fm.active_tab().chat_key().to_owned();
             let branch = fm
                 .chat_threads
                 .get(&tab_key)

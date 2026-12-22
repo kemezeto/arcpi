@@ -49,7 +49,7 @@ impl SessionRuntime for ProcessRuntimeBridge {
 
     fn drain_events(&mut self) -> Vec<AgentEventEnvelope> {
         let mut all = Vec::new();
-        for session in self.sessions.values() {
+        for session in self.sessions.values_mut() {
             all.extend(session.try_recv_events());
         }
         all

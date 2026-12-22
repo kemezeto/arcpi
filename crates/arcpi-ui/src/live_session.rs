@@ -1288,7 +1288,7 @@ mod tests {
         state
             .open_session_tab_with_core(&project_name, &sess_title, &sess_agent, &session.id, &core)
             .expect("open persisted session");
-        let key = state.active_tab().path.clone();
+        let key = state.active_tab().chat_key().to_owned();
         let thread = state.chat_threads.get(&key).expect("restored thread");
         assert_eq!(thread.db_session_id.as_ref(), Some(&session.id));
         assert!(matches!(
@@ -1303,7 +1303,7 @@ mod tests {
         let tab_count = state
             .tabs
             .iter()
-            .filter(|t| t.kind == TabKind::Workspace && t.path == key)
+            .filter(|t| t.kind == TabKind::Workspace && t.chat_key() == key)
             .count();
         assert_eq!(tab_count, 1);
     }
