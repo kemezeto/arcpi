@@ -1,3 +1,5 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use crate::input::TextFieldState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,4 +279,183 @@ impl MockEntry {
             format!("{}\\{}", self.parent_path, self.name)
         }
     }
+}
+
+pub(crate) fn recursive_search_entries(
+    root: &std::path::Path,
+    query: &str,
+    show_hidden: bool,
+    folders_only: bool,
+    depth: usize,
+    limit: usize,
+    out: &mut Vec<MockEntry>,
+) {
+    if depth > 3 || out.len() >= limit {
+        return;
+    }
+    let Ok(read) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in read.flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !show_hidden && name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let is_dir = meta.is_dir();
+        if is_dir && matches!(name.as_str(), ".git" | "node_modules" | "target" | "dist") {
+            continue;
+        }
+        let (modified, modified_rank) = format_modified_label(meta.modified().ok());
+        let hidden = name.starts_with('.') || windows_hidden(Some(&meta));
+        if (name.to_lowercase().contains(&query.to_lowercase()))
+            && (!folders_only || is_dir)
+            && (show_hidden || !hidden)
+        {
+            let kind_label = if is_dir {
+                "文件夹".to_owned()
+            } else {
+                path.extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(|ext| format!("{} 文件", ext.to_ascii_uppercase()))
+                    .unwrap_or_else(|| "文件".to_owned())
+            };
+            let size_bytes = if is_dir { 0 } else { meta.len() };
+            let size_label = format_file_size(size_bytes);
+            let summary = if is_dir {
+                format!("文件夹 · {}", path.display())
+            } else {
+                format!("{} · {}", size_label, path.display())
+            };
+            out.push(MockEntry {
+                name,
+                is_dir,
+                modified,
+                modified_rank,
+                kind_label,
+                size_bytes,
+                size_label,
+                hidden,
+                parent_path: root.to_string_lossy().to_string(),
+                summary,
+            });
+        }
+        if is_dir {
+            recursive_search_entries(
+                &path,
+                query,
+                show_hidden,
+                folders_only,
+                depth + 1,
+                limit,
+                out,
+            );
+        }
+    }
+}
+
+pub(crate) fn format_modified_label(time: Option<SystemTime>) -> (String, u32) {
+    let Some(time) = time else {
+        return ("—".to_owned(), 0);
+    };
+    let secs = time
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(secs);
+    let age = now.saturating_sub(secs);
+    let label = if age < 60 {
+        "刚刚".to_owned()
+    } else if age < 3600 {
+        format!("{} 分钟前", age / 60)
+    } else if age < 86_400 {
+        format!("{} 小时前", age / 3600)
+    } else {
+        format!("{} 天前", age / 86_400)
+    };
+    (label, secs.min(u64::from(u32::MAX)) as u32)
+}
+
+fn windows_hidden(meta: Option<&std::fs::Metadata>) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        meta.is_some_and(|m| m.file_attributes() & 0x2 != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+/// 读取小型文本文件预览（限制字节数，二进制或超限返回 None）。
+pub fn read_text_preview(path: &str, max_bytes: usize) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() as usize > max_bytes {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    Some(text)
+}
+
+/// 读取真实本地目录并转换为工作区展示条目（目录不存在/不可读时返回 None）。
+pub(crate) fn real_entries_for_path(path: &str) -> Option<Vec<MockEntry>> {
+    let dir = std::path::Path::new(path);
+    if !dir.is_dir() {
+        return None;
+    }
+    let local_entries = read_local_dir(dir).ok()?;
+    Some(
+        local_entries
+            .into_iter()
+            .map(|local| {
+                let entry_path = std::path::Path::new(&local.path);
+                let meta = std::fs::metadata(entry_path).ok();
+                let (modified, modified_rank) =
+                    format_modified_label(meta.as_ref().and_then(|m| m.modified().ok()));
+                let hidden = local.name.starts_with('.') || windows_hidden(meta.as_ref());
+                let kind_label = if local.is_dir {
+                    "文件夹".to_owned()
+                } else {
+                    entry_path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .map(|ext| format!("{} 文件", ext.to_ascii_uppercase()))
+                        .unwrap_or_else(|| "文件".to_owned())
+                };
+                let size_label = format_file_size(local.size_bytes);
+                let summary = if local.is_dir {
+                    format!("文件夹 · {}", local.path)
+                } else {
+                    format!("{} · {}", size_label, local.path)
+                };
+                MockEntry {
+                    name: local.name,
+                    is_dir: local.is_dir,
+                    modified,
+                    modified_rank,
+                    kind_label,
+                    size_bytes: local.size_bytes,
+                    size_label,
+                    hidden,
+                    parent_path: path.to_owned(),
+                    summary,
+                }
+            })
+            .collect(),
+    )
 }
