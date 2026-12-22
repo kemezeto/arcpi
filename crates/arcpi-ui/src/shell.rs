@@ -1296,29 +1296,17 @@ impl ArcPiShell {
         else {
             return;
         };
-        match self.runtime.probe_executable(&profile.executable) {
-            Ok(version) => match self.core.mark_profile_verified(&profile_id, &version) {
-                Ok(_) => {
-                    self.refresh_profiles();
-                    self.fm.toast = Some(ToastNotice {
-                        message: format!("{} 检测通过：{}", profile.name, version),
-                        can_undo: false,
-                    });
-                }
-                Err(err) => {
-                    self.fm.toast = Some(ToastNotice {
-                        message: format!("保存检测结果失败：{}", err.message),
-                        can_undo: false,
-                    });
-                }
-            },
-            Err(err) => {
-                self.fm.toast = Some(ToastNotice {
-                    message: err.message,
-                    can_undo: false,
-                });
-            }
+        if self.fm.probing_profile.as_ref() == Some(&profile_id) {
+            return;
         }
+        self.fm.probing_profile = Some(profile_id.clone());
+        self.fm.toast = Some(ToastNotice {
+            message: format!("正在检测 {}…", profile.name),
+            can_undo: false,
+        });
+        self.runtime
+            .probe_executable_async(profile_id.as_str(), &profile.executable);
+        self.ensure_runtime_poller(cx);
         cx.notify();
     }
 
@@ -1540,6 +1528,47 @@ impl ArcPiShell {
                                 "flush claude assistant draft failed"
                             );
                         }
+                        let probe_results = shell.runtime.take_probe_results();
+                        let mut probe_updated = false;
+                        for (profile_id, result) in probe_results {
+                            let target_id = ProfileId::from_raw(profile_id);
+                            match result {
+                                Ok(version) => match shell
+                                    .core
+                                    .mark_profile_verified(&target_id, &version)
+                                {
+                                    Ok(profile) => {
+                                        shell.fm.toast = Some(ToastNotice {
+                                            message: format!(
+                                                "{} 检测通过：{}",
+                                                profile.name, version
+                                            ),
+                                            can_undo: false,
+                                        });
+                                    }
+                                    Err(err) => {
+                                        shell.fm.toast = Some(ToastNotice {
+                                            message: format!("保存检测结果失败：{}", err.message),
+                                            can_undo: false,
+                                        });
+                                    }
+                                },
+                                Err(err) => {
+                                    shell.fm.toast = Some(ToastNotice {
+                                        message: err.message,
+                                        can_undo: false,
+                                    });
+                                }
+                            }
+                            shell.refresh_profiles();
+                            if shell.fm.probing_profile.as_ref() == Some(&target_id) {
+                                shell.fm.probing_profile = None;
+                            }
+                            probe_updated = true;
+                        }
+                        if probe_updated {
+                            cx.notify();
+                        }
                         let mut terminal_updated = false;
                         for tab in &mut shell.fm.right_panel.tabs {
                             if tab.mode != RightPanelMode::Terminal || !tab.term_started {
@@ -1588,6 +1617,7 @@ impl ArcPiShell {
                             cx.notify();
                         }
                         let still_active = !shell.live_sessions.is_empty()
+                            || shell.fm.probing_profile.is_some()
                             || shell.fm.right_panel.tabs.iter().any(|tab| {
                                 tab.mode == RightPanelMode::Terminal && tab.term_started
                             });

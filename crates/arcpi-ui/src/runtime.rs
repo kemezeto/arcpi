@@ -15,6 +15,15 @@ pub trait SessionRuntime: Send {
         ))
     }
 
+    /// 异步检测可执行文件版本（后台线程执行，避免阻塞 UI）。
+    fn probe_executable_async(&mut self, request_id: &str, executable: &str) {
+        let _ = (request_id, executable);
+    }
+
+    fn take_probe_results(&mut self) -> Vec<(String, AppResult<String>)> {
+        Vec::new()
+    }
+
     /// 右侧拓展栏终端：启动、写入、读取与停止均通过运行时代理子进程（P3）。
     fn terminal_start(&mut self, terminal_id: &str, cwd: Option<&str>) -> AppResult<()> {
         let _ = (terminal_id, cwd);

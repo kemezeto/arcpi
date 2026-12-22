@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -1577,9 +1577,99 @@ pub struct FmState {
     pub chat_reply_focused: bool,
     /// 右侧拓展栏终端输入框是否持有焦点。
     pub right_terminal_focused: bool,
+    /// 正在异步检测的 Agent 模板。
+    pub probing_profile: Option<ProfileId>,
+    dir_cache: Rc<RefCell<HashMap<String, CachedDir>>>,
     pub new_folder_counter: usize,
     /// 从 SQLite `agent_profiles` 恢复的真实 Agent 模板。
     pub profiles: Vec<AgentProfileRecord>,
+}
+
+#[derive(Clone)]
+struct CachedDir {
+    entries: Vec<MockEntry>,
+    loaded_at: Instant,
+}
+
+const DIR_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn recursive_search_entries(
+    root: &std::path::Path,
+    query: &str,
+    show_hidden: bool,
+    folders_only: bool,
+    depth: usize,
+    limit: usize,
+    out: &mut Vec<MockEntry>,
+) {
+    if depth > 3 || out.len() >= limit {
+        return;
+    }
+    let Ok(read) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in read.flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !show_hidden && name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let is_dir = meta.is_dir();
+        if is_dir && matches!(name.as_str(), ".git" | "node_modules" | "target" | "dist") {
+            continue;
+        }
+        let (modified, modified_rank) = format_modified_label(meta.modified().ok());
+        let hidden = name.starts_with('.') || windows_hidden(Some(&meta));
+        if (name.to_lowercase().contains(&query.to_lowercase()))
+            && (!folders_only || is_dir)
+            && (show_hidden || !hidden)
+        {
+            let kind_label = if is_dir {
+                "文件夹".to_owned()
+            } else {
+                path.extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(|ext| format!("{} 文件", ext.to_ascii_uppercase()))
+                    .unwrap_or_else(|| "文件".to_owned())
+            };
+            let size_bytes = if is_dir { 0 } else { meta.len() };
+            let size_label = format_file_size(size_bytes);
+            let summary = if is_dir {
+                format!("文件夹 · {}", path.display())
+            } else {
+                format!("{} · {}", size_label, path.display())
+            };
+            out.push(MockEntry {
+                name,
+                is_dir,
+                modified,
+                modified_rank,
+                kind_label,
+                size_bytes,
+                size_label,
+                hidden,
+                parent_path: root.to_string_lossy().to_string(),
+                summary,
+            });
+        }
+        if is_dir {
+            recursive_search_entries(
+                &path,
+                query,
+                show_hidden,
+                folders_only,
+                depth + 1,
+                limit,
+                out,
+            );
+        }
+    }
 }
 
 fn format_modified_label(time: Option<SystemTime>) -> (String, u32) {
@@ -1750,6 +1840,8 @@ impl FmState {
             chat_reply_input: TextFieldState::new_multiline("回复..."),
             chat_reply_focused: false,
             right_terminal_focused: false,
+            probing_profile: None,
+            dir_cache: Rc::new(RefCell::new(HashMap::new())),
             new_folder_counter: 1,
             profiles: Vec::new(),
         };
@@ -3279,6 +3371,7 @@ impl FmState {
         self.settings_open = false;
         self.settings.search_focused = false;
         self.new_chat.focused = false;
+        let cache_key = t.clone();
         if self.dual_pane_enabled && self.focused_secondary {
             self.secondary_path = t;
             self.secondary_selected = None;
@@ -3288,6 +3381,7 @@ impl FmState {
             tab.navigate(t);
         }
         self.search_query.clear();
+        self.invalidate_dir_cache(Some(cache_key.as_str()));
     }
 
     pub fn open_new_tab(&mut self, path: impl Into<String>) {
@@ -3702,10 +3796,70 @@ impl FmState {
         }
     }
 
+    /// 读取真实目录（带 2 秒内存缓存，避免每帧同步扫描磁盘）。
+    fn cached_real_entries(&self, path: &str) -> Option<Vec<MockEntry>> {
+        if let Some(cached) = self.dir_cache.borrow().get(path) {
+            if cached.loaded_at.elapsed() < DIR_CACHE_TTL {
+                return Some(cached.entries.clone());
+            }
+        }
+        let entries = real_entries_for_path(path)?;
+        self.dir_cache.borrow_mut().insert(
+            path.to_owned(),
+            CachedDir {
+                entries: entries.clone(),
+                loaded_at: Instant::now(),
+            },
+        );
+        Some(entries)
+    }
+
+    pub fn invalidate_dir_cache(&mut self, path: Option<&str>) {
+        match path {
+            Some(path) => {
+                self.dir_cache.borrow_mut().remove(path);
+            }
+            None => {
+                self.dir_cache.borrow_mut().clear();
+            }
+        }
+    }
+
     pub fn visible_entries_for(&self, path: &str) -> Vec<MockEntry> {
         let prefs = self.prefs_for(path);
         let q = self.search_query.value.trim().to_lowercase();
-        let base = real_entries_for_path(path).unwrap_or_default();
+        let recursive =
+            !q.is_empty() && self.search_include_subfolders && std::path::Path::new(path).is_dir();
+        if recursive {
+            let mut found = Vec::new();
+            recursive_search_entries(
+                std::path::Path::new(path),
+                &q,
+                self.show_hidden,
+                self.search_folders_only,
+                0,
+                400,
+                &mut found,
+            );
+            found.sort_by(|a, b| {
+                let dir_ord = b.is_dir.cmp(&a.is_dir);
+                if dir_ord != std::cmp::Ordering::Equal {
+                    return dir_ord;
+                }
+                let ord = match prefs.sort_field {
+                    SortField::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                    SortField::Modified => a.modified_rank.cmp(&b.modified_rank),
+                    SortField::Kind => a.kind_label.cmp(&b.kind_label),
+                    SortField::Size => a.size_bytes.cmp(&b.size_bytes),
+                };
+                match prefs.sort_dir {
+                    SortDir::Asc => ord,
+                    SortDir::Desc => ord.reverse(),
+                }
+            });
+            return found;
+        }
+        let base = self.cached_real_entries(path).unwrap_or_default();
         let mut out: Vec<MockEntry> = base
             .iter()
             .filter(|e| {
@@ -3752,7 +3906,7 @@ impl FmState {
     }
 
     pub fn hidden_count_for(&self, path: &str) -> usize {
-        real_entries_for_path(path)
+        self.cached_real_entries(path)
             .map(|entries| entries.iter().filter(|e| e.hidden).count())
             .unwrap_or(0)
     }
@@ -3764,7 +3918,7 @@ impl FmState {
             let tab = self.active_tab();
             (&tab.path, tab.selected.as_deref()?)
         };
-        real_entries_for_path(path)
+        self.cached_real_entries(path)
             .unwrap_or_default()
             .into_iter()
             .find(|e| e.name == sel)
@@ -3806,6 +3960,7 @@ impl FmState {
         }
         match std::fs::create_dir(&target) {
             Ok(()) => {
+                self.invalidate_dir_cache(Some(&parent));
                 self.record_op("新建文件夹", format!("{parent} → {name}"));
                 self.toast = Some(ToastNotice {
                     message: format!("已新建「{name}」"),
@@ -5063,6 +5218,30 @@ mod tests {
         assert!(!state.is_split_active());
         assert!(state.tiled_panes.is_empty());
         assert!(state.pane_ratios.is_empty());
+    }
+
+    #[test]
+    fn recursive_search_finds_nested_files_and_skips_heavy_dirs() {
+        let tmp = std::env::temp_dir().join(format!("arcpi-recurse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("src").join("nested")).expect("dirs");
+        std::fs::create_dir_all(tmp.join("node_modules")).expect("node_modules");
+        std::fs::write(
+            tmp.join("src").join("nested").join("needle.rs"),
+            b"fn main() {}",
+        )
+        .expect("write nested");
+        std::fs::write(tmp.join("node_modules").join("needle.js"), b"x").expect("write ignored");
+        let path = tmp.to_string_lossy().to_string();
+
+        let mut state = FmState::new();
+        state.open_new_tab(path.clone());
+        state.search_query.set_value("needle");
+        state.search_include_subfolders = true;
+        let hits = state.visible_entries_for(&path);
+        assert!(hits.iter().any(|entry| entry.name == "needle.rs"));
+        assert!(!hits.iter().any(|entry| entry.name == "needle.js"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

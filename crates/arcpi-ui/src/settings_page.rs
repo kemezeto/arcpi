@@ -998,6 +998,7 @@ fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>
                 profile.permission_mode.as_str()
             );
             let probe_id = profile.id.clone();
+            let probing = fm.probing_profile.as_ref() == Some(&profile.id);
             let edit_for_click = profile.clone();
             let delete_id = profile.id.clone();
             div()
@@ -1043,7 +1044,7 @@ fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>
                         .child(
                             button(
                                 format!("profile-probe-{}", profile.id.as_str()),
-                                "检测",
+                                if probing { "检测中…" } else { "检测" },
                                 None,
                                 ButtonVariant::Standard,
                                 ButtonSize::Small,

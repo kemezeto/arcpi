@@ -10,10 +10,23 @@ use arcpi_contract::{
 use arcpi_ui::SessionRuntime;
 
 /// 将 `arcpi-adapters` 桥接给 `arcpi-ui::SessionRuntime`（保持单向依赖）。
-#[derive(Default)]
 pub struct ProcessRuntimeBridge {
     sessions: HashMap<SessionId, ProcessSession>,
     terminals: HashMap<String, TerminalSession>,
+    probe_tx: std::sync::mpsc::Sender<(String, AppResult<String>)>,
+    probe_rx: std::sync::mpsc::Receiver<(String, AppResult<String>)>,
+}
+
+impl Default for ProcessRuntimeBridge {
+    fn default() -> Self {
+        let (probe_tx, probe_rx) = std::sync::mpsc::channel();
+        Self {
+            sessions: HashMap::new(),
+            terminals: HashMap::new(),
+            probe_tx,
+            probe_rx,
+        }
+    }
 }
 
 impl ProcessRuntimeBridge {
@@ -70,6 +83,20 @@ impl SessionRuntime for ProcessRuntimeBridge {
 
     fn probe_executable(&mut self, executable: &str) -> AppResult<String> {
         arcpi_adapters::probe::probe_executable_version(executable)
+    }
+
+    fn probe_executable_async(&mut self, request_id: &str, executable: &str) {
+        let request_id = request_id.to_owned();
+        let executable = executable.to_owned();
+        let tx = self.probe_tx.clone();
+        std::thread::spawn(move || {
+            let result = arcpi_adapters::probe::probe_executable_version(&executable);
+            let _ = tx.send((request_id, result));
+        });
+    }
+
+    fn take_probe_results(&mut self) -> Vec<(String, AppResult<String>)> {
+        self.probe_rx.try_iter().collect()
     }
 
     fn terminal_start(&mut self, terminal_id: &str, cwd: Option<&str>) -> AppResult<()> {

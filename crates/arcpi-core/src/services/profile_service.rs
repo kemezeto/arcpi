@@ -117,7 +117,8 @@ impl AppCore {
             .execute(
                 "UPDATE agent_profiles
                  SET kind = ?1, name = ?2, executable = ?3, default_model = ?4,
-                     permission_mode = ?5, extra_args_json = ?6, updated_at = ?7
+                     permission_mode = ?5, extra_args_json = ?6, updated_at = ?7,
+                     detected_version = NULL, last_verified_at = NULL
                  WHERE id = ?8",
                 params![
                     kind.as_str(),
