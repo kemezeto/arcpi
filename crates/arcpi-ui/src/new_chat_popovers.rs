@@ -1002,6 +1002,8 @@ pub(crate) fn render_project_menu(
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.fm.new_chat.project_id = Some(pid);
                             this.fm.new_chat.host = host;
+                            this.fm.new_chat.project_search_focused = false;
+                            this.fm.new_chat.focused = true;
                             close_overlay(this);
                             cx.notify();
                         }))

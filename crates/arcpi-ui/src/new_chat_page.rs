@@ -1,7 +1,7 @@
 use gpui::{canvas, div, prelude::*, px, rgb, svg, Context};
 
 use crate::components::{blinking_caret, icon, icon_button, IconButtonSize};
-use crate::fm_state::{ComposerProbes, FmOverlay, FmState, HostKind};
+use crate::fm_state::{ComposerProbes, FmOverlay, FmState, HostKind, ToastNotice};
 use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::right_panel::render_chat_corner_actions;
@@ -19,9 +19,10 @@ pub fn render_new_chat_page(
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
     let draft = &fm.new_chat;
+    let has_project = draft.project_id.is_some();
     let has_text = !draft.input.value.trim().is_empty();
-    let input_focused = draft.focused;
-    let send_lit = has_text;
+    let input_focused = has_project && draft.focused;
+    let send_lit = has_project && has_text;
 
     let lower_agent = draft.agent.to_lowercase();
     let agent_color = if lower_agent.contains("claude") {
@@ -36,7 +37,7 @@ pub fn render_new_chat_page(
         .project_id
         .and_then(|pid| fm.host_project_by_id(pid))
         .map(|p| p.name.clone())
-        .unwrap_or_else(|| "无项目".to_owned());
+        .unwrap_or_else(|| "选择项目".to_owned());
 
     let host_label = match draft.host {
         HostKind::ThisPc => "本机",
@@ -178,12 +179,30 @@ pub fn render_new_chat_page(
                                                 .text_size(px(FS_14))
                                                 .flex()
                                                 .items_start()
-                                                .cursor_text()
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.fm.new_chat.focused = true;
+                                                .when(has_project, |el| el.cursor_text())
+                                                .when(!has_project, |el| el.cursor_pointer())
+                                                .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                                                    cx.stop_propagation();
                                                     this.fm.search_focused = false;
                                                     this.fm.settings.search_focused = false;
-                                                    this.fm.overlay = None;
+                                                    if this.fm.new_chat.project_id.is_none() {
+                                                        let pos = ev.position();
+                                                        this.fm.menu_anchor = Some((
+                                                            f32::from(pos.x),
+                                                            f32::from(pos.y),
+                                                        ));
+                                                        this.fm.new_chat.focused = false;
+                                                        this.fm.new_chat.project_search.value.clear();
+                                                        this.fm.new_chat.project_search_focused = true;
+                                                        this.fm.overlay = Some(FmOverlay::NewChatProjectMenu);
+                                                        this.fm.toast = Some(ToastNotice {
+                                                            message: "请先选择项目后再输入".to_owned(),
+                                                            can_undo: false,
+                                                        });
+                                                    } else {
+                                                        this.fm.new_chat.focused = true;
+                                                        this.fm.overlay = None;
+                                                    }
                                                     cx.notify();
                                                 }))
                                                 .child(
@@ -205,7 +224,11 @@ pub fn render_new_chat_page(
                                                                     .text_color(
                                                                         palette.text_subtle(),
                                                                     )
-                                                                    .child("描述一个任务..."),
+                                                                    .child(if has_project {
+                                                                        "描述一个任务..."
+                                                                    } else {
+                                                                        "请先选择项目后再输入..."
+                                                                    }),
                                                             )
                                                         })
                                                         .when(!draft.input.value.is_empty(), |el| {
@@ -487,11 +510,20 @@ pub fn render_new_chat_page(
                                                 .h(px(24.0))
                                                 .px(px(S_6))
                                                 .rounded(px(R_8))
+                                                .bg(if has_project {
+                                                    palette.clear().into()
+                                                } else {
+                                                    palette.wash_strong()
+                                                })
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(S_6))
                                                 .text_size(px(FS_12))
-                                                .text_color(palette.text_muted())
+                                                .text_color(if has_project {
+                                                    palette.text_muted()
+                                                } else {
+                                                    palette.text()
+                                                })
                                                 .cursor_pointer()
                                                 .hover(|s| {
                                                     s.bg(palette.wash()).text_color(palette.text())
@@ -519,7 +551,11 @@ pub fn render_new_chat_page(
                                                         cx.notify();
                                                     },
                                                 ))
-                                                .child(render_folder_icon(&palette, 13.0, false))
+                                                .child(render_folder_icon(
+                                                    &palette,
+                                                    13.0,
+                                                    !has_project,
+                                                ))
                                                 .child(project_label),
                                         ),
                                 ),

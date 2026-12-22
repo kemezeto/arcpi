@@ -950,7 +950,7 @@ impl Default for NewChatDraft {
             input: TextFieldState::new("描述一个任务..."),
             focused: false,
             host: HostKind::ThisPc,
-            project_id: Some(101),
+            project_id: None,
             project_search: TextFieldState::new("搜索项目..."),
             project_search_focused: false,
             approval: ApprovalMode::AskBeforeEdit,
@@ -1024,6 +1024,10 @@ impl PaneTab {
             history_idx: 0,
             selected: None,
         }
+    }
+
+    pub fn is_chat_tab(&self) -> bool {
+        self.kind == TabKind::NewChat || (self.kind == TabKind::Workspace && self.agent.is_some())
     }
 
     pub fn new_session(id: u64, project_name: &str, session_title: &str, agent: &str) -> Self {
@@ -1663,6 +1667,7 @@ pub struct FmState {
     pub project_rank_seq: u64,
     pub tabs: Vec<PaneTab>,
     pub active_tab_idx: usize,
+    pub last_chat_tab_id: Option<u64>,
     pub dual_pane_enabled: bool,
     pub secondary_path: String,
     pub secondary_selected: Option<String>,
@@ -1738,6 +1743,7 @@ impl FmState {
             project_rank_seq: 400,
             tabs,
             active_tab_idx: 0,
+            last_chat_tab_id: None,
             dual_pane_enabled: false,
             secondary_path: "项目1".to_owned(),
             secondary_selected: None,
@@ -1807,6 +1813,29 @@ impl FmState {
         if !self.settings_open {
             self.settings.search_focused = false;
         }
+        let cur = self.active_tab();
+        if cur.is_chat_tab() {
+            self.last_chat_tab_id = Some(cur.id);
+        }
+    }
+
+    /// 回到上一次打开的对话界面；若当前没有对话标签，则新建本地且未选项目的对话。
+    pub fn show_last_chat_or_new(&mut self) {
+        let target_idx = self
+            .last_chat_tab_id
+            .and_then(|id| self.tabs.iter().position(|t| t.id == id && t.is_chat_tab()))
+            .or_else(|| self.tabs.iter().rposition(PaneTab::is_chat_tab));
+
+        if let Some(idx) = target_idx {
+            self.active_tab_idx = idx;
+            self.focused_secondary = false;
+            self.overlay = None;
+            self.menu_anchor = None;
+            self.search_focused = false;
+            self.sync_settings_flag();
+        } else {
+            self.open_new_chat_tab(None);
+        }
     }
 
     pub fn select_tab(&mut self, idx: usize) {
@@ -1835,21 +1864,28 @@ impl FmState {
     }
 
     pub fn open_new_chat_tab(&mut self, project_id: Option<u64>) {
-        if let Some(pid) = project_id {
-            if let Some(proj) = self.host_project_by_id(pid).cloned() {
-                self.new_chat.host = proj.host;
-                self.new_chat.project_id = Some(pid);
+        match project_id {
+            Some(pid) => {
+                if let Some(proj) = self.host_project_by_id(pid).cloned() {
+                    self.new_chat.host = proj.host;
+                    self.new_chat.project_id = Some(pid);
+                }
+            }
+            None => {
+                self.new_chat.host = HostKind::ThisPc;
+                self.new_chat.project_id = None;
             }
         }
         let id = self.next_id;
         self.next_id += 1;
         self.tabs.push(PaneTab::new_chat(id));
         self.active_tab_idx = self.tabs.len() - 1;
+        self.last_chat_tab_id = Some(id);
         self.focused_secondary = false;
         self.settings_open = false;
         self.settings.search_focused = false;
         self.search_focused = false;
-        self.new_chat.focused = true;
+        self.new_chat.focused = self.new_chat.project_id.is_some();
         self.overlay = None;
         self.menu_anchor = None;
     }
@@ -1859,23 +1895,11 @@ impl FmState {
         if prompt.is_empty() {
             return None;
         }
-        let title: String = prompt.chars().take(24).collect();
         let target_pid = self
             .new_chat
             .project_id
-            .filter(|pid| self.host_project_by_id(*pid).is_some_and(|p| !p.archived))
-            .or_else(|| {
-                self.host_projects
-                    .iter()
-                    .find(|p| p.host == self.new_chat.host && !p.archived)
-                    .map(|p| p.id)
-            })
-            .or_else(|| {
-                self.host_projects
-                    .iter()
-                    .find(|p| !p.archived)
-                    .map(|p| p.id)
-            })?;
+            .filter(|pid| self.host_project_by_id(*pid).is_some_and(|p| !p.archived))?;
+        let title: String = prompt.chars().take(24).collect();
         let agent = self.new_chat.agent.clone();
         let sid = self.create_session_in_project(target_pid, &agent)?;
         self.rename_session(target_pid, sid, title.clone());
@@ -3556,6 +3580,8 @@ mod tests {
     fn new_chat_draft_defaults_manual_and_submits_into_session_tab() {
         let mut state = FmState::new();
         assert_eq!(state.new_chat.approval, ApprovalMode::AskBeforeEdit);
+        assert_eq!(state.new_chat.host, HostKind::ThisPc);
+        assert_eq!(state.new_chat.project_id, None);
         assert_eq!(
             state.new_chat.model_button_label(),
             "claude-opus-5.5 Medium"
@@ -3565,12 +3591,23 @@ mod tests {
             ApprovalMode::AcceptEdits
         );
         assert!(ApprovalMode::FullAccess.is_dangerous());
+        // 未选择项目时不能提交
+        state.new_chat.input.value = "未选项目不应提交".to_owned();
         assert!(state.submit_new_chat_draft().is_none());
+        state.new_chat.input.value.clear();
+
+        // 无对话标签时，show_last_chat_or_new 会创建「本地 + 未选项目」的新对话
+        state.show_last_chat_or_new();
+        assert_eq!(state.active_tab().kind, TabKind::NewChat);
+        assert_eq!(state.new_chat.host, HostKind::ThisPc);
+        assert_eq!(state.new_chat.project_id, None);
+        assert!(!state.new_chat.focused);
 
         state.open_new_chat_tab(Some(101));
         assert_eq!(state.active_tab().kind, TabKind::NewChat);
         assert_eq!(state.active_tab().display_title(), "新对话");
         assert_eq!(state.new_chat.project_id, Some(101));
+        assert!(state.new_chat.focused);
 
         state.new_chat.input.value = "分析 ArcPi 启动流程".to_owned();
         let created = state.submit_new_chat_draft();
@@ -3579,6 +3616,14 @@ mod tests {
         assert_eq!(state.active_tab().display_title(), "分析 ArcPi 启动流程");
         assert_eq!(state.active_tab().agent.as_deref(), Some("Claude"));
         assert!(state.new_chat.input.value.is_empty());
+
+        // 切到设置页后调用 show_last_chat_or_new 回到上一个会话标签
+        let last_chat_id = state.active_tab().id;
+        state.open_settings_page();
+        assert!(state.settings_open);
+        state.show_last_chat_or_new();
+        assert!(!state.settings_open);
+        assert_eq!(state.active_tab().id, last_chat_id);
 
         let (x, y) = clamp_menu_pos_above((300.0, 500.0), (360.0, 240.0), (1240.0, 780.0));
         assert!(y < 500.0);

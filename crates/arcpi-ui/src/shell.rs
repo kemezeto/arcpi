@@ -17,7 +17,8 @@ use crate::fm_state::{
     clamp_menu_pos, clamp_menu_pos_above, clamp_menu_pos_above_right, composer_popover_pos,
     AuxiliaryPanel, ChatMessageItem, ComposerProbes, FmOverlay, FmState, HostKind, MockEntry,
     PaletteTarget, PopoverAlign, PopoverBaseline, ProjectSortMode, SessionSortMode,
-    SidebarSectionConfig, SidebarSectionId, SortDir, SortField, TabKind, TabStripPlace, ViewMode,
+    SidebarSectionConfig, SidebarSectionId, SortDir, SortField, TabKind, TabStripPlace,
+    ToastNotice, ViewMode,
 };
 use crate::fm_views::{
     render_alt_view, render_details_view, render_entry_icon, render_folder_icon,
@@ -137,7 +138,7 @@ impl ArcPiShell {
     ) -> Self {
         let mode = core.get_theme().unwrap_or(ThemeMode::Dark);
         let mut fm = FmState::new();
-        fm.open_new_chat_tab(Some(101));
+        fm.open_new_chat_tab(None);
         Self {
             core,
             _runtime: runtime,
@@ -678,6 +679,15 @@ impl ArcPiShell {
         }
 
         if self.fm.active_tab().kind == TabKind::NewChat && self.fm.new_chat.focused {
+            if self.fm.new_chat.project_id.is_none() {
+                self.fm.new_chat.focused = false;
+                self.fm.toast = Some(ToastNotice {
+                    message: "请先选择项目后再输入".to_owned(),
+                    can_undo: false,
+                });
+                cx.notify();
+                return;
+            }
             if key == "tab" && ev.keystroke.modifiers.shift {
                 self.fm.new_chat.approval = self.fm.new_chat.approval.next_safe();
                 cx.notify();
@@ -1100,7 +1110,11 @@ impl ArcPiShell {
             let active = cur == target;
             icon_button(id, glyph, IconButtonSize::Large, active, false, &palette).on_click(
                 cx.listener(move |this, _, _, cx| {
-                    this.fm.navigate_current(target);
+                    if target == "此电脑" || target == "WSL" {
+                        this.fm.show_last_chat_or_new();
+                    } else {
+                        this.fm.navigate_current(target);
+                    }
                     cx.notify();
                 }),
             )
@@ -1448,7 +1462,7 @@ impl ArcPiShell {
                                 {
                                     s.expanded = !s.expanded;
                                 }
-                                this.fm.navigate_current(host_label);
+                                this.fm.show_last_chat_or_new();
                                 cx.notify();
                             }))
                             .child(icon(
@@ -1536,7 +1550,6 @@ impl ArcPiShell {
                 el.children(projects.into_iter().map(|proj| {
                     let proj_id = proj.id;
                     let proj_name: SharedString = proj.name.clone().into();
-                    let nav_name = proj.name.clone();
                     let is_proj_active = cur_path == proj.path || cur_path == proj.name;
                     let menu_open = matches!(
                         self.fm.overlay,
@@ -1595,7 +1608,7 @@ impl ArcPiShell {
                                 ))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.fm.toggle_host_project_expand(proj_id);
-                                    this.fm.navigate_current(nav_name.clone());
+                                    this.fm.show_last_chat_or_new();
                                     cx.notify();
                                 }))
                                 .child(
@@ -1652,7 +1665,7 @@ impl ArcPiShell {
                                             render_folder_icon(&palette, 15.0, false)
                                                 .into_any_element()
                                         })
-                                        .child(div().truncate().child(proj_name)),
+                                        .child(div().ml(px(S_6)).truncate().child(proj_name)),
                                 )
                                 .child(
                                     div()
@@ -1978,17 +1991,19 @@ impl ArcPiShell {
                 el.hover(move |s| s.bg(hover_bg).text_color(text_hi))
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                if target == "此电脑" {
-                    if let Some(s) = this
-                        .fm
-                        .sidebar_sections
-                        .iter_mut()
-                        .find(|x| x.id == SidebarSectionId::ThisPc)
-                    {
+                if target == "此电脑" || target == "WSL" {
+                    let sid = if target == "此电脑" {
+                        SidebarSectionId::ThisPc
+                    } else {
+                        SidebarSectionId::Wsl
+                    };
+                    if let Some(s) = this.fm.sidebar_sections.iter_mut().find(|x| x.id == sid) {
                         s.expanded = !s.expanded;
                     }
+                    this.fm.show_last_chat_or_new();
+                } else {
+                    this.fm.navigate_current(target);
                 }
-                this.fm.navigate_current(target);
                 cx.notify();
             }))
             .child(icon(
