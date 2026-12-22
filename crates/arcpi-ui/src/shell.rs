@@ -595,9 +595,9 @@ impl ArcPiShell {
                                 .items_center()
                                 .justify_center()
                                 .child(
-                                    img("brand/arcpi-mark.svg")
-                                        .w(px(20.0))
-                                        .h(px(20.0))
+                                    img("brand/arcpi-mark-small.svg")
+                                        .w(px(24.0))
+                                        .h(px(24.0))
                                         .flex_shrink_0(),
                                 ),
                         )

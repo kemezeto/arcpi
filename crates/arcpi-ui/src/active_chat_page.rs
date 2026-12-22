@@ -1,4 +1,7 @@
-use gpui::{canvas, div, prelude::*, px, rgb, svg, Context, ScrollHandle, SharedString};
+use gpui::{
+    canvas, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, svg, Context,
+    ScrollHandle, SharedString,
+};
 
 use crate::components::{circular_progress_ring, icon, icon_button, IconButtonSize};
 use crate::fm_state::{ChatMessageItem, ComposerProbes, FmOverlay, FmState, HostKind, ToastNotice};
@@ -113,7 +116,7 @@ pub fn render_active_chat_page(
                 .pl(px(40.0))
                 .pr(px(S_24))
                 .pt(px(S_24))
-                .pb(px(S_24))
+                .pb(px(52.0))
                 .flex()
                 .flex_col()
                 .children(thread.items.into_iter().enumerate().map(|(mi, item)| {
@@ -425,18 +428,65 @@ pub fn render_active_chat_page(
                     el.child(card)
                 }),
         )
-        // 底部一体式「回复...」托盘区（整体上移留出呼吸空间，回底按钮悬浮在托盘上方且零遮挡）
-        .child(
+        // 底部一体式「回复...」托盘区（顶部叠加 Codex 风格三段柔化渐隐遮罩，消除正文与输入框之间的硬切边界）
+        .child({
+            let surf = palette.surface();
+            let stop_0 = surf.alpha(0.0);
+            let stop_1 = surf.alpha(0.28);
+            let stop_2 = surf.alpha(0.72);
+            let stop_3 = surf.alpha(1.0);
             div()
                 .relative()
                 .w_full()
                 .flex_none()
+                .bg(surf)
                 .px(px(S_24))
                 .pt(px(22.0))
                 .pb(px(30.0))
                 .flex()
                 .flex_col()
                 .items_center()
+                // 柔化过渡带（无交互，滚轮与点击完全穿透；左避开磁吸导航刻度轨）
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(34.0))
+                        .right_0()
+                        .top(px(-48.0))
+                        .h(px(48.0))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(20.0))
+                                .bg(linear_gradient(
+                                    180.0,
+                                    linear_color_stop(stop_0, 0.0),
+                                    linear_color_stop(stop_1, 1.0),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(16.0))
+                                .bg(linear_gradient(
+                                    180.0,
+                                    linear_color_stop(stop_1, 0.0),
+                                    linear_color_stop(stop_2, 1.0),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(12.0))
+                                .bg(linear_gradient(
+                                    180.0,
+                                    linear_color_stop(stop_2, 0.0),
+                                    linear_color_stop(stop_3, 1.0),
+                                )),
+                        ),
+                )
                 .child(
                     div()
                         .relative()
@@ -1009,6 +1059,6 @@ pub fn render_active_chat_page(
                                 )
                             },
                         ),
-                ),
-        )
+                )
+        })
 }

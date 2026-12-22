@@ -18,8 +18,10 @@ use tracing_subscriber::EnvFilter;
 
 const BRAND_LOGO_ASSET: &str = "brand/arcpi-logo.svg";
 const BRAND_MARK_ASSET: &str = "brand/arcpi-mark.svg";
+const BRAND_MARK_SMALL_ASSET: &str = "brand/arcpi-mark-small.svg";
 const BRAND_LOGO_SVG: &[u8] = include_bytes!("../../../assets/arcpi-logo.svg");
 const BRAND_MARK_SVG: &[u8] = include_bytes!("../../../assets/arcpi-mark.svg");
+const BRAND_MARK_SMALL_SVG: &[u8] = include_bytes!("../../../assets/arcpi-mark-small.svg");
 
 const DEFAULT_WINDOW_WIDTH: f32 = 1240.0;
 const DEFAULT_WINDOW_HEIGHT: f32 = 780.0;
@@ -34,6 +36,7 @@ impl AssetSource for ArcPiAssetSource {
         match path {
             BRAND_LOGO_ASSET => Ok(Some(Cow::Borrowed(BRAND_LOGO_SVG))),
             BRAND_MARK_ASSET => Ok(Some(Cow::Borrowed(BRAND_MARK_SVG))),
+            BRAND_MARK_SMALL_ASSET => Ok(Some(Cow::Borrowed(BRAND_MARK_SMALL_SVG))),
             _ => Ok(load_lucide_asset(path)
                 .or_else(|| load_agent_asset(path))
                 .map(Cow::Borrowed)),
@@ -42,7 +45,11 @@ impl AssetSource for ArcPiAssetSource {
 
     fn list(&self, path: &str) -> GpuiResult<Vec<SharedString>> {
         if path == "brand" || path == "brand/" {
-            return Ok(vec![BRAND_LOGO_ASSET.into(), BRAND_MARK_ASSET.into()]);
+            return Ok(vec![
+                BRAND_LOGO_ASSET.into(),
+                BRAND_MARK_ASSET.into(),
+                BRAND_MARK_SMALL_ASSET.into(),
+            ]);
         }
         if path == "icons/lucide" || path == "icons/lucide/" {
             return Ok(list_lucide_assets().into_iter().map(Into::into).collect());
@@ -168,7 +175,7 @@ mod tests {
     #[test]
     fn brand_assets_load_as_flat_vector_svgs() {
         let source = ArcPiAssetSource;
-        for asset in [BRAND_LOGO_ASSET, BRAND_MARK_ASSET] {
+        for asset in [BRAND_LOGO_ASSET, BRAND_MARK_ASSET, BRAND_MARK_SMALL_ASSET] {
             let bytes = source
                 .load(asset)
                 .expect("asset load should succeed")
@@ -192,8 +199,14 @@ mod tests {
                 "{asset} must not contain clipPath"
             );
         }
+        let small_bytes = source
+            .load(BRAND_MARK_SMALL_ASSET)
+            .expect("small brand mark load should succeed")
+            .expect("small brand mark must exist");
+        let small_svg = std::str::from_utf8(&small_bytes).expect("valid utf-8");
+        assert!(small_svg.contains("width=\"24\" height=\"24\""));
         let listed = source.list("brand").expect("brand list should succeed");
-        assert_eq!(listed.len(), 2);
+        assert_eq!(listed.len(), 3);
         let lucide_list = source
             .list("icons/lucide")
             .expect("lucide list should succeed");
