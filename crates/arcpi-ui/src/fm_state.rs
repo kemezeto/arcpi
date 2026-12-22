@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use arcpi_contract::{
     AgentEvent, AgentKind, ApprovalKind, PermissionMode, PinState, ProfileId, SessionId, SpaceId,
@@ -1564,6 +1564,92 @@ pub struct FmState {
     pub profiles: Vec<AgentProfileRecord>,
 }
 
+fn format_modified_label(time: Option<SystemTime>) -> (String, u32) {
+    let Some(time) = time else {
+        return ("—".to_owned(), 0);
+    };
+    let secs = time
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(secs);
+    let age = now.saturating_sub(secs);
+    let label = if age < 60 {
+        "刚刚".to_owned()
+    } else if age < 3600 {
+        format!("{} 分钟前", age / 60)
+    } else if age < 86_400 {
+        format!("{} 小时前", age / 3600)
+    } else {
+        format!("{} 天前", age / 86_400)
+    };
+    (label, secs.min(u64::from(u32::MAX)) as u32)
+}
+
+fn windows_hidden(meta: Option<&std::fs::Metadata>) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        meta.is_some_and(|m| m.file_attributes() & 0x2 != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+/// 读取真实本地目录并转换为工作区展示条目（目录不存在/不可读时返回 None）。
+pub(crate) fn real_entries_for_path(path: &str) -> Option<Vec<MockEntry>> {
+    let dir = std::path::Path::new(path);
+    if !dir.is_dir() {
+        return None;
+    }
+    let local_entries = read_local_dir(dir).ok()?;
+    Some(
+        local_entries
+            .into_iter()
+            .map(|local| {
+                let entry_path = std::path::Path::new(&local.path);
+                let meta = std::fs::metadata(entry_path).ok();
+                let (modified, modified_rank) =
+                    format_modified_label(meta.as_ref().and_then(|m| m.modified().ok()));
+                let hidden = local.name.starts_with('.') || windows_hidden(meta.as_ref());
+                let kind_label = if local.is_dir {
+                    "文件夹".to_owned()
+                } else {
+                    entry_path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .map(|ext| format!("{} 文件", ext.to_ascii_uppercase()))
+                        .unwrap_or_else(|| "文件".to_owned())
+                };
+                let size_label = format_file_size(local.size_bytes);
+                let summary = if local.is_dir {
+                    format!("文件夹 · {}", local.path)
+                } else {
+                    format!("{} · {}", size_label, local.path)
+                };
+                MockEntry {
+                    name: local.name,
+                    is_dir: local.is_dir,
+                    modified,
+                    modified_rank,
+                    kind_label,
+                    size_bytes: local.size_bytes,
+                    size_label,
+                    hidden,
+                    parent_path: path.to_owned(),
+                    summary,
+                }
+            })
+            .collect(),
+    )
+}
+
 impl Default for FmState {
     fn default() -> Self {
         Self::new()
@@ -1917,6 +2003,29 @@ impl FmState {
         self.overlay = None;
         self.menu_anchor = None;
         self.search_focused = false;
+    }
+
+    /// 在新的或已有的工作区标签中打开真实本地目录（不替换当前对话标签）。
+    pub fn open_folder_tab(&mut self, path: impl Into<String>) {
+        let path = path.into();
+        if let Some(idx) = self.tabs.iter().position(|tab| {
+            tab.kind == TabKind::Workspace && tab.agent.is_none() && tab.path == path
+        }) {
+            self.select_tab(idx);
+            return;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs.push(PaneTab::new(id, path));
+        self.active_tab_idx = self.tabs.len() - 1;
+        self.clear_split();
+        self.focused_secondary = false;
+        self.settings_open = false;
+        self.settings.search_focused = false;
+        self.search_focused = false;
+        self.overlay = None;
+        self.menu_anchor = None;
+        self.sync_settings_flag();
     }
 
     pub fn open_new_chat_tab(&mut self, project_id: Option<u64>) {
@@ -3577,8 +3686,8 @@ impl FmState {
     pub fn visible_entries_for(&self, path: &str) -> Vec<MockEntry> {
         let prefs = self.prefs_for(path);
         let q = self.search_query.value.trim().to_lowercase();
-        let mut out: Vec<MockEntry> = self
-            .entries
+        let base = real_entries_for_path(path).unwrap_or_default();
+        let mut out: Vec<MockEntry> = base
             .iter()
             .filter(|e| {
                 let path_ok = if !q.is_empty() && self.search_include_subfolders {
@@ -3624,10 +3733,9 @@ impl FmState {
     }
 
     pub fn hidden_count_for(&self, path: &str) -> usize {
-        self.entries
-            .iter()
-            .filter(|e| e.parent_path == path && e.hidden)
-            .count()
+        real_entries_for_path(path)
+            .map(|entries| entries.iter().filter(|e| e.hidden).count())
+            .unwrap_or(0)
     }
 
     pub fn selected_entry(&self) -> Option<MockEntry> {
@@ -3637,14 +3745,23 @@ impl FmState {
             let tab = self.active_tab();
             (&tab.path, tab.selected.as_deref()?)
         };
-        self.entries
-            .iter()
-            .find(|e| e.parent_path == *path && e.name == sel)
-            .cloned()
+        real_entries_for_path(path)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|e| e.name == sel)
     }
 
-    pub fn create_mock_folder(&mut self, custom_name: Option<String>) {
+    /// 在真实当前目录下创建文件夹（仅本地存在的目录允许操作）。
+    pub fn create_folder(&mut self, custom_name: Option<String>) {
         let parent = self.current_path();
+        let parent_path = std::path::Path::new(&parent);
+        if !parent_path.is_dir() {
+            self.toast = Some(ToastNotice {
+                message: "当前不是本地目录，无法新建文件夹".to_owned(),
+                can_undo: false,
+            });
+            return;
+        }
         let name = custom_name
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
@@ -3653,56 +3770,53 @@ impl FmState {
                 self.new_folder_counter += 1;
                 n
             });
-        let entry = MockEntry {
-            name: name.clone(),
-            is_dir: true,
-            modified: "刚刚".to_owned(),
-            modified_rank: 0,
-            kind_label: "文件夹".to_owned(),
-            size_bytes: 0,
-            size_label: "0 B".to_owned(),
-            hidden: false,
-            parent_path: parent.clone(),
-            summary: format!("在 {parent} 中创建的示例文件夹"),
-        };
-        self.entries.insert(0, entry);
-        self.undo_stack.push(UndoAction::RestoreCreated {
-            parent_path: parent.clone(),
-            name: name.clone(),
-        });
-        self.record_op("新建文件夹", format!("{parent} → {name}"));
-        self.toast = Some(ToastNotice {
-            message: format!("已新建「{name}」"),
-            can_undo: true,
-        });
-        if self.dual_pane_enabled && self.focused_secondary {
-            self.secondary_selected = Some(name);
-        } else {
-            self.active_tab_mut().selected = Some(name);
+        if name == "." || name == ".." || name.contains(['/', '\\']) {
+            self.toast = Some(ToastNotice {
+                message: "文件夹名称不能包含路径分隔符".to_owned(),
+                can_undo: false,
+            });
+            return;
+        }
+        let target = parent_path.join(&name);
+        if target.exists() {
+            self.toast = Some(ToastNotice {
+                message: format!("已存在同名项目「{name}」"),
+                can_undo: false,
+            });
+            return;
+        }
+        match std::fs::create_dir(&target) {
+            Ok(()) => {
+                self.record_op("新建文件夹", format!("{parent} → {name}"));
+                self.toast = Some(ToastNotice {
+                    message: format!("已新建「{name}」"),
+                    can_undo: false,
+                });
+                if self.dual_pane_enabled && self.focused_secondary {
+                    self.secondary_selected = Some(name);
+                } else {
+                    self.active_tab_mut().selected = Some(name);
+                }
+            }
+            Err(err) => {
+                self.toast = Some(ToastNotice {
+                    message: format!("新建文件夹失败：{err}"),
+                    can_undo: false,
+                });
+            }
         }
     }
 
+    /// 真实文件工作区当前为只读浏览，禁用删除避免误删磁盘文件。
     pub fn delete_selected_to_recycle(&mut self) {
-        let Some(entry) = self.selected_entry() else {
+        if self.selected_entry().is_none() {
             return;
-        };
-        let parent = entry.parent_path.clone();
-        let name = entry.name.clone();
-        self.entries
-            .retain(|e| !(e.parent_path == parent && e.name == name));
-        self.undo_stack.push(UndoAction::RestoreDeleted {
-            entry: entry.clone(),
-        });
-        self.record_op("移至回收站", format!("{parent} · {name}"));
-        self.toast = Some(ToastNotice {
-            message: format!("已移除「{name}」"),
-            can_undo: true,
-        });
-        if self.dual_pane_enabled && self.focused_secondary {
-            self.secondary_selected = None;
-        } else {
-            self.active_tab_mut().selected = None;
         }
+        self.record_op("只读浏览", "已禁用删除操作".to_owned());
+        self.toast = Some(ToastNotice {
+            message: "当前为真实目录只读浏览，已禁用删除操作".to_owned(),
+            can_undo: false,
+        });
     }
 
     pub fn undo_last(&mut self) -> Option<UndoAction> {
@@ -3780,11 +3894,11 @@ impl FmState {
         Some(action)
     }
 
-    pub fn record_paste_mock(&mut self) {
+    pub fn record_paste_unavailable(&mut self) {
         let path = self.current_path();
-        self.record_op("模拟粘贴", format!("目标：{path}（演示模式）"));
+        self.record_op("只读浏览", format!("目标：{path}"));
         self.toast = Some(ToastNotice {
-            message: "剪贴板为空（演示模式）".to_owned(),
+            message: "当前为真实目录只读浏览，暂不支持粘贴写入".to_owned(),
             can_undo: false,
         });
     }
@@ -4091,23 +4205,40 @@ mod tests {
     }
 
     #[test]
-    fn fm_state_hidden_toggle_and_undo_create_work() {
-        let mut state = FmState::new();
-        let without_hidden = state.visible_entries_for("D:\\").len();
-        assert_eq!(state.hidden_count_for("D:\\"), 5);
-        state.show_hidden = true;
-        assert_eq!(state.visible_entries_for("D:\\").len(), without_hidden + 5);
+    fn fm_state_real_directory_listing_hidden_filter_and_create_folder() {
+        let tmp = std::env::temp_dir().join(format!("arcpi-fm-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+        std::fs::write(tmp.join("visible.txt"), b"hello").expect("write visible");
+        std::fs::write(tmp.join(".hidden"), b"secret").expect("write hidden");
+        let path = tmp.to_string_lossy().to_string();
 
-        state.create_mock_folder(Some("test-dir".to_owned()));
+        let mut state = FmState::new();
+        state.open_new_tab(path.clone());
+        let without_hidden = state.visible_entries_for(&path).len();
+        assert_eq!(without_hidden, 1);
+        assert_eq!(state.hidden_count_for(&path), 1);
+        state.show_hidden = true;
+        assert_eq!(state.visible_entries_for(&path).len(), 2);
+        state.show_hidden = false;
+
+        state.create_folder(Some("test-dir".to_owned()));
+        assert!(tmp.join("test-dir").is_dir());
         assert!(state
-            .visible_entries_for("D:\\")
+            .visible_entries_for(&path)
             .iter()
-            .any(|e| e.name == "test-dir"));
-        assert!(state.undo_last().is_some());
-        assert!(!state
-            .visible_entries_for("D:\\")
-            .iter()
-            .any(|e| e.name == "test-dir"));
+            .any(|e| e.name == "test-dir" && e.is_dir));
+        state.create_folder(Some("test-dir".to_owned()));
+        assert!(state
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.message.contains("已存在同名项目")));
+
+        // 只读浏览下删除不会触碰真实文件
+        state.active_tab_mut().selected = Some("visible.txt".to_owned());
+        state.delete_selected_to_recycle();
+        assert!(tmp.join("visible.txt").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

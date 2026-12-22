@@ -1393,7 +1393,7 @@ impl ArcPiShell {
         self.fm.overlay = None;
         match target {
             PaletteTarget::Navigate(path) => self.fm.navigate_current(path),
-            PaletteTarget::Command("new_folder") => self.fm.create_mock_folder(None),
+            PaletteTarget::Command("new_folder") => self.fm.create_folder(None),
             PaletteTarget::Command("toggle_dual") => {
                 self.fm.dual_pane_enabled = !self.fm.dual_pane_enabled;
                 if !self.fm.dual_pane_enabled {
@@ -1798,7 +1798,7 @@ impl ArcPiShell {
             if let Some(FmOverlay::NewFolderModal { mut input }) = self.fm.overlay.take() {
                 if key == "enter" {
                     let name = input.value;
-                    self.fm.create_mock_folder(Some(name));
+                    self.fm.create_folder(Some(name));
                     cx.notify();
                     return;
                 }
@@ -3983,7 +3983,7 @@ impl ArcPiShell {
                             &palette,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.fm.record_paste_mock();
+                            this.fm.record_paste_unavailable();
                             cx.notify();
                         })),
                     )
@@ -3997,7 +3997,7 @@ impl ArcPiShell {
                             &palette,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.fm.create_mock_folder(None);
+                            this.fm.create_folder(None);
                             cx.notify();
                         })),
                     )
@@ -4605,16 +4605,23 @@ impl ArcPiShell {
                 let pid = *project_id;
                 let submenu_open = *sort_submenu_open;
                 let proj = self.fm.host_project_by_id(pid).cloned();
-                let (pinned_local, show_archived, session_sort, proj_name) = proj
+                let (pinned_local, show_archived, session_sort, proj_name, proj_path) = proj
                     .map(|p| {
                         (
                             p.pinned_local,
                             p.show_archived_sessions,
                             p.session_sort,
                             p.name,
+                            p.path,
                         )
                     })
-                    .unwrap_or((false, false, SessionSortMode::RecentActive, String::new()));
+                    .unwrap_or((
+                        false,
+                        false,
+                        SessionSortMode::RecentActive,
+                        String::new(),
+                        String::new(),
+                    ));
                 let main_menu = menu_surface(208.0, &palette)
                     .child(
                         menu_row(
@@ -4627,6 +4634,22 @@ impl ArcPiShell {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.fm.open_new_chat_tab(Some(pid));
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        menu_row(
+                            "pm-open-folder",
+                            "打开项目目录",
+                            Some(LucideIcon::Folder),
+                            false,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.open_folder_tab(proj_path.clone());
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
                             cx.notify();
                         })),
                     )
@@ -5340,7 +5363,7 @@ impl ArcPiShell {
                                 if let Some(FmOverlay::NewFolderModal { input }) =
                                     this.fm.overlay.take()
                                 {
-                                    this.fm.create_mock_folder(Some(input.value));
+                                    this.fm.create_folder(Some(input.value));
                                     cx.notify();
                                 }
                             })),
@@ -5354,8 +5377,8 @@ impl ArcPiShell {
             FmOverlay::ProjectMenu {
                 sort_submenu_open: true,
                 ..
-            } => Some((384.0, 232.0)),
-            FmOverlay::ProjectMenu { .. } => Some((208.0, 232.0)),
+            } => Some((384.0, 264.0)),
+            FmOverlay::ProjectMenu { .. } => Some((208.0, 264.0)),
             FmOverlay::SessionMenu { .. } => Some((196.0, 168.0)),
             FmOverlay::SortMenu => Some((216.0, 132.0)),
             FmOverlay::ViewMenu => Some((216.0, 162.0)),
