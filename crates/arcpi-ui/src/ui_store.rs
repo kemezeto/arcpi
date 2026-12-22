@@ -29,6 +29,7 @@ pub struct PersistedSettings {
     pub remote_wsl_auto_detect: bool,
     pub remember_memory_across_sessions: bool,
     pub auto_check_updates: bool,
+    pub reduce_motion: bool,
 }
 
 impl Default for PersistedSettings {
@@ -85,6 +86,7 @@ pub fn snapshot_settings(settings: &SettingsState) -> PersistedSettings {
         remote_wsl_auto_detect: settings.remote_wsl_auto_detect,
         remember_memory_across_sessions: settings.remember_memory_across_sessions,
         auto_check_updates: settings.auto_check_updates,
+        reduce_motion: settings.reduce_motion,
     }
 }
 
@@ -103,6 +105,7 @@ pub fn apply_settings(settings: &mut SettingsState, persisted: &PersistedSetting
     settings.remote_wsl_auto_detect = persisted.remote_wsl_auto_detect;
     settings.remember_memory_across_sessions = persisted.remember_memory_across_sessions;
     settings.auto_check_updates = persisted.auto_check_updates;
+    settings.reduce_motion = persisted.reduce_motion;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

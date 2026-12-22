@@ -1344,6 +1344,7 @@ pub struct SettingsState {
     pub remote_wsl_auto_detect: bool,
     pub remember_memory_across_sessions: bool,
     pub auto_check_updates: bool,
+    pub reduce_motion: bool,
 }
 
 impl Default for SettingsState {
@@ -1364,6 +1365,7 @@ impl Default for SettingsState {
             remote_wsl_auto_detect: true,
             remember_memory_across_sessions: true,
             auto_check_updates: true,
+            reduce_motion: false,
         }
     }
 }
@@ -1407,6 +1409,7 @@ impl SettingsState {
 
     pub fn appearance_modified_count(&self) -> usize {
         usize::from(self.tab_strip_place != TabStripPlace::default())
+            + usize::from(self.reduce_motion)
     }
 
     pub fn reset_category(&mut self, cat: SettingsCategory) {
@@ -1419,6 +1422,7 @@ impl SettingsState {
             }
             SettingsCategory::Appearance => {
                 self.tab_strip_place = def.tab_strip_place;
+                self.reduce_motion = def.reduce_motion;
             }
             SettingsCategory::Chat => {
                 self.stream_markdown = def.stream_markdown;
@@ -1511,6 +1515,7 @@ pub enum FmOverlay {
     ForwardToSessionMenu {
         text: String,
     },
+    ShortcutsHelp,
 }
 
 /// Agent 模板编辑弹窗状态。
@@ -4207,6 +4212,9 @@ impl FmState {
             ("toggle_hidden", "显示 / 隐藏隐藏项", "Ctrl+H"),
             ("toggle_sidebar", "折叠 / 展开侧栏", "Ctrl+B"),
             ("open_settings", "打开设置", "偏好"),
+            ("open_terminal", "打开右侧终端", "终端"),
+            ("show_shortcuts", "快捷键帮助", "帮助"),
+            ("toggle_reduce_motion", "切换减少动画", "动效"),
             ("theme_dark", "主题：深邃暗色 (Dark)", "主题"),
             ("theme_gray", "主题：经典柔灰 (Gray)", "主题"),
             ("theme_light", "主题：明亮浅色 (Light)", "主题"),

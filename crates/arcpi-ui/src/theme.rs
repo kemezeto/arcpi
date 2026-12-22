@@ -514,6 +514,113 @@ impl FmPalette {
         self.raw.diff_unique
     }
 
+    // --- Semantic Agent / Syntax / Diff colors (theme-aware) ---
+
+    pub fn agent_claude(&self) -> Rgba {
+        rgb(0xd97757)
+    }
+
+    pub fn agent_codex(&self) -> Rgba {
+        rgb(0x60a5fa)
+    }
+
+    pub fn agent_pi(&self) -> Rgba {
+        rgb(0xa78bfa)
+    }
+
+    pub fn agent_color(&self, agent: &str) -> Rgba {
+        let lower = agent.to_lowercase();
+        if lower.contains("claude") {
+            self.agent_claude()
+        } else if lower.contains("codex") || lower.contains("openai") {
+            self.agent_codex()
+        } else if lower.contains("pi") {
+            self.agent_pi()
+        } else {
+            self.agent_codex()
+        }
+    }
+
+    pub fn syntax_keyword(&self) -> Rgba {
+        if self.is_dark {
+            rgb(0xc4b5fd)
+        } else {
+            rgb(0x6d28d9)
+        }
+    }
+
+    pub fn syntax_string(&self) -> Rgba {
+        if self.is_dark {
+            rgb(0x86efac)
+        } else {
+            rgb(0x15803d)
+        }
+    }
+
+    pub fn syntax_comment(&self) -> Rgba {
+        if self.is_dark {
+            rgb(0x94a3b8)
+        } else {
+            rgb(0x64748b)
+        }
+    }
+
+    pub fn syntax_number(&self) -> Rgba {
+        if self.is_dark {
+            rgb(0xfbbf24)
+        } else {
+            rgb(0xb45309)
+        }
+    }
+
+    pub fn inline_code(&self) -> Rgba {
+        if self.is_dark {
+            rgb(0x93c5fd)
+        } else {
+            rgb(0x1d4ed8)
+        }
+    }
+
+    pub fn diff_add_fg(&self) -> Rgba {
+        if self.is_dark {
+            rgb(0x4ade80)
+        } else {
+            rgb(0x15803d)
+        }
+    }
+
+    pub fn diff_remove_fg(&self) -> Rgba {
+        if self.is_dark {
+            rgb(0xf87171)
+        } else {
+            rgb(0xb91c1c)
+        }
+    }
+
+    pub fn diff_add_soft(&self) -> Rgba {
+        if self.is_dark {
+            rgb(0x34d399)
+        } else {
+            rgb(0x059669)
+        }
+    }
+
+    pub fn diff_add_bg(&self) -> Rgba {
+        if self.is_dark {
+            rgba(0x22c55e1a)
+        } else {
+            rgba(0xdcfce7b0)
+        }
+    }
+
+    pub fn diff_remove_bg(&self) -> Rgba {
+        if self.is_dark {
+            rgba(0xef44441a)
+        } else {
+            rgba(0xfee2e2b0)
+        }
+    }
+
     pub fn veil(&self) -> Rgba {
         alpha(self.raw.veil, 0.32)
     }

@@ -569,6 +569,19 @@ fn render_category_body(
                             },
                         )),
                     ),
+                    setting_row(
+                        LucideIcon::RefreshCw,
+                        "减少动画",
+                        Some("关闭面板弹簧、淡入与脉冲动画，适合低配设备或远程桌面"),
+                        fm.settings.reduce_motion,
+                        palette,
+                        switch("st-reduce-motion", fm.settings.reduce_motion, palette).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.fm.settings.reduce_motion = !this.fm.settings.reduce_motion;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
                 ],
                 palette,
             ))

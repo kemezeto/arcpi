@@ -67,14 +67,7 @@ pub fn render_active_chat_page(
     fm.chat_reply_input.prepare_layout(15.0);
     let reply_layout_paint = fm.chat_reply_input.layout_cell();
 
-    let lower_agent = draft.agent.to_lowercase();
-    let agent_color = if lower_agent.contains("claude") {
-        rgb(0xd97757)
-    } else if lower_agent.contains("pi") {
-        rgb(0xa78bfa)
-    } else {
-        rgb(0x60a5fa)
-    };
+    let agent_color = palette.agent_color(&draft.agent);
 
     let project_label = draft
         .project_id
@@ -371,8 +364,10 @@ pub fn render_active_chat_page(
                                 render_trace_group(tab_key.clone(), group, t_anim, &palette, cx)
                             });
                             let is_last_turn = disp_idx == last_msg_idx;
-                            let show_reply_dot =
-                                is_last_turn && is_streaming && live_phase == LivePhase::Replying;
+                            let show_reply_dot = pane_focused
+                                && is_last_turn
+                                && is_streaming
+                                && live_phase == LivePhase::Replying;
                             div()
                                 .w_full()
                                 .group(grp.clone())

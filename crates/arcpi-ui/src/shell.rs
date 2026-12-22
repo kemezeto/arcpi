@@ -1906,6 +1906,30 @@ impl ArcPiShell {
             PaletteTarget::Command("open_settings") => {
                 self.fm.open_settings_page();
             }
+            PaletteTarget::Command("open_terminal") => {
+                self.fm.set_right_panel_mode(RightPanelMode::Terminal);
+                self.fm.right_terminal_focused = true;
+                self.fm.overlay = None;
+                cx.notify();
+                return;
+            }
+            PaletteTarget::Command("show_shortcuts") => {
+                self.fm.overlay = Some(FmOverlay::ShortcutsHelp);
+                cx.notify();
+                return;
+            }
+            PaletteTarget::Command("toggle_reduce_motion") => {
+                self.fm.settings.reduce_motion = !self.fm.settings.reduce_motion;
+                crate::motion::set_reduce_motion(self.fm.settings.reduce_motion);
+                self.fm.toast = Some(ToastNotice {
+                    message: if self.fm.settings.reduce_motion {
+                        "已开启减少动画".to_owned()
+                    } else {
+                        "已关闭减少动画".to_owned()
+                    },
+                    can_undo: false,
+                });
+            }
             PaletteTarget::Command("theme_dark") => {
                 self.set_arke_theme(ArkeTheme::Dark, cx);
                 return;
@@ -3956,8 +3980,26 @@ impl ArcPiShell {
             0.0
         };
         let avail = (container_w - right_reserve - PAPER_GAP).max(240.0);
-        let n = visible.len().max(1);
         let split_gap = 8.0;
+        let mut visible = visible;
+        let mut narrow_focus_only = false;
+        if visible.len() > 1 {
+            let needed =
+                220.0 * visible.len() as f32 + split_gap * (visible.len().saturating_sub(1)) as f32;
+            if avail < needed {
+                if let Some(focused) = visible
+                    .iter()
+                    .copied()
+                    .find(|(idx, _)| *idx == self.fm.active_tab_idx)
+                {
+                    visible = vec![focused];
+                } else {
+                    visible.truncate(1);
+                }
+                narrow_focus_only = true;
+            }
+        }
+        let n = visible.len().max(1);
         let usable = (avail - split_gap * (n.saturating_sub(1)) as f32).max(160.0);
         let mut weights: Vec<f32> = visible
             .iter()
@@ -3990,7 +4032,11 @@ impl ArcPiShell {
             let focused = self.fm.active_tab_idx == tab_idx;
             let is_max = maximized == Some(tab_id);
             let tab = &self.fm.tabs[tab_idx];
-            let tab_title = tab.display_title();
+            let tab_title = if narrow_focus_only {
+                format!("{} · 窗口较窄，仅显示聚焦会话", tab.display_title())
+            } else {
+                tab.display_title()
+            };
             let tab_key = tab.chat_key().to_owned();
             let changes: &[(usize, ChangeAnimState)] = if focused { changes_anim } else { &[] };
             let traces: &[(u64, TraceAnimState)] = if focused { trace_anim } else { &[] };
@@ -5138,6 +5184,69 @@ impl ArcPiShell {
                                 )),
                             ),
                     )
+                    .into_any_element()
+            }
+            FmOverlay::ShortcutsHelp => {
+                let rows = [
+                    ("Ctrl+K", "打开前往/命令面板"),
+                    ("Ctrl+Shift+P", "直接打开命令面板"),
+                    ("Ctrl+B", "折叠 / 展开侧栏"),
+                    ("Ctrl+H", "显示 / 隐藏隐藏项"),
+                    ("Ctrl+W", "关闭当前标签"),
+                    ("Ctrl+Z", "撤销上一步界面操作"),
+                    ("Space", "快速预览选中文件"),
+                    ("Enter / Shift+Enter", "发送消息 / 输入框换行"),
+                    ("Ctrl+Enter", "分屏模式下广播到全部会话"),
+                    ("@", "输入框内触发项目路径补全"),
+                    ("Esc", "关闭弹窗/菜单或取消输入"),
+                ];
+                dialog_surface(DIALOG_W, &palette)
+                    .p(px(S_20))
+                    .gap(px(S_12))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(FS_15))
+                                    .font_weight(FW_STRONG)
+                                    .text_color(palette.text())
+                                    .child("快捷键帮助"),
+                            )
+                            .child(
+                                icon_button(
+                                    "shortcuts-close",
+                                    LucideIcon::X,
+                                    IconButtonSize::Compact,
+                                    false,
+                                    true,
+                                    &palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.fm.overlay = None;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .children(rows.into_iter().map(|(keys, desc)| {
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(S_12))
+                            .child(
+                                div()
+                                    .text_size(px(FS_13))
+                                    .text_color(palette.text_muted())
+                                    .child(desc),
+                            )
+                            .child(keycap(keys, &palette))
+                    }))
                     .into_any_element()
             }
             FmOverlay::PathMentionMenu {
@@ -6452,6 +6561,7 @@ fn profile_field_row(
 impl Render for ArcPiShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.persist_ui_state_if_dirty();
+        crate::motion::set_reduce_motion(self.fm.settings.reduce_motion);
         let palette = FmPalette::for_arke_theme(self.theme);
         let in_chat_view = !self.fm.settings_open
             && (self.fm.active_tab().kind == TabKind::NewChat

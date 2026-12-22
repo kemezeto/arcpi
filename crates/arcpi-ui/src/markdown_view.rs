@@ -505,36 +505,11 @@ fn code_keyword_table(lang: &str) -> &'static [&'static str] {
 }
 
 fn code_highlight_style(kind: u8, palette: &FmPalette) -> HighlightStyle {
-    let dark = palette.is_dark;
     let color = match kind {
-        0 => {
-            if dark {
-                rgb(0xc4b5fd)
-            } else {
-                rgb(0x6d28d9)
-            }
-        }
-        1 => {
-            if dark {
-                rgb(0x86efac)
-            } else {
-                rgb(0x15803d)
-            }
-        }
-        2 => {
-            if dark {
-                rgb(0x94a3b8)
-            } else {
-                rgb(0x64748b)
-            }
-        }
-        _ => {
-            if dark {
-                rgb(0xfbbf24)
-            } else {
-                rgb(0xb45309)
-            }
-        }
+        0 => palette.syntax_keyword(),
+        1 => palette.syntax_string(),
+        2 => palette.syntax_comment(),
+        _ => palette.syntax_number(),
     };
     HighlightStyle {
         color: Some(color.into()),
@@ -681,11 +656,7 @@ fn build_styled_text(raw: &str, palette: &FmPalette) -> StyledText {
     if runs.is_empty() {
         return StyledText::new(plain);
     }
-    let code_fg = if palette.is_dark {
-        rgb(0x93c5fd)
-    } else {
-        rgb(0x1d4ed8)
-    };
+    let code_fg = palette.inline_code();
     let highlights = runs.into_iter().map(|run| {
         let style = match run.kind {
             InlineKind::Bold => HighlightStyle {

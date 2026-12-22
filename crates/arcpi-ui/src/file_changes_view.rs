@@ -128,16 +128,8 @@ fn render_diff_drawer(
     file_t: f32,
     palette: &FmPalette,
 ) -> impl IntoElement {
-    let del_bg = if palette.is_dark {
-        rgba(0xef44441a)
-    } else {
-        rgba(0xfee2e2b0)
-    };
-    let add_bg = if palette.is_dark {
-        rgba(0x22c55e1a)
-    } else {
-        rgba(0xdcfce7b0)
-    };
+    let del_bg = palette.diff_remove_bg();
+    let add_bg = palette.diff_add_bg();
     let add_num = if palette.is_dark {
         rgb(0x4ade80)
     } else {
