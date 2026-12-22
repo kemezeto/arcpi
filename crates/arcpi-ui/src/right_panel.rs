@@ -11,8 +11,8 @@ use crate::icons::LucideIcon;
 use crate::input::render_field_text_content;
 use crate::shell::ArcPiShell;
 use crate::theme::{
-    FmPalette, UiFont as _, FS_12, FS_13, FS_14, FS_15, FW_STRONG, R_12, R_8, R_PAPER, S_12, S_16,
-    S_2, S_20, S_4, S_6, S_8,
+    FmPalette, UiFont as _, FS_11, FS_12, FS_13, FS_14, FS_15, FW_STRONG, R_12, R_8, R_PAPER, S_12,
+    S_16, S_2, S_20, S_4, S_6, S_8,
 };
 
 pub const MAIN_MIN_WIDTH: f32 = 360.0;
@@ -36,7 +36,8 @@ pub fn render_chat_corner_actions(
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
-    let apps_active = fm.right_panel.open && fm.right_panel.active_mode() == RightPanelMode::Apps;
+    let terminal_active =
+        fm.right_panel.open && fm.right_panel.active_mode() == RightPanelMode::Terminal;
     let files_active = fm.right_panel.open && fm.right_panel.active_mode() == RightPanelMode::Files;
 
     div()
@@ -46,15 +47,17 @@ pub fn render_chat_corner_actions(
         .gap(px(S_4))
         .child(
             icon_button(
-                format!("{id_prefix}-top-apps"),
-                LucideIcon::LayoutGrid,
+                format!("{id_prefix}-top-terminal"),
+                LucideIcon::Terminal,
                 IconButtonSize::Medium,
-                apps_active,
+                terminal_active,
                 true,
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| {
-                this.fm.toggle_right_panel_mode(RightPanelMode::Apps);
+                this.fm.toggle_right_panel_mode(RightPanelMode::Terminal);
+                this.fm.right_terminal_focused = this.fm.right_panel.open
+                    && this.fm.right_panel.active_mode() == RightPanelMode::Terminal;
                 cx.notify();
             })),
         )
@@ -92,7 +95,6 @@ pub fn render_chat_corner_actions(
 
 enum LauncherHint {
     Shortcut(&'static str),
-    Disabled(&'static str),
 }
 
 struct LauncherSpec {
@@ -109,17 +111,8 @@ fn launcher_row(
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let disabled = matches!(spec.hint, LauncherHint::Disabled(_));
-    let fg = if disabled {
-        palette.text_disabled()
-    } else {
-        palette.text()
-    };
-    let icon_fg = if disabled {
-        palette.text_disabled()
-    } else {
-        palette.text_muted()
-    };
+    let fg = palette.text();
+    let icon_fg = palette.text_muted();
 
     let mut row = div()
         .id(spec.id)
@@ -143,11 +136,6 @@ fn launcher_row(
         )
         .child(match spec.hint {
             LauncherHint::Shortcut(k) => keycap(k, palette).into_any_element(),
-            LauncherHint::Disabled(note) => div()
-                .text_size(px(FS_12))
-                .text_color(palette.text_disabled())
-                .child(note)
-                .into_any_element(),
         });
 
     if let Some(mode) = spec.target {
@@ -159,6 +147,12 @@ fn launcher_row(
                 if matches!(this.fm.overlay, Some(FmOverlay::RightPanelNewTabMenu)) {
                     this.fm.overlay = None;
                     this.fm.menu_anchor = None;
+                }
+                if mode == RightPanelMode::Git {
+                    this.spawn_git_probe_if_needed(cx);
+                }
+                if mode == RightPanelMode::Terminal {
+                    this.fm.right_terminal_focused = true;
                 }
                 cx.notify();
             }));
@@ -236,14 +230,6 @@ fn launcher_items_column(
             Some(RightPanelMode::Web),
             cx,
         ))
-        .child(row(
-            "mobile",
-            LucideIcon::Laptop,
-            "移动设备",
-            LauncherHint::Disabled("仅这台电脑的项目"),
-            None,
-            cx,
-        ))
         .child(div().h(px(1.0)).mx(px(S_6)).my(px(S_4)).bg(palette.line()))
         .child(row(
             "files",
@@ -259,46 +245,6 @@ fn launcher_items_column(
             "Git",
             LauncherHint::Shortcut("G"),
             Some(RightPanelMode::Git),
-            cx,
-        ))
-        .child(row(
-            "board",
-            LucideIcon::LayoutGrid,
-            "看板",
-            LauncherHint::Shortcut("B"),
-            Some(RightPanelMode::Apps),
-            cx,
-        ))
-        .child(row(
-            "artifacts",
-            LucideIcon::Star,
-            "产物",
-            LauncherHint::Shortcut("A"),
-            Some(RightPanelMode::Artifacts),
-            cx,
-        ))
-        .child(row(
-            "sidechat",
-            LucideIcon::MessageSquare,
-            "侧聊",
-            LauncherHint::Shortcut("Ctrl+J"),
-            Some(RightPanelMode::SideChat),
-            cx,
-        ))
-        .child(row(
-            "requests",
-            LucideIcon::ChartColumn,
-            "请求",
-            LauncherHint::Shortcut("R"),
-            Some(RightPanelMode::Requests),
-            cx,
-        ))
-        .child(row(
-            "desktop",
-            LucideIcon::HardDrive,
-            "电脑",
-            LauncherHint::Disabled("智能体用电脑时"),
-            None,
             cx,
         ))
 }
@@ -791,6 +737,339 @@ fn render_terminal_panel(
         .into_any_element()
 }
 
+fn render_git_panel(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>) -> AnyElement {
+    use arcpi_core::GitChangeEntry;
+    let tab_key = fm.active_tab().chat_key().to_owned();
+    let thread = fm.chat_threads.get(&tab_key);
+    let probed = thread.is_some_and(|t| t.git_probed);
+    let branch = thread.and_then(|t| t.git_branch.clone());
+    let ahead = thread.map(|t| t.git_ahead).unwrap_or(0);
+    let behind = thread.map(|t| t.git_behind).unwrap_or(0);
+    let changes: Vec<GitChangeEntry> = thread.map(|t| t.git_changes.clone()).unwrap_or_default();
+    let header = div()
+        .w_full()
+        .px(px(S_12))
+        .py(px(S_8))
+        .border_b_1()
+        .border_color(palette.line())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .gap(px(S_8))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S_8))
+                .min_w_0()
+                .child(icon(LucideIcon::ArrowUpDown, 15.0, palette.text_muted()))
+                .child(
+                    div()
+                        .mono_font()
+                        .text_size(px(FS_13))
+                        .text_color(palette.text())
+                        .truncate()
+                        .child(branch.clone().unwrap_or_else(|| "Git".to_owned())),
+                ),
+        )
+        .child(
+            icon_button(
+                "rp-git-refresh",
+                LucideIcon::RefreshCw,
+                IconButtonSize::Compact,
+                false,
+                true,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.refresh_active_git_panel(cx);
+            })),
+        );
+
+    let sync_badges = div()
+        .flex()
+        .items_center()
+        .gap(px(S_6))
+        .child(
+            div()
+                .px(px(S_6))
+                .py(px(2.0))
+                .rounded(px(R_8))
+                .bg(palette.wash())
+                .text_size(px(FS_12))
+                .text_color(palette.text_muted())
+                .child(format!("↑{ahead}")),
+        )
+        .child(
+            div()
+                .px(px(S_6))
+                .py(px(2.0))
+                .rounded(px(R_8))
+                .bg(palette.wash())
+                .text_size(px(FS_12))
+                .text_color(palette.text_muted())
+                .child(format!("↓{behind}")),
+        );
+
+    let body: AnyElement = if branch.is_none() {
+        let (title, desc) = if probed {
+            (
+                "未检测到 Git 仓库",
+                "当前项目不是 Git 仓库，或本机未安装 git CLI。",
+            )
+        } else {
+            (
+                "正在检测 Git 状态…",
+                "首次打开时会异步读取当前分支与工作区变更。",
+            )
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .p(px(S_20))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(S_8))
+            .child(icon(LucideIcon::ArrowUpDown, 24.0, palette.text_subtle()))
+            .child(
+                div()
+                    .text_size(px(FS_15))
+                    .font_weight(FW_STRONG)
+                    .text_color(palette.text())
+                    .child(title),
+            )
+            .child(
+                div()
+                    .max_w(px(240.0))
+                    .text_size(px(FS_13))
+                    .text_color(palette.text_subtle())
+                    .child(desc),
+            )
+            .into_any_element()
+    } else {
+        let rows: Vec<AnyElement> = if changes.is_empty() {
+            vec![div()
+                .p(px(S_16))
+                .text_size(px(FS_13))
+                .text_color(palette.text_subtle())
+                .child("工作区干净，没有待处理的文件变更")
+                .into_any_element()]
+        } else {
+            changes
+                .iter()
+                .enumerate()
+                .map(|(idx, change)| {
+                    let color = match change.status_label.as_str() {
+                        "删除" | "冲突" => palette.danger,
+                        "新增" => palette.diff_add_fg(),
+                        "未跟踪" => palette.text_subtle(),
+                        _ => palette.signal(),
+                    };
+                    div()
+                        .id(SharedString::from(format!("rp-git-change-{idx}")))
+                        .w_full()
+                        .px(px(S_12))
+                        .py(px(S_6))
+                        .flex()
+                        .items_center()
+                        .gap(px(S_8))
+                        .rounded(px(R_8))
+                        .hover(|s| s.bg(palette.wash()))
+                        .child(
+                            div()
+                                .w(px(58.0))
+                                .flex_none()
+                                .text_size(px(FS_12))
+                                .text_color(color)
+                                .child(change.status_label.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .mono_font()
+                                .text_size(px(FS_12))
+                                .text_color(palette.text_muted())
+                                .truncate()
+                                .child(change.path.clone()),
+                        )
+                        .when(change.staged, |el| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(FS_11))
+                                    .text_color(palette.text_subtle())
+                                    .child("已暂存"),
+                            )
+                        })
+                        .into_any_element()
+                })
+                .collect()
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(S_12))
+                    .py(px(S_8))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_subtle())
+                            .child(format!("工作区变更 · {} 项", changes.len())),
+                    )
+                    .child(sync_badges),
+            )
+            .child(
+                div()
+                    .id("rp-git-changes-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .p(px(S_6))
+                    .flex()
+                    .flex_col()
+                    .gap(px(S_2))
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(S_12))
+                    .py(px(S_6))
+                    .border_t_1()
+                    .border_color(palette.line())
+                    .text_size(px(FS_11))
+                    .text_color(palette.text_subtle())
+                    .child("只读状态视图 · 暂存/提交请在终端或外部 Git 工具中操作"),
+            )
+            .into_any_element()
+    };
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(body)
+        .into_any_element()
+}
+
+fn render_web_panel(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>) -> AnyElement {
+    let enabled = fm.settings.browser_open_external;
+    let links = [
+        ("本地开发服务 :3000", "http://localhost:3000"),
+        ("本地开发服务 :5173", "http://localhost:5173"),
+        ("本地开发服务 :8080", "http://localhost:8080"),
+        ("本地开发服务 :1420", "http://localhost:1420"),
+        ("项目仓库 GitHub", "https://github.com"),
+    ];
+    let rows: Vec<AnyElement> = links
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (label, url))| {
+            div()
+                .id(SharedString::from(format!("rp-web-link-{idx}")))
+                .w_full()
+                .px(px(S_12))
+                .py(px(S_12))
+                .rounded(px(R_8))
+                .border_1()
+                .border_color(palette.line())
+                .bg(palette.card())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(S_8))
+                .when(enabled, |el| {
+                    el.cursor_pointer().hover(|s| s.bg(palette.wash()))
+                })
+                .when(!enabled, |el| el.opacity(0.55))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_external_url(url, cx);
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(S_8))
+                        .min_w_0()
+                        .child(icon(LucideIcon::Globe, 15.0, palette.text_muted()))
+                        .child(
+                            div()
+                                .text_size(px(FS_13))
+                                .text_color(palette.text())
+                                .truncate()
+                                .child(label),
+                        ),
+                )
+                .child(
+                    div()
+                        .mono_font()
+                        .flex_none()
+                        .text_size(px(FS_11))
+                        .text_color(palette.text_subtle())
+                        .child(url.replace("http://", "").replace("https://", "")),
+                )
+                .into_any_element()
+        })
+        .collect();
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .p(px(S_12))
+        .flex()
+        .flex_col()
+        .gap(px(S_12))
+        .child(
+            div()
+                .text_size(px(FS_12))
+                .text_color(palette.text_subtle())
+                .child("使用系统默认浏览器打开链接（仅允许 http/https）"),
+        )
+        .when(!enabled, |el| {
+            el.child(
+                div()
+                    .p(px(S_12))
+                    .rounded(px(R_8))
+                    .bg(palette.wash())
+                    .text_size(px(FS_12))
+                    .text_color(palette.text_muted())
+                    .child("已在设置 → 浏览器中关闭“使用系统默认浏览器打开链接”。"),
+            )
+        })
+        .child(
+            div()
+                .id("rp-web-links-scroll")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(S_6))
+                .children(rows),
+        )
+        .into_any_element()
+}
+
 fn render_placeholder(fm: &FmState, mode: RightPanelMode, palette: &FmPalette) -> AnyElement {
     let (glyph, title, desc) = match mode {
         RightPanelMode::Apps => (
@@ -930,6 +1209,8 @@ pub fn render_right_panel(
         RightPanelMode::Launcher => render_launcher(palette, cx),
         RightPanelMode::Files => render_files_browser(fm, palette, cx),
         RightPanelMode::Terminal => render_terminal_panel(fm, window, palette, cx),
+        RightPanelMode::Git => render_git_panel(fm, palette, cx),
+        RightPanelMode::Web => render_web_panel(fm, palette, cx),
         other => render_placeholder(fm, other, palette),
     };
 
@@ -1051,9 +1332,12 @@ pub fn render_right_panel(
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.fm.select_right_panel_tab(idx);
+                                                let now_mode = this.fm.right_panel.active_mode();
                                                 this.fm.right_terminal_focused =
-                                                    this.fm.right_panel.active_mode()
-                                                        == RightPanelMode::Terminal;
+                                                    now_mode == RightPanelMode::Terminal;
+                                                if now_mode == RightPanelMode::Git {
+                                                    this.spawn_git_probe_if_needed(cx);
+                                                }
                                                 cx.notify();
                                             }))
                                             .child(icon(tab_mode_icon(tab_mode), 13.0, icon_color))

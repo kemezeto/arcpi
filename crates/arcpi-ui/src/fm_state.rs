@@ -457,6 +457,8 @@ pub struct ChatThread {
     pub git_repo_path: Option<String>,
     pub git_branch: Option<String>,
     pub git_ahead: usize,
+    pub git_behind: usize,
+    pub git_changes: Vec<arcpi_core::GitChangeEntry>,
     pub git_branches: Vec<(String, String)>,
     pub git_probed: bool,
     pub git_search: TextFieldState,
@@ -753,6 +755,8 @@ impl ChatThread {
             git_repo_path: None,
             git_branch: None,
             git_ahead: 0,
+            git_behind: 0,
+            git_changes: Vec::new(),
             git_branches: Vec::new(),
             git_probed: false,
             git_search: TextFieldState::new("查找或新建分支"),
@@ -791,6 +795,8 @@ impl ChatThread {
             git_repo_path: None,
             git_branch: None,
             git_ahead: 0,
+            git_behind: 0,
+            git_changes: Vec::new(),
             git_branches: Vec::new(),
             git_probed: false,
             git_search: TextFieldState::new("查找或新建分支"),
@@ -867,6 +873,8 @@ impl ChatThread {
                 self.git_repo_path = Some(dir.to_owned());
                 self.git_branch = Some(repo.branch);
                 self.git_ahead = repo.ahead;
+                self.git_behind = repo.behind;
+                self.git_changes = repo.changes;
                 self.git_branches = repo
                     .branches
                     .into_iter()
@@ -877,6 +885,8 @@ impl ChatThread {
                 self.git_repo_path = None;
                 self.git_branch = None;
                 self.git_ahead = 0;
+                self.git_behind = 0;
+                self.git_changes.clear();
                 self.git_branches.clear();
             }
         }
@@ -5332,5 +5342,36 @@ mod tests {
             .iter()
             .any(|line| line.contains("Codex 进程异常退出")));
         assert!(!combined.iter().any(|line| line.contains("Claude 进程")));
+    }
+
+    #[test]
+    fn git_info_applies_behind_and_working_tree_changes() {
+        let mut thread = ChatThread::live_for("hi");
+        let info = arcpi_core::GitRepoInfo {
+            branch: "main".to_owned(),
+            ahead: 2,
+            behind: 1,
+            changes: vec![arcpi_core::GitChangeEntry {
+                path: "src/main.rs".to_owned(),
+                status_code: " M".to_owned(),
+                status_label: "修改".to_owned(),
+                staged: false,
+            }],
+            branches: vec![arcpi_core::GitBranchEntry {
+                name: "main".to_owned(),
+                relative_time: "now".to_owned(),
+            }],
+        };
+        thread.apply_git_info("E:\repo", Some(info));
+        assert!(thread.git_probed);
+        assert_eq!(thread.git_branch.as_deref(), Some("main"));
+        assert_eq!(thread.git_ahead, 2);
+        assert_eq!(thread.git_behind, 1);
+        assert_eq!(thread.git_changes.len(), 1);
+        assert_eq!(thread.git_changes[0].status_label, "修改");
+        thread.apply_git_info("E:\repo", None);
+        assert!(thread.git_repo_path.is_none());
+        assert!(thread.git_changes.is_empty());
+        assert_eq!(thread.git_behind, 0);
     }
 }

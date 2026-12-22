@@ -1854,6 +1854,45 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    pub(crate) fn refresh_active_git_panel(&mut self, cx: &mut Context<Self>) {
+        let key = self.fm.active_tab().chat_key().to_owned();
+        if let Some(thread) = self.fm.chat_threads.get_mut(&key) {
+            thread.git_probed = false;
+        }
+        self.spawn_git_probe_if_needed(cx);
+        self.fm.toast = Some(ToastNotice {
+            message: "正在刷新 Git 状态…".to_owned(),
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_external_url(&mut self, url: &str, cx: &mut Context<Self>) {
+        if !self.fm.settings.browser_open_external {
+            self.fm.toast = Some(ToastNotice {
+                message: "已在设置中关闭外部链接打开".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        }
+        match self.runtime.open_external_url(url) {
+            Ok(()) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("已在系统浏览器打开：{url}"),
+                    can_undo: false,
+                });
+            }
+            Err(err) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("打开链接失败：{}", err.message),
+                    can_undo: false,
+                });
+            }
+        }
+        cx.notify();
+    }
+
     /// 异步探测当前会话关联项目的本地 Git 状态，彻底消除主线程 spawn `git.exe` 导致的打开会话卡顿。
     pub(crate) fn spawn_git_probe_if_needed(&mut self, cx: &mut Context<Self>) {
         let Some((thread_key, dir_str)) = self.fm.pending_git_probe_for_active() else {

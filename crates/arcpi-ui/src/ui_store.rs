@@ -371,6 +371,16 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
             let Some(mode) = parse_right_panel_mode(&persisted.mode) else {
                 continue;
             };
+            // 未接入的占位标签不再恢复到界面（保持入口与内容一致）。
+            if matches!(
+                mode,
+                RightPanelMode::Apps
+                    | RightPanelMode::Artifacts
+                    | RightPanelMode::SideChat
+                    | RightPanelMode::Requests
+            ) {
+                continue;
+            }
             let mut tab = RightPanelTab::new(tabs.len() as u64 + 1, mode);
             tab.browse_path = persisted.browse_path.clone();
             tabs.push(tab);

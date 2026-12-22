@@ -704,6 +704,8 @@ pub fn restore_thread_from_core(
         git_repo_path: None,
         git_branch: None,
         git_ahead: 0,
+        git_behind: 0,
+        git_changes: Vec::new(),
         git_branches: Vec::new(),
         git_probed: false,
         git_search: TextFieldState::new("查找或新建分支"),

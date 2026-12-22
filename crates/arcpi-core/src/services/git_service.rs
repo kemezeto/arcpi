@@ -12,10 +12,23 @@ pub struct GitBranchEntry {
     pub relative_time: String,
 }
 
+/// 工作区中的一条 Git 变更（只读状态视图，不执行暂存/提交）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitChangeEntry {
+    pub path: String,
+    /// 原始 porcelain XY 状态码（如 ` M` / `A ` / `??`）。
+    pub status_code: String,
+    pub status_label: String,
+    /// 是否存在暂存区（index）改动。
+    pub staged: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitRepoInfo {
     pub branch: String,
     pub ahead: usize,
+    pub behind: usize,
+    pub changes: Vec<GitChangeEntry>,
     pub branches: Vec<GitBranchEntry>,
 }
 
@@ -74,7 +87,55 @@ fn has_dot_git_upwards(dir: &Path, max_depth: usize) -> bool {
     false
 }
 
-/// 探测指定目录是否为本地 Git 仓库，并读取当前分支、ahead 计数及最近分支列表。
+/// 将 `git status --porcelain=v1` 输出解析为只读变更条目。
+pub fn parse_status_porcelain(output: &str, limit: usize) -> Vec<GitChangeEntry> {
+    let mut out = Vec::new();
+    for line in output.lines() {
+        if out.len() >= limit || line.len() < 4 {
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let x = bytes[0] as char;
+        let y = bytes[1] as char;
+        let code = format!("{x}{y}");
+        let raw_path = line[3..].trim();
+        if raw_path.is_empty() {
+            continue;
+        }
+        let path = raw_path
+            .rsplit_once(" -> ")
+            .map(|(_, new)| new.trim().to_owned())
+            .unwrap_or_else(|| raw_path.to_owned());
+        let status_label = if code == "??" {
+            "未跟踪"
+        } else if x == 'U' || y == 'U' || code == "AA" || code == "DD" {
+            "冲突"
+        } else if code.contains('R') {
+            "重命名"
+        } else if code.contains('C') {
+            "复制"
+        } else if code.contains('D') {
+            "删除"
+        } else if code.contains('A') {
+            "新增"
+        } else if code.contains('T') {
+            "类型变更"
+        } else if code.contains('M') {
+            "修改"
+        } else {
+            "变更"
+        };
+        out.push(GitChangeEntry {
+            path,
+            status_label: status_label.to_owned(),
+            staged: x != ' ' && x != '?',
+            status_code: code,
+        });
+    }
+    out
+}
+
+/// 探测指定目录是否为本地 Git 仓库，并读取当前分支、ahead/behind 计数、工作区变更及最近分支列表。
 /// 若目录不存在、非 Git 仓库或系统未安装 `git`，优雅返回 `None`。
 pub fn detect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
     if !dir.is_dir() || !has_dot_git_upwards(dir, 6) {
@@ -92,18 +153,30 @@ pub fn detect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
         return None;
     }
 
-    let ahead = git_command(dir)
-        .args(["rev-list", "--count", "@{u}..HEAD"])
+    let parse_count = |args: &[&str]| {
+        git_command(dir)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+            })
+            .unwrap_or(0)
+    };
+    let ahead = parse_count(&["rev-list", "--count", "@{u}..HEAD"]);
+    let behind = parse_count(&["rev-list", "--count", "HEAD..@{u}"]);
+
+    let changes = git_command(dir)
+        .args(["status", "--porcelain=v1", "--untracked-files=normal"])
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .parse::<usize>()
-                .ok()
-        })
-        .unwrap_or(0);
+        .map(|o| parse_status_porcelain(&String::from_utf8_lossy(&o.stdout), 200))
+        .unwrap_or_default();
 
     let refs_out = git_command(dir)
         .args([
@@ -138,6 +211,8 @@ pub fn detect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
     Some(GitRepoInfo {
         branch,
         ahead,
+        behind,
+        changes,
         branches,
     })
 }
@@ -195,6 +270,22 @@ mod tests {
     }
 
     #[test]
+    fn parse_status_porcelain_handles_modified_added_untracked_and_rename() {
+        let out = " M README.md\nA  src/new.rs\n?? notes.txt\nR  old.rs -> new.rs\nMM both.rs\n";
+        let changes = parse_status_porcelain(out, 200);
+        assert_eq!(changes.len(), 5);
+        assert_eq!(changes[0].status_label, "修改");
+        assert!(!changes[0].staged);
+        assert_eq!(changes[1].status_label, "新增");
+        assert!(changes[1].staged);
+        assert_eq!(changes[2].status_label, "未跟踪");
+        assert_eq!(changes[3].path, "new.rs");
+        assert_eq!(changes[3].status_label, "重命名");
+        assert!(changes[4].staged && changes[4].status_label == "修改");
+        assert_eq!(parse_status_porcelain(out, 2).len(), 2);
+    }
+
+    #[test]
     fn validate_branch_name_rejects_injection_and_invalid_refs() {
         assert_eq!(
             validate_branch_name("feat/git-ui").unwrap(),
@@ -247,7 +338,28 @@ mod tests {
         let info = detect_git_repo(&dir).expect("should detect git repo");
         assert_eq!(info.branch, "main");
         assert_eq!(info.ahead, 0);
+        assert_eq!(info.behind, 0);
+        assert!(info.changes.is_empty());
         assert!(info.branches.iter().any(|b| b.name == "main"));
+
+        // 工作区修改与未跟踪文件应进入只读变更列表（不执行暂存/提交）
+        fs::write(dir.join("README.md"), "hello changed\n").unwrap();
+        fs::write(dir.join("new-file.txt"), "new\n").unwrap();
+        let dirty = detect_git_repo(&dir).expect("detect dirty repo");
+        assert!(dirty
+            .changes
+            .iter()
+            .any(|c| c.path == "README.md" && c.status_label == "修改"));
+        assert!(dirty
+            .changes
+            .iter()
+            .any(|c| c.path == "new-file.txt" && c.status_label == "未跟踪"));
+        run(&["add", "new-file.txt"]);
+        let staged = detect_git_repo(&dir).expect("detect staged repo");
+        assert!(staged
+            .changes
+            .iter()
+            .any(|c| c.path == "new-file.txt" && c.staged && c.status_label == "新增"));
 
         checkout_or_create_branch(&dir, "feat/test-branch", true).unwrap();
         let after = detect_git_repo(&dir).expect("should detect after checkout");
