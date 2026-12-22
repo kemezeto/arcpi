@@ -839,13 +839,46 @@ pub fn render_active_chat_page(
                                                 ),
                                         )
                                         .when(!req.details.is_empty(), |el| {
+                                            let req_toggle = req.external_request_id.clone();
+                                            let tab_toggle = tab_key.clone();
                                             el.child(
                                                 div()
-                                                    .mono_font()
-                                                    .text_size(px(FS_12))
-                                                    .text_color(palette.text_subtle())
-                                                    .truncate()
-                                                    .child(req.details),
+                                                    .id(SharedString::from(format!(
+                                                        "ac-approval-details-{}",
+                                                        req.external_request_id
+                                                    )))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(S_6))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.fm.toggle_pending_approval_details(
+                                                            &tab_toggle,
+                                                            &req_toggle,
+                                                        );
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .mono_font()
+                                                            .text_size(px(FS_12))
+                                                            .text_color(palette.text_subtle())
+                                                            .when(!req.expanded, |d| d.truncate())
+                                                            .child(req.details),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_none()
+                                                            .text_size(px(FS_12))
+                                                            .text_color(palette.text_subtle())
+                                                            .child(if req.expanded {
+                                                                "收起"
+                                                            } else {
+                                                                "详情"
+                                                            }),
+                                                    ),
                                             )
                                         }),
                                 )

@@ -428,6 +428,8 @@ pub struct PendingApproval {
     pub kind_label: String,
     pub summary: String,
     pub details: String,
+    /// 是否展开完整详情（默认折叠为单行摘要）。
+    pub expanded: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1111,6 +1113,8 @@ pub struct ToastNotice {
 pub enum PaletteTarget {
     Navigate(String),
     Command(&'static str),
+    OpenSession { project_id: u64, session_id: u64 },
+    NewChatInProject { project_id: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1476,6 +1480,18 @@ pub enum FmOverlay {
     NewFolderModal {
         input: TextFieldState,
     },
+    ConfirmSessionAction {
+        project_id: u64,
+        session_id: u64,
+        action: SessionConfirmAction,
+    },
+}
+
+/// 运行中会话需要二次确认的归档/删除操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionConfirmAction {
+    Archive,
+    Delete,
 }
 
 /// 仿文件管理器 Mock 状态机（独立于 arcpi-core，方便后期替换为 Agent 会话数据源）。
@@ -2236,6 +2252,7 @@ impl FmState {
                         kind_label,
                         summary: summary.clone(),
                         details: summarize_inline(details_json),
+                        expanded: false,
                     });
                 }
             }
@@ -2302,6 +2319,19 @@ impl FmState {
                         changes: None,
                     });
                 }
+            }
+        }
+    }
+
+    /// 切换某条未决审批的详情展开状态。
+    pub fn toggle_pending_approval_details(&mut self, key: &str, external_request_id: &str) {
+        if let Some(thread) = self.chat_threads.get_mut(key) {
+            if let Some(req) = thread
+                .pending_approvals
+                .iter_mut()
+                .find(|p| p.external_request_id == external_request_id)
+            {
+                req.expanded = !req.expanded;
             }
         }
     }
@@ -3513,21 +3543,21 @@ impl FmState {
     /// 对齐 `arke-app-src/palette.rs`：以 `>` 开头搜索命令，否则模糊匹配常用位置与工作区。
     pub fn palette_candidates(&self, query: &str) -> Vec<PaletteCandidate> {
         let trimmed = query.trim();
+        let command_table = [
+            ("new_folder", "新建文件夹", "Ctrl+Shift+N"),
+            ("toggle_dual", "切换双窗格", "分屏"),
+            ("toggle_preview", "切换预览面板", "面板"),
+            ("toggle_ops", "打开操作中心", "日志"),
+            ("toggle_hidden", "显示 / 隐藏隐藏项", "Ctrl+H"),
+            ("toggle_sidebar", "折叠 / 展开侧栏", "Ctrl+B"),
+            ("open_settings", "打开设置", "偏好"),
+            ("theme_dark", "主题：深邃暗色 (Dark)", "主题"),
+            ("theme_gray", "主题：经典柔灰 (Gray)", "主题"),
+            ("theme_light", "主题：明亮浅色 (Light)", "主题"),
+        ];
         if let Some(cmd_q) = trimmed.strip_prefix('>') {
             let needle = cmd_q.trim().to_lowercase();
-            let cmds = [
-                ("new_folder", "新建文件夹", "Ctrl+Shift+N"),
-                ("toggle_dual", "切换双窗格", "分屏"),
-                ("toggle_preview", "切换预览面板", "面板"),
-                ("toggle_ops", "打开操作中心", "日志"),
-                ("toggle_hidden", "显示 / 隐藏隐藏项", "Ctrl+H"),
-                ("toggle_sidebar", "折叠 / 展开侧栏", "Ctrl+B"),
-                ("open_settings", "打开设置", "偏好"),
-                ("theme_dark", "主题：深邃暗色 (Dark)", "主题"),
-                ("theme_gray", "主题：经典柔灰 (Gray)", "主题"),
-                ("theme_light", "主题：明亮浅色 (Light)", "主题"),
-            ];
-            return cmds
+            return command_table
                 .into_iter()
                 .filter(|(_, label, _)| needle.is_empty() || label.to_lowercase().contains(&needle))
                 .map(|(id, label, hint)| PaletteCandidate {
@@ -3539,6 +3569,53 @@ impl FmState {
         }
 
         let needle = trimmed.to_lowercase();
+        let mut out = Vec::new();
+        let matches = |text: &str| needle.is_empty() || text.to_lowercase().contains(&needle);
+
+        // 真实 Space / 项目与新建对话入口
+        for project in &self.host_projects {
+            if project.archived {
+                continue;
+            }
+            let new_chat_label = format!("新建对话 · {}", project.name);
+            if matches(&new_chat_label) || matches(&project.path) {
+                out.push(PaletteCandidate {
+                    label: new_chat_label,
+                    hint: "项目",
+                    target: PaletteTarget::NewChatInProject {
+                        project_id: project.id,
+                    },
+                });
+            }
+            for session in &project.sessions {
+                if session.archived {
+                    continue;
+                }
+                let combined = format!("{} {}", session.title, project.name);
+                if !matches(&combined) && !needle.is_empty() {
+                    continue;
+                }
+                let thread_key = FmState::session_chat_key(
+                    &project.name,
+                    &session.title,
+                    session.db_session_id.as_ref(),
+                );
+                let waiting = self
+                    .chat_threads
+                    .get(&thread_key)
+                    .is_some_and(|t| !t.pending_approvals.is_empty());
+                out.push(PaletteCandidate {
+                    label: format!("{} · {}", session.title, project.name),
+                    hint: if waiting { "待审批" } else { "会话" },
+                    target: PaletteTarget::OpenSession {
+                        project_id: project.id,
+                        session_id: session.id,
+                    },
+                });
+            }
+        }
+
+        // 保留原有常用位置入口（兼容旧布局演示路径）
         let places = [
             ("主页", "首页卡片"),
             ("D:\\", "数据盘"),
@@ -3552,19 +3629,27 @@ impl FmState {
             ("此电脑", "设备与驱动器"),
             ("WSL", "Linux 子系统"),
         ];
-        places
-            .into_iter()
-            .filter(|(label, hint)| {
-                needle.is_empty()
-                    || label.to_lowercase().contains(&needle)
-                    || hint.to_lowercase().contains(&needle)
-            })
-            .map(|(label, hint)| PaletteCandidate {
-                label: label.to_owned(),
-                hint,
-                target: PaletteTarget::Navigate(label.to_owned()),
-            })
-            .collect()
+        for (label, hint) in places {
+            if matches(label) || matches(hint) {
+                out.push(PaletteCandidate {
+                    label: label.to_owned(),
+                    hint,
+                    target: PaletteTarget::Navigate(label.to_owned()),
+                });
+            }
+        }
+
+        // 不带 `>` 时也可直接搜索常用动作
+        for (id, label, hint) in command_table {
+            if !needle.is_empty() && matches(label) {
+                out.push(PaletteCandidate {
+                    label: label.to_owned(),
+                    hint,
+                    target: PaletteTarget::Command(id),
+                });
+            }
+        }
+        out
     }
 
     fn record_op(&mut self, label: &str, detail: String) {
@@ -3755,6 +3840,44 @@ mod tests {
         assert_eq!(state.current_path(), "项目1");
         state.close_tab(1);
         assert_eq!(state.tabs.len(), 1);
+    }
+
+    #[test]
+    fn palette_candidates_include_real_projects_sessions_and_actions() {
+        let state = FmState::new();
+        let sessions = state.palette_candidates("Arke");
+        assert!(sessions
+            .iter()
+            .any(|c| matches!(c.target, PaletteTarget::OpenSession { .. })));
+        let project = state.palette_candidates("demo-web");
+        assert!(project
+            .iter()
+            .any(|c| matches!(c.target, PaletteTarget::NewChatInProject { .. })));
+        let actions = state.palette_candidates("打开设置");
+        assert!(actions
+            .iter()
+            .any(|c| matches!(c.target, PaletteTarget::Command("open_settings"))));
+        let waiting = state.palette_candidates("复刻");
+        assert_eq!(waiting[0].hint, "会话");
+    }
+
+    #[test]
+    fn pending_approval_details_toggle() {
+        let mut state = FmState::new();
+        let key = "palette/approval".to_owned();
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::ApprovalRequested {
+                external_request_id: "req-toggle".to_owned(),
+                kind: ApprovalKind::CommandExec,
+                summary: "请求运行命令".to_owned(),
+                details_json: r#"{"command":"cargo test"}"#.to_owned(),
+                options: vec![],
+            },
+        );
+        assert!(!state.ensure_chat_thread(&key).pending_approvals[0].expanded);
+        state.toggle_pending_approval_details(&key, "req-toggle");
+        assert!(state.ensure_chat_thread(&key).pending_approvals[0].expanded);
     }
 
     #[test]

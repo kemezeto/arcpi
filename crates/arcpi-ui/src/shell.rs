@@ -1,5 +1,5 @@
 use arcpi_contract::{
-    AgentCommand, AgentKind, ApprovalDecision, MessageId, PermissionMode, SessionId,
+    AgentCommand, AgentKind, ApprovalDecision, MessageId, PermissionMode, SessionId, SessionStatus,
 };
 use arcpi_core::{AppCore, ThemeMode};
 use gpui::{
@@ -24,9 +24,9 @@ use crate::file_changes_view::ChangeAnimState;
 use crate::fm_state::{
     clamp_menu_pos, clamp_menu_pos_above, clamp_menu_pos_above_right, composer_popover_pos,
     ApprovalMode, AuxiliaryPanel, ChatMessageItem, ComposerProbes, FmOverlay, FmState, HostKind,
-    MockEntry, PaletteTarget, PopoverAlign, PopoverBaseline, ProjectSortMode, SessionSortMode,
-    SidebarSectionConfig, SidebarSectionId, SortDir, SortField, TabKind, TabStripPlace,
-    ToastNotice, ViewMode,
+    MockEntry, PaletteTarget, PopoverAlign, PopoverBaseline, ProjectSortMode, SessionConfirmAction,
+    SessionSortMode, SidebarSectionConfig, SidebarSectionId, SortDir, SortField, TabKind,
+    TabStripPlace, ToastNotice, ViewMode,
 };
 use crate::fm_views::{
     render_alt_view, render_details_view, render_entry_icon, render_folder_icon,
@@ -120,6 +120,14 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("delete", DeleteSelectedCmd, None),
         KeyBinding::new("escape", CloseOverlay, None),
     ]
+}
+
+fn enter_sends_message(enter_to_send: bool, shift: bool, ctrl: bool, alt: bool) -> bool {
+    if alt || (shift && !ctrl) {
+        false
+    } else {
+        ctrl || enter_to_send
+    }
 }
 
 const SIDEBAR_MIN_W: f32 = 196.0;
@@ -749,6 +757,145 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    /// 当前会话是否正在运行真实 Agent 进程（含等待审批或仍在流式输出）。
+    fn is_db_session_running(&self, db_id: &SessionId) -> bool {
+        let key = db_id.as_str();
+        if self.live_sessions.contains_key(key) {
+            return true;
+        }
+        if self
+            .fm
+            .chat_threads
+            .get(key)
+            .is_some_and(|t| t.is_streaming || !t.pending_approvals.is_empty())
+        {
+            return true;
+        }
+        self.core
+            .get_session(db_id)
+            .ok()
+            .flatten()
+            .is_some_and(|s| {
+                matches!(
+                    s.status,
+                    SessionStatus::Running | SessionStatus::WaitingApproval
+                )
+            })
+    }
+
+    /// 停止并清理某本地会话的实时进程与 UI 流式状态；`remove_tab` 为真时同时关闭对应标签。
+    fn stop_live_session_for_db(&mut self, db_id: &SessionId, remove_tab: bool) {
+        let key = db_id.as_str().to_owned();
+        let has_process = self.live_sessions.contains_key(&key);
+        if has_process {
+            let _ = self.runtime.send_command(
+                db_id,
+                AgentCommand::InterruptTurn {
+                    session_id: db_id.clone(),
+                },
+            );
+            self.runtime.stop_session(db_id);
+            if let Err(err) = self.live_store.interrupt(&mut self.core, db_id) {
+                tracing::warn!(error = %err.message, "persist session interrupt on stop failed");
+            }
+            self.live_sessions.remove(&key);
+            self.session_to_tab.remove(db_id);
+        } else if self.is_db_session_running(db_id) {
+            if let Err(err) = self.live_store.interrupt(&mut self.core, db_id) {
+                tracing::warn!(error = %err.message, "persist session interrupt failed");
+            }
+        }
+        if let Some(thread) = self.fm.chat_threads.get_mut(&key) {
+            thread.is_streaming = false;
+            thread.live_phase = crate::fm_state::LivePhase::Idle;
+            thread.live_status_hint.clear();
+            thread.stream_started_at = None;
+            thread.pending_approvals.clear();
+        }
+        if remove_tab {
+            self.fm.chat_threads.remove(&key);
+            while let Some(pos) = self
+                .fm
+                .tabs
+                .iter()
+                .position(|t| t.kind == TabKind::Workspace && t.chat_key() == key)
+            {
+                self.fm.tabs.remove(pos);
+                if pos < self.fm.active_tab_idx {
+                    self.fm.active_tab_idx = self.fm.active_tab_idx.saturating_sub(1);
+                }
+            }
+            if self.fm.tabs.is_empty() {
+                self.fm.open_new_chat_tab(None);
+            } else if self.fm.active_tab_idx >= self.fm.tabs.len() {
+                self.fm.active_tab_idx = self.fm.tabs.len() - 1;
+            }
+        }
+    }
+
+    fn request_session_archive(
+        &mut self,
+        project_id: u64,
+        session_id: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let currently_archived = self
+            .fm
+            .host_project_by_id(project_id)
+            .and_then(|p| p.sessions.iter().find(|s| s.id == session_id))
+            .is_some_and(|s| s.archived);
+        let running = !currently_archived
+            && self
+                .fm
+                .session_db_id_in_project(project_id, session_id)
+                .is_some_and(|db_id| self.is_db_session_running(&db_id));
+        self.fm.overlay = None;
+        self.fm.menu_anchor = None;
+        if running {
+            self.fm.overlay = Some(FmOverlay::ConfirmSessionAction {
+                project_id,
+                session_id,
+                action: SessionConfirmAction::Archive,
+            });
+        } else {
+            self.apply_session_archive(project_id, session_id);
+        }
+        cx.notify();
+    }
+
+    fn apply_session_archive(&mut self, project_id: u64, session_id: u64) {
+        if let Some(db_id) = self.fm.session_db_id_in_project(project_id, session_id) {
+            self.stop_live_session_for_db(&db_id, false);
+        }
+        self.toggle_session_archive_persisted(project_id, session_id);
+    }
+
+    fn request_session_delete(&mut self, project_id: u64, session_id: u64, cx: &mut Context<Self>) {
+        let running = self
+            .fm
+            .session_db_id_in_project(project_id, session_id)
+            .is_some_and(|db_id| self.is_db_session_running(&db_id));
+        self.fm.overlay = None;
+        self.fm.menu_anchor = None;
+        if running {
+            self.fm.overlay = Some(FmOverlay::ConfirmSessionAction {
+                project_id,
+                session_id,
+                action: SessionConfirmAction::Delete,
+            });
+        } else {
+            self.apply_session_delete(project_id, session_id);
+        }
+        cx.notify();
+    }
+
+    fn apply_session_delete(&mut self, project_id: u64, session_id: u64) {
+        if let Some(db_id) = self.fm.session_db_id_in_project(project_id, session_id) {
+            self.stop_live_session_for_db(&db_id, true);
+        }
+        self.delete_session_persisted(project_id, session_id);
+    }
+
     pub(crate) fn interrupt_active_chat(&mut self, tab_key: &str, cx: &mut Context<Self>) {
         let session_id = self
             .live_sessions
@@ -1124,6 +1271,37 @@ impl ArcPiShell {
                 return;
             }
             PaletteTarget::Command(_) => {}
+            PaletteTarget::OpenSession {
+                project_id,
+                session_id,
+            } => {
+                let info = self.fm.host_project_by_id(project_id).and_then(|project| {
+                    project
+                        .sessions
+                        .iter()
+                        .find(|session| session.id == session_id)
+                        .map(|session| {
+                            (
+                                project.name.clone(),
+                                session.title.clone(),
+                                session.agent.clone(),
+                                session.db_session_id.clone(),
+                            )
+                        })
+                });
+                if let Some((project_name, title, agent, db_session_id)) = info {
+                    if let Some(db_id) = db_session_id {
+                        self.open_persisted_session(&project_name, &title, &agent, &db_id, cx);
+                    } else {
+                        self.fm.open_session_tab(&project_name, &title, &agent);
+                        self.spawn_git_probe_if_needed(cx);
+                    }
+                }
+            }
+            PaletteTarget::NewChatInProject { project_id } => {
+                self.fm.open_new_chat_tab(Some(project_id));
+                self.nav_open_spring.snap_to(0.0);
+            }
         }
         cx.notify();
     }
@@ -1463,10 +1641,12 @@ impl ArcPiShell {
                 cx.notify();
                 return;
             }
-            if key == "enter" && shift {
-                self.fm.chat_reply_input.insert_newline();
-            } else if key == "enter" && !ev.keystroke.modifiers.alt {
-                self.submit_active_chat_reply(cx);
+            if key == "enter" && !ev.keystroke.modifiers.alt {
+                if enter_sends_message(self.fm.settings.enter_to_send, shift, ctrl, alt) {
+                    self.submit_active_chat_reply(cx);
+                } else {
+                    self.fm.chat_reply_input.insert_newline();
+                }
             } else {
                 Self::handle_text_key(
                     &mut self.fm.chat_reply_input,
@@ -1497,10 +1677,12 @@ impl ArcPiShell {
                 cx.notify();
                 return;
             }
-            if key == "enter" && shift {
-                self.fm.new_chat.input.insert_newline();
-            } else if key == "enter" && !ev.keystroke.modifiers.alt {
-                self.submit_new_chat_and_dispatch(cx);
+            if key == "enter" && !ev.keystroke.modifiers.alt {
+                if enter_sends_message(self.fm.settings.enter_to_send, shift, ctrl, alt) {
+                    self.submit_new_chat_and_dispatch(cx);
+                } else {
+                    self.fm.new_chat.input.insert_newline();
+                }
             } else {
                 Self::handle_text_key(
                     &mut self.fm.new_chat.input,
@@ -3605,6 +3787,87 @@ impl ArcPiShell {
         let prefs = self.fm.prefs_for(&cur_path);
 
         let content = match overlay {
+            FmOverlay::ConfirmSessionAction {
+                project_id,
+                session_id,
+                action,
+            } => {
+                let (pid, sid, act) = (*project_id, *session_id, *action);
+                let (title, desc) = match act {
+                    SessionConfirmAction::Archive => (
+                        "归档运行中的会话",
+                        "该会话正在运行，将先终止当前进程，再归档会话。",
+                    ),
+                    SessionConfirmAction::Delete => (
+                        "删除运行中的会话",
+                        "该会话正在运行，将先终止当前进程，再删除会话。",
+                    ),
+                };
+                dialog_surface(380.0, &palette)
+                    .p(px(S_20))
+                    .gap(px(S_16))
+                    .child(
+                        div()
+                            .text_size(px(FS_15))
+                            .font_weight(FW_STRONG)
+                            .text_color(palette.text())
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FS_13))
+                            .text_color(palette.text_muted())
+                            .child(desc),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(S_8))
+                            .child(
+                                button(
+                                    "csa-cancel",
+                                    "取消",
+                                    None,
+                                    ButtonVariant::Standard,
+                                    ButtonSize::Regular,
+                                    &palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.fm.overlay = None;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                button(
+                                    "csa-confirm",
+                                    "确认",
+                                    None,
+                                    ButtonVariant::Primary,
+                                    ButtonSize::Regular,
+                                    &palette,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.fm.overlay = None;
+                                        this.fm.menu_anchor = None;
+                                        match act {
+                                            SessionConfirmAction::Archive => {
+                                                this.apply_session_archive(pid, sid)
+                                            }
+                                            SessionConfirmAction::Delete => {
+                                                this.apply_session_delete(pid, sid)
+                                            }
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .into_any_element()
+            }
             FmOverlay::NewChatAttachMenu => render_attach_menu(&palette, cx),
             FmOverlay::NewChatApprovalMenu => render_approval_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatModelMenu => render_model_menu(&self.fm, &palette, cx),
@@ -3944,10 +4207,7 @@ impl ArcPiShell {
                             &palette,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_session_archive_persisted(pid, sid);
-                            this.fm.overlay = None;
-                            this.fm.menu_anchor = None;
-                            cx.notify();
+                            this.request_session_archive(pid, sid, cx);
                         })),
                     )
                     .child(
@@ -3960,10 +4220,7 @@ impl ArcPiShell {
                             &palette,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.delete_session_persisted(pid, sid);
-                            this.fm.overlay = None;
-                            this.fm.menu_anchor = None;
-                            cx.notify();
+                            this.request_session_delete(pid, sid, cx);
                         })),
                     )
                     .into_any_element()
@@ -4879,6 +5136,7 @@ impl Render for ArcPiShell {
                                 | FmOverlay::RenameProjectModal { .. }
                                 | FmOverlay::RenameSessionModal { .. }
                                 | FmOverlay::NewFolderModal { .. }
+                                | FmOverlay::ConfirmSessionAction { .. }
                         )
                     );
                     if !modal_overlay && this.active_text_field().is_some() {
@@ -5261,6 +5519,16 @@ impl EntityInputHandler for ArcPiShell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enter_to_send_preference_and_shift_enter_newline() {
+        assert!(enter_sends_message(true, false, false, false));
+        assert!(enter_sends_message(true, false, true, false));
+        assert!(!enter_sends_message(true, true, false, false));
+        assert!(!enter_sends_message(false, false, false, false));
+        assert!(enter_sends_message(false, false, true, false));
+        assert!(!enter_sends_message(false, false, false, true));
+    }
 
     #[test]
     fn sidebar_drag_clamps_and_collapses_below_threshold() {

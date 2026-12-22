@@ -637,6 +637,7 @@ pub fn restore_thread_from_core(
             kind_label: approval_kind_label(approval.kind).to_owned(),
             summary: approval.summary,
             details: summarize_inline(&approval.details_json),
+            expanded: false,
         })
         .collect();
 
