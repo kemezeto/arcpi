@@ -1,0 +1,1242 @@
+//! `FmState` 工作区、侧栏项目/会话、目录缓存与命令面板相关方法（自 `fm_state.rs` 纯结构拆分）。
+
+use super::*;
+
+impl FmState {
+    /// 当前对话关联的项目目录：优先按激活会话标签的线程键解析所属项目，
+    /// 新建对话页或未匹配时回退到新对话草稿所选项目。
+    pub fn active_project_path(&self) -> Option<String> {
+        let tab = self.active_tab();
+        if tab.is_chat_tab() {
+            if let Some(path) = self.project_path_for_chat_key(tab.chat_key()) {
+                return Some(path);
+            }
+        }
+        self.new_chat
+            .project_id
+            .and_then(|pid| self.host_project_by_id(pid))
+            .map(|p| p.path.clone())
+    }
+
+    /// 切换右侧拓展面板：同模式已打开且激活时收起（保留标签），否则切换/新建对应标签。
+    pub fn toggle_right_panel_mode(&mut self, mode: RightPanelMode) {
+        if self.right_panel.open
+            && !self.right_panel.tabs.is_empty()
+            && self.right_panel.active_mode() == mode
+        {
+            self.right_panel.open = false;
+            return;
+        }
+        self.right_panel.open = true;
+        self.right_panel.ensure_non_empty();
+        if let Some(idx) = self.right_panel.tabs.iter().position(|t| t.mode == mode) {
+            self.right_panel.active_tab_idx = idx;
+        } else if mode != RightPanelMode::Launcher
+            && self.right_panel.active_mode() == RightPanelMode::Launcher
+        {
+            if let Some(tab) = self.right_panel.active_tab_mut() {
+                tab.mode = mode;
+                tab.browse_path = None;
+                tab.entries.clear();
+                tab.load_error = None;
+            }
+        } else {
+            self.right_panel.alloc_tab(mode);
+        }
+        if mode == RightPanelMode::Files
+            && self
+                .right_panel
+                .active_tab()
+                .is_some_and(|t| t.browse_path.is_none())
+        {
+            let root = self.active_project_path();
+            self.refresh_right_panel_files(root);
+        }
+    }
+
+    /// 面板顶栏 `+` 按钮：复用已有空启动页标签，否则新建一个启动页标签并激活。
+    pub fn open_right_panel_launcher(&mut self) {
+        self.right_panel.open = true;
+        if let Some(idx) = self
+            .right_panel
+            .tabs
+            .iter()
+            .position(|t| t.mode == RightPanelMode::Launcher)
+        {
+            self.right_panel.active_tab_idx = idx;
+        } else {
+            self.right_panel.alloc_tab(RightPanelMode::Launcher);
+        }
+    }
+
+    /// 从启动页打开功能：`Launcher` 原地替换；非多开模式复用已有标签并移除多余启动页。
+    pub fn set_right_panel_mode(&mut self, mode: RightPanelMode) {
+        self.right_panel.open = true;
+        self.right_panel.ensure_non_empty();
+        let prev_idx = self.right_panel.active_tab_idx;
+        let prev_was_launcher = self.right_panel.active_mode() == RightPanelMode::Launcher;
+
+        if !mode.allows_multiple() {
+            if let Some(existing_idx) = self.right_panel.tabs.iter().position(|t| t.mode == mode) {
+                self.right_panel.active_tab_idx = existing_idx;
+                if prev_was_launcher && prev_idx != existing_idx {
+                    self.right_panel.tabs.remove(prev_idx);
+                    if prev_idx < self.right_panel.active_tab_idx {
+                        self.right_panel.active_tab_idx -= 1;
+                    }
+                }
+                return;
+            }
+        }
+
+        if prev_was_launcher {
+            if let Some(tab) = self.right_panel.active_tab_mut() {
+                tab.mode = mode;
+                tab.browse_path = None;
+                tab.entries.clear();
+                tab.load_error = None;
+            }
+        } else {
+            self.right_panel.alloc_tab(mode);
+        }
+
+        if mode == RightPanelMode::Files
+            && self
+                .right_panel
+                .active_tab()
+                .is_some_and(|t| t.browse_path.is_none())
+        {
+            let root = self.active_project_path();
+            self.refresh_right_panel_files(root);
+        }
+    }
+
+    pub fn select_right_panel_tab(&mut self, idx: usize) {
+        if idx < self.right_panel.tabs.len() {
+            self.right_panel.active_tab_idx = idx;
+        }
+    }
+
+    /// 关闭指定拓展栏标签；关闭最后一个标签时自动收起面板。
+    pub fn close_right_panel_tab(&mut self, idx: usize) {
+        if idx >= self.right_panel.tabs.len() {
+            return;
+        }
+        self.right_panel.tabs.remove(idx);
+        if self.right_panel.tabs.is_empty() {
+            self.right_panel.open = false;
+            self.right_panel.active_tab_idx = 0;
+        } else if idx < self.right_panel.active_tab_idx {
+            self.right_panel.active_tab_idx -= 1;
+        } else if self.right_panel.active_tab_idx >= self.right_panel.tabs.len() {
+            self.right_panel.active_tab_idx = self.right_panel.tabs.len() - 1;
+        }
+    }
+
+    pub fn close_right_panel(&mut self) {
+        self.right_panel.open = false;
+    }
+
+    pub fn toggle_right_panel_expand(&mut self) {
+        self.right_panel.custom_width = None;
+        self.right_panel.expanded = !self.right_panel.expanded;
+    }
+
+    pub fn refresh_right_panel_files(&mut self, target_dir: Option<String>) {
+        self.right_panel.ensure_non_empty();
+        let cur_dir = self
+            .right_panel
+            .active_tab()
+            .and_then(|t| t.browse_path.clone());
+        let Some(dir_str) = target_dir
+            .or(cur_dir)
+            .or_else(|| self.active_project_path())
+        else {
+            if let Some(tab) = self.right_panel.active_tab_mut() {
+                tab.browse_path = None;
+                tab.entries.clear();
+                tab.load_error = Some("当前未关联本地项目目录".to_owned());
+            }
+            return;
+        };
+        let path = std::path::Path::new(&dir_str);
+        let result = read_local_dir(path);
+        if let Some(tab) = self.right_panel.active_tab_mut() {
+            match result {
+                Ok(entries) => {
+                    tab.browse_path = Some(dir_str);
+                    tab.entries = entries;
+                    tab.load_error = None;
+                }
+                Err(err) => {
+                    tab.browse_path = Some(dir_str);
+                    tab.entries.clear();
+                    tab.load_error = Some(err);
+                }
+            }
+        }
+    }
+
+    pub fn navigate_right_panel_parent(&mut self) {
+        let Some(cur) = self
+            .right_panel
+            .active_tab()
+            .and_then(|t| t.browse_path.clone())
+        else {
+            return;
+        };
+        let path = std::path::Path::new(&cur);
+        if let Some(parent) = path.parent() {
+            let parent_str = parent.to_string_lossy().to_string();
+            if !parent_str.is_empty() && parent_str != cur {
+                self.refresh_right_panel_files(Some(parent_str));
+            }
+        }
+    }
+
+    /// 切换或新建真实本地 Git 分支（通过 `arcpi_core::checkout_or_create_branch` 安全执行）。
+    pub fn switch_or_create_chat_branch(&mut self, key: &str, raw_name: &str, create: bool) {
+        let repo_path = self
+            .chat_threads
+            .get(key)
+            .and_then(|t| t.git_repo_path.clone());
+        let Some(dir_str) = repo_path else {
+            self.set_chat_git_branch(key, raw_name.trim().to_owned());
+            return;
+        };
+        let dir = std::path::Path::new(&dir_str);
+        match arcpi_core::checkout_or_create_branch(dir, raw_name, create) {
+            Ok(()) => {
+                let info = arcpi_core::detect_git_repo(dir);
+                if let Some(t) = self.chat_threads.get_mut(key) {
+                    t.apply_git_info(&dir_str, info);
+                    t.git_search.clear();
+                    t.git_search_focused = false;
+                }
+                let action = if create {
+                    "已创建并切换分支"
+                } else {
+                    "已切换分支"
+                };
+                self.toast = Some(ToastNotice {
+                    message: format!("{action}「{}」", raw_name.trim()),
+                    can_undo: false,
+                });
+            }
+            Err(err) => {
+                self.toast = Some(ToastNotice {
+                    message: err.message,
+                    can_undo: false,
+                });
+            }
+        }
+    }
+
+    pub fn submit_chat_reply(&mut self) -> bool {
+        let text = self.chat_reply_input.value.trim().to_owned();
+        if text.is_empty() || self.active_tab().agent.is_none() {
+            return false;
+        }
+        let key = self.active_tab().chat_key().to_owned();
+        let trace_id = self.next_id;
+        self.next_id += 2;
+        let thread = self
+            .chat_threads
+            .entry(key)
+            .or_insert_with(|| ChatThread::sample_for("开始实现吧"));
+        thread.items.push(ChatMessageItem::User {
+            text: text.clone(),
+            source: "DESKTOP-C0OPL7K".to_owned(),
+            timestamp: "刚刚".to_owned(),
+        });
+        thread.items.push(ChatMessageItem::Trace(TraceGroup {
+            id: trace_id,
+            summary: "思考 1 次 · 运行了 1 条命令".to_owned(),
+            expanded: false,
+            steps: vec![
+                TraceStep::simple(
+                    trace_id + 100,
+                    TraceKind::Thought,
+                    "思考",
+                    &format!("Processed follow-up: {text}"),
+                    Some("0.8s"),
+                ),
+                TraceStep::simple(
+                    trace_id + 101,
+                    TraceKind::RunCommand,
+                    "运行了",
+                    "cargo check --workspace --offline",
+                    Some("420ms"),
+                ),
+            ],
+        }));
+        thread.items.push(ChatMessageItem::Assistant {
+            parts: vec![
+                (false, "已收到指令：".to_owned()),
+                (true, text),
+                (false, "（当前未接入真实 Agent 进程）。".to_owned()),
+            ],
+            meta: "刚刚 · 用时 1.2 秒 · 1.4k token".to_owned(),
+            changes: None,
+        });
+        thread.context_pct = (thread.context_pct + 2).min(95);
+        thread.sync_nav_items();
+        thread.nav_active_idx = thread.nav_items.len().saturating_sub(1);
+        self.chat_reply_input.clear();
+        true
+    }
+
+    pub fn open_session_tab(&mut self, project_name: &str, session_title: &str, agent: &str) {
+        let old_key = self.active_tab().chat_key().to_owned();
+        let target = format!("{project_name}/{session_title}");
+        if let Some(idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.kind == TabKind::Workspace && t.chat_key() == target)
+        {
+            let tab_id = self.tabs[idx].id;
+            if self.is_split_active() && self.tiled_panes.contains(&tab_id) {
+                self.focus_pane_tab(tab_id);
+            } else {
+                self.clear_split();
+                self.active_tab_idx = idx;
+            }
+        } else {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.tabs
+                .push(PaneTab::new_session(id, project_name, session_title, agent));
+            self.active_tab_idx = self.tabs.len() - 1;
+            self.clear_split();
+        }
+        let active_idx = self.active_tab_idx;
+        self.switch_chat_draft(Some(&old_key), active_idx);
+        self.focused_secondary = false;
+        self.search_query.clear();
+        self.sync_settings_flag();
+
+        // 打开会话标签时仅做内存初始化，绝不在 UI 主线程同步 spawn git.exe
+        self.chat_threads.entry(target).or_insert_with(|| {
+            let mut thread = ChatThread::sample_for("开始实现吧");
+            thread.sync_nav_items();
+            thread
+        });
+    }
+
+    pub fn navigate_current(&mut self, target: impl Into<String>) {
+        let old_key = self.active_tab().chat_key().to_owned();
+        let t = target.into();
+        if matches!(self.active_tab().kind, TabKind::Settings | TabKind::NewChat) {
+            if let Some(idx) = self
+                .tabs
+                .iter()
+                .rposition(|tab| tab.kind == TabKind::Workspace)
+            {
+                self.active_tab_idx = idx;
+            } else {
+                let id = self.next_id;
+                self.next_id += 1;
+                self.tabs.push(PaneTab::new(id, t.clone()));
+                self.active_tab_idx = self.tabs.len() - 1;
+            }
+        }
+        self.settings_open = false;
+        self.settings.search_focused = false;
+        self.new_chat.focused = false;
+        let cache_key = t.clone();
+        if self.dual_pane_enabled && self.focused_secondary {
+            self.secondary_path = t;
+            self.secondary_selected = None;
+        } else {
+            let tab = self.active_tab_mut();
+            tab.agent = None;
+            tab.navigate(t);
+        }
+        self.search_query.clear();
+        self.invalidate_dir_cache(Some(cache_key.as_str()));
+        let active_idx = self.active_tab_idx;
+        self.switch_chat_draft(Some(&old_key), active_idx);
+    }
+
+    pub fn open_new_tab(&mut self, path: impl Into<String>) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs.push(PaneTab::new(id, path));
+        self.active_tab_idx = self.tabs.len() - 1;
+        self.focused_secondary = false;
+        self.sync_settings_flag();
+    }
+
+    pub fn close_tab(&mut self, idx: usize) {
+        if self.tabs.len() <= 1 || idx >= self.tabs.len() {
+            return;
+        }
+        let old_key = self.active_tab().chat_key().to_owned();
+        let removed = self.tabs.remove(idx);
+        let removed_id = removed.id;
+        self.chat_drafts.remove(removed.chat_key());
+        self.close_pane_tab(removed_id);
+        if self.active_tab_idx >= self.tabs.len() {
+            self.active_tab_idx = self.tabs.len() - 1;
+        } else if idx < self.active_tab_idx {
+            self.active_tab_idx -= 1;
+        }
+        if self.is_split_active() && !self.tiled_panes.contains(&self.active_tab().id) {
+            if let Some(first) = self.tiled_panes.first().copied() {
+                self.focus_pane_tab(first);
+            }
+        }
+        let active_idx = self.active_tab_idx;
+        self.switch_chat_draft(Some(&old_key), active_idx);
+        self.sync_settings_flag();
+    }
+
+    pub fn set_tab_strip_place(&mut self, place: TabStripPlace) {
+        self.settings.tab_strip_place = place;
+        if place == TabStripPlace::TitleBar {
+            self.search_focused = false;
+        }
+    }
+
+    pub fn move_sidebar_section(&mut self, idx: usize, delta: isize) {
+        let target = idx as isize + delta;
+        if target < 0 || target as usize >= self.sidebar_sections.len() {
+            return;
+        }
+        self.sidebar_sections.swap(idx, target as usize);
+    }
+
+    pub fn host_sort_mode(&self, host: HostKind) -> ProjectSortMode {
+        match host {
+            HostKind::ThisPc => self.this_pc_sort,
+            HostKind::Wsl => self.wsl_sort,
+        }
+    }
+
+    pub fn set_host_sort_mode(&mut self, host: HostKind, mode: ProjectSortMode) {
+        match host {
+            HostKind::ThisPc => self.this_pc_sort = mode,
+            HostKind::Wsl => self.wsl_sort = mode,
+        }
+    }
+
+    pub fn visible_host_projects(&self, host: HostKind) -> Vec<HostProject> {
+        let mut items: Vec<HostProject> = self
+            .host_projects
+            .iter()
+            .filter(|p| p.host == host && !p.archived)
+            .cloned()
+            .collect();
+        let mode = self.host_sort_mode(host);
+        items.sort_by(|a, b| {
+            let pin_ord = b.pinned_local.cmp(&a.pinned_local);
+            if pin_ord != std::cmp::Ordering::Equal {
+                return pin_ord;
+            }
+            match mode {
+                ProjectSortMode::Recent => b.updated_rank.cmp(&a.updated_rank),
+                ProjectSortMode::Manual => std::cmp::Ordering::Equal,
+            }
+        });
+        items
+    }
+
+    pub fn global_pinned_projects(&self) -> Vec<HostProject> {
+        self.host_projects
+            .iter()
+            .filter(|p| p.pinned_global && !p.archived)
+            .cloned()
+            .collect()
+    }
+
+    pub fn host_project_by_id(&self, id: u64) -> Option<&HostProject> {
+        self.host_projects.iter().find(|p| p.id == id)
+    }
+
+    pub fn toggle_host_project_expand(&mut self, id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == id) {
+            p.expanded = !p.expanded;
+        }
+    }
+
+    pub fn toggle_project_pin_local(&mut self, id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == id) {
+            p.pinned_local = !p.pinned_local;
+            let action = if p.pinned_local {
+                "已置顶到顶部"
+            } else {
+                "已取消项目置顶"
+            };
+            let name = p.name.clone();
+            self.record_op(action, name.clone());
+            self.toast = Some(ToastNotice {
+                message: format!("{action}「{name}」"),
+                can_undo: false,
+            });
+        }
+    }
+
+    pub fn toggle_project_pin_global(&mut self, id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == id) {
+            p.pinned_global = !p.pinned_global;
+            let action = if p.pinned_global {
+                "已全局置顶至常用"
+            } else {
+                "已从常用取消置顶"
+            };
+            let name = p.name.clone();
+            self.record_op(action, name.clone());
+            self.toast = Some(ToastNotice {
+                message: format!("{action}「{name}」"),
+                can_undo: false,
+            });
+        }
+    }
+
+    pub fn add_host_project(&mut self, host: HostKind, raw_input: String) -> Option<u64> {
+        let trimmed = raw_input.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        // 若已存在同主机同路径项目则直接恢复显示并复用，避免重复条目
+        let existing_id = self
+            .host_projects
+            .iter()
+            .find(|p| p.host == host && p.path.eq_ignore_ascii_case(trimmed))
+            .map(|p| p.id);
+        if let Some(eid) = existing_id {
+            if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == eid) {
+                p.archived = false;
+                let name = p.name.clone();
+                if let Some(sec) = self
+                    .sidebar_sections
+                    .iter_mut()
+                    .find(|s| s.id == host.section_id())
+                {
+                    sec.expanded = true;
+                }
+                self.toast = Some(ToastNotice {
+                    message: format!("项目「{name}」已存在，已定位到列表中"),
+                    can_undo: false,
+                });
+            }
+            return Some(eid);
+        }
+        let name = trimmed
+            .trim_end_matches(['\\', '/'])
+            .rsplit(['\\', '/'])
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(trimmed)
+            .to_owned();
+        let id = 1000 + self.next_id;
+        self.next_id += 1;
+        self.project_rank_seq += 1;
+        let rank = self.project_rank_seq;
+        let project = HostProject {
+            id,
+            host,
+            name: name.clone(),
+            path: trimmed.to_owned(),
+            updated_rank: rank,
+            pinned_local: false,
+            pinned_global: false,
+            archived: false,
+            expanded: false,
+            session_sort: SessionSortMode::RecentActive,
+            show_archived_sessions: false,
+            db_space_id: None,
+            sessions: Vec::new(),
+        };
+        self.host_projects.push(project);
+        if let Some(sec) = self
+            .sidebar_sections
+            .iter_mut()
+            .find(|s| s.id == host.section_id())
+        {
+            sec.expanded = true;
+        }
+        self.record_op("打开项目", format!("{} · {}", host.label(), name));
+        self.toast = Some(ToastNotice {
+            message: format!("已添加项目「{name}」"),
+            can_undo: false,
+        });
+        Some(id)
+    }
+
+    pub fn rename_host_project(&mut self, id: u64, new_name: String) -> bool {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == id) {
+            let old = p.name.clone();
+            p.name = trimmed.to_owned();
+            self.record_op("重命名项目", format!("{old} → {trimmed}"));
+            self.toast = Some(ToastNotice {
+                message: format!("已重命名为「{trimmed}」"),
+                can_undo: false,
+            });
+            return true;
+        }
+        false
+    }
+
+    pub fn archive_host_project(&mut self, id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == id) {
+            p.archived = true;
+            let name = p.name.clone();
+            self.undo_stack
+                .push(UndoAction::RestoreArchivedProject { project_id: id });
+            self.record_op("归档项目", name.clone());
+            self.toast = Some(ToastNotice {
+                message: format!("已归档「{name}」"),
+                can_undo: true,
+            });
+        }
+    }
+
+    pub fn delete_host_project(&mut self, id: u64) {
+        if let Some(pos) = self.host_projects.iter().position(|p| p.id == id) {
+            let removed = self.host_projects.remove(pos);
+            let name = removed.name.clone();
+            self.undo_stack
+                .push(UndoAction::RestoreDeletedProject { project: removed });
+            self.record_op("删除项目", name.clone());
+            self.toast = Some(ToastNotice {
+                message: format!("已删除「{name}」"),
+                can_undo: true,
+            });
+        }
+    }
+
+    /// 手动拖动排序：将 `dragged_id` 移动到 `target_id` 所在位置，并自动切为 `Manual` 模式。
+    pub fn reorder_host_project(&mut self, host: HostKind, dragged_id: u64, target_id: u64) {
+        if dragged_id == target_id {
+            return;
+        }
+        let Some(from_idx) = self
+            .host_projects
+            .iter()
+            .position(|p| p.id == dragged_id && p.host == host)
+        else {
+            return;
+        };
+        let Some(to_idx) = self
+            .host_projects
+            .iter()
+            .position(|p| p.id == target_id && p.host == host)
+        else {
+            return;
+        };
+        let item = self.host_projects.remove(from_idx);
+        self.host_projects.insert(to_idx, item);
+        self.set_host_sort_mode(host, ProjectSortMode::Manual);
+    }
+
+    pub fn visible_sessions_for(project: &HostProject) -> Vec<ProjectSession> {
+        let mut items: Vec<ProjectSession> = project
+            .sessions
+            .iter()
+            .filter(|s| project.show_archived_sessions || !s.archived)
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| {
+            let pin_ord = b.pinned.cmp(&a.pinned);
+            if pin_ord != std::cmp::Ordering::Equal {
+                return pin_ord;
+            }
+            match project.session_sort {
+                SessionSortMode::RecentActive => b.active_rank.cmp(&a.active_rank),
+                SessionSortMode::CreatedTime => b.created_rank.cmp(&a.created_rank),
+                SessionSortMode::Name => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                SessionSortMode::Custom => std::cmp::Ordering::Equal,
+            }
+        });
+        items
+    }
+
+    pub fn create_session_in_project(&mut self, project_id: u64, agent: &str) -> Option<u64> {
+        let sid = 6000 + self.next_id;
+        self.next_id += 1;
+        self.project_rank_seq += 1;
+        let rank = self.project_rank_seq;
+        let project = self.host_projects.iter_mut().find(|p| p.id == project_id)?;
+        let idx = project.sessions.len() + 1;
+        let title = format!("新会话 {idx}");
+        let proj_name = project.name.clone();
+        project.expanded = true;
+        project.sessions.insert(
+            0,
+            ProjectSession {
+                id: sid,
+                title: title.clone(),
+                agent: agent.to_owned(),
+                created_rank: rank,
+                active_rank: rank,
+                pinned: false,
+                archived: false,
+                db_session_id: None,
+            },
+        );
+        self.navigate_current(format!("{proj_name}/{title}"));
+        self.record_op("新建会话", format!("{proj_name} · {title}"));
+        Some(sid)
+    }
+
+    pub fn set_project_session_sort(&mut self, project_id: u64, mode: SessionSortMode) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+            p.session_sort = mode;
+        }
+    }
+
+    pub fn toggle_project_show_archived(&mut self, project_id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+            p.show_archived_sessions = !p.show_archived_sessions;
+        }
+    }
+
+    pub fn toggle_session_pin(&mut self, project_id: u64, session_id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+            if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
+                s.pinned = !s.pinned;
+                let title = s.title.clone();
+                let label = if s.pinned {
+                    "已置顶会话"
+                } else {
+                    "已取消置顶会话"
+                };
+                self.record_op(label, title.clone());
+                self.toast = Some(ToastNotice {
+                    message: format!("{label}「{title}」"),
+                    can_undo: false,
+                });
+            }
+        }
+    }
+
+    pub fn rename_session(&mut self, project_id: u64, session_id: u64, new_title: String) -> bool {
+        let trimmed = new_title.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+            if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
+                let old = s.title.clone();
+                s.title = trimmed.to_owned();
+                self.record_op("重命名会话", format!("{old} → {trimmed}"));
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn toggle_session_archive(&mut self, project_id: u64, session_id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+            if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
+                s.archived = !s.archived;
+                let title = s.title.clone();
+                if s.archived {
+                    self.undo_stack.push(UndoAction::RestoreArchivedSession {
+                        project_id,
+                        session_id,
+                    });
+                    self.record_op("归档会话", title.clone());
+                    self.toast = Some(ToastNotice {
+                        message: format!("已归档会话「{title}」"),
+                        can_undo: true,
+                    });
+                } else {
+                    self.record_op("恢复归档会话", title.clone());
+                    self.toast = Some(ToastNotice {
+                        message: format!("已取消归档「{title}」"),
+                        can_undo: false,
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn delete_session(&mut self, project_id: u64, session_id: u64) {
+        if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+            if let Some(pos) = p.sessions.iter().position(|s| s.id == session_id) {
+                let removed = p.sessions.remove(pos);
+                let title = removed.title.clone();
+                self.undo_stack.push(UndoAction::RestoreDeletedSession {
+                    project_id,
+                    session: removed,
+                });
+                self.record_op("删除会话", title.clone());
+                self.toast = Some(ToastNotice {
+                    message: format!("已删除会话「{title}」"),
+                    can_undo: true,
+                });
+            }
+        }
+    }
+
+    /// 读取真实目录（带 2 秒内存缓存，避免每帧同步扫描磁盘）。
+    fn cached_real_entries(&self, path: &str) -> Option<Vec<MockEntry>> {
+        if let Some(cached) = self.dir_cache.borrow().get(path) {
+            if cached.loaded_at.elapsed() < DIR_CACHE_TTL {
+                return Some(cached.entries.clone());
+            }
+        }
+        let entries = real_entries_for_path(path)?;
+        self.dir_cache.borrow_mut().insert(
+            path.to_owned(),
+            CachedDir {
+                entries: entries.clone(),
+                loaded_at: Instant::now(),
+            },
+        );
+        Some(entries)
+    }
+
+    pub fn invalidate_dir_cache(&mut self, path: Option<&str>) {
+        match path {
+            Some(path) => {
+                self.dir_cache.borrow_mut().remove(path);
+            }
+            None => {
+                self.dir_cache.borrow_mut().clear();
+            }
+        }
+    }
+
+    pub fn visible_entries_for(&self, path: &str) -> Vec<MockEntry> {
+        let prefs = self.prefs_for(path);
+        let q = self.search_query.value.trim().to_lowercase();
+        let recursive =
+            !q.is_empty() && self.search_include_subfolders && std::path::Path::new(path).is_dir();
+        if recursive {
+            let mut found = Vec::new();
+            recursive_search_entries(
+                std::path::Path::new(path),
+                &q,
+                self.show_hidden,
+                self.search_folders_only,
+                0,
+                400,
+                &mut found,
+            );
+            found.sort_by(|a, b| {
+                let dir_ord = b.is_dir.cmp(&a.is_dir);
+                if dir_ord != std::cmp::Ordering::Equal {
+                    return dir_ord;
+                }
+                let ord = match prefs.sort_field {
+                    SortField::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                    SortField::Modified => a.modified_rank.cmp(&b.modified_rank),
+                    SortField::Kind => a.kind_label.cmp(&b.kind_label),
+                    SortField::Size => a.size_bytes.cmp(&b.size_bytes),
+                };
+                match prefs.sort_dir {
+                    SortDir::Asc => ord,
+                    SortDir::Desc => ord.reverse(),
+                }
+            });
+            return found;
+        }
+        let base = self.cached_real_entries(path).unwrap_or_default();
+        let mut out: Vec<MockEntry> = base
+            .iter()
+            .filter(|e| {
+                let path_ok = if !q.is_empty() && self.search_include_subfolders {
+                    true
+                } else {
+                    e.parent_path == path
+                };
+                if !path_ok {
+                    return false;
+                }
+                if !self.show_hidden && e.hidden {
+                    return false;
+                }
+                if self.search_folders_only && !e.is_dir {
+                    return false;
+                }
+                if !q.is_empty() && !e.name.to_lowercase().contains(&q) {
+                    return false;
+                }
+                true
+            })
+            .cloned()
+            .collect();
+
+        out.sort_by(|a, b| {
+            // 目录始终优先（标准文件管理器行为）
+            let dir_ord = b.is_dir.cmp(&a.is_dir);
+            if dir_ord != std::cmp::Ordering::Equal {
+                return dir_ord;
+            }
+            let ord = match prefs.sort_field {
+                SortField::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SortField::Modified => a.modified_rank.cmp(&b.modified_rank),
+                SortField::Kind => a.kind_label.cmp(&b.kind_label),
+                SortField::Size => a.size_bytes.cmp(&b.size_bytes),
+            };
+            match prefs.sort_dir {
+                SortDir::Asc => ord,
+                SortDir::Desc => ord.reverse(),
+            }
+        });
+        out
+    }
+
+    pub fn hidden_count_for(&self, path: &str) -> usize {
+        self.cached_real_entries(path)
+            .map(|entries| entries.iter().filter(|e| e.hidden).count())
+            .unwrap_or(0)
+    }
+
+    pub fn selected_entry(&self) -> Option<MockEntry> {
+        let (path, sel) = if self.dual_pane_enabled && self.focused_secondary {
+            (&self.secondary_path, self.secondary_selected.as_deref()?)
+        } else {
+            let tab = self.active_tab();
+            (&tab.path, tab.selected.as_deref()?)
+        };
+        self.cached_real_entries(path)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|e| e.name == sel)
+    }
+
+    /// 在真实当前目录下创建文件夹（仅本地存在的目录允许操作）。
+    pub fn create_folder(&mut self, custom_name: Option<String>) {
+        let parent = self.current_path();
+        let parent_path = std::path::Path::new(&parent);
+        if !parent_path.is_dir() {
+            self.toast = Some(ToastNotice {
+                message: "当前不是本地目录，无法新建文件夹".to_owned(),
+                can_undo: false,
+            });
+            return;
+        }
+        let name = custom_name
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                let n = format!("新建文件夹 {}", self.new_folder_counter);
+                self.new_folder_counter += 1;
+                n
+            });
+        if name == "." || name == ".." || name.contains(['/', '\\']) {
+            self.toast = Some(ToastNotice {
+                message: "文件夹名称不能包含路径分隔符".to_owned(),
+                can_undo: false,
+            });
+            return;
+        }
+        let target = parent_path.join(&name);
+        if target.exists() {
+            self.toast = Some(ToastNotice {
+                message: format!("已存在同名项目「{name}」"),
+                can_undo: false,
+            });
+            return;
+        }
+        match std::fs::create_dir(&target) {
+            Ok(()) => {
+                self.invalidate_dir_cache(Some(&parent));
+                self.record_op("新建文件夹", format!("{parent} → {name}"));
+                self.toast = Some(ToastNotice {
+                    message: format!("已新建「{name}」"),
+                    can_undo: false,
+                });
+                if self.dual_pane_enabled && self.focused_secondary {
+                    self.secondary_selected = Some(name);
+                } else {
+                    self.active_tab_mut().selected = Some(name);
+                }
+            }
+            Err(err) => {
+                self.toast = Some(ToastNotice {
+                    message: format!("新建文件夹失败：{err}"),
+                    can_undo: false,
+                });
+            }
+        }
+    }
+
+    /// 真实文件工作区当前为只读浏览，禁用删除避免误删磁盘文件。
+    pub fn delete_selected_to_recycle(&mut self) {
+        if self.selected_entry().is_none() {
+            return;
+        }
+        self.record_op("只读浏览", "已禁用删除操作".to_owned());
+        self.toast = Some(ToastNotice {
+            message: "当前为真实目录只读浏览，已禁用删除操作".to_owned(),
+            can_undo: false,
+        });
+    }
+
+    pub fn undo_last(&mut self) -> Option<UndoAction> {
+        let action = self.undo_stack.pop()?;
+        match action.clone() {
+            UndoAction::RestoreArchivedProject { project_id } => {
+                if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+                    p.archived = false;
+                    let name = p.name.clone();
+                    self.record_op("已撤销归档", name.clone());
+                    self.toast = Some(ToastNotice {
+                        message: format!("已取消归档「{name}」"),
+                        can_undo: !self.undo_stack.is_empty(),
+                    });
+                }
+            }
+            UndoAction::RestoreDeletedProject { project } => {
+                let name = project.name.clone();
+                self.host_projects.push(project);
+                self.record_op("已撤销删除项目", name.clone());
+                self.toast = Some(ToastNotice {
+                    message: format!("已恢复项目「{name}」"),
+                    can_undo: !self.undo_stack.is_empty(),
+                });
+            }
+            UndoAction::RestoreArchivedSession {
+                project_id,
+                session_id,
+            } => {
+                if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+                    if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
+                        s.archived = false;
+                        let title = s.title.clone();
+                        self.record_op("已撤销归档会话", title.clone());
+                        self.toast = Some(ToastNotice {
+                            message: format!("已恢复会话「{title}」"),
+                            can_undo: !self.undo_stack.is_empty(),
+                        });
+                    }
+                }
+            }
+            UndoAction::RestoreDeletedSession {
+                project_id,
+                session,
+            } => {
+                let title = session.title.clone();
+                if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+                    p.sessions.push(session);
+                    self.record_op("已撤销删除会话", title.clone());
+                    self.toast = Some(ToastNotice {
+                        message: format!("已恢复会话「{title}」"),
+                        can_undo: !self.undo_stack.is_empty(),
+                    });
+                }
+            }
+        }
+        Some(action)
+    }
+
+    pub fn record_paste_unavailable(&mut self) {
+        let path = self.current_path();
+        self.record_op("只读浏览", format!("目标：{path}"));
+        self.toast = Some(ToastNotice {
+            message: "当前为真实目录只读浏览，暂不支持粘贴写入".to_owned(),
+            can_undo: false,
+        });
+    }
+
+    /// 输入框 `@路径` 补全：基于当前项目根目录列出匹配的相对路径。
+    pub fn mention_candidates(&self, query: &str, limit: usize) -> Vec<String> {
+        let Some(root) = self.active_project_path() else {
+            return Vec::new();
+        };
+        let root_path = std::path::Path::new(&root);
+        if !root_path.is_dir() {
+            return Vec::new();
+        }
+        let normalized = query.replace('\\', "/");
+        let (dir_part, name_part) = match normalized.rfind('/') {
+            Some(idx) => (&normalized[..=idx], &normalized[idx + 1..]),
+            None => ("", normalized.as_str()),
+        };
+        let base = if dir_part.is_empty() {
+            root_path.to_path_buf()
+        } else {
+            root_path.join(dir_part.trim_end_matches('/'))
+        };
+        if !base.is_dir() {
+            return Vec::new();
+        }
+        let Ok(entries) = read_local_dir(&base) else {
+            return Vec::new();
+        };
+        let needle = name_part.to_lowercase();
+        let mut out: Vec<String> = entries
+            .into_iter()
+            .filter(|entry| {
+                !entry.name.starts_with('.')
+                    && (needle.is_empty() || entry.name.to_lowercase().contains(&needle))
+            })
+            .map(|entry| {
+                let mut rel = format!("{dir_part}{}", entry.name);
+                if entry.is_dir {
+                    rel.push('/');
+                }
+                rel
+            })
+            .collect();
+        out.truncate(limit);
+        out
+    }
+
+    /// 对齐 `arke-app-src/palette.rs`：以 `>` 开头搜索命令，否则模糊匹配常用位置与工作区。
+    pub fn palette_candidates(&self, query: &str) -> Vec<PaletteCandidate> {
+        let trimmed = query.trim();
+        let command_table = [
+            ("new_folder", "新建文件夹", "Ctrl+Shift+N"),
+            ("toggle_dual", "切换双窗格", "分屏"),
+            ("toggle_preview", "切换预览面板", "面板"),
+            ("toggle_ops", "打开操作中心", "日志"),
+            ("toggle_hidden", "显示 / 隐藏隐藏项", "Ctrl+H"),
+            ("toggle_sidebar", "折叠 / 展开侧栏", "Ctrl+B"),
+            ("open_settings", "打开设置", "偏好"),
+            ("open_terminal", "打开右侧终端", "终端"),
+            ("new_worktree_chat", "在独立 Worktree 新建会话", "Git"),
+            ("show_shortcuts", "快捷键帮助", "帮助"),
+            ("toggle_reduce_motion", "切换减少动画", "动效"),
+            ("theme_dark", "主题：深邃暗色 (Dark)", "主题"),
+            ("theme_gray", "主题：经典柔灰 (Gray)", "主题"),
+            ("theme_light", "主题：明亮浅色 (Light)", "主题"),
+        ];
+        if let Some(cmd_q) = trimmed.strip_prefix('>') {
+            let needle = cmd_q.trim().to_lowercase();
+            return command_table
+                .into_iter()
+                .filter(|(_, label, _)| needle.is_empty() || label.to_lowercase().contains(&needle))
+                .map(|(id, label, hint)| PaletteCandidate {
+                    label: label.to_owned(),
+                    hint,
+                    target: PaletteTarget::Command(id),
+                })
+                .collect();
+        }
+
+        let needle = trimmed.to_lowercase();
+        let mut out = Vec::new();
+        let matches = |text: &str| needle.is_empty() || text.to_lowercase().contains(&needle);
+
+        // 真实 Space / 项目与新建对话入口
+        for project in &self.host_projects {
+            if project.archived {
+                continue;
+            }
+            let new_chat_label = format!("新建对话 · {}", project.name);
+            if matches(&new_chat_label) || matches(&project.path) || matches("项目") {
+                out.push(PaletteCandidate {
+                    label: new_chat_label,
+                    hint: "项目",
+                    target: PaletteTarget::NewChatInProject {
+                        project_id: project.id,
+                    },
+                });
+            }
+            for session in &project.sessions {
+                if session.archived {
+                    continue;
+                }
+                let combined = format!("{} {}", session.title, project.name);
+                if !matches(&combined) && !needle.is_empty() {
+                    continue;
+                }
+                let thread_key = FmState::session_chat_key(
+                    &project.name,
+                    &session.title,
+                    session.db_session_id.as_ref(),
+                );
+                let waiting = self
+                    .chat_threads
+                    .get(&thread_key)
+                    .is_some_and(|t| !t.pending_approvals.is_empty());
+                out.push(PaletteCandidate {
+                    label: format!("{} · {}", session.title, project.name),
+                    hint: if waiting { "待审批" } else { "会话" },
+                    target: PaletteTarget::OpenSession {
+                        project_id: project.id,
+                        session_id: session.id,
+                    },
+                });
+            }
+        }
+
+        // 常用位置入口（真实项目已在上面按 host_projects 列出，不再保留占位项目）
+        let places = [
+            ("主页", "首页"),
+            ("此电脑", "设备与驱动器"),
+            ("WSL", "Linux 子系统"),
+        ];
+        for (label, hint) in places {
+            if matches(label) || matches(hint) {
+                out.push(PaletteCandidate {
+                    label: label.to_owned(),
+                    hint,
+                    target: PaletteTarget::Navigate(label.to_owned()),
+                });
+            }
+        }
+
+        // 不带 `>` 时也可直接搜索常用动作
+        for (id, label, hint) in command_table {
+            if !needle.is_empty() && matches(label) {
+                out.push(PaletteCandidate {
+                    label: label.to_owned(),
+                    hint,
+                    target: PaletteTarget::Command(id),
+                });
+            }
+        }
+        out
+    }
+
+    /// 打开 Agent 模板编辑器（`None` 为新增）。
+    pub fn open_profile_editor(&mut self, profile: Option<&AgentProfileRecord>) {
+        let mut name = TextFieldState::new("模板名称");
+        let mut executable = TextFieldState::new("可执行文件（如 claude / codex / pi）");
+        let mut model = TextFieldState::new("默认模型（可选）");
+        let mut extra_args = TextFieldState::new("附加参数（空格分隔，可选）");
+        let (profile_id, kind, permission_mode) = match profile {
+            Some(p) => {
+                name.set_value(p.name.clone());
+                executable.set_value(p.executable.clone());
+                if let Some(m) = p.default_model.as_ref() {
+                    model.set_value(m.clone());
+                }
+                if !p.extra_args.is_empty() {
+                    extra_args.set_value(p.extra_args.join(" "));
+                }
+                (Some(p.id.clone()), p.kind, p.permission_mode)
+            }
+            None => (None, AgentKind::Claude, PermissionMode::Manual),
+        };
+        self.overlay = Some(FmOverlay::ProfileEditorModal(Box::new(
+            ProfileEditorState {
+                profile_id,
+                kind,
+                name,
+                executable,
+                model,
+                extra_args,
+                permission_mode,
+                focus: 0,
+                error: None,
+            },
+        )));
+    }
+
+    fn record_op(&mut self, label: &str, detail: String) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.operations.insert(
+            0,
+            OperationLog {
+                id,
+                label: label.to_owned(),
+                detail,
+                timestamp: "刚刚".to_owned(),
+            },
+        );
+        self.operations.truncate(20);
+    }
+}

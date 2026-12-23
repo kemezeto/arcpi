@@ -1,0 +1,107 @@
+//! `ArcPiShell` IME / 文本输入处理器实现（自 `shell.rs` 纯结构拆分）。
+
+use super::*;
+
+impl EntityInputHandler for ArcPiShell {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let field = self.active_text_field()?;
+        let (text, actual) = field.text_for_range(range);
+        *adjusted_range = Some(actual);
+        Some(text)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let field = self.active_text_field()?;
+        let (range, reversed) = field.selection_utf16();
+        Some(UTF16Selection { range, reversed })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.active_text_field()?.marked_range_utf16()
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = self.active_text_field_mut() {
+            field.unmark_text();
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(field) = self.active_text_field_mut() {
+            field.replace_text_in_range(range, text);
+            cx.notify();
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(field) = self.active_text_field_mut() {
+            field.replace_and_mark_text_in_range(range, new_text, new_selected_range);
+            cx.notify();
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        if let Some([x, y, w, h]) = self.active_text_field().and_then(|f| f.ime_bounds()) {
+            return Some(Bounds::new(
+                point(px(x), px(y)),
+                size(px(w.max(1.0)), px(h.max(16.0))),
+            ));
+        }
+        Some(Bounds::new(
+            element_bounds.origin,
+            size(px(1.0), element_bounds.size.height.max(px(18.0))),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let field = self.active_text_field()?;
+        let byte = field
+            .byte_at_point(window, f32::from(point.x), f32::from(point.y))
+            .unwrap_or(field.cursor);
+        Some(utf8_to_utf16_offset(&field.value, byte))
+    }
+
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        self.active_text_field().is_some()
+    }
+}
