@@ -197,6 +197,42 @@ impl ArcPiShell {
             )
         };
 
+        let rail_os_btn = |id: &'static str, brand: arcpi_kit::OsBrandIcon, label: &'static str| {
+            let active = cur == label;
+            let hover_bg = palette.wash_strong();
+            div()
+                .id(id)
+                .role(gpui::Role::Button)
+                .aria_label(label)
+                .aria_selected(active)
+                .size(px(H_CTL))
+                .rounded(px(R_8))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .bg(if active {
+                    palette.wash_strong()
+                } else {
+                    palette.clear().into()
+                })
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.fm.show_last_chat_or_new();
+                    cx.notify();
+                }))
+                .child(arcpi_kit::components::os_icon(
+                    brand,
+                    16.0,
+                    if active {
+                        palette.text()
+                    } else {
+                        brand.brand_color(&palette)
+                    },
+                ))
+        };
+
         div()
             .relative()
             .w(px(RAIL_W))
@@ -217,8 +253,16 @@ impl ArcPiShell {
                     .child(rail_btn("rail-home", LucideIcon::House, "主页"))
                     .child(rail_btn("rail-fav", LucideIcon::FolderCode, "主页"))
                     .child(rail_btn("rail-bot", LucideIcon::Bot, "bot"))
-                    .child(rail_btn("rail-pc", LucideIcon::Laptop, "此电脑"))
-                    .child(rail_btn("rail-wsl", LucideIcon::Terminal, "WSL")),
+                    .child(rail_os_btn(
+                        "rail-pc",
+                        arcpi_kit::OsBrandIcon::Windows,
+                        "此电脑",
+                    ))
+                    .child(rail_os_btn(
+                        "rail-wsl",
+                        arcpi_kit::OsBrandIcon::Linux,
+                        "WSL",
+                    )),
             )
             .child(self.render_sidebar_splitter(true, RAIL_W, &palette, cx))
             .child(

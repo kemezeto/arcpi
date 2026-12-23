@@ -2,9 +2,23 @@
 
 use super::*;
 
-/// 渲染指定尺寸与颜色的按需 Lucide 矢量图标（`stroke-width="1.5"`）。
+/// 渲染指定尺寸与颜色的按需界面矢量图标。
 pub fn icon(glyph: LucideIcon, size_px: f32, color: Rgba) -> impl IntoElement {
     lucide(glyph).size(px(size_px)).text_color(color)
+}
+
+/// 按图标类型语义着色渲染矢量图标（中性控件自动回退至 `palette.text_muted()`）。
+pub fn tinted_icon(glyph: LucideIcon, size_px: f32, palette: &FmPalette) -> impl IntoElement {
+    icon(glyph, size_px, glyph.semantic_color(palette))
+}
+
+/// 渲染主机操作系统品牌图标（Windows 11 / Linux Tux）。
+pub fn os_icon(brand: crate::icons::OsBrandIcon, size_px: f32, color: Rgba) -> impl IntoElement {
+    gpui::svg()
+        .path(brand.asset_path())
+        .size(px(size_px))
+        .flex_none()
+        .text_color(color)
 }
 
 /// Arke 按钮变体（对齐 `arke-ui-src/components/button.rs`）。
@@ -55,7 +69,6 @@ pub fn icon_aria_label(glyph: LucideIcon) -> &'static str {
         LucideIcon::Info => "信息",
         LucideIcon::KeyRound => "密钥",
         LucideIcon::Keyboard => "键盘",
-        LucideIcon::Laptop => "本机",
         LucideIcon::LayoutGrid => "网格",
         LucideIcon::LayoutList => "平铺",
         LucideIcon::List => "列表",
@@ -176,7 +189,13 @@ pub fn button(
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .active(move |s| s.bg(active_bg))
-        .when_some(lead, |el, glyph| el.child(icon(glyph, icon_sz, fg)))
+        .when_some(lead, |el, glyph| {
+            let icon_fg = match variant {
+                ButtonVariant::Primary | ButtonVariant::Danger => fg,
+                _ => glyph.semantic_tint(palette).unwrap_or(fg),
+            };
+            el.child(icon(glyph, icon_sz, icon_fg))
+        })
         .child(label)
 }
 
@@ -224,6 +243,8 @@ pub fn icon_button(
     let active_bg = palette.wash_strong();
     let text_hi = palette.text();
 
+    let icon_fg = glyph.semantic_tint(palette).unwrap_or(fg);
+
     div()
         .id(id.into())
         .role(gpui::Role::Button)
@@ -244,5 +265,5 @@ pub fn icon_button(
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg).text_color(text_hi))
         .active(move |s| s.bg(active_bg))
-        .child(icon(glyph, icon_sz, fg))
+        .child(icon(glyph, icon_sz, icon_fg))
 }

@@ -13,8 +13,8 @@ pub mod outline_rail;
 pub mod theme;
 
 pub use icons::{
-    agent_icon_path, list_agent_assets, list_lucide_assets, load_agent_asset, load_lucide_asset,
-    lucide, LucideIcon,
+    agent_icon_path, list_agent_assets, list_lucide_assets, list_os_assets, load_agent_asset,
+    load_lucide_asset, load_os_asset, lucide, LucideIcon, OsBrandIcon,
 };
 pub use input::{TextFieldHost, TextFieldState};
 pub use outline_rail::{OutlineItem, OutlineRailHost, OutlineRailProps, OutlineRailState};

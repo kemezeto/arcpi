@@ -252,9 +252,9 @@ impl ArcPiShell {
         let hover_bg = palette.wash();
         let text_hi = palette.text();
         let host_label = host.label();
-        let host_icon = match host {
-            HostKind::ThisPc => LucideIcon::Laptop,
-            HostKind::Wsl => LucideIcon::Terminal,
+        let host_brand = match host {
+            HostKind::ThisPc => arcpi_kit::OsBrandIcon::Windows,
+            HostKind::Wsl => arcpi_kit::OsBrandIcon::Linux,
         };
         let is_active = cur_path == host_label;
         let sort_mode = self.fm.host_sort_mode(host);
@@ -315,13 +315,13 @@ impl ArcPiShell {
                                 this.fm.show_last_chat_or_new();
                                 cx.notify();
                             }))
-                            .child(icon(
-                                host_icon,
-                                16.0,
+                            .child(arcpi_kit::components::os_icon(
+                                host_brand,
+                                15.0,
                                 if is_active {
                                     palette.signal()
                                 } else {
-                                    palette.text_muted()
+                                    host_brand.brand_color(&palette)
                                 },
                             ))
                             .child(host_label),

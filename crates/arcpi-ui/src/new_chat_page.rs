@@ -53,9 +53,9 @@ pub fn render_new_chat_page(
         HostKind::ThisPc => "本机",
         HostKind::Wsl => "WSL",
     };
-    let host_icon = match draft.host {
-        HostKind::ThisPc => LucideIcon::Laptop,
-        HostKind::Wsl => LucideIcon::Terminal,
+    let host_brand = match draft.host {
+        HostKind::ThisPc => arcpi_kit::OsBrandIcon::Windows,
+        HostKind::Wsl => arcpi_kit::OsBrandIcon::Linux,
     };
 
     div()
@@ -613,7 +613,11 @@ pub fn render_new_chat_page(
                                                         cx.notify();
                                                     },
                                                 ))
-                                                .child(icon(host_icon, 13.0, palette.text_subtle()))
+                                                .child(arcpi_kit::components::os_icon(
+                                                    host_brand,
+                                                    12.0,
+                                                    host_brand.brand_color(&palette),
+                                                ))
                                                 .child(host_label),
                                         )
                                         .child(

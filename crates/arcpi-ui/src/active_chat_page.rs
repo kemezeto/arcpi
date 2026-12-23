@@ -116,9 +116,9 @@ pub fn render_active_chat_page(
         HostKind::ThisPc => "本机",
         HostKind::Wsl => "WSL",
     };
-    let host_icon = match host_kind {
-        HostKind::ThisPc => LucideIcon::Laptop,
-        HostKind::Wsl => LucideIcon::Terminal,
+    let host_brand = match host_kind {
+        HostKind::ThisPc => arcpi_kit::OsBrandIcon::Windows,
+        HostKind::Wsl => arcpi_kit::OsBrandIcon::Linux,
     };
     let show_speed_btn =
         !thread.telemetry.speed_readings.is_empty() || (!thread.is_live && thread.tok_per_sec > 0);
@@ -1671,7 +1671,11 @@ pub fn render_active_chat_page(
                                                 .gap(px(S_6))
                                                 .text_size(px(FS_13))
                                                 .text_color(palette.text_muted())
-                                                .child(icon(host_icon, 14.0, palette.text_subtle()))
+                                                .child(arcpi_kit::components::os_icon(
+                                                    host_brand,
+                                                    13.0,
+                                                    host_brand.brand_color(&palette),
+                                                ))
                                                 .child(host_label),
                                         )
                                         // 静态项目文件夹标签（不可点击弹窗）

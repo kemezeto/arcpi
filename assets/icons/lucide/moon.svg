@@ -1,13 +1,1 @@
-<svg
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="1.5"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" overflow="visible"><defs><mask id="moon-soft-k" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="#fff"/></mask></defs><path d="M20.5 14.5L19.344 16.812A3.5 3.5 0 0 1 18.4 17.98L16.79 19.268A3.5 3.5 0 0 1 16.168 19.666L14.239 20.63A3.5 3.5 0 0 1 12.674 21L11.068 21A3.5 3.5 0 0 1 9.961 20.82L8.284 20.261A3.5 3.5 0 0 1 6.916 19.416L5.305 17.805A3.5 3.5 0 0 1 4.778 17.131L3.864 15.606A3.5 3.5 0 0 1 3.4 14.3L3.117 12.318A3.5 3.5 0 0 1 3.261 10.716L4 8.5L5.044 6.412A3.5 3.5 0 0 1 6.374 4.976L7.604 4.237A3.5 3.5 0 0 1 8.444 3.873L10.298 3.343A0.42 0.42 0 0 1 10.75 4L10.512 4.317A3.5 3.5 0 0 0 9.86 5.842L9.605 7.367A3.5 3.5 0 0 0 9.626 8.629L9.908 10.04A3.5 3.5 0 0 0 10.21 10.919L10.746 11.992A3.5 3.5 0 0 0 11.402 12.902L12.492 13.992A3.5 3.5 0 0 0 13.667 14.767L14.874 15.25A3.5 3.5 0 0 0 16.174 15.5L17.326 15.5A3.5 3.5 0 0 0 18.626 15.25L20.5 14.5Z" fill="currentColor" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" mask="url(#moon-soft-k)"/><path d="M18 5L18 9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 7L20 7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>

@@ -1,15 +1,1 @@
-<svg
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="1.5"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <circle cx="12" cy="12" r="1" />
-  <circle cx="19" cy="12" r="1" />
-  <circle cx="5" cy="12" r="1" />
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" overflow="visible"><defs><mask id="ellipsis-soft-k" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="#fff"/></mask></defs><path d="M6.4 12C6.4 12.773 5.773 13.4 5 13.4C4.227 13.4 3.6 12.773 3.6 12C3.6 11.227 4.227 10.6 5 10.6C5.773 10.6 6.4 11.227 6.4 12Z" fill="currentColor" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" mask="url(#ellipsis-soft-k)"/><path d="M13.4 12C13.4 12.773 12.773 13.4 12 13.4C11.227 13.4 10.6 12.773 10.6 12C10.6 11.227 11.227 10.6 12 10.6C12.773 10.6 13.4 11.227 13.4 12Z" fill="currentColor" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" mask="url(#ellipsis-soft-k)"/><path d="M20.4 12C20.4 12.773 19.773 13.4 19 13.4C18.227 13.4 17.6 12.773 17.6 12C17.6 11.227 18.227 10.6 19 10.6C19.773 10.6 20.4 11.227 20.4 12Z" fill="currentColor" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" mask="url(#ellipsis-soft-k)"/></svg>

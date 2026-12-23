@@ -1,14 +1,1 @@
-<svg
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="1.5"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <rect width="18" height="18" x="3" y="3" rx="2" />
-  <path d="m16 9-5.5 5.5L8 12" />
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" overflow="visible"><defs><mask id="square-check-soft-k" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="#fff"/><path d="M8 12L9.601 13.601A1.9 1.9 0 0 0 12.342 13.547L17 8.5" fill="none" stroke="#000" stroke-width="1.36" stroke-linecap="round" stroke-linejoin="round"/></mask><mask id="square-check-soft-o" maskUnits="userSpaceOnUse" x="-2" y="-2" width="28" height="28"><rect x="-2" y="-2" width="28" height="28" fill="#fff"/><path d="M8 4.5L16 4.5A3.5 3.5 0 0 1 19.5 8L19.5 16A3.5 3.5 0 0 1 16 19.5L8 19.5A3.5 3.5 0 0 1 4.5 16L4.5 8A3.5 3.5 0 0 1 8 4.5Z" fill="#000"/></mask></defs><path d="M8 4.5L16 4.5A3.5 3.5 0 0 1 19.5 8L19.5 16A3.5 3.5 0 0 1 16 19.5L8 19.5A3.5 3.5 0 0 1 4.5 16L4.5 8A3.5 3.5 0 0 1 8 4.5Z" fill="currentColor" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" mask="url(#square-check-soft-k)"/><path d="M8 12L9.601 13.601A1.9 1.9 0 0 0 12.342 13.547L17 8.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" mask="url(#square-check-soft-o)"/></svg>

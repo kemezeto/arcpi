@@ -88,7 +88,8 @@ pub fn menu_row(
                         if checked {
                             palette.signal()
                         } else {
-                            palette.text_subtle()
+                            g.semantic_tint(palette)
+                                .unwrap_or_else(|| palette.text_subtle())
                         },
                     ))
                 })

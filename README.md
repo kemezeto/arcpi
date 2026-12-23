@@ -50,3 +50,5 @@ cargo run -p arcpi-app
 
 ## 许可证
 本项目采用 **GNU Affero General Public License v3.0（`AGPL-3.0-only`）**，完整条款见 [LICENSE](./LICENSE)。
+
+内嵌界面图标来自 **theSVG UI icons by GLINR Studios**（[CC BY 4.0](https://thesvg.org/ui)）与少量 **Lucide 1.89.0** 回退图标（ISC），详细署名与映射见 [assets/icons/NOTICE.md](./assets/icons/NOTICE.md)。

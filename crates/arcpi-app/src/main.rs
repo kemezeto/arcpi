@@ -11,8 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use arcpi_contract::{AgentKind, AppResult, PermissionMode};
 use arcpi_core::AppCore;
 use arcpi_ui::{
-    default_key_bindings, list_agent_assets, list_lucide_assets, load_agent_asset,
-    load_lucide_asset, ArcPiShell,
+    default_key_bindings, list_agent_assets, list_lucide_assets, list_os_assets, load_agent_asset,
+    load_lucide_asset, load_os_asset, ArcPiShell,
 };
 use gpui::{
     prelude::*, px, size, App, AssetSource, Bounds, Result as GpuiResult, SharedString,
@@ -45,6 +45,7 @@ impl AssetSource for ArcPiAssetSource {
             BRAND_MARK_SMALL_ASSET => Ok(Some(Cow::Borrowed(BRAND_MARK_SMALL_SVG))),
             _ => Ok(load_lucide_asset(path)
                 .or_else(|| load_agent_asset(path))
+                .or_else(|| load_os_asset(path))
                 .map(Cow::Borrowed)),
         }
     }
@@ -62,6 +63,9 @@ impl AssetSource for ArcPiAssetSource {
         }
         if path == "icons/agents" || path == "icons/agents/" {
             return Ok(list_agent_assets().into_iter().map(Into::into).collect());
+        }
+        if path == "icons/os" || path == "icons/os/" {
+            return Ok(list_os_assets().into_iter().map(Into::into).collect());
         }
         Ok(Vec::new())
     }
@@ -451,7 +455,9 @@ mod tests {
         let lucide_list = source
             .list("icons/lucide")
             .expect("lucide list should succeed");
-        assert_eq!(lucide_list.len(), 55);
+        assert_eq!(lucide_list.len(), 54);
+        let os_list = source.list("icons/os").expect("os list should succeed");
+        assert_eq!(os_list.len(), 2);
         let agent_list = source
             .list("icons/agents")
             .expect("agent list should succeed");
@@ -469,6 +475,17 @@ mod tests {
                 "{path} must resolve from ArcPiAssetSource"
             );
         }
+        for path in ["icons/os/windows.svg", "icons/os/linux.svg"] {
+            let bytes = source
+                .load(path)
+                .expect("os load should succeed")
+                .expect("os brand icon must exist");
+            let svg = std::str::from_utf8(&bytes).expect("os svg must be valid utf-8");
+            assert!(
+                svg.contains("fill=\"currentColor\""),
+                "{path} must use currentColor"
+            );
+        }
         for path in ["icons/lucide/house.svg", "icons/lucide/terminal.svg"] {
             let bytes = source
                 .load(path)
@@ -476,8 +493,11 @@ mod tests {
                 .expect("on-demand lucide icon must exist");
             let svg = std::str::from_utf8(&bytes).expect("lucide svg must be valid utf-8");
             assert!(
-                svg.contains("stroke-width=\"1.5\""),
-                "{path} must use refined 1.5 stroke-width"
+                svg.contains("currentColor")
+                    && svg.contains("stroke-width=\"1.75\"")
+                    && svg.contains("stroke-linecap=\"round\"")
+                    && svg.contains("stroke-linejoin=\"round\""),
+                "{path} must use thesvg soft-round 1.75 stroke-width with currentColor"
             );
         }
         assert!(source

@@ -1,17 +1,1 @@
-<svg
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="1.5"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
-  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
-  <path d="M10 9H8" />
-  <path d="M16 13H8" />
-  <path d="M16 17H8" />
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" overflow="visible"><defs><mask id="file-text-soft-k" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="#fff"/><path d="M14.5 3L14.5 6.15A1.35 1.35 0 0 0 15.85 7.5L19 7.5" fill="none" stroke="#000" stroke-width="1.36" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 11L16 11" fill="none" stroke="#000" stroke-width="1.36" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 14.5L16 14.5" fill="none" stroke="#000" stroke-width="1.36" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 18L13 18" fill="none" stroke="#000" stroke-width="1.36" stroke-linecap="round" stroke-linejoin="round"/></mask><mask id="file-text-soft-o" maskUnits="userSpaceOnUse" x="-2" y="-2" width="28" height="28"><rect x="-2" y="-2" width="28" height="28" fill="#fff"/><path d="M9 3L13.05 3A3.5 3.5 0 0 1 15.525 4.025L17.975 6.475A3.5 3.5 0 0 1 19 8.95L19 17.5A3.5 3.5 0 0 1 15.5 21L9 21A3.5 3.5 0 0 1 5.5 17.5L5.5 6.5A3.5 3.5 0 0 1 9 3Z" fill="#000"/></mask></defs><path d="M9 3L13.05 3A3.5 3.5 0 0 1 15.525 4.025L17.975 6.475A3.5 3.5 0 0 1 19 8.95L19 17.5A3.5 3.5 0 0 1 15.5 21L9 21A3.5 3.5 0 0 1 5.5 17.5L5.5 6.5A3.5 3.5 0 0 1 9 3Z" fill="currentColor" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" mask="url(#file-text-soft-k)"/><path d="M14.5 3L14.5 6.15A1.35 1.35 0 0 0 15.85 7.5L19 7.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" mask="url(#file-text-soft-o)"/><path d="M8.5 11L16 11" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" mask="url(#file-text-soft-o)"/><path d="M8.5 14.5L16 14.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" mask="url(#file-text-soft-o)"/><path d="M8.5 18L13 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" mask="url(#file-text-soft-o)"/></svg>

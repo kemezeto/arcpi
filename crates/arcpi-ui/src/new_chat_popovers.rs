@@ -802,8 +802,20 @@ pub(crate) fn render_host_menu(
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
     let hosts = [
-        (HostKind::ThisPc, "本机", LucideIcon::Laptop, "—", "—"),
-        (HostKind::Wsl, "WSL", LucideIcon::Terminal, "<1%", "28%"),
+        (
+            HostKind::ThisPc,
+            "本机",
+            arcpi_kit::OsBrandIcon::Windows,
+            "—",
+            "—",
+        ),
+        (
+            HostKind::Wsl,
+            "WSL",
+            arcpi_kit::OsBrandIcon::Linux,
+            "<1%",
+            "28%",
+        ),
     ];
 
     menu_surface(272.0, palette)
@@ -827,7 +839,7 @@ pub(crate) fn render_host_menu(
                         .child(div().w(px(44.0)).flex().justify_end().child("内存")),
                 ),
         )
-        .children(hosts.into_iter().map(|(host, label, glyph, cpu, mem)| {
+        .children(hosts.into_iter().map(|(host, label, brand, cpu, mem)| {
             let selected = fm.new_chat.host == host;
             div()
                 .id(SharedString::from(format!("nc-host-opt-{label}")))
@@ -870,7 +882,11 @@ pub(crate) fn render_host_menu(
                         .gap(px(S_8))
                         .text_size(px(FS_13))
                         .text_color(palette.text())
-                        .child(icon(glyph, 15.0, palette.text_muted()))
+                        .child(arcpi_kit::components::os_icon(
+                            brand,
+                            14.0,
+                            brand.brand_color(palette),
+                        ))
                         .child(label),
                 )
                 .child(

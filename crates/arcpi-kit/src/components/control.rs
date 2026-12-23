@@ -59,8 +59,10 @@ pub fn segment_item(
             });
     }
 
-    el.when_some(glyph, |el, g| el.child(icon(g, 14.0, fg)))
-        .when_some(label, |el, t| el.child(t))
+    el.when_some(glyph, |el, g| {
+        el.child(icon(g, 14.0, g.semantic_tint(palette).unwrap_or(fg)))
+    })
+    .when_some(label, |el, t| el.child(t))
 }
 
 /// Arke 拨动开关（严格对齐 `docs/design.md`：`40×20`，`14px` 滑块）。

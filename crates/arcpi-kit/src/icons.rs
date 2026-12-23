@@ -1,6 +1,10 @@
-use gpui::{svg, Svg};
+use gpui::{svg, Rgba, Svg};
 
-/// 按需嵌入的 Lucide 1.89.0 官方矢量图标（仅包含界面实际使用的 55 个图标，`stroke-width="1.5"`）。
+use crate::theme::FmPalette;
+
+/// 按需嵌入的界面矢量图标（51 个 `@thesvg/ui@5.1.0` 填充柔和圆角图标 + 3 个 Lucide 1.89.0 回退图标）。
+///
+/// 署名与许可说明见 `assets/icons/NOTICE.md`（theSVG UI icons: CC BY 4.0；Lucide: ISC）。
 macro_rules! define_lucide_icons {
     ($( $variant:ident => $file:literal ),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -66,7 +70,6 @@ define_lucide_icons! {
     Info => "info",
     KeyRound => "key-round",
     Keyboard => "keyboard",
-    Laptop => "laptop",
     LayoutGrid => "layout-grid",
     LayoutList => "layout-list",
     List => "list",
@@ -97,9 +100,86 @@ define_lucide_icons! {
     X => "x",
 }
 
-/// 创建按需加载的 Lucide GPUI SVG 元素（调用方须显式设置 `.size(...)` 与 `.text_color(...)`）。
+/// 创建按需加载的界面 GPUI SVG 元素（调用方须显式设置 `.size(...)` 与 `.text_color(...)`）。
 pub fn lucide(icon: LucideIcon) -> Svg {
     svg().path(icon.asset_path())
+}
+
+impl LucideIcon {
+    /// 返回是否来自 `@thesvg/ui@5.1.0` 填充柔和圆角集合（其余 3 个保留 Lucide 回退）。
+    pub const fn is_thesvg_filled(self) -> bool {
+        !matches!(
+            self,
+            Self::Columns3 | Self::HardDrive | Self::TextAlignJustify
+        )
+    }
+
+    /// 按图标类型返回克制统一的语义色（适配 Dark / Gray / Light 三套主题）。
+    ///
+    /// 中性导航、箭头、窗口控制与布局按钮返回 `None`，由调用方沿用前景色令牌。
+    pub fn semantic_tint(self, palette: &FmPalette) -> Option<Rgba> {
+        Some(match self {
+            // 文件夹 / 项目
+            Self::Folder | Self::FolderCode | Self::FolderPlus => palette.folder_yellow,
+            // AI / 智能体 / 算力（对齐 thesvg default-color 语义）
+            Self::Bot | Self::Brain => palette.fav_docs,
+            Self::Cpu | Self::Terminal | Self::Radio => palette.fav_music,
+            // 安全 / 权限 / 密钥
+            Self::Shield => palette.warning,
+            Self::KeyRound => palette.brand,
+            // 危险 / 删除
+            Self::Trash => palette.danger,
+            // 工具
+            Self::Wrench => palette.fav_videos,
+            // 网络 / 设备 / 对话 / 文档
+            Self::Globe | Self::HardDrive | Self::MessageSquare | Self::Info => palette.fav_desktop,
+            Self::FileText => palette.fav_desktop,
+            // 数据
+            Self::ChartColumn => palette.fav_music,
+            // 状态 / 主题 / 提醒
+            Self::Star | Self::Sun | Self::Bell => palette.warning,
+            Self::Moon => palette.fav_docs,
+            Self::Palette => palette.fav_pictures,
+            Self::Pin => palette.brand,
+            Self::SquareCheck => palette.success,
+            // 中性控件与窗口操作保持单色克制
+            Self::Archive
+            | Self::ArrowUp
+            | Self::ArrowUpDown
+            | Self::ChevronDown
+            | Self::ChevronRight
+            | Self::ChevronUp
+            | Self::ClipboardPaste
+            | Self::Columns2
+            | Self::Columns3
+            | Self::Ellipsis
+            | Self::GripVertical
+            | Self::House
+            | Self::Keyboard
+            | Self::LayoutGrid
+            | Self::LayoutList
+            | Self::List
+            | Self::Minus
+            | Self::PanelLeft
+            | Self::PanelRight
+            | Self::Pencil
+            | Self::Plus
+            | Self::RefreshCw
+            | Self::Search
+            | Self::Settings
+            | Self::Square
+            | Self::TextAlignJustify
+            | Self::Undo2
+            | Self::User
+            | Self::X => return None,
+        })
+    }
+
+    /// 返回图标的语义前景色；中性图标回退至 `palette.text_muted()`。
+    pub fn semantic_color(self, palette: &FmPalette) -> Rgba {
+        self.semantic_tint(palette)
+            .unwrap_or_else(|| palette.text_muted())
+    }
 }
 
 const AGENT_CLAUDE_PATH: &str = "icons/agents/claude.svg";
@@ -136,6 +216,56 @@ pub fn list_agent_assets() -> Vec<&'static str> {
     vec![AGENT_CLAUDE_PATH, AGENT_CODEX_PATH, AGENT_PI_PATH]
 }
 
+/// 主机操作系统品牌图标（Windows 11 / Linux Tux），来自 thesvg 品牌图标集合。
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum OsBrandIcon {
+    Windows,
+    Linux,
+}
+
+const OS_WINDOWS_PATH: &str = "icons/os/windows.svg";
+const OS_LINUX_PATH: &str = "icons/os/linux.svg";
+const OS_WINDOWS_SVG: &[u8] = include_bytes!("../../../assets/icons/os/windows.svg");
+const OS_LINUX_SVG: &[u8] = include_bytes!("../../../assets/icons/os/linux.svg");
+
+impl OsBrandIcon {
+    pub const ALL: &'static [Self] = &[Self::Windows, Self::Linux];
+
+    pub const fn asset_path(self) -> &'static str {
+        match self {
+            Self::Windows => OS_WINDOWS_PATH,
+            Self::Linux => OS_LINUX_PATH,
+        }
+    }
+
+    pub const fn svg_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Windows => OS_WINDOWS_SVG,
+            Self::Linux => OS_LINUX_SVG,
+        }
+    }
+
+    /// 品牌语义色（Windows 采用主题蓝，Linux Tux 采用中性前景色保持克制清晰）。
+    pub fn brand_color(self, palette: &FmPalette) -> Rgba {
+        match self {
+            Self::Windows => palette.fav_desktop,
+            Self::Linux => palette.text_muted(),
+        }
+    }
+}
+
+pub fn load_os_asset(path: &str) -> Option<&'static [u8]> {
+    match path {
+        OS_WINDOWS_PATH => Some(OS_WINDOWS_SVG),
+        OS_LINUX_PATH => Some(OS_LINUX_SVG),
+        _ => None,
+    }
+}
+
+pub fn list_os_assets() -> Vec<&'static str> {
+    vec![OS_WINDOWS_PATH, OS_LINUX_PATH]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,8 +273,11 @@ mod tests {
     #[test]
     fn all_on_demand_lucide_icons_are_valid_thin_svgs() {
         let listed = list_lucide_assets();
-        assert_eq!(listed.len(), 55);
+        assert_eq!(listed.len(), 54);
         assert_eq!(listed.len(), LucideIcon::ALL.len());
+
+        let mut thesvg_count = 0;
+        let mut fallback_count = 0;
 
         for icon in LucideIcon::ALL {
             let path = icon.asset_path();
@@ -152,17 +285,81 @@ mod tests {
             let svg = std::str::from_utf8(bytes).expect("icon svg must be valid utf-8");
             assert!(svg.contains("<svg"), "{path} missing <svg>");
             assert!(
-                svg.contains("stroke=\"currentColor\""),
-                "{path} must inherit theme color"
+                svg.contains("currentColor"),
+                "{path} must inherit theme color via currentColor"
             );
+            assert!(svg.contains("</svg>"), "{path} missing </svg>");
+
+            if icon.is_thesvg_filled() {
+                thesvg_count += 1;
+                assert!(
+                    !svg.contains("stroke-linecap=\"butt\""),
+                    "{path} must use round linecap"
+                );
+                assert!(
+                    !svg.contains("stroke-linejoin=\"miter\""),
+                    "{path} must use round linejoin"
+                );
+                assert!(
+                    svg.contains("stroke-linecap=\"round\"")
+                        && svg.contains("stroke-linejoin=\"round\""),
+                    "{path} must specify round cap and join"
+                );
+                assert!(
+                    svg.contains("stroke-width=\"1.75\"") || svg.contains("stroke-width=\"2.28\""),
+                    "{path} must keep optical balanced stroke-width"
+                );
+            } else {
+                fallback_count += 1;
+                assert!(
+                    svg.contains("stroke=\"currentColor\""),
+                    "{path} fallback must inherit theme color"
+                );
+                assert!(
+                    svg.contains("stroke-width=\"1.5\""),
+                    "{path} fallback must keep 1.5 stroke-width"
+                );
+            }
+        }
+
+        assert_eq!(thesvg_count, 51);
+        assert_eq!(fallback_count, 3);
+        assert!(load_lucide_asset("icons/lucide/not-included.svg").is_none());
+    }
+
+    #[test]
+    fn os_brand_icons_resolve_and_inherit_color() {
+        assert_eq!(list_os_assets().len(), 2);
+        for brand in OsBrandIcon::ALL {
+            let path = brand.asset_path();
+            let bytes = load_os_asset(path).expect("os icon must resolve");
+            let svg = std::str::from_utf8(bytes).expect("os svg must be valid utf-8");
+            assert!(svg.contains("<svg"), "{path} missing <svg>");
             assert!(
-                svg.contains("stroke-width=\"1.5\""),
-                "{path} must use refined 1.5 stroke-width"
+                svg.contains("fill=\"currentColor\""),
+                "{path} must use currentColor"
             );
             assert!(svg.contains("</svg>"), "{path} missing </svg>");
         }
+        assert!(load_os_asset("icons/os/unknown.svg").is_none());
+    }
 
-        assert!(load_lucide_asset("icons/lucide/not-included.svg").is_none());
+    #[test]
+    fn icon_semantic_tints_adapt_to_all_themes() {
+        for theme in crate::theme::ArkeTheme::ALL {
+            let p = FmPalette::for_arke_theme(theme);
+            assert_eq!(LucideIcon::Folder.semantic_tint(&p), Some(p.folder_yellow));
+            assert_eq!(
+                LucideIcon::FolderCode.semantic_tint(&p),
+                Some(p.folder_yellow)
+            );
+            assert_eq!(LucideIcon::Trash.semantic_tint(&p), Some(p.danger));
+            assert_eq!(LucideIcon::Shield.semantic_tint(&p), Some(p.warning));
+            assert_eq!(LucideIcon::Terminal.semantic_tint(&p), Some(p.fav_music));
+            assert_eq!(LucideIcon::ChevronDown.semantic_tint(&p), None);
+            assert_eq!(LucideIcon::X.semantic_tint(&p), None);
+            assert_eq!(LucideIcon::Search.semantic_color(&p), p.text_muted());
+        }
     }
 
     #[test]

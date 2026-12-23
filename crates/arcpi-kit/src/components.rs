@@ -23,7 +23,8 @@ mod surface;
 mod telemetry_popovers;
 
 pub use button::{
-    button, icon, icon_aria_label, icon_button, ButtonSize, ButtonVariant, IconButtonSize,
+    button, icon, icon_aria_label, icon_button, os_icon, tinted_icon, ButtonSize, ButtonVariant,
+    IconButtonSize,
 };
 pub use control::{keycap, segment_item, segmented_track, switch, switch_disabled};
 pub use feedback::{
