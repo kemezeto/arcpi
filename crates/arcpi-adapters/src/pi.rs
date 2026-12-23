@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use arcpi_contract::{
-    AgentCommand, AgentEvent, AgentKind, AppError, AppErrorCode, AppResult, ApprovalDecision,
-    ApprovalKind, ApprovalOption, StreamingBehavior,
+    AgentCommand, AgentEvent, AgentKind, AgentModelInfo, AppError, AppErrorCode, AppResult,
+    ApprovalDecision, ApprovalKind, ApprovalOption, StreamingBehavior,
 };
 use serde_json::{json, Value};
 
@@ -17,18 +17,34 @@ enum PiPendingDialog {
     Input,
 }
 
+#[derive(Debug, Clone)]
+enum PiPendingRequest {
+    GetState,
+    GetModels,
+    GetLevels,
+    SetModel,
+    SetThinkingLevel(Option<String>),
+}
+
 /// Pi 编码 Agent `--mode rpc` JSONL 协议编解码器。
 #[derive(Default)]
 pub struct PiAdapter {
     next_id: u64,
     pending_dialogs: HashMap<String, PiPendingDialog>,
+    pending_requests: HashMap<String, PiPendingRequest>,
+    models: Vec<AgentModelInfo>,
+    available_levels: Vec<String>,
+    current_model: Option<String>,
+    thinking_level: Option<String>,
+    session_emitted: bool,
+    outgoing_frames: Vec<String>,
 }
 
 impl PiAdapter {
     pub fn new() -> Self {
         Self {
             next_id: 1,
-            pending_dialogs: HashMap::new(),
+            ..Self::default()
         }
     }
 
@@ -36,6 +52,108 @@ impl PiAdapter {
         let id = format!("arcpi-{}", self.next_id);
         self.next_id += 1;
         id
+    }
+
+    fn request_frame(&mut self, pending: PiPendingRequest, mut frame: Value) -> AppResult<String> {
+        let id = self.alloc_id();
+        frame["id"] = Value::String(id.clone());
+        self.pending_requests.insert(id, pending);
+        serde_json::to_string(&frame)
+            .map_err(|e| AppError::new(AppErrorCode::AdapterProtocolError, e.to_string()))
+    }
+
+    fn model_thinking_levels(model: &Value) -> Vec<String> {
+        if model.get("reasoning").and_then(Value::as_bool) != Some(true) {
+            return Vec::new();
+        }
+        const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+        let map = model.get("thinkingLevelMap").and_then(Value::as_object);
+        LEVELS
+            .iter()
+            .filter(|level| match map.and_then(|map| map.get(**level)) {
+                Some(Value::Null) => false,
+                Some(Value::String(text)) => {
+                    if **level == "xhigh" || **level == "max" {
+                        !text.trim().is_empty()
+                    } else {
+                        true
+                    }
+                }
+                Some(_) => false,
+                None => !(**level == "xhigh" || **level == "max"),
+            })
+            .map(|level| (*level).to_owned())
+            .collect()
+    }
+
+    fn parse_model_info(model: &Value) -> Option<AgentModelInfo> {
+        let provider = model.get("provider").and_then(Value::as_str)?.trim();
+        let id = model.get("id").and_then(Value::as_str)?.trim();
+        if provider.is_empty() || id.is_empty() || provider.starts_with("kettu_") {
+            return None;
+        }
+        let name = model
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
+        let levels = Self::model_thinking_levels(model);
+        Some(AgentModelInfo {
+            value: format!("{provider}/{id}"),
+            resolved_model: Some(id.to_owned()),
+            display_name: format!("{provider}/{name}"),
+            description: model
+                .get("api")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_default(),
+            supports_effort: !levels.is_empty()
+                || model.get("reasoning").and_then(Value::as_bool) == Some(true),
+            supported_effort_levels: levels,
+            supports_fast_mode: false,
+            supports_auto_mode: false,
+        })
+    }
+
+    fn apply_levels_to_models(&mut self) {
+        if self.available_levels.is_empty() {
+            return;
+        }
+        if let Some(current) = self.current_model.as_deref() {
+            if let Some(info) = self
+                .models
+                .iter_mut()
+                .find(|info| info.value.eq_ignore_ascii_case(current))
+            {
+                info.supported_effort_levels = self.available_levels.clone();
+                info.supports_effort = true;
+            }
+        }
+    }
+
+    fn session_config_event(&self) -> AgentEvent {
+        AgentEvent::SessionConfig {
+            models: self.models.clone(),
+            current_model: self.current_model.clone(),
+            permission_mode: None,
+            fast_mode_state: None,
+            claude_code_version: None,
+        }
+    }
+
+    fn queue_refresh(&mut self) {
+        if let Ok(frame) =
+            self.request_frame(PiPendingRequest::GetState, json!({ "type": "get_state" }))
+        {
+            self.outgoing_frames.push(frame);
+        }
+        if let Ok(frame) = self.request_frame(
+            PiPendingRequest::GetLevels,
+            json!({ "type": "get_available_thinking_levels" }),
+        ) {
+            self.outgoing_frames.push(frame);
+        }
     }
 
     fn parse_extension_ui_request(&mut self, val: &Value) -> Vec<AgentEvent> {
@@ -132,6 +250,140 @@ impl PiAdapter {
             ],
         }]
     }
+
+    fn parse_response(&mut self, val: &Value, raw: &str) -> Vec<AgentEvent> {
+        let id = val
+            .get("id")
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default();
+        let command = val
+            .get("command")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let success = val.get("success").and_then(Value::as_bool).unwrap_or(false);
+        let pending = self.pending_requests.remove(&id);
+        if !success {
+            let error = val
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Pi 请求失败");
+            return vec![AgentEvent::ProtocolWarning {
+                reason: format!("Pi {command} 失败：{error}"),
+                raw_snippet: raw.chars().take(256).collect(),
+            }];
+        }
+        let data = val.get("data").cloned().unwrap_or(Value::Null);
+        match pending {
+            Some(PiPendingRequest::GetState) => {
+                let mut events = Vec::new();
+                if let Some(model) = data.get("model").filter(|m| m.is_object()) {
+                    if let Some(info) = Self::parse_model_info(model) {
+                        self.current_model = Some(info.value.clone());
+                        if !self
+                            .models
+                            .iter()
+                            .any(|existing| existing.value.eq_ignore_ascii_case(&info.value))
+                        {
+                            self.models.push(info);
+                        }
+                    }
+                }
+                if let Some(level) = data
+                    .get("thinkingLevel")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.thinking_level = Some(level.to_owned());
+                }
+                let session_id = data
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("");
+                if !self.session_emitted && !session_id.is_empty() {
+                    self.session_emitted = true;
+                    events.push(AgentEvent::SessionStarted {
+                        external_session_id: session_id.to_owned(),
+                        model: self.current_model.clone(),
+                    });
+                }
+                self.apply_levels_to_models();
+                events.push(self.session_config_event());
+                events
+            }
+            Some(PiPendingRequest::GetModels) => {
+                let mut models = Vec::new();
+                if let Some(list) = data.get("models").and_then(Value::as_array) {
+                    for model in list {
+                        if let Some(info) = Self::parse_model_info(model) {
+                            if !models.iter().any(|existing: &AgentModelInfo| {
+                                existing.value.eq_ignore_ascii_case(&info.value)
+                            }) {
+                                models.push(info);
+                            }
+                        }
+                    }
+                }
+                if !models.is_empty() {
+                    self.models = models;
+                }
+                self.apply_levels_to_models();
+                vec![self.session_config_event()]
+            }
+            Some(PiPendingRequest::GetLevels) => {
+                let levels: Vec<String> = data
+                    .get("levels")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !levels.is_empty() {
+                    self.available_levels = levels;
+                }
+                self.apply_levels_to_models();
+                vec![self.session_config_event()]
+            }
+            Some(PiPendingRequest::SetModel) => {
+                if data.is_object() {
+                    if let Some(info) = Self::parse_model_info(&data) {
+                        self.current_model = Some(info.value.clone());
+                        if !self
+                            .models
+                            .iter()
+                            .any(|existing| existing.value.eq_ignore_ascii_case(&info.value))
+                        {
+                            self.models.push(info);
+                        }
+                    }
+                }
+                self.queue_refresh();
+                vec![self.session_config_event()]
+            }
+            Some(PiPendingRequest::SetThinkingLevel(level)) => {
+                if let Some(level) = level {
+                    self.thinking_level = Some(level);
+                }
+                self.queue_refresh();
+                vec![self.session_config_event()]
+            }
+            None => Vec::new(),
+        }
+    }
 }
 
 impl ProtocolCodec for PiAdapter {
@@ -143,6 +395,7 @@ impl ProtocolCodec for PiAdapter {
         let AgentCommand::StartSession {
             executable,
             model,
+            effort,
             extra_args,
             ..
         } = cmd
@@ -153,9 +406,21 @@ impl ProtocolCodec for PiAdapter {
             ));
         };
         let mut args = vec!["--mode".to_owned(), "rpc".to_owned()];
-        if let Some(m) = model.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Some(m) = model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        {
             args.push("--model".to_owned());
             args.push(m.to_owned());
+        }
+        if let Some(level) = effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        {
+            args.push("--thinking".to_owned());
+            args.push(level.to_owned());
         }
         for arg in extra_args {
             let trimmed = arg.trim();
@@ -179,34 +444,69 @@ impl ProtocolCodec for PiAdapter {
 
     fn encode_command(&mut self, cmd: &AgentCommand) -> AppResult<Vec<String>> {
         match cmd {
+            AgentCommand::StartSession { .. } => {
+                self.pending_requests.clear();
+                self.models.clear();
+                self.available_levels.clear();
+                self.current_model = None;
+                self.thinking_level = None;
+                self.session_emitted = false;
+                self.outgoing_frames.clear();
+                let state =
+                    self.request_frame(PiPendingRequest::GetState, json!({ "type": "get_state" }))?;
+                let models = self.request_frame(
+                    PiPendingRequest::GetModels,
+                    json!({ "type": "get_available_models" }),
+                )?;
+                let levels = self.request_frame(
+                    PiPendingRequest::GetLevels,
+                    json!({ "type": "get_available_thinking_levels" }),
+                )?;
+                Ok(vec![state, models, levels])
+            }
             AgentCommand::SendUserMessage {
                 text,
                 streaming_behavior,
                 ..
             } => {
-                let mut frame = json!({
-                    "id": self.alloc_id(),
-                    "type": "prompt",
-                    "message": text,
-                });
-                if let Some(behavior) = streaming_behavior {
-                    frame["streamingBehavior"] = Value::String(
-                        match behavior {
-                            StreamingBehavior::Steer => "steer",
-                            StreamingBehavior::FollowUp => "followUp",
-                        }
-                        .to_owned(),
-                    );
-                }
+                let frame = if *streaming_behavior == Some(StreamingBehavior::Steer) {
+                    json!({
+                        "id": self.alloc_id(),
+                        "type": "steer",
+                        "message": text,
+                    })
+                } else {
+                    let mut frame = json!({
+                        "id": self.alloc_id(),
+                        "type": "prompt",
+                        "message": text,
+                    });
+                    if let Some(behavior) = streaming_behavior {
+                        frame["streamingBehavior"] = Value::String(
+                            match behavior {
+                                StreamingBehavior::Steer => "steer",
+                                StreamingBehavior::FollowUp => "followUp",
+                            }
+                            .to_owned(),
+                        );
+                    }
+                    frame
+                };
                 Ok(vec![serde_json::to_string(&frame).map_err(|e| {
                     AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
                 })?])
             }
             AgentCommand::InterruptTurn { .. } => {
-                let frame = json!({ "id": self.alloc_id(), "type": "abort" });
-                Ok(vec![serde_json::to_string(&frame).map_err(|e| {
-                    AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
-                })?])
+                let clear = json!({ "id": self.alloc_id(), "type": "clear_queue" });
+                let abort = json!({ "id": self.alloc_id(), "type": "abort" });
+                Ok(vec![
+                    serde_json::to_string(&clear).map_err(|e| {
+                        AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
+                    })?,
+                    serde_json::to_string(&abort).map_err(|e| {
+                        AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
+                    })?,
+                ])
             }
             AgentCommand::RespondApproval {
                 external_request_id,
@@ -271,24 +571,50 @@ impl ProtocolCodec for PiAdapter {
                         format!("Pi 模型切换需要 provider/modelId 格式，收到：{raw}"),
                     ));
                 };
-                let frame = json!({
-                    "id": self.alloc_id(),
-                    "type": "set_model",
-                    "provider": provider,
-                    "modelId": model_id,
-                });
-                Ok(vec![serde_json::to_string(&frame).map_err(|e| {
-                    AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
-                })?])
+                let frame = self.request_frame(
+                    PiPendingRequest::SetModel,
+                    json!({
+                        "type": "set_model",
+                        "provider": provider,
+                        "modelId": model_id,
+                    }),
+                )?;
+                Ok(vec![frame])
             }
-            AgentCommand::SetPermissionMode { .. }
-            | AgentCommand::SetEffort { .. }
-            | AgentCommand::SetFastMode { .. }
-            | AgentCommand::SetUltracode { .. } => Err(AppError::new(
+            AgentCommand::SetEffort { effort, .. } => {
+                let level = match effort
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+                {
+                    Some(level) => level.to_owned(),
+                    None => {
+                        if self.available_levels.iter().any(|l| l == "medium") {
+                            "medium".to_owned()
+                        } else if let Some(first) = self.available_levels.first() {
+                            first.clone()
+                        } else {
+                            return Ok(Vec::new());
+                        }
+                    }
+                };
+                let frame = self.request_frame(
+                    PiPendingRequest::SetThinkingLevel(Some(level.clone())),
+                    json!({ "type": "set_thinking_level", "level": level }),
+                )?;
+                Ok(vec![frame])
+            }
+            AgentCommand::SetPermissionMode { .. } => Err(AppError::new(
                 AppErrorCode::AdapterProtocolError,
-                "Pi 暂不支持该会话配置项",
+                "Pi 权限模式需要权限门控扩展，当前暂不支持",
             )),
-            AgentCommand::StartSession { .. } | AgentCommand::StopSession { .. } => Ok(Vec::new()),
+            AgentCommand::SetFastMode { .. } | AgentCommand::SetUltracode { .. } => {
+                Err(AppError::new(
+                    AppErrorCode::AdapterProtocolError,
+                    "Pi 暂不支持该会话配置项",
+                ))
+            }
+            AgentCommand::StopSession { .. } => Ok(Vec::new()),
         }
     }
 
@@ -303,6 +629,7 @@ impl ProtocolCodec for PiAdapter {
         };
         let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
         match event_type {
+            "response" => self.parse_response(&val, trimmed),
             "session" | "session_started" => {
                 let session_id = val
                     .get("sessionId")
@@ -314,20 +641,60 @@ impl ProtocolCodec for PiAdapter {
                 if session_id.is_empty() {
                     Vec::new()
                 } else {
+                    self.session_emitted = true;
                     vec![AgentEvent::SessionStarted {
                         external_session_id: session_id,
-                        model: val.get("model").and_then(Value::as_str).map(str::to_owned),
+                        model: self.current_model.clone().or_else(|| {
+                            val.get("model").and_then(Value::as_str).map(str::to_owned)
+                        }),
                     }]
                 }
             }
             "message_update" => {
+                let delta_type = val
+                    .pointer("/assistantMessageEvent/type")
+                    .or_else(|| val.get("deltaType"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let delta = val
                     .pointer("/assistantMessageEvent/delta")
                     .or_else(|| val.get("delta"))
                     .and_then(Value::as_str);
-                delta
-                    .map(|t| vec![AgentEvent::MessageDelta { text: t.to_owned() }])
-                    .unwrap_or_default()
+                if delta_type == "thinking_delta" {
+                    delta
+                        .map(|t| vec![AgentEvent::ThinkingDelta { text: t.to_owned() }])
+                        .unwrap_or_default()
+                } else if delta_type == "toolcall_end" {
+                    let call = val.pointer("/assistantMessageEvent/toolCall");
+                    if let Some(call) = call {
+                        let call_id = call
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        let name = call
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Tool")
+                            .to_owned();
+                        let input = call.get("arguments").cloned().unwrap_or(Value::Null);
+                        if call_id.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![AgentEvent::ToolCallStarted {
+                                call_id,
+                                name,
+                                input_json: input.to_string(),
+                            }]
+                        }
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    delta
+                        .map(|t| vec![AgentEvent::MessageDelta { text: t.to_owned() }])
+                        .unwrap_or_default()
+                }
             }
             "thinking_delta" | "thinking" => val
                 .get("delta")
@@ -335,6 +702,17 @@ impl ProtocolCodec for PiAdapter {
                 .and_then(Value::as_str)
                 .map(|t| vec![AgentEvent::ThinkingDelta { text: t.to_owned() }])
                 .unwrap_or_default(),
+            "thinking_level_changed" => {
+                if let Some(level) = val
+                    .get("level")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.thinking_level = Some(level.to_owned());
+                }
+                Vec::new()
+            }
             "tool_execution_start" | "tool_call" | "tool_call_start" => {
                 let call_id = val
                     .get("toolCallId")
@@ -421,13 +799,13 @@ impl ProtocolCodec for PiAdapter {
                     .to_owned();
                 vec![AgentEvent::ApprovalRequested {
                     external_request_id: req_id,
-                    kind: arcpi_contract::ApprovalKind::Permission,
+                    kind: ApprovalKind::Permission,
                     summary,
                     details_json: val.to_string(),
                     options: Vec::new(),
                 }]
             }
-            "error" => {
+            "error" | "extension_error" => {
                 let reason = val
                     .get("error")
                     .or_else(|| val.get("message"))
@@ -447,6 +825,10 @@ impl ProtocolCodec for PiAdapter {
             _ => Vec::new(),
         }
     }
+
+    fn take_pending_frames(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.outgoing_frames)
+    }
 }
 
 #[cfg(test)]
@@ -454,24 +836,55 @@ mod tests {
     use super::*;
     use arcpi_contract::SessionId;
 
+    fn start_cmd() -> AgentCommand {
+        AgentCommand::StartSession {
+            session_id: SessionId::from_raw("s1"),
+            cwd: std::path::PathBuf::from("."),
+            executable: "pi".to_owned(),
+            model: None,
+            permission_mode: Default::default(),
+            extra_args: Vec::new(),
+            resume_external_id: None,
+            effort: None,
+            fast_mode: None,
+            ultracode: None,
+        }
+    }
+
     #[test]
     fn pi_rejects_dangerous_skip_permission_args() {
         let adapter = PiAdapter::new();
+        let mut cmd = start_cmd();
+        if let AgentCommand::StartSession { extra_args, .. } = &mut cmd {
+            extra_args.push("--dangerously-skip-permissions".to_owned());
+        }
         let err = adapter
-            .build_spawn_args(&AgentCommand::StartSession {
-                session_id: SessionId::from_raw("s1"),
-                cwd: std::path::PathBuf::from("."),
-                executable: "pi".to_owned(),
-                model: None,
-                permission_mode: Default::default(),
-                extra_args: vec!["--dangerously-skip-permissions".to_owned()],
-                resume_external_id: None,
-                effort: None,
-                fast_mode: None,
-                ultracode: None,
-            })
+            .build_spawn_args(&cmd)
             .expect_err("dangerous args must be rejected");
         assert_eq!(err.code, AppErrorCode::AdapterProtocolError);
+    }
+
+    #[test]
+    fn pi_builds_model_and_thinking_args() {
+        let adapter = PiAdapter::new();
+        let mut cmd = start_cmd();
+        if let AgentCommand::StartSession { model, effort, .. } = &mut cmd {
+            *model = Some("anthropic/claude-sonnet".to_owned());
+            *effort = Some("high".to_owned());
+        }
+        let (exec, args) = adapter.build_spawn_args(&cmd).expect("args");
+        assert_eq!(exec, "pi");
+        assert_eq!(
+            args,
+            vec![
+                "--mode",
+                "rpc",
+                "--model",
+                "anthropic/claude-sonnet",
+                "--thinking",
+                "high"
+            ]
+        );
     }
 
     #[test]
@@ -500,6 +913,120 @@ mod tests {
     }
 
     #[test]
+    fn pi_start_session_sends_state_models_and_levels_requests() {
+        let mut adapter = PiAdapter::new();
+        let frames = adapter.encode_command(&start_cmd()).expect("handshake");
+        assert_eq!(frames.len(), 3);
+        let parsed: Vec<Value> = frames
+            .iter()
+            .map(|frame| serde_json::from_str(frame).expect("json"))
+            .collect();
+        assert_eq!(parsed[0]["type"], json!("get_state"));
+        assert_eq!(parsed[1]["type"], json!("get_available_models"));
+        assert_eq!(parsed[2]["type"], json!("get_available_thinking_levels"));
+    }
+
+    #[test]
+    fn pi_handshake_responses_emit_session_config_and_started() {
+        let mut adapter = PiAdapter::new();
+        let frames = adapter.encode_command(&start_cmd()).expect("handshake");
+        let ids: Vec<String> = frames
+            .iter()
+            .map(|frame| {
+                serde_json::from_str::<Value>(frame).expect("json")["id"]
+                    .as_str()
+                    .expect("id")
+                    .to_owned()
+            })
+            .collect();
+        let events = adapter.parse_line(&format!(
+            r#"{{"id":"{}","type":"response","command":"get_state","success":true,"data":{{"sessionId":"pi-session-1","model":{{"provider":"magpie","id":"deepseek","name":"DeepSeek","reasoning":true,"thinkingLevelMap":{{"low":"low","high":"high","max":"max","medium":null,"minimal":null,"off":null}}}},"thinkingLevel":"low"}}}}"#,
+            ids[0]
+        ));
+        assert!(matches!(
+            &events[0],
+            AgentEvent::SessionStarted { external_session_id, model: Some(model) }
+                if external_session_id == "pi-session-1" && model == "magpie/deepseek"
+        ));
+        assert!(matches!(
+            &events[1],
+            AgentEvent::SessionConfig { current_model: Some(model), .. } if model == "magpie/deepseek"
+        ));
+
+        let events = adapter.parse_line(&format!(
+            r#"{{"id":"{}","type":"response","command":"get_available_models","success":true,"data":{{"models":[{{"provider":"magpie","id":"deepseek","name":"DeepSeek","reasoning":true,"thinkingLevelMap":{{"low":"low","high":"high","max":"max","medium":null,"minimal":null,"off":null}}}},{{"provider":"anthropic","id":"claude-fable-5","name":"Claude Fable 5","reasoning":true}}]}}}}"#,
+            ids[1]
+        ));
+        match &events[0] {
+            AgentEvent::SessionConfig {
+                models,
+                current_model,
+                ..
+            } => {
+                assert_eq!(models.len(), 2);
+                assert_eq!(models[0].value, "magpie/deepseek");
+                assert_eq!(
+                    models[0].supported_effort_levels,
+                    vec!["low", "high", "max"]
+                );
+                assert_eq!(current_model.as_deref(), Some("magpie/deepseek"));
+            }
+            other => panic!("expected SessionConfig, got {other:?}"),
+        }
+
+        let events = adapter.parse_line(&format!(
+            r#"{{"id":"{}","type":"response","command":"get_available_thinking_levels","success":true,"data":{{"levels":["low","high","max"]}}}}"#,
+            ids[2]
+        ));
+        assert!(matches!(
+            &events[0],
+            AgentEvent::SessionConfig { models, .. }
+                if models.iter().any(|m| m.value == "magpie/deepseek" && m.supported_effort_levels == vec!["low", "high", "max"])
+        ));
+    }
+
+    #[test]
+    fn pi_set_model_and_thinking_level_are_tracked_and_error_surfaces() {
+        let mut adapter = PiAdapter::new();
+        let frames = adapter
+            .encode_command(&AgentCommand::SetModel {
+                session_id: SessionId::from_raw("s1"),
+                model: Some("openai/gpt-5".to_owned()),
+            })
+            .expect("set_model");
+        let parsed: Value = serde_json::from_str(&frames[0]).expect("json");
+        assert_eq!(parsed["type"], json!("set_model"));
+        assert_eq!(parsed["provider"], json!("openai"));
+        assert_eq!(parsed["modelId"], json!("gpt-5"));
+        let id = parsed["id"].as_str().expect("id");
+        let events = adapter.parse_line(&format!(
+            r#"{{"id":"{id}","type":"response","command":"set_model","success":false,"error":"Model not found"}}"#
+        ));
+        assert!(matches!(
+            &events[0],
+            AgentEvent::ProtocolWarning { reason, .. } if reason.contains("Model not found")
+        ));
+
+        let err = adapter
+            .encode_command(&AgentCommand::SetModel {
+                session_id: SessionId::from_raw("s1"),
+                model: Some("pi-coder".to_owned()),
+            })
+            .expect_err("bare model must be rejected");
+        assert_eq!(err.code, AppErrorCode::AdapterProtocolError);
+
+        let frames = adapter
+            .encode_command(&AgentCommand::SetEffort {
+                session_id: SessionId::from_raw("s1"),
+                effort: Some("high".to_owned()),
+            })
+            .expect("set thinking level");
+        let parsed: Value = serde_json::from_str(&frames[0]).expect("json");
+        assert_eq!(parsed["type"], json!("set_thinking_level"));
+        assert_eq!(parsed["level"], json!("high"));
+    }
+
+    #[test]
     fn pi_rpc_fixture_parses_prompt_update_and_settled() {
         let mut adapter = PiAdapter::new();
         let encoded = adapter
@@ -511,12 +1038,17 @@ mod tests {
             })
             .expect("encode prompt");
         let parsed: Value = serde_json::from_str(&encoded[0]).expect("valid json");
-        assert_eq!(parsed["type"], json!("prompt"));
-        assert_eq!(parsed["streamingBehavior"], json!("steer"));
+        assert_eq!(parsed["type"], json!("steer"));
+        assert_eq!(parsed["message"], json!("refactor"));
 
-        let delta = adapter
-            .parse_line(r#"{"type":"message_update","assistantMessageEvent":{"delta":"ok"}}"#);
+        let delta = adapter.parse_line(
+            r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"ok"}}"#,
+        );
         assert!(matches!(&delta[0], AgentEvent::MessageDelta { text } if text == "ok"));
+        let think = adapter.parse_line(
+            r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"hmm"}}"#,
+        );
+        assert!(matches!(&think[0], AgentEvent::ThinkingDelta { text } if text == "hmm"));
 
         let settled = adapter.parse_line(r#"{"type":"agent_settled"}"#);
         assert!(matches!(&settled[0], AgentEvent::TurnCompleted { .. }));

@@ -808,7 +808,8 @@ impl ArcPiShell {
                             }
                             _ => {
                                 let trimmed = self.fm.new_chat.model_name.trim();
-                                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                                (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("default"))
+                                    .then(|| trimmed.to_owned())
                             }
                         }
                     } else {

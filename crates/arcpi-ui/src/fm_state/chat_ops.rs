@@ -51,6 +51,8 @@ impl FmState {
             wsl_selected_distro: None,
             wsl_browser: crate::wsl_browser_ui::WslBrowserState::default(),
             claude_models: Vec::new(),
+            codex_models: Vec::new(),
+            pi_models: Vec::new(),
             project_rank_seq: 400,
             tabs,
             active_tab_idx: 0,
@@ -888,7 +890,7 @@ impl FmState {
             .or_insert_with(|| ChatThread::live_for(""));
 
         let mut sync_tel: Option<crate::fm_state::SessionTelemetry> = None;
-        let mut cached_models: Option<Vec<arcpi_contract::AgentModelInfo>> = None;
+        let mut cached_models: Option<(String, Vec<arcpi_contract::AgentModelInfo>)> = None;
         match event {
             AgentEvent::SessionStarted {
                 external_session_id,
@@ -1190,7 +1192,12 @@ impl FmState {
             } => {
                 if !models.is_empty() {
                     thread.model_catalog = models.clone();
-                    cached_models = Some(models.clone());
+                    let agent_key = match thread.agent_label.to_ascii_lowercase().as_str() {
+                        label if label.contains("codex") => "codex",
+                        label if label.contains("pi") => "pi",
+                        _ => "claude",
+                    };
+                    cached_models = Some((agent_key.to_owned(), models.clone()));
                 }
                 if let Some(model) = current_model
                     .as_deref()
@@ -1269,8 +1276,12 @@ impl FmState {
         if let Some(tel) = sync_tel {
             self.telemetry_snapshots.insert(key.to_owned(), tel);
         }
-        if let Some(models) = cached_models {
-            self.claude_models = models;
+        if let Some((agent_key, models)) = cached_models {
+            match agent_key.as_str() {
+                "codex" => self.codex_models = models,
+                "pi" => self.pi_models = models,
+                _ => self.claude_models = models,
+            }
         }
     }
 

@@ -415,13 +415,16 @@ pub(crate) fn render_profile_menu(
             if !this.fm.new_chat.model_explicit {
                 if let Some(model) = default_model.clone() {
                     this.fm.new_chat.model_name = model;
-                } else if this.fm.new_chat.agent == "Claude" {
-                    this.fm.new_chat.model_name = "default".to_owned();
-                } else if let Some(first) = MODEL_PRESETS
-                    .iter()
-                    .find(|preset| preset.agent == this.fm.new_chat.agent)
-                {
-                    this.fm.new_chat.model_name = first.model_name.to_owned();
+                } else {
+                    let cached = match this.fm.new_chat.agent.as_str() {
+                        "Codex" => &this.fm.codex_models,
+                        "Pi" => &this.fm.pi_models,
+                        _ => &this.fm.claude_models,
+                    };
+                    this.fm.new_chat.model_name = cached
+                        .first()
+                        .map(|model| model.value.clone())
+                        .unwrap_or_else(|| "default".to_owned());
                 }
             }
             this.fm.overlay = None;
@@ -442,6 +445,24 @@ pub(crate) fn render_profile_menu(
 }
 
 /// 双栏 Agent 与模型切换弹窗（基于 `arcpi-kit` 的 `model_picker_card` 封装）。
+fn fallback_default_model(agent: &str) -> Vec<arcpi_contract::AgentModelInfo> {
+    let description = match agent {
+        "Codex" => "使用 Codex CLI 默认模型（会话启动后加载实时模型列表）",
+        "Pi" => "使用 Pi 当前配置的默认模型（会话启动后加载实时模型列表）",
+        _ => "使用 CLI 默认模型",
+    };
+    vec![arcpi_contract::AgentModelInfo {
+        value: "default".to_owned(),
+        resolved_model: None,
+        display_name: "Default".to_owned(),
+        description: description.to_owned(),
+        supports_effort: false,
+        supported_effort_levels: Vec::new(),
+        supports_fast_mode: false,
+        supports_auto_mode: false,
+    }]
+}
+
 fn fallback_claude_models() -> Vec<arcpi_contract::AgentModelInfo> {
     let levels = vec![
         "low".to_owned(),
@@ -575,20 +596,45 @@ pub(crate) fn render_model_menu(
             None,
         )
     };
-    let mut catalog: Vec<arcpi_contract::AgentModelInfo> = if active_agent == "Claude" {
-        if in_active_chat {
-            active_thread
-                .map(|thread| thread.model_catalog.clone())
-                .filter(|models| !models.is_empty())
-                .unwrap_or_else(|| fm.claude_models.clone())
-        } else {
-            fm.claude_models.clone()
+    let mut catalog: Vec<arcpi_contract::AgentModelInfo> = match active_agent.as_str() {
+        "Claude" => {
+            if in_active_chat {
+                active_thread
+                    .map(|thread| thread.model_catalog.clone())
+                    .filter(|models| !models.is_empty())
+                    .unwrap_or_else(|| fm.claude_models.clone())
+            } else {
+                fm.claude_models.clone()
+            }
         }
-    } else {
-        Vec::new()
+        "Codex" => {
+            if in_active_chat {
+                active_thread
+                    .map(|thread| thread.model_catalog.clone())
+                    .filter(|models| !models.is_empty())
+                    .unwrap_or_else(|| fm.codex_models.clone())
+            } else {
+                fm.codex_models.clone()
+            }
+        }
+        "Pi" => {
+            if in_active_chat {
+                active_thread
+                    .map(|thread| thread.model_catalog.clone())
+                    .filter(|models| !models.is_empty())
+                    .unwrap_or_else(|| fm.pi_models.clone())
+            } else {
+                fm.pi_models.clone()
+            }
+        }
+        _ => Vec::new(),
     };
-    if active_agent == "Claude" && catalog.is_empty() {
-        catalog = fallback_claude_models();
+    if catalog.is_empty() {
+        catalog = if active_agent == "Claude" {
+            fallback_claude_models()
+        } else {
+            fallback_default_model(&active_agent)
+        };
     }
     let current_info = find_model_info(&catalog, &active_model).or_else(|| {
         live_model
@@ -614,7 +660,8 @@ pub(crate) fn render_model_menu(
             None => base,
         }
     };
-    let effort_levels = if active_agent == "Claude" {
+    let has_catalog = !catalog.is_empty();
+    let effort_levels = if has_catalog {
         effort_levels_for_info(current_info)
     } else if in_active_chat {
         Vec::new()
@@ -622,13 +669,13 @@ pub(crate) fn render_model_menu(
         EffortLevel::ALL.to_vec()
     };
     let fast_mode_state = active_thread.and_then(|thread| thread.fast_mode_state.as_deref());
-    let show_fast = if active_agent == "Claude" {
+    let show_fast = if has_catalog {
         current_info.is_some_and(|info| info.supports_fast_mode)
             || fast_mode_state.is_some_and(|state| !state.eq_ignore_ascii_case("off"))
     } else {
-        !in_active_chat
+        !in_active_chat && active_agent == "Claude"
     };
-    let show_ultracode = active_agent == "Claude" || !in_active_chat;
+    let show_ultracode = active_agent == "Claude";
     let fast_value = if in_active_chat {
         active_thread
             .and_then(|thread| thread.launch_fast_mode)
@@ -656,8 +703,18 @@ pub(crate) fn render_model_menu(
         .map(|(agent_key, _)| {
             let is_active = active_agent == agent_key;
             let color = agent_brand_color(agent_key, palette);
-            let catalog_values: Vec<String> =
-                fm.claude_models.iter().map(|m| m.value.clone()).collect();
+            let catalog_values: Vec<String> = match agent_key {
+                "Claude" => fm.claude_models.iter().map(|m| m.value.clone()).collect(),
+                "Codex" => fm.codex_models.iter().map(|m| m.value.clone()).collect(),
+                "Pi" => fm.pi_models.iter().map(|m| m.value.clone()).collect(),
+                _ => Vec::new(),
+            };
+            let default_model = catalog_values
+                .iter()
+                .find(|value| value.eq_ignore_ascii_case("default"))
+                .cloned()
+                .or_else(|| catalog_values.first().cloned())
+                .unwrap_or_else(|| "default".to_owned());
             div()
                 .relative()
                 .w_full()
@@ -691,25 +748,12 @@ pub(crate) fn render_model_menu(
                         .cursor_pointer()
                         .when(!is_active, |el| el.hover(|s| s.bg(palette.wash())))
                         .when(!in_active_chat, |el| {
+                            let model_for_agent = default_model.clone();
                             el.on_click(cx.listener(move |this, _, _, cx| {
                                 this.fm.new_chat.agent = agent_key.to_owned();
                                 this.fm.new_chat.model_explicit = false;
                                 this.fm.new_chat.profile_id = None;
-                                if agent_key == "Claude" {
-                                    this.fm.new_chat.model_name =
-                                        if catalog_values.iter().any(|value| value == "default") {
-                                            "default".to_owned()
-                                        } else {
-                                            catalog_values
-                                                .first()
-                                                .cloned()
-                                                .unwrap_or_else(|| "default".to_owned())
-                                        };
-                                } else if let Some(first) =
-                                    MODEL_PRESETS.iter().find(|p| p.agent == agent_key)
-                                {
-                                    this.fm.new_chat.model_name = first.model_name.to_owned();
-                                }
+                                this.fm.new_chat.model_name = model_for_agent.clone();
                                 cx.notify();
                             }))
                         })
@@ -747,7 +791,9 @@ pub(crate) fn render_model_menu(
         .into_any_element();
 
     let active_key_for_rows = active_tab_key.clone();
-    let rows: Vec<AnyElement> = if active_agent == "Claude" && !catalog.is_empty() {
+    let active_agent_for_rows = active_agent.clone();
+    let icon_for_rows = agent_icon_path(&active_agent);
+    let rows: Vec<AnyElement> = if !catalog.is_empty() {
         catalog
             .iter()
             .map(|info| {
@@ -778,7 +824,7 @@ pub(crate) fn render_model_menu(
                                 .is_some_and(|resolved| live.eq_ignore_ascii_case(resolved))
                     });
                 let preset = MODEL_PRESETS.iter().find(|preset| {
-                    preset.agent == "Claude"
+                    preset.agent == active_agent_for_rows
                         && (preset.model_name.eq_ignore_ascii_case(&info.value)
                             || info
                                 .resolved_model
@@ -789,13 +835,14 @@ pub(crate) fn render_model_menu(
                     .map(|p| (p.speed, p.quality, p.cost))
                     .unwrap_or((3, 3, 3));
                 let key_click = active_key_for_rows.clone();
+                let agent_click = active_agent_for_rows.clone();
                 let info_click = info.clone();
                 model_option_row(
                     ModelRowSpec {
                         id: SharedString::from(format!("nc-model-opt-{model_value}")),
                         name: SharedString::from(display_name),
                         desc: SharedString::from(desc),
-                        icon_path: agent_icon_path("Claude"),
+                        icon_path: icon_for_rows,
                         accent: active_accent,
                         selected,
                         running_badge: is_running,
@@ -811,10 +858,10 @@ pub(crate) fn render_model_menu(
                     if is_chat {
                         this.switch_active_chat_model(&key_click, &info_click.value, cx);
                     } else {
-                        if this.fm.new_chat.agent != "Claude" {
+                        if this.fm.new_chat.agent != agent_click {
                             this.fm.new_chat.profile_id = None;
                         }
-                        this.fm.new_chat.agent = "Claude".to_owned();
+                        this.fm.new_chat.agent = agent_click.clone();
                         this.fm.new_chat.model_name = info_click.value.clone();
                         this.fm.new_chat.model_explicit = true;
                         this.fm.new_chat.effort =

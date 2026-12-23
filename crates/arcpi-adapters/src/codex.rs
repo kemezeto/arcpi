@@ -1,20 +1,37 @@
+use std::collections::HashMap;
+
 use arcpi_contract::{
-    AgentCommand, AgentEvent, AgentKind, AppError, AppErrorCode, AppResult, ApprovalDecision,
-    ApprovalKind, ApprovalOption,
+    AgentCommand, AgentEvent, AgentKind, AgentModelInfo, AppError, AppErrorCode, AppResult,
+    ApprovalDecision, ApprovalKind, ApprovalOption, PermissionMode, StreamingBehavior,
 };
 use serde_json::{json, Value};
 
 use crate::common::parse_json_line;
 use crate::ProtocolCodec;
 
-/// Codex `app-server --stdio` JSON-RPC 2.0 编解码器（方法名对齐本机 0.177.4 导出 Schema）。
+/// Codex `app-server --stdio` JSON-RPC 2.0 编解码器（对齐 Kettu / Codex 0.166+ 协议）。
 pub struct CodexAdapter {
     next_rpc_id: u64,
     active_thread_id: Option<String>,
     active_turn_id: Option<String>,
+    pending_init_id: Option<u64>,
     pending_thread_request_id: Option<u64>,
+    pending_model_list_id: Option<u64>,
+    pending_model_list_cursor: Option<String>,
+    pending_settings_update_id: Option<u64>,
     pending_user_messages: Vec<String>,
     outgoing_frames: Vec<String>,
+    start_cwd: Option<String>,
+    start_model: Option<String>,
+    start_resume_id: Option<String>,
+    permission_mode: PermissionMode,
+    current_model: Option<String>,
+    effort: Option<String>,
+    fast_mode: bool,
+    models: Vec<AgentModelInfo>,
+    service_tiers: HashMap<String, Vec<String>>,
+    pending_approvals: HashMap<String, (String, Value)>,
+    initialized: bool,
 }
 
 impl Default for CodexAdapter {
@@ -29,9 +46,24 @@ impl CodexAdapter {
             next_rpc_id: 1,
             active_thread_id: None,
             active_turn_id: None,
+            pending_init_id: None,
             pending_thread_request_id: None,
+            pending_model_list_id: None,
+            pending_model_list_cursor: None,
+            pending_settings_update_id: None,
             pending_user_messages: Vec::new(),
             outgoing_frames: Vec::new(),
+            start_cwd: None,
+            start_model: None,
+            start_resume_id: None,
+            permission_mode: PermissionMode::Manual,
+            current_model: None,
+            effort: None,
+            fast_mode: false,
+            models: Vec::new(),
+            service_tiers: HashMap::new(),
+            pending_approvals: HashMap::new(),
+            initialized: false,
         }
     }
 
@@ -41,35 +73,461 @@ impl CodexAdapter {
         id
     }
 
+    fn queue_frame(&mut self, frame: Value) {
+        if let Ok(raw) = serde_json::to_string(&frame) {
+            self.outgoing_frames.push(raw);
+        }
+    }
+
+    fn approval_policy(mode: PermissionMode) -> &'static str {
+        match mode {
+            PermissionMode::FullAccess => "never",
+            _ => "on-request",
+        }
+    }
+
+    fn approvals_reviewer(mode: PermissionMode) -> &'static str {
+        match mode {
+            PermissionMode::Auto => "auto_review",
+            _ => "user",
+        }
+    }
+
+    fn sandbox_mode(mode: PermissionMode) -> &'static str {
+        match mode {
+            PermissionMode::ReadOnly => "read-only",
+            PermissionMode::FullAccess => "danger-full-access",
+            _ => "workspace-write",
+        }
+    }
+
+    fn sandbox_policy(mode: PermissionMode) -> Value {
+        match mode {
+            PermissionMode::ReadOnly => json!({
+                "type": "readOnly",
+                "networkAccess": false
+            }),
+            PermissionMode::FullAccess => json!({ "type": "dangerFullAccess" }),
+            _ => json!({
+                "type": "workspaceWrite",
+                "writableRoots": [],
+                "networkAccess": false,
+                "excludeTmpdirEnvVar": false,
+                "excludeSlashTmp": false
+            }),
+        }
+    }
+
+    fn collaboration_mode() -> &'static str {
+        "default"
+    }
+
+    fn model_tiers(&self, model: &str) -> Option<&Vec<String>> {
+        self.service_tiers.get(model).or_else(|| {
+            self.models
+                .iter()
+                .find(|info| {
+                    info.value.eq_ignore_ascii_case(model)
+                        || info
+                            .resolved_model
+                            .as_deref()
+                            .is_some_and(|resolved| resolved.eq_ignore_ascii_case(model))
+                })
+                .and_then(|info| self.service_tiers.get(&info.value))
+        })
+    }
+
+    fn service_tier_param(&self) -> Option<String> {
+        let tiers = self.model_tiers(self.current_model.as_deref()?)?;
+        if tiers.is_empty() {
+            return None;
+        }
+        if !self.fast_mode {
+            return Some("default".to_owned());
+        }
+        let pick = tiers
+            .iter()
+            .find(|tier| {
+                let lower = tier.to_ascii_lowercase();
+                lower.contains("fast") || lower.contains("priority")
+            })
+            .or_else(|| tiers.first())
+            .cloned();
+        Some(pick.unwrap_or_else(|| "default".to_owned()))
+    }
+
+    fn collaboration_param(&self) -> Option<Value> {
+        let model = self.current_model.as_deref()?.trim();
+        if model.is_empty() {
+            return None;
+        }
+        Some(json!({
+            "mode": Self::collaboration_mode(),
+            "settings": {
+                "model": model,
+                "reasoning_effort": self.effort,
+                "developer_instructions": null
+            }
+        }))
+    }
+
+    fn settings_update_params(&self, thread_id: &str) -> Value {
+        let mut params = json!({
+            "threadId": thread_id,
+            "summary": "auto",
+            "approvalPolicy": Self::approval_policy(self.permission_mode),
+            "approvalsReviewer": Self::approvals_reviewer(self.permission_mode),
+            "sandboxPolicy": Self::sandbox_policy(self.permission_mode),
+        });
+        if let Some(model) = self
+            .current_model
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+        {
+            params["model"] = Value::String(model.to_owned());
+        }
+        if let Some(effort) = self.effort.as_deref().filter(|e| !e.trim().is_empty()) {
+            params["effort"] = Value::String(effort.to_owned());
+        }
+        if let Some(tier) = self.service_tier_param() {
+            params["serviceTier"] = Value::String(tier);
+        }
+        if let Some(collab) = self.collaboration_param() {
+            params["collaborationMode"] = collab;
+        }
+        params
+    }
+
+    fn turn_start_frame(&mut self, text: &str) -> Option<Value> {
+        let thread_id = self.active_thread_id.clone()?;
+        let id = self.alloc_id();
+        let mut params = self.settings_update_params(&thread_id);
+        params["input"] = json!([{ "type": "text", "text": text }]);
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "turn/start",
+            "params": params,
+        }))
+    }
+
     fn flush_pending_messages(&mut self) {
-        let Some(thread_id) = self.active_thread_id.clone() else {
+        if self.active_thread_id.is_none() {
             return;
-        };
+        }
         let messages = std::mem::take(&mut self.pending_user_messages);
         for text in messages {
-            let id = self.alloc_id();
-            let frame = json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "method": "turn/start",
-                "params": {
-                    "threadId": thread_id,
-                    "input": [{ "type": "text", "text": text }]
-                }
-            });
-            if let Ok(raw) = serde_json::to_string(&frame) {
-                self.outgoing_frames.push(raw);
+            if let Some(frame) = self.turn_start_frame(&text) {
+                self.queue_frame(frame);
             }
         }
     }
 
-    fn bind_thread(&mut self, thread_id: String) -> Vec<AgentEvent> {
+    fn bind_thread(&mut self, thread_id: String, response: &Value) -> Vec<AgentEvent> {
         self.active_thread_id = Some(thread_id.clone());
         self.pending_thread_request_id = None;
+        let model = response
+            .get("model")
+            .and_then(Value::as_str)
+            .or_else(|| response.pointer("/thread/model").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(model) = model {
+            self.current_model = Some(model.to_owned());
+        }
+        if let Some(effort) = response
+            .get("reasoningEffort")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                response
+                    .pointer("/thread/reasoningEffort")
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.effort = Some(effort.to_owned());
+        }
         self.flush_pending_messages();
-        vec![AgentEvent::SessionStarted {
-            external_session_id: thread_id,
-            model: None,
+        vec![
+            AgentEvent::SessionStarted {
+                external_session_id: thread_id,
+                model: self.current_model.clone(),
+            },
+            self.session_config_event(),
+        ]
+    }
+
+    fn session_config_event(&self) -> AgentEvent {
+        AgentEvent::SessionConfig {
+            models: self.models.clone(),
+            current_model: self.current_model.clone(),
+            permission_mode: Some(self.permission_mode),
+            fast_mode_state: Some(if self.fast_mode { "on" } else { "off" }.to_owned()),
+            claude_code_version: None,
+        }
+    }
+
+    fn parse_model_info(value: &Value) -> Option<(AgentModelInfo, Vec<String>)> {
+        let id = value
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        if value.get("hidden").and_then(Value::as_bool) == Some(true) {
+            return None;
+        }
+        let slug = value
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(id))
+            .map(str::to_owned);
+        let display_name = value
+            .get("displayName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id)
+            .to_owned();
+        let description = value
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let effort_levels: Vec<String> = value
+            .get("supportedReasoningEfforts")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        item.get("reasoningEffort")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut tiers: Vec<String> = Vec::new();
+        if let Some(service_tiers) = value.get("serviceTiers").and_then(Value::as_array) {
+            for tier in service_tiers {
+                if let Some(tier_id) = tier
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let lower = tier_id.to_ascii_lowercase();
+                    if matches!(lower.as_str(), "default" | "standard" | "off" | "normal") {
+                        continue;
+                    }
+                    if !tiers
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(tier_id))
+                    {
+                        tiers.push(tier_id.to_owned());
+                    }
+                }
+            }
+        }
+        if tiers.is_empty() {
+            if let Some(additional) = value.get("additionalSpeedTiers").and_then(Value::as_array) {
+                for tier in additional {
+                    if let Some(tier_id) = tier.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        let lower = tier_id.to_ascii_lowercase();
+                        if matches!(lower.as_str(), "default" | "standard" | "off" | "normal") {
+                            continue;
+                        }
+                        if !tiers
+                            .iter()
+                            .any(|existing| existing.eq_ignore_ascii_case(tier_id))
+                        {
+                            tiers.push(tier_id.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        let supports_fast = !tiers.is_empty();
+        let info = AgentModelInfo {
+            value: id.to_owned(),
+            resolved_model: slug,
+            display_name,
+            description,
+            supports_effort: !effort_levels.is_empty(),
+            supported_effort_levels: effort_levels,
+            supports_fast_mode: supports_fast,
+            supports_auto_mode: false,
+        };
+        Some((info, tiers))
+    }
+
+    fn adjusted_effort_for_model(&self, model: &str, current: Option<&str>) -> Option<String> {
+        let info = self.models.iter().find(|info| {
+            info.value.eq_ignore_ascii_case(model)
+                || info
+                    .resolved_model
+                    .as_deref()
+                    .is_some_and(|resolved| resolved.eq_ignore_ascii_case(model))
+        })?;
+        let levels: Vec<&str> = info
+            .supported_effort_levels
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if levels.is_empty() {
+            return None;
+        }
+        let wanted = current.unwrap_or("medium");
+        if levels
+            .iter()
+            .any(|level| level.eq_ignore_ascii_case(wanted))
+        {
+            return Some(wanted.to_ascii_lowercase());
+        }
+        const ORDER: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+        let rank = ORDER
+            .iter()
+            .position(|level| level.eq_ignore_ascii_case(wanted))
+            .unwrap_or(1);
+        levels
+            .iter()
+            .rev()
+            .find(|level| {
+                ORDER
+                    .iter()
+                    .position(|candidate| candidate.eq_ignore_ascii_case(level))
+                    .is_some_and(|candidate_rank| candidate_rank <= rank)
+            })
+            .or_else(|| levels.first())
+            .map(|level| (*level).to_ascii_lowercase())
+    }
+
+    fn queue_model_list_page(&mut self) {
+        let id = self.alloc_id();
+        self.pending_model_list_id = Some(id);
+        let cursor = self.pending_model_list_cursor.clone();
+        self.queue_frame(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "model/list",
+            "params": { "cursor": cursor, "limit": null }
+        }));
+    }
+
+    fn queue_thread_request(&mut self) {
+        let Some(cwd) = self.start_cwd.clone() else {
+            return;
+        };
+        let id = self.alloc_id();
+        self.pending_thread_request_id = Some(id);
+        let frame = if let Some(resume_id) = self.start_resume_id.clone() {
+            let mut params = json!({
+                "threadId": resume_id,
+                "approvalPolicy": Self::approval_policy(self.permission_mode),
+                "approvalsReviewer": Self::approvals_reviewer(self.permission_mode),
+                "sandbox": Self::sandbox_mode(self.permission_mode),
+            });
+            if let Some(model) = self.start_model.clone() {
+                params["model"] = Value::String(model);
+            }
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "thread/resume",
+                "params": params,
+            })
+        } else {
+            let mut params = json!({
+                "cwd": cwd,
+                "approvalPolicy": Self::approval_policy(self.permission_mode),
+                "approvalsReviewer": Self::approvals_reviewer(self.permission_mode),
+                "sandbox": Self::sandbox_mode(self.permission_mode),
+                "config": {},
+                "ephemeral": false,
+                "experimentalRawEvents": false,
+            });
+            if let Some(model) = self.start_model.clone() {
+                params["model"] = Value::String(model);
+            }
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "thread/start",
+                "params": params,
+            })
+        };
+        self.queue_frame(frame);
+    }
+
+    fn queue_settings_update(&mut self) -> Option<Value> {
+        let thread_id = self.active_thread_id.clone()?;
+        let id = self.alloc_id();
+        self.pending_settings_update_id = Some(id);
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "thread/settings/update",
+            "params": self.settings_update_params(&thread_id),
+        }))
+    }
+
+    fn parse_approval_request(
+        &mut self,
+        method: &str,
+        val: &Value,
+        params: &Value,
+    ) -> Vec<AgentEvent> {
+        let req_id = val
+            .get("id")
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default();
+        if req_id.is_empty() {
+            return Vec::new();
+        }
+        let kind = if method.contains("file") || method.contains("Patch") {
+            ApprovalKind::FileChange
+        } else if method.contains("permissions") {
+            ApprovalKind::Permission
+        } else if method.contains("requestUserInput") {
+            ApprovalKind::UserInput
+        } else {
+            ApprovalKind::CommandExec
+        };
+        let summary = params
+            .get("command")
+            .or_else(|| params.get("reason"))
+            .and_then(Value::as_str)
+            .map(|s| format!("Codex 审批：{s}"))
+            .unwrap_or_else(|| format!("Codex 审批：{method}"));
+        self.pending_approvals
+            .insert(req_id.clone(), (method.to_owned(), params.clone()));
+        vec![AgentEvent::ApprovalRequested {
+            external_request_id: req_id,
+            kind,
+            summary,
+            details_json: params.to_string(),
+            options: vec![
+                ApprovalOption {
+                    decision: ApprovalDecision::AllowOnce,
+                    label: "允许一次".to_owned(),
+                },
+                ApprovalOption {
+                    decision: ApprovalDecision::AllowAlways,
+                    label: "本会话允许".to_owned(),
+                },
+                ApprovalOption {
+                    decision: ApprovalDecision::Deny,
+                    label: "拒绝".to_owned(),
+                },
+            ],
         }]
     }
 }
@@ -112,67 +570,93 @@ impl ProtocolCodec for CodexAdapter {
             AgentCommand::StartSession {
                 cwd,
                 model,
+                permission_mode,
                 resume_external_id,
+                effort,
+                fast_mode,
                 ..
             } => {
+                self.active_thread_id = None;
+                self.active_turn_id = None;
+                self.pending_init_id = None;
+                self.pending_thread_request_id = None;
+                self.pending_model_list_id = None;
+                self.pending_model_list_cursor = None;
+                self.pending_settings_update_id = None;
+                self.pending_user_messages.clear();
+                self.outgoing_frames.clear();
+                self.pending_approvals.clear();
+                self.models.clear();
+                self.service_tiers.clear();
+                self.initialized = false;
+                self.start_cwd = Some(cwd.to_string_lossy().into_owned());
+                self.start_resume_id = resume_external_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                self.start_model = model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+                    .map(str::to_owned);
+                self.permission_mode = *permission_mode;
+                self.current_model = self.start_model.clone();
+                self.effort = effort
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+                    .map(str::to_owned);
+                self.fast_mode = fast_mode.unwrap_or(false);
+
                 let init_id = self.alloc_id();
+                self.pending_init_id = Some(init_id);
                 let init_req = json!({
                     "jsonrpc": "2.0",
                     "id": init_id,
                     "method": "initialize",
                     "params": {
-                        "clientInfo": { "name": "arcpi", "version": "0.1.0" }
+                        "clientInfo": { "name": "ArcPi", "title": "ArcPi", "version": "0.1.0" },
+                        "capabilities": {
+                            "experimentalApi": true,
+                            "requestAttestation": false
+                        }
                     }
                 });
-                let thread_id = self.alloc_id();
-                self.active_thread_id = None;
-                self.active_turn_id = None;
-                self.pending_thread_request_id = Some(thread_id);
-                self.pending_user_messages.clear();
-                self.outgoing_frames.clear();
-                let thread_req = if let Some(ext_id) = resume_external_id {
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": thread_id,
-                        "method": "thread/resume",
-                        "params": { "threadId": ext_id }
-                    })
-                } else {
-                    let mut params = json!({ "cwd": cwd.to_string_lossy() });
-                    if let Some(m) = model.as_deref().filter(|s| !s.trim().is_empty()) {
-                        params["model"] = Value::String(m.to_owned());
-                    }
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": thread_id,
-                        "method": "thread/start",
-                        "params": params
-                    })
-                };
-                Ok(vec![
-                    serde_json::to_string(&init_req).map_err(|e| {
-                        AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
-                    })?,
-                    serde_json::to_string(&thread_req).map_err(|e| {
-                        AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
-                    })?,
-                ])
+                Ok(vec![serde_json::to_string(&init_req).map_err(|e| {
+                    AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
+                })?])
             }
-            AgentCommand::SendUserMessage { text, .. } => {
+            AgentCommand::SendUserMessage {
+                text,
+                streaming_behavior,
+                ..
+            } => {
                 if self.active_thread_id.is_none() {
                     self.pending_user_messages.push(text.clone());
                     return Ok(Vec::new());
                 }
-                let id = self.alloc_id();
-                let frame = json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "method": "turn/start",
-                    "params": {
-                        "threadId": self.active_thread_id.clone().unwrap_or_default(),
-                        "input": [{ "type": "text", "text": text }]
+                if *streaming_behavior == Some(StreamingBehavior::Steer) {
+                    if let Some(expected_turn) = self.active_turn_id.clone() {
+                        let id = self.alloc_id();
+                        let frame = json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "method": "turn/steer",
+                            "params": {
+                                "threadId": self.active_thread_id.clone().unwrap_or_default(),
+                                "input": [{ "type": "text", "text": text }],
+                                "expectedTurnId": expected_turn
+                            }
+                        });
+                        return Ok(vec![serde_json::to_string(&frame).map_err(|e| {
+                            AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
+                        })?]);
                     }
-                });
+                }
+                let frame = self.turn_start_frame(text).ok_or_else(|| {
+                    AppError::new(AppErrorCode::AdapterProtocolError, "Codex 线程尚未建立")
+                })?;
                 Ok(vec![serde_json::to_string(&frame).map_err(|e| {
                     AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
                 })?])
@@ -180,21 +664,88 @@ impl ProtocolCodec for CodexAdapter {
             AgentCommand::RespondApproval {
                 external_request_id,
                 decision,
+                feedback,
                 ..
             } => {
-                let decision_str = match decision {
-                    ApprovalDecision::AllowOnce => "accept",
-                    ApprovalDecision::AllowAlways => "acceptForSession",
-                    ApprovalDecision::Deny | ApprovalDecision::Cancelled => "decline",
-                };
+                let pending = self.pending_approvals.remove(external_request_id);
                 let parsed_id: Value = external_request_id
                     .parse::<i64>()
                     .map(Value::from)
                     .unwrap_or_else(|_| Value::String(external_request_id.clone()));
+                let allow = matches!(
+                    decision,
+                    ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways
+                );
+                let result = match pending {
+                    Some((method, params)) if method.contains("permissions") => {
+                        if allow {
+                            json!({
+                                "permissions": params.get("permissions").cloned().unwrap_or(Value::Null),
+                                "scope": if *decision == ApprovalDecision::AllowAlways { "session" } else { "turn" }
+                            })
+                        } else {
+                            json!({ "permissions": {}, "scope": "turn" })
+                        }
+                    }
+                    Some((method, params)) if method.contains("requestUserInput") => {
+                        let mut answers = serde_json::Map::new();
+                        if allow {
+                            if let Some(questions) =
+                                params.get("questions").and_then(Value::as_array)
+                            {
+                                let feedback_text =
+                                    feedback.as_deref().map(str::trim).unwrap_or("");
+                                for question in questions {
+                                    let question_id =
+                                        question.get("id").and_then(Value::as_str).unwrap_or("");
+                                    if question_id.is_empty() {
+                                        continue;
+                                    }
+                                    let label = question
+                                        .get("options")
+                                        .and_then(Value::as_array)
+                                        .and_then(|options| {
+                                            options.iter().find_map(|opt| {
+                                                let label = opt
+                                                    .get("label")
+                                                    .and_then(Value::as_str)?
+                                                    .trim();
+                                                let description = opt
+                                                    .get("description")
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or("");
+                                                (label.eq_ignore_ascii_case(feedback_text)
+                                                    || description
+                                                        .eq_ignore_ascii_case(feedback_text))
+                                                .then(|| label.to_owned())
+                                            })
+                                        })
+                                        .unwrap_or_else(|| feedback_text.to_owned());
+                                    if !label.is_empty() {
+                                        answers.insert(
+                                            question_id.to_owned(),
+                                            json!({ "answers": [label] }),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        json!({ "answers": answers })
+                    }
+                    _ => {
+                        let decision_str = match decision {
+                            ApprovalDecision::AllowOnce => "accept",
+                            ApprovalDecision::AllowAlways => "acceptForSession",
+                            ApprovalDecision::Deny => "decline",
+                            ApprovalDecision::Cancelled => "cancel",
+                        };
+                        json!({ "decision": decision_str })
+                    }
+                };
                 let frame = json!({
                     "jsonrpc": "2.0",
                     "id": parsed_id,
-                    "result": { "decision": decision_str }
+                    "result": result
                 });
                 Ok(vec![serde_json::to_string(&frame).map_err(|e| {
                     AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
@@ -215,16 +766,65 @@ impl ProtocolCodec for CodexAdapter {
                     AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
                 })?])
             }
-            AgentCommand::SetModel { .. } => Err(AppError::new(
+            AgentCommand::SetModel { model, .. } => {
+                let next_model = model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                if let Some(model_name) = next_model.as_deref() {
+                    self.current_model = Some(model_name.to_owned());
+                    if let Some(adjusted) =
+                        self.adjusted_effort_for_model(model_name, self.effort.as_deref())
+                    {
+                        self.effort = Some(adjusted);
+                    }
+                }
+                if let Some(frame) = self.queue_settings_update() {
+                    Ok(vec![serde_json::to_string(&frame).map_err(|e| {
+                        AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
+                    })?])
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+            AgentCommand::SetPermissionMode { mode, .. } => {
+                self.permission_mode = *mode;
+                if let Some(frame) = self.queue_settings_update() {
+                    Ok(vec![serde_json::to_string(&frame).map_err(|e| {
+                        AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
+                    })?])
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+            AgentCommand::SetEffort { effort, .. } => {
+                self.effort = effort
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+                    .map(str::to_owned);
+                if let Some(frame) = self.queue_settings_update() {
+                    Ok(vec![serde_json::to_string(&frame).map_err(|e| {
+                        AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
+                    })?])
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+            AgentCommand::SetFastMode { fast, .. } => {
+                self.fast_mode = *fast;
+                if let Some(frame) = self.queue_settings_update() {
+                    Ok(vec![serde_json::to_string(&frame).map_err(|e| {
+                        AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
+                    })?])
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+            AgentCommand::SetUltracode { .. } => Err(AppError::new(
                 AppErrorCode::AdapterProtocolError,
-                "Codex 暂不支持在活跃会话中切换模型",
-            )),
-            AgentCommand::SetPermissionMode { .. }
-            | AgentCommand::SetEffort { .. }
-            | AgentCommand::SetFastMode { .. }
-            | AgentCommand::SetUltracode { .. } => Err(AppError::new(
-                AppErrorCode::AdapterProtocolError,
-                "Codex 暂不支持该会话配置项",
+                "Codex 暂不支持 Ultracode",
             )),
             AgentCommand::StopSession { .. } => Ok(Vec::new()),
         }
@@ -243,32 +843,94 @@ impl ProtocolCodec for CodexAdapter {
         let method = val.get("method").and_then(Value::as_str).unwrap_or("");
         let params = val.get("params").unwrap_or(&Value::Null);
 
-        // 处理 JSON-RPC 响应（例如 thread/start、thread/resume 的返回）
+        // JSON-RPC 响应
         if method.is_empty() {
+            let response_id = val.get("id").and_then(Value::as_u64);
             if let Some(err) = val.get("error").filter(|e| !e.is_null()) {
+                if response_id == self.pending_init_id {
+                    self.pending_init_id = None;
+                }
+                if response_id == self.pending_thread_request_id {
+                    self.pending_thread_request_id = None;
+                }
+                if response_id == self.pending_model_list_id {
+                    self.pending_model_list_id = None;
+                }
+                if response_id == self.pending_settings_update_id {
+                    self.pending_settings_update_id = None;
+                }
                 return vec![AgentEvent::ProtocolWarning {
                     raw_snippet: trimmed.chars().take(256).collect(),
                     reason: format!("Codex 请求失败：{err}"),
                 }];
             }
-            let response_id = val.get("id").and_then(Value::as_u64);
+            if response_id.is_some() && response_id == self.pending_init_id {
+                self.pending_init_id = None;
+                self.initialized = true;
+                self.queue_frame(json!({ "jsonrpc": "2.0", "method": "initialized" }));
+                self.pending_model_list_cursor = None;
+                self.queue_model_list_page();
+                self.queue_thread_request();
+                return Vec::new();
+            }
+            if response_id.is_some() && response_id == self.pending_model_list_id {
+                self.pending_model_list_id = None;
+                let result = val.get("result").unwrap_or(&Value::Null);
+                if let Some(data) = result.get("data").and_then(Value::as_array) {
+                    for item in data {
+                        if let Some((info, tiers)) = Self::parse_model_info(item) {
+                            let value = info.value.clone();
+                            if !self
+                                .models
+                                .iter()
+                                .any(|existing| existing.value.eq_ignore_ascii_case(&value))
+                            {
+                                self.models.push(info);
+                            }
+                            self.service_tiers.insert(value, tiers);
+                        }
+                    }
+                }
+                let next_cursor = result
+                    .get("nextCursor")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                if let Some(cursor) = next_cursor {
+                    self.pending_model_list_cursor = Some(cursor);
+                    self.queue_model_list_page();
+                    return Vec::new();
+                }
+                self.pending_model_list_cursor = None;
+                return vec![self.session_config_event()];
+            }
             if response_id.is_some() && response_id == self.pending_thread_request_id {
-                let thread_id = val
-                    .pointer("/result/thread/id")
-                    .or_else(|| val.pointer("/result/threadId"))
-                    .or_else(|| val.pointer("/result/thread_id"))
+                let result = val.get("result").unwrap_or(&Value::Null);
+                let thread_id = result
+                    .pointer("/thread/id")
+                    .or_else(|| result.pointer("/threadId"))
+                    .or_else(|| result.pointer("/thread_id"))
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned();
                 if !thread_id.is_empty() {
-                    return self.bind_thread(thread_id);
+                    return self.bind_thread(thread_id, result);
                 }
+                return Vec::new();
+            }
+            if response_id.is_some() && response_id == self.pending_settings_update_id {
+                self.pending_settings_update_id = None;
+                return vec![self.session_config_event()];
             }
             return Vec::new();
         }
 
         match method {
             "thread/started" => {
+                if self.active_thread_id.is_some() {
+                    return Vec::new();
+                }
                 let thread_id = params
                     .pointer("/thread/id")
                     .or_else(|| params.pointer("/threadId"))
@@ -279,10 +941,14 @@ impl ProtocolCodec for CodexAdapter {
                 if thread_id.is_empty() {
                     return Vec::new();
                 }
-                self.bind_thread(thread_id)
+                self.bind_thread(thread_id, params)
             }
             "turn/started" => {
-                if let Some(turn_id) = params.pointer("/turn/id").and_then(Value::as_str) {
+                if let Some(turn_id) = params
+                    .pointer("/turn/id")
+                    .or_else(|| params.get("turnId"))
+                    .and_then(Value::as_str)
+                {
                     self.active_turn_id = Some(turn_id.to_owned());
                 }
                 Vec::new()
@@ -300,49 +966,9 @@ impl ProtocolCodec for CodexAdapter {
             "item/commandExecution/requestApproval"
             | "item/fileChange/requestApproval"
             | "item/permissions/requestApproval"
+            | "item/tool/requestUserInput"
             | "applyPatchApproval"
-            | "execCommandApproval" => {
-                let req_id = val
-                    .get("id")
-                    .map(|v| match v {
-                        Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    })
-                    .unwrap_or_default();
-                let kind = if method.contains("file") || method.contains("Patch") {
-                    ApprovalKind::FileChange
-                } else if method.contains("permissions") {
-                    ApprovalKind::Permission
-                } else {
-                    ApprovalKind::CommandExec
-                };
-                let summary = params
-                    .get("command")
-                    .or_else(|| params.get("reason"))
-                    .and_then(Value::as_str)
-                    .map(|s| format!("Codex 审批：{s}"))
-                    .unwrap_or_else(|| format!("Codex 审批：{method}"));
-                vec![AgentEvent::ApprovalRequested {
-                    external_request_id: req_id,
-                    kind,
-                    summary,
-                    details_json: params.to_string(),
-                    options: vec![
-                        ApprovalOption {
-                            decision: ApprovalDecision::AllowOnce,
-                            label: "允许一次".to_owned(),
-                        },
-                        ApprovalOption {
-                            decision: ApprovalDecision::AllowAlways,
-                            label: "本会话允许".to_owned(),
-                        },
-                        ApprovalOption {
-                            decision: ApprovalDecision::Deny,
-                            label: "拒绝".to_owned(),
-                        },
-                    ],
-                }]
-            }
+            | "execCommandApproval" => self.parse_approval_request(method, &val, params),
             "item/started" => {
                 let item = params.get("item").unwrap_or(params);
                 let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
@@ -417,7 +1043,42 @@ impl ProtocolCodec for CodexAdapter {
                     }]
                 }
             }
-            "turn/completed" => vec![AgentEvent::TurnCompleted { usage: None }],
+            "thread/settings/updated" => {
+                if let Some(model) = params
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.current_model = Some(model.to_owned());
+                }
+                if let Some(effort) = params
+                    .get("reasoningEffort")
+                    .or_else(|| params.get("effort"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.effort = Some(effort.to_owned());
+                }
+                vec![self.session_config_event()]
+            }
+            "turn/completed" => {
+                self.active_turn_id = None;
+                vec![AgentEvent::TurnCompleted { usage: None }]
+            }
+            "error" => {
+                let reason = params
+                    .get("message")
+                    .or_else(|| params.get("error"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Codex 返回错误")
+                    .to_owned();
+                vec![AgentEvent::ProtocolWarning {
+                    raw_snippet: trimmed.chars().take(256).collect(),
+                    reason,
+                }]
+            }
             _ => Vec::new(),
         }
     }
@@ -432,6 +1093,180 @@ mod tests {
     use super::*;
     use arcpi_contract::SessionId;
 
+    fn start_cmd() -> AgentCommand {
+        AgentCommand::StartSession {
+            session_id: SessionId::from_raw("s1"),
+            cwd: std::path::PathBuf::from("."),
+            executable: "codex".to_owned(),
+            model: None,
+            permission_mode: PermissionMode::Manual,
+            extra_args: Vec::new(),
+            resume_external_id: None,
+            effort: None,
+            fast_mode: None,
+            ultracode: None,
+        }
+    }
+
+    fn complete_handshake(adapter: &mut CodexAdapter) -> Vec<String> {
+        let init = adapter.encode_command(&start_cmd()).expect("start frames");
+        assert_eq!(init.len(), 1);
+        let init_req: Value = serde_json::from_str(&init[0]).expect("init json");
+        assert_eq!(init_req["method"], json!("initialize"));
+        let init_id = init_req["id"].as_u64().expect("init id");
+        let _ = adapter.parse_line(&format!(
+            r#"{{"jsonrpc":"2.0","id":{init_id},"result":{{"userAgent":"ArcPi/0.180.0"}}}}"#
+        ));
+        adapter.take_pending_frames()
+    }
+
+    #[test]
+    fn codex_handshake_sends_initialized_model_list_and_thread_start() {
+        let mut adapter = CodexAdapter::new();
+        let frames = complete_handshake(&mut adapter);
+        assert!(!frames.is_empty());
+        let parsed: Vec<Value> = frames
+            .iter()
+            .map(|frame| serde_json::from_str(frame).expect("frame json"))
+            .collect();
+        assert_eq!(parsed[0]["method"], json!("initialized"));
+        assert!(parsed
+            .iter()
+            .any(|frame| frame["method"] == json!("model/list")));
+        let thread = parsed
+            .iter()
+            .find(|frame| frame["method"] == json!("thread/start"))
+            .expect("thread/start frame");
+        assert_eq!(thread["params"]["approvalPolicy"], json!("on-request"));
+        assert_eq!(thread["params"]["approvalsReviewer"], json!("user"));
+        assert_eq!(thread["params"]["sandbox"], json!("workspace-write"));
+    }
+
+    #[test]
+    fn codex_model_list_populates_catalog_and_turn_uses_settings() {
+        let mut adapter = CodexAdapter::new();
+        let frames = complete_handshake(&mut adapter);
+        let model_list_id = frames
+            .iter()
+            .map(|f| serde_json::from_str::<Value>(f).expect("json"))
+            .find(|f| f["method"] == json!("model/list"))
+            .and_then(|f| f["id"].as_u64())
+            .expect("model list id");
+        let events = adapter.parse_line(&format!(
+            r#"{{"jsonrpc":"2.0","id":{model_list_id},"result":{{"data":[{{"id":"gpt-6-luna","model":"gpt-6-luna","displayName":"GPT-6-Luna","description":"Fast","supportedReasoningEfforts":[{{"reasoningEffort":"low"}},{{"reasoningEffort":"medium"}},{{"reasoningEffort":"high"}}],"defaultReasoningEffort":"medium","serviceTiers":[{{"id":"fast","name":"Fast"}}],"additionalSpeedTiers":[],"isDefault":true}}],"nextCursor":null}}}}"#
+        ));
+        assert!(matches!(
+            &events[0],
+            AgentEvent::SessionConfig { models, .. }
+                if models.len() == 1
+                    && models[0].value == "gpt-6-luna"
+                    && models[0].supported_effort_levels == vec!["low", "medium", "high"]
+                    && models[0].supports_fast_mode
+        ));
+
+        let frames = frames
+            .iter()
+            .map(|f| serde_json::from_str::<Value>(f).expect("json"))
+            .collect::<Vec<_>>();
+        let thread_id = frames
+            .iter()
+            .find(|f| f["method"] == json!("thread/start"))
+            .and_then(|f| f["id"].as_u64())
+            .expect("thread id");
+        let events = adapter.parse_line(&format!(
+            r#"{{"jsonrpc":"2.0","id":{thread_id},"result":{{"thread":{{"id":"thr-settings","model":"gpt-6-luna"}},"model":"gpt-6-luna","reasoningEffort":"medium","approvalPolicy":"on-request","sandbox":{{"type":"workspaceWrite"}}}}}}"#
+        ));
+        assert!(matches!(
+            &events[0],
+            AgentEvent::SessionStarted { external_session_id, .. } if external_session_id == "thr-settings"
+        ));
+        let queued = adapter
+            .encode_command(&AgentCommand::SendUserMessage {
+                session_id: SessionId::from_raw("s1"),
+                client_msg_id: "c1".to_owned(),
+                text: "hello".to_owned(),
+                streaming_behavior: None,
+            })
+            .expect("turn start");
+        let turn: Value = serde_json::from_str(&queued[0]).expect("turn json");
+        assert_eq!(turn["method"], json!("turn/start"));
+        assert_eq!(turn["params"]["model"], json!("gpt-6-luna"));
+        assert_eq!(turn["params"]["effort"], json!("medium"));
+        assert_eq!(
+            turn["params"]["sandboxPolicy"]["type"],
+            json!("workspaceWrite")
+        );
+        assert_eq!(
+            turn["params"]["collaborationMode"]["mode"],
+            json!("default")
+        );
+    }
+
+    #[test]
+    fn codex_settings_commands_update_thread_settings_and_emit_config() {
+        let mut adapter = CodexAdapter::new();
+        let _ = complete_handshake(&mut adapter);
+        // Bind thread via notification
+        let _ = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","method":"thread/started","params":{"thread":{"id":"thr-1","model":"gpt-6-luna"}}}"#,
+        );
+        let frames = adapter
+            .encode_command(&AgentCommand::SetPermissionMode {
+                session_id: SessionId::from_raw("s1"),
+                mode: PermissionMode::FullAccess,
+            })
+            .expect("permission update");
+        let update: Value = serde_json::from_str(&frames[0]).expect("update json");
+        assert_eq!(update["method"], json!("thread/settings/update"));
+        assert_eq!(update["params"]["approvalPolicy"], json!("never"));
+        assert_eq!(
+            update["params"]["sandboxPolicy"]["type"],
+            json!("dangerFullAccess")
+        );
+        let id = update["id"].as_u64().expect("id");
+        let events = adapter.parse_line(&format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#));
+        assert!(matches!(
+            &events[0],
+            AgentEvent::SessionConfig {
+                permission_mode: Some(PermissionMode::FullAccess),
+                ..
+            }
+        ));
+
+        let frames = adapter
+            .encode_command(&AgentCommand::SetModel {
+                session_id: SessionId::from_raw("s1"),
+                model: Some("gpt-6-luna".to_owned()),
+            })
+            .expect("set model");
+        let update: Value = serde_json::from_str(&frames[0]).expect("update json");
+        assert_eq!(update["params"]["model"], json!("gpt-6-luna"));
+    }
+
+    #[test]
+    fn codex_approval_permissions_returns_permissions_and_scope() {
+        let mut adapter = CodexAdapter::new();
+        let events = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","id":21,"method":"item/permissions/requestApproval","params":{"permissions":{"fileSystem":{"write":["/tmp/x"]}}}}"#,
+        );
+        assert!(matches!(
+            &events[0],
+            AgentEvent::ApprovalRequested { external_request_id, kind: ApprovalKind::Permission, .. }
+                if external_request_id == "21"
+        ));
+        let encoded = adapter
+            .encode_command(&AgentCommand::RespondApproval {
+                session_id: SessionId::from_raw("s1"),
+                external_request_id: "21".to_owned(),
+                decision: ApprovalDecision::AllowAlways,
+                feedback: None,
+            })
+            .expect("encode permissions response");
+        let parsed: Value = serde_json::from_str(&encoded[0]).expect("valid json");
+        assert_eq!(parsed["result"]["scope"], json!("session"));
+        assert!(parsed["result"]["permissions"].is_object());
+    }
+
     #[test]
     fn codex_jsonrpc_fixture_parses_delta_reasoning_and_approval() {
         let mut adapter = CodexAdapter::new();
@@ -442,7 +1277,6 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":7,"method":"item/commandExecution/requestApproval","params":{"command":"cargo test"}}"#,
             r#"{"jsonrpc":"2.0","method":"turn/completed","params":{}}"#,
         ];
-
         let mut events = Vec::new();
         for line in fixture {
             events.extend(adapter.parse_line(line));
@@ -451,33 +1285,20 @@ mod tests {
             &events[0],
             AgentEvent::SessionStarted { external_session_id, .. } if external_session_id == "thr-1"
         ));
-        assert!(matches!(&events[1], AgentEvent::ThinkingDelta { text } if text == "thinking..."));
-        assert!(matches!(&events[2], AgentEvent::MessageDelta { text } if text == "done!"));
+        assert!(matches!(&events[1], AgentEvent::SessionConfig { .. }));
+        assert!(matches!(&events[2], AgentEvent::ThinkingDelta { text } if text == "thinking..."));
+        assert!(matches!(&events[3], AgentEvent::MessageDelta { text } if text == "done!"));
         assert!(matches!(
-            &events[3],
+            &events[4],
             AgentEvent::ApprovalRequested { external_request_id, kind: ApprovalKind::CommandExec, .. } if external_request_id == "7"
         ));
-        assert!(matches!(&events[4], AgentEvent::TurnCompleted { .. }));
+        assert!(matches!(&events[5], AgentEvent::TurnCompleted { .. }));
     }
 
     #[test]
     fn codex_queues_prompt_until_thread_started_then_flushes_turn() {
         let mut adapter = CodexAdapter::new();
-        let start = adapter
-            .encode_command(&AgentCommand::StartSession {
-                session_id: SessionId::from_raw("s1"),
-                cwd: std::path::PathBuf::from("."),
-                executable: "codex".to_owned(),
-                model: None,
-                permission_mode: Default::default(),
-                extra_args: Vec::new(),
-                resume_external_id: None,
-                effort: None,
-                fast_mode: None,
-                ultracode: None,
-            })
-            .expect("start frames");
-        assert_eq!(start.len(), 2);
+        let _ = complete_handshake(&mut adapter);
         let queued = adapter
             .encode_command(&AgentCommand::SendUserMessage {
                 session_id: SessionId::from_raw("s1"),
@@ -496,32 +1317,31 @@ mod tests {
             AgentEvent::SessionStarted { external_session_id, .. } if external_session_id == "thr-9"
         ));
         let frames = adapter.take_pending_frames();
-        assert_eq!(frames.len(), 1);
-        let turn: Value = serde_json::from_str(&frames[0]).expect("turn frame json");
-        assert_eq!(turn["method"], json!("turn/start"));
-        assert_eq!(turn["params"]["threadId"], json!("thr-9"));
-        assert_eq!(turn["params"]["input"][0]["text"], json!("hello codex"));
+        let turn_frame = frames
+            .iter()
+            .map(|f| serde_json::from_str::<Value>(f).expect("frame"))
+            .find(|f| f["method"] == json!("turn/start"))
+            .expect("turn frame");
+        assert_eq!(turn_frame["params"]["threadId"], json!("thr-9"));
+        assert_eq!(
+            turn_frame["params"]["input"][0]["text"],
+            json!("hello codex")
+        );
     }
 
     #[test]
     fn codex_response_binds_thread_and_parses_tool_items() {
         let mut adapter = CodexAdapter::new();
-        let start = adapter
-            .encode_command(&AgentCommand::StartSession {
-                session_id: SessionId::from_raw("s1"),
-                cwd: std::path::PathBuf::from("."),
-                executable: "codex".to_owned(),
-                model: None,
-                permission_mode: Default::default(),
-                extra_args: Vec::new(),
-                resume_external_id: None,
-                effort: None,
-                fast_mode: None,
-                ultracode: None,
-            })
-            .expect("start frames");
-        let thread_req: Value = serde_json::from_str(&start[1]).expect("thread req");
-        let req_id = thread_req["id"].as_u64().expect("id");
+        let frames = complete_handshake(&mut adapter);
+        let parsed_frames: Vec<Value> = frames
+            .iter()
+            .map(|f| serde_json::from_str(f).expect("frame"))
+            .collect();
+        let req_id = parsed_frames
+            .iter()
+            .find(|f| f["method"] == json!("thread/start"))
+            .and_then(|f| f["id"].as_u64())
+            .expect("id");
         let events = adapter.parse_line(&format!(
             r#"{{"jsonrpc":"2.0","id":{req_id},"result":{{"thread":{{"id":"thr-resp"}}}}}}"#
         ));

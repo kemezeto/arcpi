@@ -1118,13 +1118,22 @@ impl ArcPiShell {
             .get(tab_key)
             .cloned()
             .unwrap_or_default();
-        let catalog = self
-            .fm
-            .chat_threads
-            .get(tab_key)
+        let thread = self.fm.chat_threads.get(tab_key);
+        let catalog = thread
             .map(|thread| thread.model_catalog.clone())
             .filter(|models| !models.is_empty())
-            .unwrap_or_else(|| self.fm.claude_models.clone());
+            .unwrap_or_else(|| {
+                let label = thread
+                    .map(|thread| thread.agent_label.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if label.contains("codex") {
+                    self.fm.codex_models.clone()
+                } else if label.contains("pi") {
+                    self.fm.pi_models.clone()
+                } else {
+                    self.fm.claude_models.clone()
+                }
+            });
         let adjusted_effort =
             adjusted_effort_for_model(&catalog, model_name, snap.effort.as_deref());
         snap.model = Some(model_name.to_owned());
