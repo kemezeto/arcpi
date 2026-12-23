@@ -5,6 +5,7 @@ pub use arcpi_kit::{
 pub mod active_chat_page;
 pub mod active_chat_popovers;
 pub mod chat_export;
+pub mod composer_extras;
 pub mod decision_card;
 pub mod file_changes_view;
 pub mod fm_files;

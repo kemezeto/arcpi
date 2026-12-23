@@ -213,10 +213,15 @@ impl ArcPiShell {
             self.fm.overlay = None;
         }
         let tab_key = self.fm.active_tab().chat_key().to_owned();
-        let prompt = self.fm.chat_reply_input.value.trim().to_owned();
-        if prompt.is_empty() {
+        let raw_prompt = self.fm.chat_reply_input.value.trim().to_owned();
+        let has_attachments = !self.fm.composer_attachments.is_empty();
+        if raw_prompt.is_empty() && !has_attachments {
             return;
         }
+        self.fm.chat_input_history.push_sent(&raw_prompt);
+        let attachments = std::mem::take(&mut self.fm.composer_attachments);
+        let prompt =
+            crate::composer_extras::format_prompt_with_attachments(&raw_prompt, &attachments);
         // 流式生成期间自动转为排队发送（不打断当前回合）
         if !broadcast
             && self

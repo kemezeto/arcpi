@@ -1145,11 +1145,118 @@ pub fn render_active_chat_page(
                                 )
                                 .child(
                                     div()
+                                        .id("ac-composer-grip")
+                                        .w_full()
+                                        .h(px(10.0))
+                                        .mt(px(-6.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_ns_resize()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                if ev.click_count >= 2 {
+                                                    this.fm.composer_height = 0.0;
+                                                    this.fm.composer_drag = None;
+                                                } else {
+                                                    let cur_h = if this.fm.composer_height > 0.0 {
+                                                        this.fm.composer_height
+                                                    } else {
+                                                        crate::composer_extras::COMPOSER_MIN_H
+                                                    };
+                                                    this.fm.composer_drag = Some((
+                                                        f32::from(ev.position.y),
+                                                        cur_h,
+                                                    ));
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(36.0))
+                                                .h(px(3.0))
+                                                .rounded(px(R_FULL))
+                                                .bg(palette.line_strong()),
+                                        ),
+                                )
+                                .when(!fm.composer_attachments.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap(px(S_6))
+                                            .pb(px(S_4))
+                                            .children(fm.composer_attachments.iter().map(|att| {
+                                                let att_id = att.id;
+                                                let att_label = att.label.clone();
+                                                let att_icon = if att.is_image {
+                                                    LucideIcon::Palette
+                                                } else {
+                                                    LucideIcon::FileText
+                                                };
+                                                div()
+                                                    .h(px(24.0))
+                                                    .px(px(S_8))
+                                                    .rounded(px(R_8))
+                                                    .bg(palette.wash())
+                                                    .border_1()
+                                                    .border_color(palette.line())
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(S_4))
+                                                    .text_size(px(FS_12))
+                                                    .text_color(palette.text())
+                                                    .child(icon(
+                                                        att_icon,
+                                                        12.0,
+                                                        palette.text_muted(),
+                                                    ))
+                                                    .child(att_label)
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "ac-att-rm-{att_id}"
+                                                            )))
+                                                            .cursor_pointer()
+                                                            .text_color(palette.text_subtle())
+                                                            .hover(|s| {
+                                                                s.text_color(palette.danger)
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.fm
+                                                                        .composer_attachments
+                                                                        .retain(|a| a.id != att_id);
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                            .child(icon(
+                                                                LucideIcon::X,
+                                                                11.0,
+                                                                palette.text_subtle(),
+                                                            )),
+                                                    )
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    div()
                                         .id("chat-reply-input")
                                         .role(gpui::Role::TextInput)
                                         .aria_label("回复输入框")
                                         .w_full()
-                                        .min_h(px(42.0))
+                                        .min_h(px(if fm.composer_height > 0.0 {
+                                            fm.composer_height
+                                        } else {
+                                            42.0
+                                        }))
+                                        .when(fm.composer_height > 0.0, |el| {
+                                            el.max_h(px(fm.composer_height)).overflow_y_scroll()
+                                        })
                                         .text_size(px(FS_15))
                                         .flex()
                                         .items_start()
@@ -1458,25 +1565,27 @@ pub fn render_active_chat_page(
                                                     )
                                                 })
                                                 .child({
-                                                    let stop_tab = tab_key.clone();
-                                                    div()
-                                                        .id("ac-send-btn")
-                                                        .size(px(30.0))
-                                                        .rounded(px(R_FULL))
-                                                        .bg(if is_streaming {
-                                                            palette.text()
-                                                        } else if send_lit {
-                                                            palette.signal()
-                                                        } else {
-                                                            palette.wash_strong()
-                                                        })
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .when(is_streaming || send_lit, |el| {
-                                                            el.cursor_pointer()
-                                                                .hover(|s| s.opacity(0.86))
-                                                        })
+                                                        let send_ready =
+                                                            send_lit || !fm.composer_attachments.is_empty();
+                                                        let stop_tab = tab_key.clone();
+                                                        div()
+                                                            .id("ac-send-btn")
+                                                            .size(px(30.0))
+                                                            .rounded(px(R_FULL))
+                                                            .bg(if is_streaming {
+                                                                palette.text()
+                                                            } else if send_ready {
+                                                                palette.signal()
+                                                            } else {
+                                                                palette.wash_strong()
+                                                            })
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .when(is_streaming || send_ready, |el| {
+                                                                el.cursor_pointer()
+                                                                    .hover(|s| s.opacity(0.86))
+                                                            })
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
                                                                 if is_streaming {

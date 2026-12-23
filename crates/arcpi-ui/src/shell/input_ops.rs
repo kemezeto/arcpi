@@ -3,6 +3,27 @@
 use super::*;
 
 impl ArcPiShell {
+    /// 列表回车续号（有序 `1. ` / 无序 `- ` / 任务 `- [ ] `），空列表项自动清除标记结束列表。
+    fn insert_newline_with_list(field: &mut TextFieldState) {
+        let caret = field.selection_bytes().end.min(field.value.len());
+        let line_start = field.value[..caret].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let current_line = &field.value[line_start..caret];
+        match crate::composer_extras::list_continuation_for_line(current_line) {
+            crate::composer_extras::ListContinuation::Insert(seq) => {
+                field.replace_text_in_range(None, &seq);
+            }
+            crate::composer_extras::ListContinuation::ClearEmptyPrefix(prefix_len) => {
+                let end = (line_start + prefix_len).min(field.value.len());
+                field.set_caret_byte(line_start, false);
+                field.set_caret_byte(end, true);
+                field.replace_text_in_range(None, "");
+            }
+            crate::composer_extras::ListContinuation::None => {
+                field.insert_newline();
+            }
+        }
+    }
+
     pub(crate) fn handle_text_key(
         field: &mut TextFieldState,
         key: &str,
@@ -383,8 +404,117 @@ impl ArcPiShell {
                 {
                     self.submit_active_chat_reply_with_broadcast(broadcast, cx);
                 } else {
-                    self.fm.chat_reply_input.insert_newline();
+                    Self::insert_newline_with_list(&mut self.fm.chat_reply_input);
                 }
+            } else if ctrl && !alt && key == "v" {
+                let mut handled_attachment = false;
+                if let Some(item) = cx.read_from_clipboard() {
+                    for entry in item.entries() {
+                        match entry {
+                            gpui::ClipboardEntry::Image(img) => {
+                                let ext = match img.format {
+                                    gpui::ImageFormat::Jpeg => "jpg",
+                                    gpui::ImageFormat::Webp => "webp",
+                                    gpui::ImageFormat::Gif => "gif",
+                                    gpui::ImageFormat::Bmp => "bmp",
+                                    _ => "png",
+                                };
+                                if let Ok(path) =
+                                    crate::composer_extras::save_pasted_image_bytes(&img.bytes, ext)
+                                {
+                                    let id = self.fm.next_id;
+                                    self.fm.next_id += 1;
+                                    let label = crate::composer_extras::attachment_label(&path);
+                                    self.fm.composer_attachments.push(
+                                        crate::composer_extras::ComposerAttachment {
+                                            id,
+                                            label,
+                                            path,
+                                            is_image: true,
+                                        },
+                                    );
+                                    self.fm.toast = Some(ToastNotice {
+                                        message: "已粘贴图片附件".to_owned(),
+                                        can_undo: false,
+                                    });
+                                    handled_attachment = true;
+                                }
+                            }
+                            gpui::ClipboardEntry::ExternalPaths(paths) => {
+                                for p in paths.paths() {
+                                    let id = self.fm.next_id;
+                                    self.fm.next_id += 1;
+                                    let is_image =
+                                        p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                                            matches!(
+                                                e.to_ascii_lowercase().as_str(),
+                                                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+                                            )
+                                        });
+                                    let label = crate::composer_extras::attachment_label(p);
+                                    self.fm.composer_attachments.push(
+                                        crate::composer_extras::ComposerAttachment {
+                                            id,
+                                            label,
+                                            path: p.clone(),
+                                            is_image,
+                                        },
+                                    );
+                                    handled_attachment = true;
+                                }
+                            }
+                            gpui::ClipboardEntry::String(_) => {}
+                        }
+                    }
+                    if !handled_attachment {
+                        if let Some(text) = item.text() {
+                            self.fm.chat_reply_input.replace_text_in_range(None, &text);
+                        }
+                    }
+                }
+            } else if !shift && !ctrl && !alt && self.fm.overlay.is_none() && key == "up" {
+                let caret = self.fm.chat_reply_input.selection_bytes().end;
+                let on_first_line = !self.fm.chat_reply_input.value
+                    [..caret.min(self.fm.chat_reply_input.value.len())]
+                    .contains('\n');
+                if on_first_line {
+                    let cur = self.fm.chat_reply_input.value.clone();
+                    if let Some(prev) = self.fm.chat_input_history.recall_prev(&cur) {
+                        self.fm.chat_reply_input.set_value(prev);
+                        cx.notify();
+                        return;
+                    }
+                }
+                Self::handle_text_key(
+                    &mut self.fm.chat_reply_input,
+                    key,
+                    shift,
+                    ctrl,
+                    alt,
+                    window,
+                    cx,
+                );
+            } else if !shift && !ctrl && !alt && self.fm.overlay.is_none() && key == "down" {
+                let caret = self.fm.chat_reply_input.selection_bytes().end;
+                let on_last_line = !self.fm.chat_reply_input.value
+                    [caret.min(self.fm.chat_reply_input.value.len())..]
+                    .contains('\n');
+                if on_last_line && self.fm.chat_input_history.is_recalling() {
+                    if let Some(next) = self.fm.chat_input_history.recall_next() {
+                        self.fm.chat_reply_input.set_value(next);
+                        cx.notify();
+                        return;
+                    }
+                }
+                Self::handle_text_key(
+                    &mut self.fm.chat_reply_input,
+                    key,
+                    shift,
+                    ctrl,
+                    alt,
+                    window,
+                    cx,
+                );
             } else {
                 Self::handle_text_key(
                     &mut self.fm.chat_reply_input,
@@ -420,7 +550,7 @@ impl ArcPiShell {
                 if enter_sends_message(self.fm.settings.enter_to_send, shift, ctrl, alt) {
                     self.submit_new_chat_and_dispatch(cx);
                 } else {
-                    self.fm.new_chat.input.insert_newline();
+                    Self::insert_newline_with_list(&mut self.fm.new_chat.input);
                 }
             } else {
                 Self::handle_text_key(

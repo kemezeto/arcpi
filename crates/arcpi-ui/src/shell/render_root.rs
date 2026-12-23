@@ -184,6 +184,18 @@ impl Render for ArcPiShell {
                         return;
                     }
                 }
+                if let Some((start_y, start_h)) = this.fm.composer_drag {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        this.fm.composer_drag = None;
+                        cx.notify();
+                        return;
+                    }
+                    let dy = start_y - f32::from(ev.position.y);
+                    this.fm.composer_height =
+                        crate::composer_extras::clamp_composer_height(start_h + dy);
+                    cx.notify();
+                    return;
+                }
                 if let Some(drag) = this.pane_drag.clone() {
                     if ev.pressed_button != Some(MouseButton::Left) {
                         this.pane_drag = None;
@@ -256,6 +268,7 @@ impl Render for ArcPiShell {
                     let cleared_rp = this.right_panel_drag.take().is_some();
                     let cleared_sb = this.sidebar_drag.take().is_some();
                     let cleared_pane = this.pane_drag.take().is_some();
+                    let cleared_comp = this.fm.composer_drag.take().is_some();
                     let cleared_text = if let Some(field) = this.active_text_field_mut() {
                         let was = field.dragging;
                         field.dragging = false;
@@ -263,7 +276,7 @@ impl Render for ArcPiShell {
                     } else {
                         false
                     };
-                    if cleared_rp || cleared_sb || cleared_pane || cleared_text {
+                    if cleared_rp || cleared_sb || cleared_pane || cleared_comp || cleared_text {
                         cx.notify();
                     }
                 }),
@@ -274,6 +287,7 @@ impl Render for ArcPiShell {
                     let cleared_rp = this.right_panel_drag.take().is_some();
                     let cleared_sb = this.sidebar_drag.take().is_some();
                     let cleared_pane = this.pane_drag.take().is_some();
+                    let cleared_comp = this.fm.composer_drag.take().is_some();
                     let cleared_text = if let Some(field) = this.active_text_field_mut() {
                         let was = field.dragging;
                         field.dragging = false;
@@ -281,7 +295,7 @@ impl Render for ArcPiShell {
                     } else {
                         false
                     };
-                    if cleared_rp || cleared_sb || cleared_pane || cleared_text {
+                    if cleared_rp || cleared_sb || cleared_pane || cleared_comp || cleared_text {
                         cx.notify();
                     }
                 }),

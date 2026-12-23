@@ -1792,6 +1792,10 @@ pub struct FmState {
     pub chat_threads: HashMap<String, ChatThread>,
     pub chat_reply_input: TextFieldState,
     pub chat_reply_focused: bool,
+    pub chat_input_history: crate::composer_extras::InputHistoryState,
+    pub composer_attachments: Vec<crate::composer_extras::ComposerAttachment>,
+    pub composer_height: f32,
+    pub composer_drag: Option<(f32, f32)>,
     /// 右侧拓展栏终端输入框是否持有焦点。
     pub right_terminal_focused: bool,
     /// 正在异步检测的 Agent 模板。
