@@ -32,9 +32,64 @@ pub struct GitRepoInfo {
     pub branches: Vec<GitBranchEntry>,
 }
 
+fn wsl_target_for_dir(dir: &Path) -> Option<(String, String)> {
+    arcpi_contract::wsl_target_for_path(&dir.to_string_lossy())
+}
+
+fn resolve_wsl_executable() -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot")
+            .or_else(|| std::env::var_os("WINDIR"))
+            .unwrap_or_else(|| "C:\\Windows".into());
+        let candidate = std::path::PathBuf::from(root)
+            .join("System32")
+            .join("wsl.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    std::path::PathBuf::from("wsl.exe")
+}
+
+fn git_dir_available(dir: &Path) -> bool {
+    wsl_target_for_dir(dir).is_some() || dir.is_dir()
+}
+
+/// 将仓库内路径参数转换为 git 可理解的路径：WSL 仓库使用发行版内 POSIX 路径。
+fn git_path_arg(repo_dir: &Path, target: &Path) -> String {
+    let raw = target.to_string_lossy().into_owned();
+    if let Some((distro, _)) = wsl_target_for_dir(repo_dir) {
+        if let Some(parsed) = arcpi_contract::parse_wsl_unc_path(&raw) {
+            if parsed.distro.eq_ignore_ascii_case(&distro) {
+                return parsed.to_posix_path();
+            }
+        }
+        if raw.starts_with('/') {
+            return raw;
+        }
+    }
+    raw
+}
+
 fn git_command(dir: &Path) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir);
+    let mut cmd = if let Some((distro, posix_cwd)) = wsl_target_for_dir(dir) {
+        let mut cmd = Command::new(resolve_wsl_executable());
+        cmd.args([
+            "-d",
+            distro.as_str(),
+            "--cd",
+            posix_cwd.as_str(),
+            "--exec",
+            "git",
+        ])
+        .env("WSL_UTF8", "1");
+        cmd
+    } else {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(dir);
+        cmd
+    };
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -138,7 +193,10 @@ pub fn parse_status_porcelain(output: &str, limit: usize) -> Vec<GitChangeEntry>
 /// 探测指定目录是否为本地 Git 仓库，并读取当前分支、ahead/behind 计数、工作区变更及最近分支列表。
 /// 若目录不存在、非 Git 仓库或系统未安装 `git`，优雅返回 `None`。
 pub fn detect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
-    if !dir.is_dir() || !has_dot_git_upwards(dir, 6) {
+    if !git_dir_available(dir) {
+        return None;
+    }
+    if wsl_target_for_dir(dir).is_none() && !has_dot_git_upwards(dir, 6) {
         return None;
     }
     let head_out = git_command(dir)
@@ -219,7 +277,7 @@ pub fn detect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
 
 /// 在本地 Git 仓库中切换分支，或从当前 HEAD 创建并切换到新分支。
 pub fn checkout_or_create_branch(dir: &Path, raw_name: &str, create: bool) -> AppResult<()> {
-    if !dir.is_dir() {
+    if !git_dir_available(dir) {
         return Err(AppError::new(
             AppErrorCode::SessionCwdNotFound,
             format!("项目目录不存在：{}", dir.display()),
@@ -331,7 +389,7 @@ pub fn parse_worktree_porcelain(output: &str) -> Vec<GitWorktreeInfo> {
 
 /// 读取单个工作区/暂存区文件的 `git diff` 文本（供右侧 Git 面板内联预览）。
 pub fn file_diff(dir: &Path, rel_path: &str, staged: bool) -> AppResult<String> {
-    if !dir.is_dir() {
+    if !git_dir_available(dir) {
         return Err(AppError::new(
             AppErrorCode::SessionCwdNotFound,
             format!("项目目录不存在：{}", dir.display()),
@@ -372,7 +430,7 @@ pub fn file_diff(dir: &Path, rel_path: &str, staged: bool) -> AppResult<String> 
 
 /// 列出当前仓库关联的全部 Git Worktree。
 pub fn list_worktrees(repo_dir: &Path) -> AppResult<Vec<GitWorktreeInfo>> {
-    if !repo_dir.is_dir() {
+    if !git_dir_available(repo_dir) {
         return Err(AppError::new(
             AppErrorCode::SessionCwdNotFound,
             format!("项目目录不存在：{}", repo_dir.display()),
@@ -403,34 +461,78 @@ pub fn list_worktrees(repo_dir: &Path) -> AppResult<Vec<GitWorktreeInfo>> {
     )))
 }
 
+fn ensure_worktree_parent(repo_dir: &Path, target_dir: &Path) -> AppResult<()> {
+    let Some(parent) = target_dir.parent() else {
+        return Ok(());
+    };
+    if let Some((distro, _)) = wsl_target_for_dir(repo_dir) {
+        let parent_arg = git_path_arg(repo_dir, parent);
+        let mut cmd = Command::new(resolve_wsl_executable());
+        cmd.args([
+            "-d",
+            distro.as_str(),
+            "--exec",
+            "mkdir",
+            "-p",
+            parent_arg.as_str(),
+        ])
+        .env("WSL_UTF8", "1");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd.output().map_err(|e| {
+            AppError::new(
+                AppErrorCode::AdapterSpawnFailed,
+                format!("在 WSL 中创建 worktree 父目录失败：{e}"),
+            )
+        })?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            return Err(AppError::new(
+                AppErrorCode::SessionCwdNotFound,
+                if stderr.is_empty() {
+                    format!("创建 worktree 父目录失败：{parent_arg}")
+                } else {
+                    stderr
+                },
+            ));
+        }
+        return Ok(());
+    }
+    if !parent.exists() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            AppError::new(
+                AppErrorCode::SessionCwdNotFound,
+                format!("创建 worktree 父目录失败：{e}"),
+            )
+        })?;
+    }
+    Ok(())
+}
+
 /// 在目标目录创建新分支的独立 Git Worktree（供并行会话隔离工作区）。
 pub fn create_worktree(repo_dir: &Path, raw_branch: &str, target_dir: &Path) -> AppResult<()> {
-    if !repo_dir.is_dir() {
+    if !git_dir_available(repo_dir) {
         return Err(AppError::new(
             AppErrorCode::SessionCwdNotFound,
             format!("项目目录不存在：{}", repo_dir.display()),
         ));
     }
-    if target_dir.exists() {
+    let is_wsl = wsl_target_for_dir(repo_dir).is_some();
+    if !is_wsl && target_dir.exists() {
         return Err(AppError::new(
             AppErrorCode::SessionCwdNotFound,
             format!("目标 worktree 目录已存在：{}", target_dir.display()),
         ));
     }
     let branch = validate_branch_name(raw_branch)?;
-    if let Some(parent) = target_dir.parent() {
-        if !parent.exists() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                AppError::new(
-                    AppErrorCode::SessionCwdNotFound,
-                    format!("创建 worktree 父目录失败：{e}"),
-                )
-            })?;
-        }
-    }
+    ensure_worktree_parent(repo_dir, target_dir)?;
+    let target_arg = git_path_arg(repo_dir, target_dir);
     let out = git_command(repo_dir)
         .args(["worktree", "add", "-b", &branch])
-        .arg(target_dir)
+        .arg(&target_arg)
         .output()
         .map_err(|e| {
             AppError::new(
@@ -454,15 +556,16 @@ pub fn create_worktree(repo_dir: &Path, raw_branch: &str, target_dir: &Path) -> 
 
 /// 安全移除 Git Worktree（不传递 `--force`，拒绝强删包含未提交改动的目录）。
 pub fn remove_worktree(repo_dir: &Path, target_dir: &Path) -> AppResult<()> {
-    if !repo_dir.is_dir() {
+    if !git_dir_available(repo_dir) {
         return Err(AppError::new(
             AppErrorCode::SessionCwdNotFound,
             format!("项目目录不存在：{}", repo_dir.display()),
         ));
     }
+    let target_arg = git_path_arg(repo_dir, target_dir);
     let out = git_command(repo_dir)
         .args(["worktree", "remove"])
-        .arg(target_dir)
+        .arg(&target_arg)
         .output()
         .map_err(|e| {
             AppError::new(
@@ -498,6 +601,29 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("arcpi-git-{tag}-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn wsl_git_paths_map_to_distro_posix_paths() {
+        let repo = Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\dev\app");
+        let target = Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\dev\app-worktrees\s1");
+        assert_eq!(
+            wsl_target_for_dir(repo),
+            Some(("Ubuntu-24.04".to_owned(), "/home/dev/app".to_owned()))
+        );
+        assert_eq!(git_path_arg(repo, target), "/home/dev/app-worktrees/s1");
+        assert_eq!(
+            git_path_arg(repo, Path::new("/home/dev/other")),
+            "/home/dev/other"
+        );
+        assert_eq!(
+            git_path_arg(Path::new(r"C:\repo"), Path::new(r"C:\repo-wt")),
+            r"C:\repo-wt"
+        );
+        // 不存在的 WSL 路径交由发行版内 git 判定，不因 Windows 侧 is_dir 预检被拒。
+        assert!(git_dir_available(Path::new(
+            r"\\wsl.localhost\Ubuntu-24.04\definitely-missing"
+        )));
     }
 
     #[test]

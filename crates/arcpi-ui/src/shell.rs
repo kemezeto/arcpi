@@ -227,19 +227,10 @@ fn resolve_sidebar_drag(
     SidebarDragResult::Width(desired_w.clamp(SIDEBAR_MIN_W, max_w))
 }
 
-fn map_approval_to_permission(mode: ApprovalMode) -> PermissionMode {
-    match mode {
-        ApprovalMode::AskBeforeEdit => PermissionMode::Manual,
-        ApprovalMode::AcceptEdits => PermissionMode::AcceptEdits,
-        ApprovalMode::PlanOnly => PermissionMode::ReadOnly,
-        // 安全护栏：Auto / FullAccess 不静默越权，仍走 Manual 由宿主显式审批
-        ApprovalMode::Auto | ApprovalMode::FullAccess => PermissionMode::Manual,
-    }
-}
-
 fn real_claude_model_arg(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "claude-opus-5.5" {
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") || trimmed == "claude-opus-5.5"
+    {
         return None;
     }
     Some(trimmed.to_owned())
@@ -309,7 +300,7 @@ pub struct ArcPiShell {
     pub(crate) outline_rail: crate::outline_rail::OutlineRailState,
     pub(crate) idle_compact: crate::idle_compact::IdleCompactTracker,
     pub(crate) session_find: crate::session_find::SessionFindState,
-    pub(crate) decision_selections: HashMap<String, usize>,
+    pub(crate) decision_selections: HashMap<String, HashMap<usize, usize>>,
     pub(crate) git_diff_view: Option<(String, String)>,
     pub(crate) git_worktrees: HashMap<String, Vec<arcpi_core::GitWorktreeInfo>>,
     last_persisted_snapshot: String,
@@ -659,6 +650,11 @@ impl ArcPiShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 弹窗打开时滚轮只作用于弹窗（如模型列表），阻止默认滚动联动下方对话正文。
+        if self.fm.overlay.is_some() {
+            cx.stop_propagation();
+            return;
+        }
         let delta = ev.delta.pixel_delta(window.line_height());
         let dy = f32::from(delta.y);
         let dx = f32::from(delta.x);
@@ -720,174 +716,6 @@ impl ArcPiShell {
 
     pub(crate) fn set_arke_theme_pub(&mut self, next: ArkeTheme, cx: &mut Context<Self>) {
         self.set_arke_theme(next, cx);
-    }
-
-    fn dispatch_live_agent_message(
-        &mut self,
-        tab_key: String,
-        project_dir: PathBuf,
-        prompt: String,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(session_id) = self.fm.active_thread_db_session(&tab_key) else {
-            self.fm
-                .record_live_error(&tab_key, "缺少本地会话记录，无法发送".to_owned());
-            return;
-        };
-
-        // 先落库用户消息并推进状态机（client_msg_id 用 UUIDv7，避免重启后计数冲突）
-        let client_msg_id = MessageId::new_v7().to_string();
-        if let Err(err) =
-            self.live_store
-                .prepare_turn(&mut self.core, &session_id, &client_msg_id, &prompt)
-        {
-            self.fm
-                .record_live_error(&tab_key, format!("写入会话消息失败：{}", err.message));
-            return;
-        }
-
-        if !self.live_sessions.contains_key(&tab_key) {
-            let session_record = self.core.get_session(&session_id).ok().flatten();
-            let kind = session_record
-                .as_ref()
-                .map(|session| session.agent_kind)
-                .unwrap_or_else(|| {
-                    agent_kind_from_label(self.fm.active_tab().agent.as_deref().unwrap_or("Claude"))
-                });
-            let launch = self.fm.chat_threads.get(&tab_key).map(|thread| {
-                (
-                    thread.launch_profile_id.clone(),
-                    thread.launch_model.clone(),
-                    thread.launch_permission,
-                )
-            });
-            let persisted_snapshot = self.fm.launch_snapshots.get(&tab_key).cloned();
-            let launch_profile_id = launch
-                .as_ref()
-                .and_then(|(id, _, _)| id.clone())
-                .or_else(|| {
-                    persisted_snapshot
-                        .as_ref()
-                        .and_then(|snapshot| snapshot.profile_id.clone())
-                })
-                .or_else(|| {
-                    session_record
-                        .as_ref()
-                        .map(|session| session.profile_id.clone())
-                });
-            let profile = launch_profile_id
-                .as_ref()
-                .and_then(|id| self.core.get_profile(id).ok().flatten());
-            let resume_id = self
-                .fm
-                .chat_threads
-                .get(&tab_key)
-                .and_then(|t| t.external_session_id.clone())
-                .or_else(|| {
-                    session_record
-                        .as_ref()
-                        .and_then(|session| session.external_session_id.clone())
-                });
-            let executable = profile
-                .as_ref()
-                .map(|p| p.executable.trim().to_owned())
-                .filter(|executable| !executable.is_empty())
-                .unwrap_or_else(|| agent_executable_default(kind).to_owned());
-            let snapshot_model = launch
-                .as_ref()
-                .and_then(|(_, model, _)| model.clone())
-                .or_else(|| {
-                    persisted_snapshot
-                        .as_ref()
-                        .and_then(|snapshot| snapshot.model.clone())
-                });
-            let model = snapshot_model
-                .filter(|model| !model.trim().is_empty())
-                .or_else(|| {
-                    profile
-                        .as_ref()
-                        .and_then(|p| p.default_model.clone())
-                        .filter(|model| !model.trim().is_empty())
-                })
-                .or_else(|| {
-                    if self.fm.new_chat.model_explicit {
-                        match kind {
-                            AgentKind::Claude => {
-                                real_claude_model_arg(&self.fm.new_chat.model_name)
-                            }
-                            _ => {
-                                let trimmed = self.fm.new_chat.model_name.trim();
-                                (!trimmed.is_empty()).then(|| trimmed.to_owned())
-                            }
-                        }
-                    } else {
-                        None
-                    }
-                });
-            let permission_mode = launch
-                .as_ref()
-                .and_then(|(_, _, permission)| *permission)
-                .or_else(|| persisted_snapshot.as_ref().and_then(|s| s.permission))
-                .or_else(|| profile.as_ref().map(|p| p.permission_mode))
-                .unwrap_or_else(|| map_approval_to_permission(self.fm.new_chat.approval));
-            let extra_args = profile
-                .as_ref()
-                .map(|p| p.extra_args.clone())
-                .unwrap_or_default();
-            let start_cmd = AgentCommand::StartSession {
-                session_id: session_id.clone(),
-                cwd: project_dir,
-                executable,
-                model,
-                permission_mode,
-                extra_args,
-                resume_external_id: resume_id,
-            };
-            let label = agent_display_label(kind);
-            if let Err(err) = self.runtime.ensure_started(kind, &start_cmd) {
-                let message = format!("启动 {label} 失败：{}", err.message);
-                self.fm.record_live_error(&tab_key, message.clone());
-                if let Err(persist_err) =
-                    self.live_store
-                        .fail_session(&mut self.core, &session_id, &message)
-                {
-                    tracing::warn!(
-                        error = %persist_err.message,
-                        "persist agent start failure failed"
-                    );
-                }
-                return;
-            }
-            self.live_sessions
-                .insert(tab_key.clone(), session_id.clone());
-            self.session_to_tab
-                .insert(session_id.clone(), tab_key.clone());
-        }
-
-        let msg_cmd = AgentCommand::SendUserMessage {
-            session_id: session_id.clone(),
-            client_msg_id,
-            text: prompt,
-            streaming_behavior: None,
-        };
-        if let Err(err) = self.runtime.send_command(&session_id, msg_cmd) {
-            let message = format!("发送消息给 Agent 失败：{}", err.message);
-            self.fm.record_live_error(&tab_key, message.clone());
-            self.runtime.stop_session(&session_id);
-            self.live_sessions.remove(&tab_key);
-            self.session_to_tab.remove(&session_id);
-            if let Err(persist_err) =
-                self.live_store
-                    .fail_session(&mut self.core, &session_id, &message)
-            {
-                tracing::warn!(
-                    error = %persist_err.message,
-                    "persist claude send failure failed"
-                );
-            }
-            return;
-        }
-        self.ensure_runtime_poller(cx);
     }
 
     pub(crate) fn respond_to_approval(
@@ -1166,30 +994,6 @@ impl ArcPiShell {
                 )));
             }
         }
-        cx.notify();
-    }
-
-    pub(crate) fn probe_profile(&mut self, profile_id: ProfileId, cx: &mut Context<Self>) {
-        let Some(profile) = self
-            .fm
-            .profiles
-            .iter()
-            .find(|profile| profile.id == profile_id)
-            .cloned()
-        else {
-            return;
-        };
-        if self.fm.probing_profile.as_ref() == Some(&profile_id) {
-            return;
-        }
-        self.fm.probing_profile = Some(profile_id.clone());
-        self.fm.toast = Some(ToastNotice {
-            message: format!("正在检测 {}…", profile.name),
-            can_undo: false,
-        });
-        self.runtime
-            .probe_executable_async(profile_id.as_str(), &profile.executable);
-        self.ensure_runtime_poller(cx);
         cx.notify();
     }
 
@@ -1943,6 +1747,31 @@ mod tests {
         assert_eq!(agent_kind_from_label("Pi"), AgentKind::Pi);
         assert_eq!(agent_executable_default(AgentKind::Codex), "codex");
         assert_eq!(agent_display_label(AgentKind::Pi), "Pi");
+    }
+
+    #[test]
+    fn approval_modes_map_to_native_permission_modes() {
+        assert_eq!(
+            commands::map_approval_to_permission(ApprovalMode::AskBeforeEdit),
+            PermissionMode::Manual
+        );
+        assert_eq!(
+            commands::map_approval_to_permission(ApprovalMode::AcceptEdits),
+            PermissionMode::AcceptEdits
+        );
+        assert_eq!(
+            commands::map_approval_to_permission(ApprovalMode::PlanOnly),
+            PermissionMode::ReadOnly
+        );
+        assert_eq!(
+            commands::map_approval_to_permission(ApprovalMode::Auto),
+            PermissionMode::Auto
+        );
+        assert_eq!(
+            commands::map_approval_to_permission(ApprovalMode::FullAccess),
+            PermissionMode::FullAccess
+        );
+        assert_eq!(PermissionMode::default(), PermissionMode::Manual);
     }
 
     #[test]

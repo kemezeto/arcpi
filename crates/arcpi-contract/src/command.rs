@@ -12,6 +12,8 @@ pub enum PermissionMode {
     Manual,
     AcceptEdits,
     ReadOnly,
+    Auto,
+    FullAccess,
 }
 
 impl PermissionMode {
@@ -20,6 +22,8 @@ impl PermissionMode {
             Self::Manual => "manual",
             Self::AcceptEdits => "accept_edits",
             Self::ReadOnly => "read_only",
+            Self::Auto => "auto",
+            Self::FullAccess => "full_access",
         }
     }
 }
@@ -42,6 +46,12 @@ pub enum AgentCommand {
         permission_mode: PermissionMode,
         extra_args: Vec<String>,
         resume_external_id: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
+        fast_mode: Option<bool>,
+        #[serde(default)]
+        ultracode: Option<bool>,
     },
     SendUserMessage {
         session_id: SessionId,
@@ -61,6 +71,22 @@ pub enum AgentCommand {
     SetModel {
         session_id: SessionId,
         model: Option<String>,
+    },
+    SetPermissionMode {
+        session_id: SessionId,
+        mode: PermissionMode,
+    },
+    SetEffort {
+        session_id: SessionId,
+        effort: Option<String>,
+    },
+    SetFastMode {
+        session_id: SessionId,
+        fast: bool,
+    },
+    SetUltracode {
+        session_id: SessionId,
+        enabled: bool,
     },
     StopSession {
         session_id: SessionId,

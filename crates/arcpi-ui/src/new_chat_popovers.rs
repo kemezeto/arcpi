@@ -1,9 +1,10 @@
-use gpui::{canvas, div, prelude::*, px, rgb, svg, AnyElement, Context, SharedString, Window};
+use gpui::{canvas, div, prelude::*, px, rgb, AnyElement, Context, SharedString, Window};
 
 use crate::components::blinking_caret;
 use crate::components::{
-    icon, keycap, menu_row, menu_surface, model_option_row, model_picker_card,
-    model_picker_notice_footer, switch, ModelPickerLayout, ModelRowSpec,
+    icon, menu_row, menu_surface, model_switcher_card, model_switcher_notice_footer,
+    model_switcher_rail_tab, model_switcher_row, model_switcher_settings_button, switch, ModelChip,
+    ModelRating, ModelSwitcherHeader, ModelSwitcherLayout, ModelSwitcherModel,
 };
 use crate::fm_state::{
     ApprovalMode, EffortLevel, FmState, HostKind, SettingsCategory, ToastNotice, AGENT_TABS,
@@ -14,8 +15,8 @@ use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::render_field_text_content;
 use crate::shell::ArcPiShell;
 use crate::theme::{
-    FmPalette, UiFont as _, FS_11, FS_12, FS_13, FW_STRONG, R_8, R_FULL, SEGMENT_RADIUS, S_12, S_2,
-    S_4, S_6, S_8,
+    FmPalette, FS_11, FS_12, FS_13, FW_STRONG, R_8, R_FULL, SEGMENT_RADIUS, S_12, S_2, S_4, S_6,
+    S_8,
 };
 
 fn agent_brand_color(agent: &str, palette: &FmPalette) -> gpui::Rgba {
@@ -37,6 +38,8 @@ fn close_overlay(this: &mut ArcPiShell) {
     this.fm.new_chat.project_search_focused = false;
 }
 
+type AttachMenuPick = Box<dyn Fn(&mut ArcPiShell, &mut Context<ArcPiShell>) + 'static>;
+
 /// 图 1：左下角「+」按钮附加菜单弹窗。
 pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShell>) -> AnyElement {
     let row = |id: &'static str,
@@ -44,7 +47,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
                label: &'static str,
                hint: Option<&'static str>,
                disabled: bool,
-               on_pick: Box<dyn Fn(&mut ArcPiShell) + 'static>| {
+               on_pick: AttachMenuPick| {
         div()
             .id(id)
             .h(px(32.0))
@@ -64,7 +67,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
                 el.cursor_pointer()
                     .hover(|s| s.bg(palette.wash()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        on_pick(this);
+                        on_pick(this, cx);
                         close_overlay(this);
                         cx.notify();
                     }))
@@ -102,11 +105,8 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             "添加文件或照片...",
             Some("Ctrl+U"),
             false,
-            Box::new(|this| {
-                this.fm.toast = Some(ToastNotice {
-                    message: "文件/照片选择暂未接入".to_owned(),
-                    can_undo: false,
-                });
+            Box::new(|this, cx| {
+                this.open_composer_attachment_picker(false, cx);
             }),
         ))
         .child(row(
@@ -115,11 +115,8 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             "添加文件夹...",
             None,
             false,
-            Box::new(|this| {
-                this.fm.toast = Some(ToastNotice {
-                    message: "目录上下文暂未接入".to_owned(),
-                    can_undo: false,
-                });
+            Box::new(|this, cx| {
+                this.open_composer_attachment_picker(true, cx);
             }),
         ))
         .child(row(
@@ -128,7 +125,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             "添加产物...",
             None,
             false,
-            Box::new(|this| {
+            Box::new(|this, _cx| {
                 this.fm.toast = Some(ToastNotice {
                     message: "产物引用暂未接入".to_owned(),
                     can_undo: false,
@@ -161,7 +158,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             "提及文件",
             Some("@"),
             false,
-            Box::new(|this| {
+            Box::new(|this, _cx| {
                 if this.fm.active_tab().agent.is_some() {
                     this.fm.chat_reply_input.append_text("@");
                     this.fm.chat_reply_focused = true;
@@ -177,7 +174,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             "命令",
             Some("/"),
             false,
-            Box::new(|this| {
+            Box::new(|this, _cx| {
                 if this.fm.active_tab().agent.is_some() {
                     this.fm.chat_reply_input.append_text("/");
                     this.fm.chat_reply_focused = true;
@@ -196,8 +193,26 @@ pub(crate) fn render_approval_menu(
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let current = fm.new_chat.approval;
-    let agent_name = fm.new_chat.agent.clone();
+    let in_active_chat = fm.active_tab().kind == crate::fm_state::TabKind::Workspace
+        && fm.active_tab().agent.is_some();
+    let active_tab_key = fm.active_tab().chat_key().to_owned();
+    let active_thread = fm.chat_threads.get(&active_tab_key);
+    let current = if in_active_chat {
+        active_thread
+            .and_then(|thread| thread.config_permission.or(thread.launch_permission))
+            .map(ApprovalMode::from_permission)
+            .unwrap_or(fm.new_chat.approval)
+    } else {
+        fm.new_chat.approval
+    };
+    let agent_name = if in_active_chat {
+        active_thread
+            .map(|thread| thread.agent_label.clone())
+            .unwrap_or_else(|| fm.new_chat.agent.clone())
+    } else {
+        fm.new_chat.agent.clone()
+    };
+    let key_for_click = active_tab_key.clone();
 
     let render_item = |mode: ApprovalMode, cx: &mut Context<ArcPiShell>| {
         let selected = current == mode;
@@ -219,6 +234,7 @@ pub(crate) fn render_approval_menu(
         } else {
             palette.text_muted()
         };
+        let key_for_click = key_for_click.clone();
         div()
             .id(SharedString::from(format!("nc-appr-opt-{}", mode.label())))
             .w_full()
@@ -237,7 +253,13 @@ pub(crate) fn render_approval_menu(
             .cursor_pointer()
             .when(!selected, |el| el.hover(|s| s.bg(palette.wash())))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.fm.new_chat.approval = mode;
+                let active_chat = this.fm.active_tab().kind == crate::fm_state::TabKind::Workspace
+                    && this.fm.active_tab().agent.is_some();
+                if active_chat {
+                    this.switch_active_permission_mode(&key_for_click, mode.to_permission(), cx);
+                } else {
+                    this.fm.new_chat.approval = mode;
+                }
                 close_overlay(this);
                 cx.notify();
             }))
@@ -394,11 +416,16 @@ pub(crate) fn render_profile_menu(
             if !this.fm.new_chat.model_explicit {
                 if let Some(model) = default_model.clone() {
                     this.fm.new_chat.model_name = model;
-                } else if let Some(first) = MODEL_PRESETS
-                    .iter()
-                    .find(|preset| preset.agent == this.fm.new_chat.agent)
-                {
-                    this.fm.new_chat.model_name = first.model_name.to_owned();
+                } else {
+                    let cached = match this.fm.new_chat.agent.as_str() {
+                        "Codex" => &this.fm.codex_models,
+                        "Pi" => &this.fm.pi_models,
+                        _ => &this.fm.claude_models,
+                    };
+                    this.fm.new_chat.model_name = cached
+                        .first()
+                        .map(|model| model.value.clone())
+                        .unwrap_or_else(|| "default".to_owned());
                 }
             }
             this.fm.overlay = None;
@@ -419,25 +446,256 @@ pub(crate) fn render_profile_menu(
 }
 
 /// 双栏 Agent 与模型切换弹窗（基于 `arcpi-kit` 的 `model_picker_card` 封装）。
+fn fallback_default_model(agent: &str) -> Vec<arcpi_contract::AgentModelInfo> {
+    let description = match agent {
+        "Codex" => "使用 Codex CLI 默认模型（会话启动后加载实时模型列表）",
+        "Pi" => "使用 Pi 当前配置的默认模型（会话启动后加载实时模型列表）",
+        _ => "使用 CLI 默认模型",
+    };
+    vec![arcpi_contract::AgentModelInfo {
+        value: "default".to_owned(),
+        resolved_model: None,
+        display_name: "Default".to_owned(),
+        description: description.to_owned(),
+        supports_effort: false,
+        supported_effort_levels: Vec::new(),
+        supports_fast_mode: false,
+        supports_auto_mode: false,
+    }]
+}
+
+fn fallback_claude_models() -> Vec<arcpi_contract::AgentModelInfo> {
+    let levels = vec![
+        "low".to_owned(),
+        "medium".to_owned(),
+        "high".to_owned(),
+        "xhigh".to_owned(),
+        "max".to_owned(),
+    ];
+    let entry = |value: &str, display: &str, desc: &str| arcpi_contract::AgentModelInfo {
+        value: value.to_owned(),
+        resolved_model: None,
+        display_name: display.to_owned(),
+        description: desc.to_owned(),
+        supports_effort: true,
+        supported_effort_levels: levels.clone(),
+        supports_fast_mode: false,
+        supports_auto_mode: true,
+    };
+    vec![
+        entry(
+            "default",
+            "Default (recommended)",
+            "使用 Claude Code 默认模型",
+        ),
+        entry("opus", "Opus", "能力最强的常规模型"),
+        entry("sonnet", "Sonnet", "能力与速度均衡"),
+        entry("haiku", "Haiku", "最小最快的模型"),
+        entry("fable", "Fable", "超长任务与高难任务"),
+    ]
+}
+
+fn find_model_info<'a>(
+    catalog: &'a [arcpi_contract::AgentModelInfo],
+    model: &str,
+) -> Option<&'a arcpi_contract::AgentModelInfo> {
+    catalog
+        .iter()
+        .find(|info| info.value.eq_ignore_ascii_case(model))
+        .or_else(|| {
+            catalog
+                .iter()
+                .find(|info| info.display_name.eq_ignore_ascii_case(model))
+        })
+        .or_else(|| {
+            let matches: Vec<&arcpi_contract::AgentModelInfo> = catalog
+                .iter()
+                .filter(|info| {
+                    info.resolved_model
+                        .as_deref()
+                        .is_some_and(|resolved| resolved.eq_ignore_ascii_case(model))
+                })
+                .collect();
+            // 多个别名（如 default/opus/sonnet）可能解析到同一实际模型：优先具体模型条目，
+            // 其次默认条目，避免一行选择被多个别名同时命中。
+            matches
+                .iter()
+                .copied()
+                .find(|info| {
+                    info.resolved_model
+                        .as_deref()
+                        .is_some_and(|resolved| resolved.eq_ignore_ascii_case(&info.value))
+                })
+                .or_else(|| {
+                    matches
+                        .iter()
+                        .copied()
+                        .find(|info| info.value.eq_ignore_ascii_case("default"))
+                })
+                .or_else(|| matches.first().copied())
+        })
+}
+
+fn model_matches_live(info: &arcpi_contract::AgentModelInfo, live: &str) -> bool {
+    info.value.eq_ignore_ascii_case(live)
+        || info.display_name.eq_ignore_ascii_case(live)
+        || info
+            .resolved_model
+            .as_deref()
+            .is_some_and(|resolved| resolved.eq_ignore_ascii_case(live))
+}
+
+fn model_capability_chips(info: &arcpi_contract::AgentModelInfo) -> Vec<ModelChip> {
+    let mut chips = Vec::new();
+    let levels: Vec<&'static str> = info
+        .supported_effort_levels
+        .iter()
+        .filter_map(|level| EffortLevel::from_cli(level))
+        .map(EffortLevel::label)
+        .collect();
+    if let (Some(first), Some(last)) = (levels.first(), levels.last()) {
+        chips.push(ModelChip::new(if first == last {
+            format!("Effort {first}")
+        } else {
+            format!("Effort {first}–{last}")
+        }));
+    } else if info.supports_effort {
+        chips.push(ModelChip::new("Effort"));
+    }
+    if info.supports_fast_mode {
+        chips.push(ModelChip::accent("Fast"));
+    }
+    if info.supports_auto_mode {
+        chips.push(ModelChip::new("Auto"));
+    }
+    chips
+}
+
+fn row_display_name(info: &arcpi_contract::AgentModelInfo) -> String {
+    let name = info.display_name.trim();
+    let name = if name.is_empty() { &info.value } else { name };
+    // Claude 的 opus/sonnet/haiku 别名可能都解析到同一个自定义模型：在行首补上别名区分。
+    let is_alias = !info.value.contains('/')
+        && !info.value.eq_ignore_ascii_case("default")
+        && !name.eq_ignore_ascii_case(&info.value)
+        && !name
+            .to_ascii_lowercase()
+            .starts_with(&format!("{} ", info.value.to_ascii_lowercase()));
+    if is_alias {
+        let mut alias_chars = info.value.chars();
+        let alias = match alias_chars.next() {
+            Some(first) => format!("{}{}", first.to_uppercase(), alias_chars.as_str()),
+            None => info.value.clone(),
+        };
+        format!("{alias} · {name}")
+    } else {
+        name.to_owned()
+    }
+}
+
+fn effort_levels_for_info(info: Option<&arcpi_contract::AgentModelInfo>) -> Vec<EffortLevel> {
+    let Some(info) = info else {
+        return EffortLevel::ALL.to_vec();
+    };
+    if info.supported_effort_levels.is_empty() {
+        return if info.supports_effort {
+            EffortLevel::ALL.to_vec()
+        } else {
+            Vec::new()
+        };
+    }
+    let mut levels: Vec<EffortLevel> = info
+        .supported_effort_levels
+        .iter()
+        .filter_map(|level| EffortLevel::from_cli(level))
+        .collect();
+    levels.sort_by_key(|level| match level {
+        EffortLevel::Low => 0,
+        EffortLevel::Medium => 1,
+        EffortLevel::High => 2,
+        EffortLevel::Xhigh => 3,
+        EffortLevel::Max => 4,
+    });
+    levels
+}
+
+fn clamp_effort_to_info(
+    info: &arcpi_contract::AgentModelInfo,
+    current: EffortLevel,
+) -> EffortLevel {
+    let levels = effort_levels_for_info(Some(info));
+    if levels.contains(&current) {
+        return current;
+    }
+    let rank = |level: EffortLevel| match level {
+        EffortLevel::Low => 0,
+        EffortLevel::Medium => 1,
+        EffortLevel::High => 2,
+        EffortLevel::Xhigh => 3,
+        EffortLevel::Max => 4,
+    };
+    levels
+        .iter()
+        .copied()
+        .rev()
+        .find(|level| rank(*level) <= rank(current))
+        .or_else(|| levels.first().copied())
+        .unwrap_or(current)
+}
+
+/// 模型弹窗随可用窗口尺寸自适应：固定部分约 240px（头部/参数/底栏），其余高度留给模型列表滚动。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ModelMenuMetrics {
+    pub width: f32,
+    pub max_list_height: f32,
+    pub height: f32,
+}
+
+pub(crate) fn model_menu_metrics(viewport_width: f32, available_height: f32) -> ModelMenuMetrics {
+    const FIXED_CHROME: f32 = 240.0;
+    let width = 520.0_f32.min((viewport_width - 20.0).max(320.0));
+    let usable_height = available_height.max(200.0);
+    let max_list_height = (usable_height - FIXED_CHROME).clamp(40.0, 286.0);
+    ModelMenuMetrics {
+        width,
+        max_list_height,
+        height: FIXED_CHROME + max_list_height,
+    }
+}
+
 pub(crate) fn render_model_menu(
     fm: &FmState,
     palette: &FmPalette,
+    metrics: ModelMenuMetrics,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
     let in_active_chat = fm.active_tab().kind == crate::fm_state::TabKind::Workspace
         && fm.active_tab().agent.is_some();
     let active_tab_key = fm.active_tab().chat_key().to_owned();
+    let active_thread = fm.chat_threads.get(&active_tab_key);
     let (active_agent, active_model, live_model) = if in_active_chat {
-        let thread = fm.ensure_chat_thread(&active_tab_key);
-        let agent_key = match thread.agent_label.to_ascii_lowercase().as_str() {
-            s if s.contains("codex") => "Codex".to_owned(),
-            s if s.contains("pi") => "Pi".to_owned(),
-            _ => "Claude".to_owned(),
-        };
-        let live = thread.telemetry.live_model.clone();
-        let selected = live
-            .clone()
-            .or(thread.launch_model)
+        let thread = active_thread;
+        let agent_key = thread
+            .map(
+                |thread| match thread.agent_label.to_ascii_lowercase().as_str() {
+                    s if s.contains("codex") => "Codex".to_owned(),
+                    s if s.contains("pi") => "Pi".to_owned(),
+                    _ => "Claude".to_owned(),
+                },
+            )
+            .unwrap_or_else(|| "Claude".to_owned());
+        let live = thread.and_then(|thread| {
+            thread
+                .config_model
+                .clone()
+                .or_else(|| thread.telemetry.live_model.clone())
+        });
+        // 以用户选择的模型别名（launch_model）为准；Claude set_model 返回的是解析后的实际模型，
+        // 不能覆盖用户的别名选择。
+        let selected = thread
+            .and_then(|thread| thread.launch_model.clone())
+            .filter(|model| !model.trim().is_empty())
+            .or_else(|| live.clone())
             .unwrap_or_else(|| fm.new_chat.model_name.clone());
         (agent_key, selected, live)
     } else {
@@ -447,7 +705,108 @@ pub(crate) fn render_model_menu(
             None,
         )
     };
-    let active_effort = fm.new_chat.effort;
+    let mut catalog: Vec<arcpi_contract::AgentModelInfo> = match active_agent.as_str() {
+        "Claude" => {
+            if in_active_chat {
+                active_thread
+                    .map(|thread| thread.model_catalog.clone())
+                    .filter(|models| !models.is_empty())
+                    .unwrap_or_else(|| fm.claude_models.clone())
+            } else {
+                fm.claude_models.clone()
+            }
+        }
+        "Codex" => {
+            if in_active_chat {
+                active_thread
+                    .map(|thread| thread.model_catalog.clone())
+                    .filter(|models| !models.is_empty())
+                    .unwrap_or_else(|| fm.codex_models.clone())
+            } else {
+                fm.codex_models.clone()
+            }
+        }
+        "Pi" => {
+            if in_active_chat {
+                active_thread
+                    .map(|thread| thread.model_catalog.clone())
+                    .filter(|models| !models.is_empty())
+                    .unwrap_or_else(|| fm.pi_models.clone())
+            } else {
+                fm.pi_models.clone()
+            }
+        }
+        _ => Vec::new(),
+    };
+    if catalog.is_empty() {
+        catalog = if active_agent == "Claude" {
+            fallback_claude_models()
+        } else {
+            fallback_default_model(&active_agent)
+        };
+    }
+    let selected_info = find_model_info(&catalog, &active_model);
+    let live_info = live_model
+        .as_deref()
+        .and_then(|m| find_model_info(&catalog, m));
+    let current_info = selected_info.or(live_info);
+    let running_info = selected_info
+        .filter(|info| {
+            live_model
+                .as_deref()
+                .is_some_and(|live| model_matches_live(info, live))
+        })
+        .or(live_info);
+    let active_effort = if in_active_chat {
+        active_thread
+            .and_then(|thread| thread.launch_effort.as_deref())
+            .and_then(EffortLevel::from_cli)
+            .map(|level| match current_info {
+                Some(info) => clamp_effort_to_info(info, level),
+                None => level,
+            })
+            .unwrap_or_else(|| match current_info {
+                Some(info) => clamp_effort_to_info(info, EffortLevel::default()),
+                None => EffortLevel::default(),
+            })
+    } else {
+        let base = fm.new_chat.effort;
+        match current_info {
+            Some(info) => clamp_effort_to_info(info, base),
+            None => base,
+        }
+    };
+    let has_catalog = !catalog.is_empty();
+    let effort_levels = if has_catalog {
+        effort_levels_for_info(current_info)
+    } else if in_active_chat {
+        Vec::new()
+    } else {
+        EffortLevel::ALL.to_vec()
+    };
+    let fast_mode_state = active_thread.and_then(|thread| thread.fast_mode_state.as_deref());
+    let show_fast = if has_catalog {
+        current_info.is_some_and(|info| info.supports_fast_mode)
+            || fast_mode_state.is_some_and(|state| !state.eq_ignore_ascii_case("off"))
+    } else {
+        !in_active_chat && active_agent == "Claude"
+    };
+    let show_ultracode = active_agent == "Claude";
+    let fast_value = if in_active_chat {
+        active_thread
+            .and_then(|thread| thread.launch_fast_mode)
+            .unwrap_or(false)
+    } else {
+        fm.new_chat.fast_mode
+    };
+    let ultracode_value = if in_active_chat {
+        active_thread
+            .and_then(|thread| thread.launch_ultracode)
+            .unwrap_or(false)
+    } else {
+        fm.new_chat.ultracode
+    };
+
     let active_agent_title = AGENT_TABS
         .iter()
         .find(|(k, _)| *k == active_agent)
@@ -455,115 +814,118 @@ pub(crate) fn render_model_menu(
         .unwrap_or("Claude Code");
     let active_accent = agent_brand_color(&active_agent, palette);
 
-    let models: Vec<_> = MODEL_PRESETS
-        .iter()
-        .copied()
-        .filter(|m| m.agent == active_agent)
-        .collect();
+    let selected_label = selected_info
+        .map(row_display_name)
+        .unwrap_or_else(|| active_model.clone());
+    let header_subtitle = if in_active_chat {
+        format!("当前：{selected_label}")
+    } else {
+        format!("新会话将使用：{selected_label}")
+    };
+    let header_meta = format!("{} 个模型", catalog.len());
 
     let rail_tabs: Vec<AnyElement> = AGENT_TABS
         .into_iter()
         .map(|(agent_key, _)| {
             let is_active = active_agent == agent_key;
             let color = agent_brand_color(agent_key, palette);
-            div()
-                .relative()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(is_active, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .w(px(2.5))
-                            .h(px(18.0))
-                            .rounded_r(px(R_FULL))
-                            .bg(color),
-                    )
-                })
-                .child(
-                    div()
-                        .id(SharedString::from(format!("nc-agent-tab-{agent_key}")))
-                        .size(px(34.0))
-                        .rounded(px(R_8))
-                        .bg(if is_active {
-                            palette.wash_strong()
-                        } else {
-                            palette.clear().into()
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(!is_active, |el| el.hover(|s| s.bg(palette.wash())))
-                        .when(!in_active_chat, |el| {
-                            el.on_click(cx.listener(move |this, _, _, cx| {
-                                this.fm.new_chat.agent = agent_key.to_owned();
-                                this.fm.new_chat.model_explicit = false;
-                                this.fm.new_chat.profile_id = None;
-                                if let Some(first) =
-                                    MODEL_PRESETS.iter().find(|p| p.agent == agent_key)
-                                {
-                                    this.fm.new_chat.model_name = first.model_name.to_owned();
-                                }
-                                cx.notify();
-                            }))
-                        })
-                        .child(
-                            svg()
-                                .path(agent_icon_path(agent_key))
-                                .size(px(16.0))
-                                .text_color(if in_active_chat && !is_active {
-                                    palette.text_disabled()
-                                } else {
-                                    color
-                                }),
-                        ),
-                )
-                .into_any_element()
+            let catalog_values: Vec<String> = match agent_key {
+                "Claude" => fm.claude_models.iter().map(|m| m.value.clone()).collect(),
+                "Codex" => fm.codex_models.iter().map(|m| m.value.clone()).collect(),
+                "Pi" => fm.pi_models.iter().map(|m| m.value.clone()).collect(),
+                _ => Vec::new(),
+            };
+            let default_model = catalog_values
+                .iter()
+                .find(|value| value.eq_ignore_ascii_case("default"))
+                .cloned()
+                .or_else(|| catalog_values.first().cloned())
+                .unwrap_or_else(|| "default".to_owned());
+            let tab = model_switcher_rail_tab(
+                format!("nc-agent-tab-{agent_key}"),
+                agent_icon_path(agent_key),
+                color,
+                is_active,
+                palette,
+            );
+            let tab = if in_active_chat && is_active {
+                tab
+            } else {
+                let model_for_agent = default_model.clone();
+                tab.on_click(cx.listener(move |this, _, _, cx| {
+                    if in_active_chat {
+                        // 当前会话已绑定 Agent，切换 Agent 时新建对应 Agent 的对话草稿。
+                        this.switch_agent_from_picker(agent_key, cx);
+                        return;
+                    }
+                    this.fm.new_chat.agent = agent_key.to_owned();
+                    this.fm.new_chat.model_explicit = false;
+                    this.fm.new_chat.profile_id = None;
+                    this.fm.new_chat.model_name = model_for_agent.clone();
+                    cx.notify();
+                }))
+            };
+            tab.into_any_element()
         })
         .collect();
 
-    let settings_btn = div()
-        .id("nc-agent-settings")
-        .size(px(32.0))
-        .rounded(px(R_8))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(|s| s.bg(palette.wash()))
+    let settings_btn = model_switcher_settings_button(palette)
         .on_click(cx.listener(|this, _, _, cx| {
             close_overlay(this);
             this.fm.settings.active = SettingsCategory::Agents;
             this.fm.open_settings_page();
             cx.notify();
         }))
-        .child(icon(LucideIcon::Settings, 15.0, palette.text_subtle()))
         .into_any_element();
 
-    let rows: Vec<AnyElement> = models
-        .into_iter()
-        .map(|preset| {
-            let selected = preset.model_name == active_model;
+    let active_key_for_rows = active_tab_key.clone();
+    let active_agent_for_rows = active_agent.clone();
+    let icon_for_rows = agent_icon_path(&active_agent);
+    let rows: Vec<AnyElement> = catalog
+        .iter()
+        .map(|info| {
+            let model_value = info.value.clone();
+            let display_name = row_display_name(info);
+            let desc = if info.description.trim().is_empty() {
+                info.resolved_model
+                    .clone()
+                    .unwrap_or_else(|| display_name.clone())
+            } else {
+                info.description.clone()
+            };
+            let selected =
+                selected_info.is_some_and(|sel| sel.value.eq_ignore_ascii_case(&info.value));
             let is_running = in_active_chat
-                && live_model
-                    .as_deref()
-                    .is_some_and(|lm| lm.eq_ignore_ascii_case(preset.model_name));
-            model_option_row(
-                ModelRowSpec {
-                    id: SharedString::from(format!("nc-model-opt-{}", preset.model_name)),
-                    name: SharedString::from(preset.model_name),
-                    desc: SharedString::from(preset.desc),
-                    icon_path: agent_icon_path(preset.agent),
-                    accent: active_accent,
-                    selected,
-                    running_badge: is_running,
+                && running_info.is_some_and(|run| run.value.eq_ignore_ascii_case(&info.value));
+            let rating = MODEL_PRESETS
+                .iter()
+                .find(|preset| {
+                    preset.agent == active_agent_for_rows
+                        && (preset.model_name.eq_ignore_ascii_case(&info.value)
+                            || info
+                                .resolved_model
+                                .as_deref()
+                                .is_some_and(|r| preset.model_name.eq_ignore_ascii_case(r)))
+                })
+                .map(|preset| ModelRating {
                     speed: preset.speed,
                     quality: preset.quality,
                     cost: preset.cost,
+                });
+            let key_click = active_key_for_rows.clone();
+            let agent_click = active_agent_for_rows.clone();
+            let info_click = info.clone();
+            model_switcher_row(
+                ModelSwitcherModel {
+                    id: SharedString::from(format!("nc-model-opt-{model_value}")),
+                    name: SharedString::from(display_name),
+                    description: SharedString::from(desc),
+                    icon_path: icon_for_rows,
+                    accent: active_accent,
+                    selected,
+                    running: is_running,
+                    chips: model_capability_chips(info),
+                    rating,
                 },
                 palette,
             )
@@ -571,15 +933,16 @@ pub(crate) fn render_model_menu(
                 let is_chat = this.fm.active_tab().kind == crate::fm_state::TabKind::Workspace
                     && this.fm.active_tab().agent.is_some();
                 if is_chat {
-                    let key = this.fm.active_tab().chat_key().to_owned();
-                    this.switch_active_chat_model(&key, preset.model_name, cx);
+                    this.switch_active_chat_model(&key_click, &info_click.value, cx);
                 } else {
-                    if this.fm.new_chat.agent != preset.agent {
+                    if this.fm.new_chat.agent != agent_click {
                         this.fm.new_chat.profile_id = None;
                     }
-                    this.fm.new_chat.agent = preset.agent.to_owned();
-                    this.fm.new_chat.model_name = preset.model_name.to_owned();
+                    this.fm.new_chat.agent = agent_click.clone();
+                    this.fm.new_chat.model_name = info_click.value.clone();
                     this.fm.new_chat.model_explicit = true;
+                    this.fm.new_chat.effort =
+                        clamp_effort_to_info(&info_click, this.fm.new_chat.effort);
                     cx.notify();
                 }
             }))
@@ -587,209 +950,272 @@ pub(crate) fn render_model_menu(
         })
         .collect();
 
-    let footer: AnyElement = if in_active_chat {
-        model_picker_notice_footer(
-            live_model.as_deref(),
-            "活跃会话切换将下发 set_model（未启动则下次生效）",
-            palette,
-        )
-    } else {
-        div()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .px(px(14.0))
-                    .pt(px(10.0))
-                    .pb(px(S_8))
-                    .flex()
-                    .flex_col()
-                    .gap(px(S_6))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(FS_12))
-                                    .font_weight(FW_STRONG)
-                                    .text_color(palette.text_muted())
-                                    .child("Effort"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(FS_12))
-                                    .text_color(palette.text_subtle())
-                                    .child(active_effort.label()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .p(px(S_2))
-                            .rounded(px(R_8))
-                            .bg(palette.segment_track())
-                            .flex()
-                            .items_center()
-                            .gap(px(S_2))
-                            .children(EffortLevel::ALL.into_iter().map(|lvl| {
-                                let on = lvl == active_effort;
-                                let mut item = div()
-                                    .id(SharedString::from(format!("nc-effort-{}", lvl.label())))
-                                    .flex_1()
-                                    .h(px(26.0))
-                                    .rounded(px(SEGMENT_RADIUS))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(FS_12))
-                                    .font_weight(if on {
-                                        FW_STRONG
+    let effort_switch_key = active_tab_key.clone();
+    let mut controls: Vec<AnyElement> = Vec::new();
+    if !effort_levels.is_empty() {
+        controls.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(S_6))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_6))
+                                .child(icon(LucideIcon::Brain, 13.0, palette.text_subtle()))
+                                .child(
+                                    div()
+                                        .text_size(px(FS_12))
+                                        .font_weight(FW_STRONG)
+                                        .text_color(palette.text_muted())
+                                        .child("Effort"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px(px(S_6))
+                                .py(px(1.0))
+                                .rounded(px(R_FULL))
+                                .bg(palette.wash())
+                                .text_size(px(FS_11))
+                                .font_weight(FW_STRONG)
+                                .text_color(active_accent)
+                                .child(active_effort.label()),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .p(px(S_2))
+                        .rounded(px(R_8))
+                        .bg(palette.segment_track())
+                        .flex()
+                        .items_center()
+                        .gap(px(S_2))
+                        .children(effort_levels.into_iter().map(|lvl| {
+                            let on = lvl == active_effort;
+                            let key_for_click = effort_switch_key.clone();
+                            let mut item = div()
+                                .id(SharedString::from(format!("nc-effort-{}", lvl.label())))
+                                .flex_1()
+                                .h(px(26.0))
+                                .rounded(px(SEGMENT_RADIUS))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(FS_12))
+                                .font_weight(if on {
+                                    FW_STRONG
+                                } else {
+                                    gpui::FontWeight::NORMAL
+                                })
+                                .text_color(if on {
+                                    palette.text()
+                                } else {
+                                    palette.text_muted()
+                                })
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let is_chat = this.fm.active_tab().kind
+                                        == crate::fm_state::TabKind::Workspace
+                                        && this.fm.active_tab().agent.is_some();
+                                    if is_chat {
+                                        this.switch_active_effort(
+                                            &key_for_click,
+                                            Some(lvl.cli_value().to_owned()),
+                                            cx,
+                                        );
                                     } else {
-                                        gpui::FontWeight::NORMAL
-                                    })
-                                    .text_color(if on {
-                                        palette.text()
-                                    } else {
-                                        palette.text_muted()
-                                    })
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         this.fm.new_chat.effort = lvl;
                                         cx.notify();
-                                    }))
-                                    .child(lvl.label());
-                                if on {
-                                    item = item
-                                        .bg(palette.segment_thumb())
-                                        .shadow(palette.elev_thumb());
-                                } else {
-                                    item = item
-                                        .hover(|s| s.bg(palette.wash()).text_color(palette.text()));
-                                }
-                                item
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .px(px(14.0))
-                    .pb(px(10.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(S_12))
-                    .child(
-                        div()
-                            .flex_1()
-                            .px(px(S_6))
-                            .py(px(4.0))
-                            .rounded(px(R_8))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(S_6))
-                            .hover(|s| s.bg(palette.wash()))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(S_6))
-                                    .text_size(px(FS_12))
-                                    .text_color(palette.text())
-                                    .child(icon(LucideIcon::Cpu, 13.0, palette.text_subtle()))
-                                    .child("Fast mode"),
-                            )
-                            .child(
-                                switch("nc-fast-mode", fm.new_chat.fast_mode, palette).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.fm.new_chat.fast_mode = !this.fm.new_chat.fast_mode;
-                                        cx.notify();
-                                    }),
-                                ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .px(px(S_6))
-                            .py(px(4.0))
-                            .rounded(px(R_8))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(S_6))
-                            .hover(|s| s.bg(palette.wash()))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(S_6))
-                                    .text_size(px(FS_12))
-                                    .text_color(palette.text())
-                                    .child(icon(LucideIcon::Radio, 13.0, palette.text_subtle()))
-                                    .child("Ultracode"),
-                            )
-                            .child(
-                                switch("nc-ultracode", fm.new_chat.ultracode, palette).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.fm.new_chat.ultracode = !this.fm.new_chat.ultracode;
-                                        cx.notify();
-                                    }),
-                                ),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(palette.line())
-                    .px(px(14.0))
-                    .py(px(8.0))
-                    .bg(palette.surface())
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(S_8))
-                    .child(
-                        div()
-                            .ui_font()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(FS_12))
-                            .text_color(palette.text_subtle())
-                            .truncate()
-                            .child(fm.new_chat.active_model_desc()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(S_4))
-                            .child(keycap("↑↓", palette))
-                            .child(keycap("↵", palette)),
-                    ),
-            )
-            .into_any_element()
-    };
+                                    }
+                                }))
+                                .child(lvl.label());
+                            if on {
+                                item = item
+                                    .bg(palette.segment_thumb())
+                                    .shadow(palette.elev_thumb());
+                            } else {
+                                item =
+                                    item.hover(|s| s.bg(palette.wash()).text_color(palette.text()));
+                            }
+                            item
+                        })),
+                )
+                .into_any_element(),
+        );
+    }
 
-    let mode_badge = if in_active_chat {
-        Some((SharedString::from("实时 / 下次生效"), palette.text_subtle()))
+    let fast_key = active_tab_key.clone();
+    let ultra_key = active_tab_key.clone();
+    let mut toggles: Vec<AnyElement> = Vec::new();
+    if show_fast {
+        toggles.push(
+            div()
+                .flex_1()
+                .px(px(10.0))
+                .py(px(S_8))
+                .rounded(px(R_8))
+                .bg(palette.wash())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(S_8))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_6))
+                                .text_size(px(FS_12))
+                                .font_weight(FW_STRONG)
+                                .text_color(palette.text())
+                                .child(icon(LucideIcon::Cpu, 13.0, palette.text_subtle()))
+                                .child("Fast mode"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FS_11))
+                                .text_color(palette.text_subtle())
+                                .truncate()
+                                .child("优先速度通道"),
+                        ),
+                )
+                .child(
+                    switch("nc-fast-mode", fast_value, palette).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let is_chat = this.fm.active_tab().kind
+                                == crate::fm_state::TabKind::Workspace
+                                && this.fm.active_tab().agent.is_some();
+                            if is_chat {
+                                this.switch_active_fast_mode(&fast_key, !fast_value, cx);
+                            } else {
+                                this.fm.new_chat.fast_mode = !this.fm.new_chat.fast_mode;
+                                cx.notify();
+                            }
+                        },
+                    )),
+                )
+                .into_any_element(),
+        );
+    }
+    if show_ultracode {
+        toggles.push(
+            div()
+                .flex_1()
+                .px(px(10.0))
+                .py(px(S_8))
+                .rounded(px(R_8))
+                .bg(palette.wash())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(S_8))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_6))
+                                .text_size(px(FS_12))
+                                .font_weight(FW_STRONG)
+                                .text_color(palette.text())
+                                .child(icon(LucideIcon::Radio, 13.0, palette.text_subtle()))
+                                .child("Ultracode"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FS_11))
+                                .text_color(palette.text_subtle())
+                                .truncate()
+                                .child("最高强度推理"),
+                        ),
+                )
+                .child(
+                    switch("nc-ultracode", ultracode_value, palette).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let is_chat = this.fm.active_tab().kind
+                                == crate::fm_state::TabKind::Workspace
+                                && this.fm.active_tab().agent.is_some();
+                            if is_chat {
+                                this.switch_active_ultracode(&ultra_key, !ultracode_value, cx);
+                            } else {
+                                this.fm.new_chat.ultracode = !this.fm.new_chat.ultracode;
+                                cx.notify();
+                            }
+                        },
+                    )),
+                )
+                .into_any_element(),
+        );
+    }
+    if !toggles.is_empty() {
+        controls.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S_8))
+                .children(toggles)
+                .into_any_element(),
+        );
+    }
+
+    let notice = if in_active_chat {
+        "切换模型将实时下发到当前会话"
     } else {
-        Some((SharedString::from("新会话默认"), active_accent))
+        "新会话将使用所选模型与参数"
     };
+    let detail = if in_active_chat {
+        live_model
+            .clone()
+            .or_else(|| selected_info.map(|info| info.display_name.clone()))
+            .map(SharedString::from)
+    } else {
+        None
+    };
+    let footer = model_switcher_notice_footer(notice, detail, true, palette);
 
-    model_picker_card(
-        ModelPickerLayout {
-            width: 456.0,
-            agent_title: SharedString::from(active_agent_title),
-            mode_badge,
+    let mode_badge = Some((
+        SharedString::from(if in_active_chat {
+            "实时配置"
+        } else {
+            "新会话默认"
+        }),
+        active_accent,
+    ));
+
+    model_switcher_card(
+        ModelSwitcherLayout {
+            width: metrics.width,
+            header: ModelSwitcherHeader {
+                title: SharedString::from(active_agent_title),
+                accent: active_accent,
+                badge: mode_badge,
+                subtitle: Some(SharedString::from(header_subtitle)),
+                meta: Some(SharedString::from(header_meta)),
+            },
             rail_tabs,
             settings_btn,
             rows,
+            controls,
             footer,
+            max_list_height: metrics.max_list_height,
         },
         palette,
     )

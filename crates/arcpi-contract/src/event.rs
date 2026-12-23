@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::command::PermissionMode;
 use crate::ids::SessionId;
 use crate::status::ApprovalDecision;
 
@@ -25,6 +26,20 @@ pub enum ApprovalKind {
 pub struct ApprovalOption {
     pub decision: ApprovalDecision,
     pub label: String,
+}
+
+/// 会话实时可选的模型信息（来自 Claude Code `initialize` / `list_models` 的 `models`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentModelInfo {
+    pub value: String,
+    pub resolved_model: Option<String>,
+    pub display_name: String,
+    pub description: String,
+    pub supports_effort: bool,
+    pub supported_effort_levels: Vec<String>,
+    pub supports_fast_mode: bool,
+    pub supports_auto_mode: bool,
 }
 
 /// 单个模型的累计用量快照（对应 Claude Code `modelUsage[model]` / `cost-state`）。
@@ -130,5 +145,13 @@ pub enum AgentEvent {
     ProcessExited {
         exit_code: Option<i32>,
         stderr_summary: Option<String>,
+    },
+    /// 会话实时配置（模型目录、当前模型、权限模式、Fast 状态、CLI 版本）。
+    SessionConfig {
+        models: Vec<AgentModelInfo>,
+        current_model: Option<String>,
+        permission_mode: Option<PermissionMode>,
+        fast_mode_state: Option<String>,
+        claude_code_version: Option<String>,
     },
 }

@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use arcpi_contract::{
-    AgentKind, AppError, AppErrorCode, AppResult, PinState, ProfileId, SessionId, SessionStatus,
-    SpaceId,
+    AgentKind, AppError, AppErrorCode, AppResult, MessageId, PinState, ProfileId, SessionId,
+    SessionStatus, SpaceId,
 };
 use rusqlite::{params, OptionalExtension, Row};
 
@@ -50,7 +50,8 @@ impl AppCore {
         cwd: &str,
     ) -> AppResult<SessionRecord> {
         let trimmed_cwd = cwd.trim();
-        if trimmed_cwd.is_empty() || !Path::new(trimmed_cwd).is_dir() {
+        let is_wsl_unc = arcpi_contract::wsl_target_for_path(trimmed_cwd).is_some();
+        if trimmed_cwd.is_empty() || (!is_wsl_unc && !Path::new(trimmed_cwd).is_dir()) {
             return Err(AppError::new(
                 AppErrorCode::SessionCwdNotFound,
                 "工作目录不存在",
@@ -113,6 +114,86 @@ impl AppCore {
             .map_err(|e| db_err("写入会话失败", e))?;
 
         Ok(record)
+    }
+
+    /// 从源会话复制前 `max_assistant_messages` 条助手消息及其前置用户消息，创建新的可续聊分叉会话。
+    pub fn fork_session_at_assistant(
+        &mut self,
+        source_session_id: &SessionId,
+        title: &str,
+        max_assistant_messages: usize,
+    ) -> AppResult<SessionRecord> {
+        if max_assistant_messages == 0 {
+            return Err(AppError::new(
+                AppErrorCode::InputEmpty,
+                "没有可复制的助手消息",
+            ));
+        }
+        let source = self
+            .get_session(source_session_id)?
+            .ok_or_else(|| AppError::new(AppErrorCode::SessionStatusInvalid, "源会话不存在"))?;
+        let target =
+            self.create_session(&source.space_id, &source.profile_id, title, &source.cwd)?;
+        let rows: Vec<(String, String, String, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT role, content, thinking, status FROM messages WHERE session_id = ?1 ORDER BY seq ASC",
+                )
+                .map_err(|e| db_err("准备读取源会话消息失败", e))?;
+            let mapped = stmt
+                .query_map(params![source_session_id.as_str()], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(|e| db_err("读取源会话消息失败", e))?;
+            mapped
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| db_err("映射源会话消息失败", e))?
+        };
+
+        let mut seq = 0i64;
+        let mut assistant_seen = 0usize;
+        for (role, content, thinking, status) in rows {
+            if role == "user" && assistant_seen >= max_assistant_messages {
+                break;
+            }
+            if role == "assistant" {
+                if assistant_seen >= max_assistant_messages {
+                    break;
+                }
+                assistant_seen += 1;
+            }
+            seq += 1;
+            let status = if role == "assistant" && status == "streaming" {
+                "interrupted".to_owned()
+            } else {
+                status
+            };
+            let now = now_unix_ms();
+            self.conn
+                .execute(
+                    "INSERT INTO messages (id, session_id, seq, role, content, thinking, status, client_msg_id, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9)",
+                    params![
+                        MessageId::new_v7().as_str(),
+                        target.id.as_str(),
+                        seq,
+                        role,
+                        content,
+                        thinking,
+                        status,
+                        now,
+                        now,
+                    ],
+                )
+                .map_err(|e| db_err("复制分叉会话消息失败", e))?;
+        }
+        Ok(target)
     }
 
     pub fn get_session(&self, session_id: &SessionId) -> AppResult<Option<SessionRecord>> {
@@ -216,6 +297,43 @@ impl AppCore {
                 params![new_title.trim(), now_unix_ms(), session_id.as_str()],
             )
             .map_err(|e| db_err("重命名会话失败", e))?;
+        Ok(())
+    }
+
+    /// 在现有会话上切换 Agent 类型：保留已落盘消息与同一会话 ID，清空旧 Agent 的外部会话 ID，
+    /// 使下一次发送由新 Agent 以继承的对话上下文开启新线程。
+    pub fn switch_session_agent(
+        &mut self,
+        session_id: &SessionId,
+        agent_kind: AgentKind,
+        profile_id: Option<&ProfileId>,
+    ) -> AppResult<()> {
+        let now = now_unix_ms();
+        let updated = if let Some(profile_id) = profile_id {
+            self.conn.execute(
+                "UPDATE sessions SET agent_kind = ?1, profile_id = ?2, external_session_id = NULL, last_error = NULL, updated_at = ?3
+                 WHERE id = ?4 AND deleted_at IS NULL",
+                params![
+                    agent_kind.as_str(),
+                    profile_id.as_str(),
+                    now,
+                    session_id.as_str()
+                ],
+            )
+        } else {
+            self.conn.execute(
+                "UPDATE sessions SET agent_kind = ?1, external_session_id = NULL, last_error = NULL, updated_at = ?2
+                 WHERE id = ?3 AND deleted_at IS NULL",
+                params![agent_kind.as_str(), now, session_id.as_str()],
+            )
+        }
+        .map_err(|e| db_err("切换会话 Agent 失败", e))?;
+        if updated == 0 {
+            return Err(AppError::new(
+                AppErrorCode::SessionStatusInvalid,
+                "会话不存在或已删除",
+            ));
+        }
         Ok(())
     }
 
@@ -326,6 +444,151 @@ mod tests {
         let restored = core.get_session(&s.id).expect("get").expect("exists");
         assert!(restored.archived_at.is_none());
         assert_eq!(restored.pin_state, PinState::Pinned);
+    }
+
+    #[test]
+    fn create_session_accepts_wsl_unc_cwd_and_persists_it() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let wsl_cwd = r"\\wsl.localhost\Ubuntu-24.04\home\dev\arcpi";
+        let space = core
+            .create_space("wsl-arcpi", wsl_cwd, "#6366f1", None)
+            .expect("wsl space");
+        let profile = core
+            .create_profile(
+                AgentKind::Claude,
+                "Claude",
+                "claude",
+                None,
+                PermissionMode::Manual,
+                vec![],
+            )
+            .expect("profile");
+        let session = core
+            .create_session(&space.id, &profile.id, "wsl-session", wsl_cwd)
+            .expect("create wsl session");
+        assert_eq!(session.cwd, wsl_cwd);
+        let reloaded = core
+            .get_session(&session.id)
+            .expect("get")
+            .expect("session persisted");
+        assert_eq!(reloaded.cwd, wsl_cwd);
+    }
+
+    #[test]
+    fn switch_session_agent_preserves_messages_and_clears_external_id() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = std::env::current_dir()
+            .expect("cwd")
+            .to_string_lossy()
+            .into_owned();
+        let space = core
+            .create_space("arcpi", &cwd, "#6366f1", None)
+            .expect("space");
+        let claude = core
+            .create_profile(
+                AgentKind::Claude,
+                "Claude",
+                "claude",
+                None,
+                PermissionMode::Manual,
+                vec![],
+            )
+            .expect("claude profile");
+        let codex = core
+            .create_profile(
+                AgentKind::Codex,
+                "Codex",
+                "codex",
+                None,
+                PermissionMode::Manual,
+                vec![],
+            )
+            .expect("codex profile");
+        let session = core
+            .create_session(&space.id, &claude.id, "继承对话", &cwd)
+            .expect("session");
+        core.append_user_message(&session.id, "u1", "第一轮")
+            .expect("append user");
+        core.set_session_external_id(&session.id, "claude-ext-id")
+            .expect("set external id");
+
+        core.switch_session_agent(&session.id, AgentKind::Codex, Some(&codex.id))
+            .expect("switch agent");
+        let reloaded = core
+            .get_session(&session.id)
+            .expect("get")
+            .expect("session exists");
+        assert_eq!(reloaded.agent_kind, AgentKind::Codex);
+        assert_eq!(reloaded.profile_id, codex.id);
+        assert!(reloaded.external_session_id.is_none());
+        let messages = core
+            .list_messages_page(&session.id, None, 20)
+            .expect("messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "第一轮");
+    }
+
+    #[test]
+    fn fork_session_at_assistant_copies_prefix_and_stays_continuable() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = std::env::current_dir()
+            .expect("cwd")
+            .to_string_lossy()
+            .into_owned();
+        let space = core
+            .create_space("arcpi", &cwd, "#6366f1", None)
+            .expect("space");
+        let profile = core
+            .create_profile(
+                AgentKind::Claude,
+                "Claude",
+                "claude",
+                None,
+                PermissionMode::Manual,
+                vec![],
+            )
+            .expect("profile");
+        let source = core
+            .create_session(&space.id, &profile.id, "原会话", &cwd)
+            .expect("session");
+        core.append_user_message(&source.id, "u1", "第一轮")
+            .expect("u1");
+        let a1 = core.begin_assistant_message(&source.id).expect("a1");
+        core.flush_assistant_message(&a1.id, "回复一", "", "complete")
+            .expect("flush a1");
+        core.append_user_message(&source.id, "u2", "第二轮")
+            .expect("u2");
+        let a2 = core.begin_assistant_message(&source.id).expect("a2");
+        core.flush_assistant_message(&a2.id, "回复二", "", "complete")
+            .expect("flush a2");
+
+        let forked = core
+            .fork_session_at_assistant(&source.id, "原会话 (分叉)", 1)
+            .expect("fork");
+        assert_eq!(forked.space_id, space.id);
+        assert_eq!(forked.profile_id, profile.id);
+        assert_eq!(forked.status, SessionStatus::Idle);
+        assert!(forked.external_session_id.is_none());
+
+        let messages = core
+            .list_messages_page(&forked.id, None, 50)
+            .expect("forked messages");
+        let texts: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(texts, vec!["第一轮", "回复一"]);
+
+        // 分叉会话可继续写入并保持独立
+        core.append_user_message(&forked.id, "u3", "分叉后的第三轮")
+            .expect("u3 in fork");
+        let source_count = core
+            .list_messages_page(&source.id, None, 50)
+            .expect("source messages")
+            .len();
+        assert_eq!(source_count, 4);
+        let fork_count = core
+            .list_messages_page(&forked.id, None, 50)
+            .expect("fork messages")
+            .len();
+        assert_eq!(fork_count, 3);
     }
 
     #[test]

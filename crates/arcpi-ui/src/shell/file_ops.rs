@@ -2,13 +2,15 @@
 
 use crate::fm_state::{RightPanelMode, ToastNotice};
 use crate::shell::ArcPiShell;
-use gpui::{ClipboardItem, Context};
+use gpui::{ClipboardItem, Context, PathPromptOptions};
 use std::path::PathBuf;
 
 impl ArcPiShell {
     pub(crate) fn open_path_in_right_terminal(&mut self, dir: String, cx: &mut Context<Self>) {
         self.fm.set_right_panel_mode(RightPanelMode::Terminal);
-        let target = if PathBuf::from(&dir).is_dir() {
+        let target = if PathBuf::from(&dir).is_dir()
+            || arcpi_contract::wsl_target_for_path(&dir).is_some()
+        {
             dir
         } else {
             PathBuf::from(&dir)
@@ -45,7 +47,7 @@ impl ArcPiShell {
 
     pub(crate) fn open_path_in_right_files(&mut self, path: String, cx: &mut Context<Self>) {
         let path_buf = PathBuf::from(&path);
-        let dir = if path_buf.is_dir() {
+        let dir = if path_buf.is_dir() || arcpi_contract::wsl_target_for_path(&path).is_some() {
             path
         } else {
             path_buf
@@ -124,6 +126,129 @@ impl ArcPiShell {
             Err(err) => {
                 self.fm.toast = Some(ToastNotice {
                     message: format!("数据库备份失败：{}", err.message),
+                    can_undo: false,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    /// 打开系统文件/文件夹选择器并向 Composer 追加附件（支持多选）。
+    pub(crate) fn open_composer_attachment_picker(
+        &mut self,
+        directories: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: !directories,
+            directories,
+            multiple: true,
+            prompt: Some(if directories {
+                "选择要添加的文件夹".into()
+            } else {
+                "选择要添加的文件或照片".into()
+            }),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let _ = this.update(cx, |shell, cx| {
+                let mut added = 0usize;
+                for path in paths {
+                    let id = shell.fm.next_id;
+                    shell.fm.next_id += 1;
+                    let label = crate::composer_extras::attachment_label(&path);
+                    let is_image =
+                        path.extension()
+                            .and_then(|ext| ext.to_str())
+                            .is_some_and(|ext| {
+                                matches!(
+                                    ext.to_ascii_lowercase().as_str(),
+                                    "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+                                )
+                            });
+                    shell.fm.composer_attachments.push(
+                        crate::composer_extras::ComposerAttachment {
+                            id,
+                            label,
+                            path,
+                            is_image,
+                        },
+                    );
+                    added += 1;
+                }
+                shell.fm.toast = Some(ToastNotice {
+                    message: if added > 0 {
+                        format!("已添加 {added} 个附件")
+                    } else {
+                        "未选择附件".to_owned()
+                    },
+                    can_undo: false,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 将指定会话导出为 Markdown 文件并提示保存路径（`%LOCALAPPDATA%\ArcPi\exports`）。
+    pub(crate) fn export_chat_markdown_for_tab(&mut self, tab_key: &str, cx: &mut Context<Self>) {
+        let Some(thread) = self.fm.chat_threads.get(tab_key) else {
+            self.fm.toast = Some(ToastNotice {
+                message: "当前没有可导出的会话内容".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        };
+        if thread.items.is_empty() {
+            self.fm.toast = Some(ToastNotice {
+                message: "当前会话暂无可导出消息".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        }
+        let title = self
+            .fm
+            .tabs
+            .iter()
+            .find(|tab| tab.chat_key() == tab_key)
+            .and_then(|tab| tab.path.rsplit('/').next())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("会话")
+            .to_owned();
+        let agent = if thread.agent_label.trim().is_empty() {
+            "Agent".to_owned()
+        } else {
+            thread.agent_label.clone()
+        };
+        let markdown = crate::chat_export::export_thread_markdown(&title, &agent, &thread.items);
+        let dir = crate::settings_extras::arcpi_app_dir().join("exports");
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            self.fm.toast = Some(ToastNotice {
+                message: format!("创建导出目录失败：{err}"),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let dest = dir.join(format!("arcpi-chat-{stamp}.md"));
+        match std::fs::write(&dest, markdown) {
+            Ok(()) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("已导出会话 Markdown：{}", dest.display()),
+                    can_undo: false,
+                });
+            }
+            Err(err) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("导出会话 Markdown 失败：{err}"),
                     can_undo: false,
                 });
             }

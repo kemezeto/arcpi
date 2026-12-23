@@ -1,4 +1,6 @@
-//! 结构化决策卡片（借鉴 Kettu `decision-card.tsx`）：支持 `AskUserQuestion` 多选项与方案审批。
+//! 结构化决策卡片（借鉴 Kettu `decision-card.tsx`）：支持 `AskUserQuestion` 多问题多选项与方案审批。
+
+use std::collections::{BTreeMap, HashMap};
 
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
 
@@ -82,24 +84,153 @@ pub fn option_letter(idx: usize) -> char {
     b as char
 }
 
-/// 渲染结构化多选项决策卡片（选中项高亮并回传给 `respond_to_approval_with_feedback`）。
+/// 根据每题已选下标生成回传反馈：
+/// - 单问题回传选中项 label（兼容 Pi `select` 的 `{value}` 语义）；
+/// - 多问题回传 JSON 对象 `{ "问题": "选项" }`（Claude `AskUserQuestion` 的 `answers` 形状）。
+pub fn decision_feedback(
+    questions: &[DecisionQuestion],
+    selections: &HashMap<usize, usize>,
+) -> Option<String> {
+    if questions.is_empty() {
+        return None;
+    }
+    let mut answers: Vec<(String, String)> = Vec::with_capacity(questions.len());
+    for (qi, question) in questions.iter().enumerate() {
+        let oi = *selections.get(&qi)?;
+        let option = question.options.get(oi)?;
+        answers.push((question.question.clone(), option.label.clone()));
+    }
+    if answers.len() == 1 {
+        answers.into_iter().next().map(|(_, label)| label)
+    } else {
+        let map: BTreeMap<String, String> = answers.into_iter().collect();
+        serde_json::to_string(&map).ok()
+    }
+}
+
+/// 渲染结构化多选项决策卡片（支持多问题逐题选择，一次确认后回传给 `respond_to_approval_with_feedback`）。
 pub fn render_decision_card(
     tab_key: &str,
     req: &PendingApproval,
     questions: &[DecisionQuestion],
-    selected_idx: Option<usize>,
+    selections: Option<&HashMap<usize, usize>>,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let first = &questions[0];
     let req_id_ok = req.external_request_id.clone();
     let req_id_no = req.external_request_id.clone();
     let tab_ok = tab_key.to_owned();
     let tab_no = tab_key.to_owned();
-    let chosen_label = selected_idx
-        .and_then(|i| first.options.get(i))
-        .map(|o| o.label.clone());
-    let can_submit = chosen_label.is_some();
+    let feedback = selections.and_then(|sel| decision_feedback(questions, sel));
+    let can_submit = feedback.is_some();
+
+    let question_blocks = questions.iter().enumerate().map(|(qi, question)| {
+        let selected_idx = selections.and_then(|sel| sel.get(&qi).copied());
+        let options = question.options.iter().enumerate().map(|(oi, opt)| {
+            let is_sel = selected_idx == Some(oi);
+            let sel_key = format!("{}::{}", tab_key, req.external_request_id);
+            div()
+                .id(SharedString::from(format!(
+                    "ac-decision-opt-{}-{qi}-{oi}",
+                    req.external_request_id
+                )))
+                .w_full()
+                .px(px(S_8))
+                .py(px(S_6))
+                .rounded(px(R_8))
+                .bg(if is_sel {
+                    palette.signal_wash()
+                } else {
+                    palette.wash()
+                })
+                .border_1()
+                .border_color(if is_sel {
+                    palette.signal_line()
+                } else {
+                    palette.line()
+                })
+                .flex()
+                .items_start()
+                .gap(px(S_8))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let entry = this.decision_selections.entry(sel_key.clone()).or_default();
+                    entry.insert(qi, oi);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .size(px(18.0))
+                        .rounded(px(R_FULL))
+                        .bg(if is_sel {
+                            palette.signal()
+                        } else {
+                            palette.wash_strong()
+                        })
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(FS_12))
+                        .text_color(if is_sel {
+                            palette.on_accent
+                        } else {
+                            palette.text_muted()
+                        })
+                        .child(option_letter(oi).to_string()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(FS_13))
+                                .text_color(palette.text())
+                                .child(opt.label.clone()),
+                        )
+                        .when_some(opt.description.clone(), |el, desc| {
+                            el.child(
+                                div()
+                                    .text_size(px(FS_12))
+                                    .text_color(palette.text_subtle())
+                                    .child(desc),
+                            )
+                        }),
+                )
+        });
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(S_4))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S_6))
+                    .child(icon(LucideIcon::Shield, 13.0, palette.signal()))
+                    .child(
+                        div()
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_subtle())
+                            .child(question.header.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(FS_13))
+                            .text_color(palette.text())
+                            .truncate()
+                            .child(question.question.clone()),
+                    ),
+            )
+            .children(options)
+    });
 
     div()
         .id(SharedString::from(format!(
@@ -117,106 +248,11 @@ pub fn render_decision_card(
         .gap(px(S_8))
         .child(
             div()
-                .flex()
-                .items_center()
-                .gap(px(S_6))
-                .child(icon(LucideIcon::Shield, 13.0, palette.signal()))
-                .child(
-                    div()
-                        .text_size(px(FS_12))
-                        .text_color(palette.text_subtle())
-                        .child(first.header.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(FS_13))
-                        .text_color(palette.text())
-                        .truncate()
-                        .child(first.question.clone()),
-                ),
-        )
-        .child(
-            div()
+                .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(S_4))
-                .children(first.options.iter().enumerate().map(|(oi, opt)| {
-                    let is_sel = selected_idx == Some(oi);
-                    let sel_key = format!("{}::{}", tab_key, req.external_request_id);
-                    div()
-                        .id(SharedString::from(format!(
-                            "ac-decision-opt-{}-{oi}",
-                            req.external_request_id
-                        )))
-                        .w_full()
-                        .px(px(S_8))
-                        .py(px(S_6))
-                        .rounded(px(R_8))
-                        .bg(if is_sel {
-                            palette.signal_wash()
-                        } else {
-                            palette.wash()
-                        })
-                        .border_1()
-                        .border_color(if is_sel {
-                            palette.signal_line()
-                        } else {
-                            palette.line()
-                        })
-                        .flex()
-                        .items_start()
-                        .gap(px(S_8))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.decision_selections.insert(sel_key.clone(), oi);
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .size(px(18.0))
-                                .rounded(px(R_FULL))
-                                .bg(if is_sel {
-                                    palette.signal()
-                                } else {
-                                    palette.wash_strong()
-                                })
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(FS_12))
-                                .text_color(if is_sel {
-                                    palette.on_accent
-                                } else {
-                                    palette.text_muted()
-                                })
-                                .child(option_letter(oi).to_string()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(px(FS_13))
-                                        .text_color(palette.text())
-                                        .child(opt.label.clone()),
-                                )
-                                .when_some(opt.description.clone(), |el, desc| {
-                                    el.child(
-                                        div()
-                                            .text_size(px(FS_12))
-                                            .text_color(palette.text_subtle())
-                                            .child(desc),
-                                    )
-                                }),
-                        )
-                })),
+                .gap(px(S_12))
+                .children(question_blocks),
         )
         .child(
             div()
@@ -271,7 +307,7 @@ pub fn render_decision_card(
                             el.cursor_pointer().hover(|s| s.opacity(0.9))
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(ref label) = chosen_label {
+                            if let Some(ref label) = feedback {
                                 this.respond_to_approval_with_feedback(
                                     &tab_ok,
                                     &req_id_ok,
@@ -309,5 +345,28 @@ mod tests {
         assert_eq!(qs[0].options[0].description.as_deref(), Some("更干净"));
         assert_eq!(option_letter(0), 'A');
         assert_eq!(option_letter(1), 'B');
+    }
+
+    #[test]
+    fn decision_feedback_handles_single_and_multi_question_answers() {
+        let json = r#"{
+            "questions": [
+                {"header": "方案", "question": "布局？", "options": [{"label": "单栏"}, {"label": "分屏"}]},
+                {"header": "权限", "question": "审批模式？", "options": [{"label": "手动"}, {"label": "自动"}]}
+            ]
+        }"#;
+        let qs = parse_decision_questions(json);
+        assert_eq!(qs.len(), 2);
+
+        let mut one = HashMap::new();
+        one.insert(0, 1);
+        assert_eq!(decision_feedback(&qs[..1], &one).as_deref(), Some("分屏"));
+        assert!(decision_feedback(&qs, &one).is_none());
+
+        one.insert(1, 0);
+        let feedback = decision_feedback(&qs, &one).expect("multi feedback");
+        let parsed: serde_json::Value = serde_json::from_str(&feedback).expect("json answers");
+        assert_eq!(parsed["布局？"], "分屏");
+        assert_eq!(parsed["审批模式？"], "手动");
     }
 }

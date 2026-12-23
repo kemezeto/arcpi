@@ -14,7 +14,7 @@ Claude Code 主链路落库后，设置页、布局、侧栏项目/会话操作�
 3. **`layout_state` 映射**：`sidebar_collapsed` 对应侧栏折叠；`panes` 保存最多 4 个已打开的真实会话 `SessionId`；`maximized_pane_id` 保存当前活跃会话；`split_ratios[0]` 保存侧栏宽度（px）；`active_space_id` 保存当前活跃标签所属 Space。
 4. **写盘时机**：`ArcPiShell::render` 前做快照脏检查，仅在快照变化且未处于拖拽（侧栏/右侧栏拖动）时写入，避免逐帧写库；启动时恢复并打开上次会话标签。
 5. **侧栏映射**：
-   - 此电脑 `HostProject` 对应 SQLite Space（`HostProject.db_space_id`）；WSL 项目保持 UI 演示不落库；
+   - 此电脑与 WSL `HostProject` 均对应 SQLite Space（`HostProject.db_space_id`）；WSL 项目规范化为 `\\wsl.localhost\<distro>\...` 后以该路径作为 `spaces.root_dir` 落库，重启时按 `wsl_target_for_path` 识别并恢复到 `HostKind::Wsl`（ADR-013）；
    - 项目新增/重命名/删除映射 `ensure_space_and_profile` / `rename_space` / `soft_delete_space`，撤销走 `restore_space`；
    - 会话重命名/置顶/归档/删除映射 Core 对应方法（含 `soft_delete_session` / `restore_deleted_session`），撤销动作由 `FmState::undo_last` 返回并由 Shell 同步 Core；
    - 项目归档/置顶/排序属 UI 分组状态，存于 `ui_state`。

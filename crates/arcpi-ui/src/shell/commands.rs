@@ -13,7 +13,51 @@ pub(crate) fn is_stream_only_event(event: &arcpi_contract::AgentEvent) -> bool {
 
 const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(32);
 
+pub(crate) fn map_approval_to_permission(mode: ApprovalMode) -> PermissionMode {
+    mode.to_permission()
+}
+
 impl ArcPiShell {
+    pub(crate) fn probe_profile(&mut self, profile_id: ProfileId, cx: &mut Context<Self>) {
+        let Some(profile) = self
+            .fm
+            .profiles
+            .iter()
+            .find(|profile| profile.id == profile_id)
+            .cloned()
+        else {
+            return;
+        };
+        if self.fm.probing_profile.as_ref() == Some(&profile_id) {
+            return;
+        }
+        self.fm.probing_profile = Some(profile_id.clone());
+        self.fm.toast = Some(ToastNotice {
+            message: format!("正在检测 {}…", profile.name),
+            can_undo: false,
+        });
+        let wsl_target = self
+            .fm
+            .active_project_path()
+            .and_then(|path| arcpi_contract::wsl_target_for_path(&path));
+        if let Some((distro, _)) = wsl_target {
+            let default_bin = match profile.kind {
+                AgentKind::Claude => "claude",
+                AgentKind::Codex => "codex",
+                AgentKind::Pi => "pi",
+            };
+            let executable =
+                arcpi_contract::normalize_wsl_agent_executable(&profile.executable, default_bin);
+            self.runtime
+                .probe_wsl_executable_async(profile_id.as_str(), &distro, &executable);
+        } else {
+            self.runtime
+                .probe_executable_async(profile_id.as_str(), &profile.executable);
+        }
+        self.ensure_runtime_poller(cx);
+        cx.notify();
+    }
+
     pub(crate) fn handle_platform_events(
         &mut self,
         events: Vec<PlatformEvent>,
@@ -63,8 +107,9 @@ impl ArcPiShell {
         if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
             self.fm.overlay = None;
         }
-        let prompt = self.fm.new_chat.input.value.trim().to_owned();
-        if prompt.is_empty() {
+        let raw_prompt = self.fm.new_chat.input.value.trim().to_owned();
+        let has_attachments = !self.fm.composer_attachments.is_empty();
+        if raw_prompt.is_empty() && !has_attachments {
             return;
         }
         let Some(pid) = self.fm.new_chat.project_id else {
@@ -89,7 +134,14 @@ impl ArcPiShell {
             let Some(proj) = project_opt else {
                 return;
             };
-            let title: String = prompt.chars().take(24).collect();
+            let attachments = std::mem::take(&mut self.fm.composer_attachments);
+            let prompt =
+                crate::composer_extras::format_prompt_with_attachments(&raw_prompt, &attachments);
+            let title: String = if raw_prompt.is_empty() {
+                "附件会话".to_owned()
+            } else {
+                raw_prompt.chars().take(24).collect()
+            };
             let preferred_profile = self.fm.new_chat.profile_id.clone().filter(|id| {
                 self.core
                     .get_profile(id)
@@ -115,9 +167,14 @@ impl ArcPiShell {
                     return;
                 }
             };
+            let display_prompt = if raw_prompt.is_empty() {
+                "附件".to_owned()
+            } else {
+                raw_prompt.clone()
+            };
             let Some((_, _, tab_key)) =
                 self.fm
-                    .create_live_chat_session(pid, &agent, &prompt, record.id.clone())
+                    .create_live_chat_session(pid, &agent, &display_prompt, record.id.clone())
             else {
                 let _ = self.live_store.fail_session(
                     &mut self.core,
@@ -155,6 +212,9 @@ impl ArcPiShell {
                     profile_id: Some(record.profile_id.clone()),
                     model: launch_model,
                     permission: Some(launch_permission),
+                    effort: Some(self.fm.new_chat.effort.label().to_ascii_lowercase()),
+                    fast_mode: Some(self.fm.new_chat.fast_mode),
+                    ultracode: Some(self.fm.new_chat.ultracode),
                 },
             );
             self.nav_open_spring.snap_to(0.0);
@@ -448,7 +508,8 @@ impl ArcPiShell {
                                             crate::idle_compact::IdleCompactInput {
                                                 agent: arcpi_contract::AgentKind::Claude,
                                                 context_pct: ctx_pct,
-                                                cache_ttl_secs: 0,
+                                                cache_ttl_secs:
+                                                    crate::idle_compact::DEFAULT_CLAUDE_CACHE_TTL_SECS,
                                                 last_request_elapsed_secs: 0,
                                             },
                                         );
@@ -606,6 +667,18 @@ impl ArcPiShell {
                         if !platform_events.is_empty() {
                             shell.handle_platform_events(platform_events, cx);
                         }
+                        // 空闲上下文自动压缩：仅在进程存活且非流式回合时发送一次 `/compact`。
+                        for key in shell.idle_compact.take_due(now) {
+                            let ready = shell.live_sessions.contains_key(&key)
+                                && shell
+                                    .fm
+                                    .chat_threads
+                                    .get(&key)
+                                    .is_some_and(|thread| !thread.is_streaming);
+                            if ready && shell.fm.active_thread_db_session(&key).is_some() {
+                                shell.submit_live_prompt_for_tab(&key, "/compact", cx);
+                            }
+                        }
                         let tick_due = any_streaming
                             && last_tick_notify.elapsed() >= Duration::from_millis(100);
                         if has_stream_event {
@@ -699,9 +772,8 @@ impl ArcPiShell {
                 match arcpi_core::create_worktree(&repo_dir, &branch, &wt_dir) {
                     Ok(()) => {
                         let wt_path = wt_dir.to_string_lossy().into_owned();
-                        let pid = self
-                            .fm
-                            .add_host_project(crate::fm_state::HostKind::ThisPc, wt_path);
+                        let host = crate::fm_state::HostKind::for_project_path(&wt_path);
+                        let pid = self.fm.add_host_project(host, wt_path);
                         if let Some(pid) = pid {
                             self.fm.open_new_chat_tab(Some(pid));
                             self.nav_open_spring.snap_to(0.0);
@@ -718,6 +790,11 @@ impl ArcPiShell {
                         });
                     }
                 }
+            }
+            PaletteTarget::Command("export_chat") => {
+                let tab_key = self.fm.active_tab().chat_key().to_owned();
+                self.export_chat_markdown_for_tab(&tab_key, cx);
+                return;
             }
             PaletteTarget::Command("open_terminal") => {
                 self.fm.set_right_panel_mode(RightPanelMode::Terminal);
@@ -848,6 +925,96 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    /// 从指定助手消息分叉：真实会话落库为可续聊的新会话，UI 保留完整执行过程副本。
+    pub(crate) fn fork_chat_at_message_persisted(
+        &mut self,
+        tab_key: &str,
+        asst_mi: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(thread) = self.fm.chat_threads.get(tab_key) else {
+            self.fm.toast = Some(ToastNotice {
+                message: "无法分叉当前回复".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return false;
+        };
+        let assistant_count = thread
+            .items
+            .iter()
+            .take(asst_mi.saturating_add(1))
+            .filter(|item| matches!(item, ChatMessageItem::Assistant { .. }))
+            .count();
+        let Some(source_db) = thread.db_session_id.clone() else {
+            let ok = self.fm.fork_chat_at_message(tab_key, asst_mi).is_some();
+            self.fm.toast = Some(ToastNotice {
+                message: if ok {
+                    "已从该回复分叉出新会话".to_owned()
+                } else {
+                    "无法分叉当前回复".to_owned()
+                },
+                can_undo: false,
+            });
+            cx.notify();
+            return ok;
+        };
+        if assistant_count == 0 {
+            self.fm.toast = Some(ToastNotice {
+                message: "所选位置没有可复制的助手回复".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return false;
+        }
+        let base_title = self
+            .fm
+            .tabs
+            .iter()
+            .find(|tab| tab.chat_key() == tab_key)
+            .and_then(|tab| tab.path.rsplit('/').next())
+            .unwrap_or("会话")
+            .to_owned();
+        let short_base: String = base_title.chars().take(18).collect();
+        let new_title = format!("{short_base} (分叉)");
+        let forked_session =
+            match self
+                .core
+                .fork_session_at_assistant(&source_db, &new_title, assistant_count)
+            {
+                Ok(session) => session,
+                Err(err) => {
+                    self.fm.toast = Some(ToastNotice {
+                        message: format!("分叉会话落库失败：{}", err.message),
+                        can_undo: false,
+                    });
+                    cx.notify();
+                    return false;
+                }
+            };
+        let Some(new_key) = self.fm.fork_chat_at_message(tab_key, asst_mi) else {
+            let _ = self.core.soft_delete_session(&forked_session.id);
+            self.fm.toast = Some(ToastNotice {
+                message: "无法分叉当前回复".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return false;
+        };
+        if let Some(forked) = self.fm.chat_threads.get_mut(&new_key) {
+            forked.db_session_id = Some(forked_session.id.clone());
+            forked.external_session_id = None;
+        }
+        // 同步侧栏中的新会话条目（与 SQLite 新会话一致）。
+        self.fm.restore_sessions_from_core(&self.core);
+        self.fm.toast = Some(ToastNotice {
+            message: "已从该回复分叉出新会话（可继续对话并持久化）".to_owned(),
+            can_undo: false,
+        });
+        cx.notify();
+        true
+    }
+
     /// 将排队项以 `StreamingBehavior::Steer` 立即引导到当前活跃回合。
     pub(crate) fn steer_queued_prompt(&mut self, tab_key: &str, id: u64, cx: &mut Context<Self>) {
         let Some((removed, _anchor)) = self.fm.remove_queued_prompt(tab_key, id) else {
@@ -938,7 +1105,136 @@ impl ArcPiShell {
         }
     }
 
-    /// 在活跃会话中切换模型：若子进程存活则实时下发 `set_model`，同时写入会话启动快照。
+    /// 模型弹窗左侧 Agent 栏：在现有会话内直接切换 Agent，保留同一会话与全部历史消息；
+    /// 停止旧 Agent 进程、清除旧外部会话 ID，并在下一次发送时为继承对话注入交接上下文。
+    pub(crate) fn switch_agent_from_picker(&mut self, agent_key: &str, cx: &mut Context<Self>) {
+        let in_active_chat = self.fm.active_tab().kind == crate::fm_state::TabKind::Workspace
+            && self.fm.active_tab().agent.is_some();
+        if !in_active_chat {
+            return;
+        }
+        let tab_key = self.fm.active_tab().chat_key().to_owned();
+        let Some(thread) = self.fm.chat_threads.get(&tab_key) else {
+            return;
+        };
+        let old_label = thread.agent_label.clone();
+        let lower = old_label.to_ascii_lowercase();
+        let same_agent = match agent_key {
+            "Claude" => lower.contains("claude"),
+            "Codex" => lower.contains("codex"),
+            "Pi" => lower.contains("pi"),
+            _ => lower == agent_key.to_ascii_lowercase(),
+        };
+        if same_agent {
+            return;
+        }
+        if thread.is_streaming {
+            self.fm.toast = Some(ToastNotice {
+                message: "当前回复仍在生成，请等待完成后再切换 Agent".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        }
+        let Some(session_id) = self.fm.active_thread_db_session(&tab_key) else {
+            self.fm.toast = Some(ToastNotice {
+                message: "缺少本地会话记录，无法切换 Agent".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        };
+        let kind = match agent_key {
+            "Codex" => AgentKind::Codex,
+            "Pi" => AgentKind::Pi,
+            _ => AgentKind::Claude,
+        };
+        let target_profile = self
+            .fm
+            .profiles
+            .iter()
+            .find(|profile| profile.kind == kind)
+            .map(|profile| profile.id.clone());
+        if let Err(err) = self
+            .core
+            .switch_session_agent(&session_id, kind, target_profile.as_ref())
+        {
+            self.fm.toast = Some(ToastNotice {
+                message: format!("切换 Agent 失败：{}", err.message),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        }
+        if let Some(old_session_id) = self.live_sessions.remove(&tab_key) {
+            self.runtime.stop_session(&old_session_id);
+            self.session_to_tab.remove(&old_session_id);
+        }
+        let mut synced_telemetry = None;
+        if let Some(thread) = self.fm.chat_threads.get_mut(&tab_key) {
+            thread.set_agent_label(agent_key);
+            thread.is_live = false;
+            thread.is_streaming = false;
+            thread.live_phase = crate::fm_state::LivePhase::Idle;
+            thread.live_status_hint.clear();
+            thread.stream_started_at = None;
+            thread.external_session_id = None;
+            thread.pending_approvals.clear();
+            thread.last_error = None;
+            thread.model_catalog.clear();
+            thread.config_model = None;
+            thread.config_permission = None;
+            thread.fast_mode_state = None;
+            thread.claude_code_version = None;
+            thread.telemetry.live_model = None;
+            synced_telemetry = Some(thread.telemetry.clone());
+        }
+        if let Some(telemetry) = synced_telemetry {
+            self.fm
+                .telemetry_snapshots
+                .insert(tab_key.clone(), telemetry);
+        }
+        self.fm.set_session_launch_snapshot(
+            &tab_key,
+            crate::fm_state::SessionLaunchSnapshot {
+                profile_id: None,
+                model: None,
+                permission: Some(PermissionMode::Manual),
+                effort: None,
+                fast_mode: Some(false),
+                ultracode: Some(false),
+            },
+        );
+        let active_idx = self
+            .fm
+            .active_tab_idx
+            .min(self.fm.tabs.len().saturating_sub(1));
+        if let Some(tab) = self.fm.tabs.get_mut(active_idx) {
+            tab.agent = Some(agent_key.to_owned());
+        }
+        for project in &mut self.fm.host_projects {
+            for session in &mut project.sessions {
+                if session.db_session_id.as_ref() == Some(&session_id) {
+                    session.agent = match kind {
+                        AgentKind::Claude => "Claude Code",
+                        AgentKind::Codex => "Codex",
+                        AgentKind::Pi => "Pi",
+                    }
+                    .to_owned();
+                }
+            }
+        }
+        self.fm
+            .pending_agent_handoff
+            .insert(tab_key, old_label.clone());
+        self.fm.toast = Some(ToastNotice {
+            message: format!("已将会话切换到 {agent_key}，保留现有对话并继承上下文"),
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
+    /// 在活跃会话中切换模型：若子进程存活则实时下发 `set_model`，并按新模型能力校正 effort。
     pub(crate) fn switch_active_chat_model(
         &mut self,
         tab_key: &str,
@@ -951,41 +1247,552 @@ impl ArcPiShell {
             .get(tab_key)
             .cloned()
             .unwrap_or_default();
+        let thread = self.fm.chat_threads.get(tab_key);
+        let catalog = thread
+            .map(|thread| thread.model_catalog.clone())
+            .filter(|models| !models.is_empty())
+            .unwrap_or_else(|| {
+                let label = thread
+                    .map(|thread| thread.agent_label.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if label.contains("codex") {
+                    self.fm.codex_models.clone()
+                } else if label.contains("pi") {
+                    self.fm.pi_models.clone()
+                } else {
+                    self.fm.claude_models.clone()
+                }
+            });
+        let adjusted_effort =
+            adjusted_effort_for_model(&catalog, model_name, snap.effort.as_deref());
         snap.model = Some(model_name.to_owned());
+        if adjusted_effort != snap.effort {
+            snap.effort = adjusted_effort.clone();
+        }
         self.fm.set_session_launch_snapshot(tab_key, snap);
 
         let live_sid = self.live_sessions.get(tab_key).cloned();
         let mut live_sent = false;
+        let mut send_error: Option<String> = None;
         if let Some(sid) = live_sid {
             let cmd = AgentCommand::SetModel {
                 session_id: sid.clone(),
                 model: Some(model_name.to_owned()),
             };
-            if let Ok(()) = self.runtime.send_command(&sid, cmd) {
-                live_sent = true;
-                if let Some(thread) = self.fm.chat_threads.get_mut(tab_key) {
-                    thread.telemetry.live_model = Some(model_name.to_owned());
-                    self.fm
-                        .telemetry_snapshots
-                        .insert(tab_key.to_owned(), thread.telemetry.clone());
+            match self.runtime.send_command(&sid, cmd) {
+                Ok(()) => {
+                    live_sent = true;
+                    if let Some(effort) = adjusted_effort {
+                        let effort_cmd = AgentCommand::SetEffort {
+                            session_id: sid.clone(),
+                            effort: Some(effort),
+                        };
+                        if let Err(err) = self.runtime.send_command(&sid, effort_cmd) {
+                            send_error = Some(err.message);
+                        }
+                    }
                 }
+                Err(err) => send_error = Some(err.message),
             }
         }
+        if !live_sent {
+            if let Some(thread) = self.fm.chat_threads.get_mut(tab_key) {
+                thread.config_model = Some(model_name.to_owned());
+                thread.telemetry.live_model = Some(model_name.to_owned());
+                self.fm
+                    .telemetry_snapshots
+                    .insert(tab_key.to_owned(), thread.telemetry.clone());
+            }
+        }
+        let message = if let Some(err) = send_error {
+            format!("模型切换失败：{err}")
+        } else if live_sent {
+            format!("已向活跃会话下发模型切换：{model_name}")
+        } else {
+            format!("已将本会话模型设为 {model_name}（下次启动/新会话生效）")
+        };
         self.fm.toast = Some(ToastNotice {
-            message: if live_sent {
-                format!("已向活跃会话下发模型切换：{model_name}")
-            } else {
-                format!("已将本会话模型设为 {model_name}（下次启动/新会话生效）")
-            },
+            message,
             can_undo: false,
         });
         cx.notify();
     }
+
+    pub(crate) fn switch_active_effort(
+        &mut self,
+        tab_key: &str,
+        effort: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut snap = self
+            .fm
+            .launch_snapshots
+            .get(tab_key)
+            .cloned()
+            .unwrap_or_default();
+        snap.effort = effort.clone();
+        self.fm.set_session_launch_snapshot(tab_key, snap);
+        let live_sid = self.live_sessions.get(tab_key).cloned();
+        let message = if let Some(sid) = live_sid {
+            let cmd = AgentCommand::SetEffort {
+                session_id: sid.clone(),
+                effort: effort.clone(),
+            };
+            match self.runtime.send_command(&sid, cmd) {
+                Ok(()) => format!("已切换 Effort：{}", effort.as_deref().unwrap_or("default")),
+                Err(err) => format!("Effort 切换失败：{}", err.message),
+            }
+        } else {
+            format!(
+                "Effort 已设为 {}（下次启动/新会话生效）",
+                effort.as_deref().unwrap_or("default")
+            )
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn switch_active_fast_mode(
+        &mut self,
+        tab_key: &str,
+        fast: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut snap = self
+            .fm
+            .launch_snapshots
+            .get(tab_key)
+            .cloned()
+            .unwrap_or_default();
+        snap.fast_mode = Some(fast);
+        self.fm.set_session_launch_snapshot(tab_key, snap);
+        let live_sid = self.live_sessions.get(tab_key).cloned();
+        let message = if let Some(sid) = live_sid {
+            let cmd = AgentCommand::SetFastMode {
+                session_id: sid.clone(),
+                fast,
+            };
+            match self.runtime.send_command(&sid, cmd) {
+                Ok(()) => format!("Fast mode 已{}", if fast { "开启" } else { "关闭" }),
+                Err(err) => format!("Fast mode 切换失败：{}", err.message),
+            }
+        } else {
+            format!(
+                "Fast mode 已{}（下次启动/新会话生效）",
+                if fast { "开启" } else { "关闭" }
+            )
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn switch_active_ultracode(
+        &mut self,
+        tab_key: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut snap = self
+            .fm
+            .launch_snapshots
+            .get(tab_key)
+            .cloned()
+            .unwrap_or_default();
+        snap.ultracode = Some(enabled);
+        self.fm.set_session_launch_snapshot(tab_key, snap);
+        let live_sid = self.live_sessions.get(tab_key).cloned();
+        let message = if let Some(sid) = live_sid {
+            let cmd = AgentCommand::SetUltracode {
+                session_id: sid.clone(),
+                enabled,
+            };
+            match self.runtime.send_command(&sid, cmd) {
+                Ok(()) => format!("Ultracode 已{}", if enabled { "开启" } else { "关闭" }),
+                Err(err) => format!("Ultracode 切换失败：{}", err.message),
+            }
+        } else {
+            format!(
+                "Ultracode 已{}（下次启动/新会话生效）",
+                if enabled { "开启" } else { "关闭" }
+            )
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn switch_active_permission_mode(
+        &mut self,
+        tab_key: &str,
+        mode: PermissionMode,
+        cx: &mut Context<Self>,
+    ) {
+        let mut snap = self
+            .fm
+            .launch_snapshots
+            .get(tab_key)
+            .cloned()
+            .unwrap_or_default();
+        snap.permission = Some(mode);
+        self.fm.set_session_launch_snapshot(tab_key, snap);
+        if let Some(thread) = self.fm.chat_threads.get_mut(tab_key) {
+            thread.config_permission = Some(mode);
+        }
+        let live_sid = self.live_sessions.get(tab_key).cloned();
+        let message = if let Some(sid) = live_sid {
+            let cmd = AgentCommand::SetPermissionMode {
+                session_id: sid.clone(),
+                mode,
+            };
+            match self.runtime.send_command(&sid, cmd) {
+                Ok(()) => format!(
+                    "已切换权限模式：{}",
+                    crate::fm_state::permission_mode_label(mode)
+                ),
+                Err(err) => format!("权限模式切换失败：{}", err.message),
+            }
+        } else {
+            format!(
+                "权限模式已设为 {}（下次启动/新会话生效）",
+                crate::fm_state::permission_mode_label(mode)
+            )
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
+            can_undo: false,
+        });
+        cx.notify();
+    }
+    pub(crate) fn dispatch_live_agent_message(
+        &mut self,
+        tab_key: String,
+        project_dir: PathBuf,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session_id) = self.fm.active_thread_db_session(&tab_key) else {
+            self.fm
+                .record_live_error(&tab_key, "缺少本地会话记录，无法发送".to_owned());
+            return;
+        };
+
+        let handoff_from = self.fm.pending_agent_handoff.get(&tab_key).cloned();
+        let thread_has_external_id = self
+            .fm
+            .chat_threads
+            .get(&tab_key)
+            .and_then(|thread| thread.external_session_id.as_deref())
+            .is_some_and(|id| !id.trim().is_empty());
+        let session_has_external_id = self
+            .core
+            .get_session(&session_id)
+            .ok()
+            .flatten()
+            .is_some_and(|session| session.external_session_id.is_some());
+        let handoff_prompt = if self.live_sessions.contains_key(&tab_key)
+            || thread_has_external_id
+            || session_has_external_id
+        {
+            None
+        } else {
+            let history: Vec<(String, String)> = self
+                .core
+                .list_messages_page(&session_id, None, 40)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|message| message.role == "user" || message.role == "assistant")
+                .map(|message| (message.role, message.content))
+                .collect();
+            let to_agent = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .map(|thread| thread.agent_label.clone())
+                .unwrap_or_default();
+            let from_agent = handoff_from.as_deref().unwrap_or("先前 Agent");
+            crate::chat_text::build_handoff_prompt(from_agent, &to_agent, &history, &prompt)
+        };
+
+        // 先落库用户消息并推进状态机（client_msg_id 用 UUIDv7，避免重启后计数冲突）
+        let client_msg_id = MessageId::new_v7().to_string();
+        if let Err(err) =
+            self.live_store
+                .prepare_turn(&mut self.core, &session_id, &client_msg_id, &prompt)
+        {
+            self.fm
+                .record_live_error(&tab_key, format!("写入会话消息失败：{}", err.message));
+            return;
+        }
+
+        if !self.live_sessions.contains_key(&tab_key) {
+            let session_record = self.core.get_session(&session_id).ok().flatten();
+            let kind = session_record
+                .as_ref()
+                .map(|session| session.agent_kind)
+                .unwrap_or_else(|| {
+                    agent_kind_from_label(self.fm.active_tab().agent.as_deref().unwrap_or("Claude"))
+                });
+            let launch = self.fm.chat_threads.get(&tab_key).map(|thread| {
+                (
+                    thread.launch_profile_id.clone(),
+                    thread.launch_model.clone(),
+                    thread.launch_permission,
+                )
+            });
+            let persisted_snapshot = self.fm.launch_snapshots.get(&tab_key).cloned();
+            let launch_profile_id = launch
+                .as_ref()
+                .and_then(|(id, _, _)| id.clone())
+                .or_else(|| {
+                    persisted_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.profile_id.clone())
+                })
+                .or_else(|| {
+                    session_record
+                        .as_ref()
+                        .map(|session| session.profile_id.clone())
+                });
+            let profile = launch_profile_id
+                .as_ref()
+                .and_then(|id| self.core.get_profile(id).ok().flatten())
+                .filter(|profile| profile.kind == kind);
+            let resume_id = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .and_then(|t| t.external_session_id.clone())
+                .or_else(|| {
+                    session_record
+                        .as_ref()
+                        .and_then(|session| session.external_session_id.clone())
+                });
+            let executable = profile
+                .as_ref()
+                .map(|p| p.executable.trim().to_owned())
+                .filter(|executable| !executable.is_empty())
+                .unwrap_or_else(|| agent_executable_default(kind).to_owned());
+            let snapshot_model = launch
+                .as_ref()
+                .and_then(|(_, model, _)| model.clone())
+                .or_else(|| {
+                    persisted_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.model.clone())
+                });
+            let model = snapshot_model
+                .filter(|model| !model.trim().is_empty())
+                .or_else(|| {
+                    profile
+                        .as_ref()
+                        .and_then(|p| p.default_model.clone())
+                        .filter(|model| !model.trim().is_empty())
+                })
+                .or_else(|| {
+                    if self.fm.new_chat.model_explicit {
+                        match kind {
+                            AgentKind::Claude => {
+                                real_claude_model_arg(&self.fm.new_chat.model_name)
+                            }
+                            _ => {
+                                let trimmed = self.fm.new_chat.model_name.trim();
+                                (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("default"))
+                                    .then(|| trimmed.to_owned())
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                });
+            let permission_mode = launch
+                .as_ref()
+                .and_then(|(_, _, permission)| *permission)
+                .or_else(|| persisted_snapshot.as_ref().and_then(|s| s.permission))
+                .or_else(|| profile.as_ref().map(|p| p.permission_mode))
+                .unwrap_or_else(|| commands::map_approval_to_permission(self.fm.new_chat.approval));
+            let effort = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .and_then(|thread| thread.launch_effort.clone())
+                .or_else(|| {
+                    persisted_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.effort.clone())
+                });
+            let fast_mode = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .and_then(|thread| thread.launch_fast_mode)
+                .or_else(|| {
+                    persisted_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.fast_mode)
+                });
+            let ultracode = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .and_then(|thread| thread.launch_ultracode)
+                .or_else(|| {
+                    persisted_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.ultracode)
+                });
+            let extra_args = profile
+                .as_ref()
+                .map(|p| p.extra_args.clone())
+                .unwrap_or_default();
+            let start_cmd = AgentCommand::StartSession {
+                session_id: session_id.clone(),
+                cwd: project_dir,
+                executable,
+                model,
+                permission_mode,
+                extra_args,
+                resume_external_id: resume_id,
+                effort,
+                fast_mode,
+                ultracode,
+            };
+            let label = agent_display_label(kind);
+            if let Err(err) = self.runtime.ensure_started(kind, &start_cmd) {
+                let message = format!("启动 {label} 失败：{}", err.message);
+                self.fm.record_live_error(&tab_key, message.clone());
+                if let Err(persist_err) =
+                    self.live_store
+                        .fail_session(&mut self.core, &session_id, &message)
+                {
+                    tracing::warn!(
+                        error = %persist_err.message,
+                        "persist agent start failure failed"
+                    );
+                }
+                return;
+            }
+            self.live_sessions
+                .insert(tab_key.clone(), session_id.clone());
+            self.session_to_tab
+                .insert(session_id.clone(), tab_key.clone());
+        }
+
+        let had_handoff = handoff_prompt.is_some();
+        let outgoing_text = handoff_prompt.unwrap_or_else(|| prompt.clone());
+        let msg_cmd = AgentCommand::SendUserMessage {
+            session_id: session_id.clone(),
+            client_msg_id,
+            text: outgoing_text,
+            streaming_behavior: None,
+        };
+        if let Err(err) = self.runtime.send_command(&session_id, msg_cmd) {
+            let message = format!("发送消息给 Agent 失败：{}", err.message);
+            self.fm.record_live_error(&tab_key, message.clone());
+            self.runtime.stop_session(&session_id);
+            self.live_sessions.remove(&tab_key);
+            self.session_to_tab.remove(&session_id);
+            if let Err(persist_err) =
+                self.live_store
+                    .fail_session(&mut self.core, &session_id, &message)
+            {
+                tracing::warn!(
+                    error = %persist_err.message,
+                    "persist claude send failure failed"
+                );
+            }
+            return;
+        }
+        if had_handoff {
+            self.fm.pending_agent_handoff.remove(&tab_key);
+        }
+        self.ensure_runtime_poller(cx);
+    }
+}
+
+fn adjusted_effort_for_model(
+    catalog: &[arcpi_contract::AgentModelInfo],
+    model: &str,
+    current: Option<&str>,
+) -> Option<String> {
+    let info = catalog.iter().find(|info| {
+        info.value.eq_ignore_ascii_case(model)
+            || info
+                .resolved_model
+                .as_deref()
+                .is_some_and(|resolved| resolved.eq_ignore_ascii_case(model))
+            || info.display_name.eq_ignore_ascii_case(model)
+    })?;
+    let levels: Vec<&str> = info
+        .supported_effort_levels
+        .iter()
+        .map(String::as_str)
+        .collect();
+    if levels.is_empty() {
+        return None;
+    }
+    let wanted = current.unwrap_or("medium");
+    if levels
+        .iter()
+        .any(|level| level.eq_ignore_ascii_case(wanted))
+    {
+        return Some(wanted.to_ascii_lowercase());
+    }
+    const ORDER: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+    let rank = ORDER
+        .iter()
+        .position(|level| level.eq_ignore_ascii_case(wanted))
+        .unwrap_or(1);
+    levels
+        .iter()
+        .rev()
+        .find(|level| {
+            ORDER
+                .iter()
+                .position(|candidate| candidate.eq_ignore_ascii_case(level))
+                .is_some_and(|candidate_rank| candidate_rank <= rank)
+        })
+        .or_else(|| levels.first())
+        .map(|level| (*level).to_ascii_lowercase())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adjusted_effort_for_model_clamps_to_supported_levels() {
+        let catalog = vec![arcpi_contract::AgentModelInfo {
+            value: "sonnet".to_owned(),
+            display_name: "Sonnet".to_owned(),
+            supports_effort: true,
+            supported_effort_levels: vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
+            ..Default::default()
+        }];
+        assert_eq!(
+            adjusted_effort_for_model(&catalog, "sonnet", Some("max")).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            adjusted_effort_for_model(&catalog, "sonnet", Some("low")).as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            adjusted_effort_for_model(&catalog, "sonnet", None).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(
+            adjusted_effort_for_model(&catalog, "unknown", Some("high")),
+            None
+        );
+    }
 
     #[test]
     fn stream_only_event_classification_keeps_structural_events_immediate() {

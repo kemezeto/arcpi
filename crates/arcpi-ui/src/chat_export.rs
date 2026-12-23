@@ -23,6 +23,22 @@ pub fn format_selection_quote(text: &str) -> String {
     format!("{}\n\n", quoted.join("\n"))
 }
 
+/// 将引用文本追加到当前输入草稿：空草稿直接使用引用块，否则保留原草稿并换行追加。
+pub fn append_selection_quote(draft: &str, selected: &str) -> String {
+    let quote = format_selection_quote(selected);
+    if quote.is_empty() {
+        return draft.to_owned();
+    }
+    if draft.trim().is_empty() {
+        return quote;
+    }
+    if draft.ends_with('\n') {
+        format!("{draft}{quote}")
+    } else {
+        format!("{draft}\n{quote}")
+    }
+}
+
 /// 将整段会话导出为干净可读的 Markdown 文档（跳过思考噪声，工具调用压缩为单行摘要）。
 pub fn export_thread_markdown(title: &str, agent_label: &str, items: &[ChatMessageItem]) -> String {
     let mut out = String::new();
@@ -90,6 +106,17 @@ mod tests {
             format_selection_quote("第一行\n\n第二行"),
             "> 第一行\n>\n> 第二行\n\n"
         );
+    }
+
+    #[test]
+    fn selection_quote_appends_to_draft_without_losing_existing_text() {
+        assert_eq!(append_selection_quote("", "第一行"), "> 第一行\n\n");
+        assert_eq!(
+            append_selection_quote("继续", "第一行\n第二行"),
+            "继续\n> 第一行\n> 第二行\n\n"
+        );
+        assert_eq!(append_selection_quote("继续\n", "引用"), "继续\n> 引用\n\n");
+        assert_eq!(append_selection_quote("继续", "  "), "继续");
     }
 
     #[test]

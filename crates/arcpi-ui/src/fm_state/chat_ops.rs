@@ -50,6 +50,10 @@ impl FmState {
             wsl_distros_error: None,
             wsl_selected_distro: None,
             wsl_browser: crate::wsl_browser_ui::WslBrowserState::default(),
+            claude_models: Vec::new(),
+            codex_models: Vec::new(),
+            pi_models: Vec::new(),
+            pending_agent_handoff: HashMap::new(),
             project_rank_seq: 400,
             tabs,
             active_tab_idx: 0,
@@ -639,7 +643,7 @@ impl FmState {
         let (project_name, _) = key.rsplit_once('/')?;
         self.host_projects
             .iter()
-            .find(|p| p.host == HostKind::ThisPc && !p.archived && p.name == project_name)
+            .find(|p| !p.archived && p.name == project_name)
             .map(|p| p.path.clone())
     }
 
@@ -693,17 +697,23 @@ impl FmState {
     /// 当前活跃标签所属项目的 Space ID。
     pub fn active_space_id(&self) -> Option<SpaceId> {
         let tab = self.active_tab();
-        let project_name = if tab.is_chat_tab() {
-            tab.path.rsplit_once('/').map(|(name, _)| name)
+        let project_ref = if tab.is_chat_tab() {
+            self.active_thread_project_host(tab.chat_key())
+                .and_then(|(name, host)| {
+                    self.host_projects
+                        .iter()
+                        .find(|p| p.host == host && p.name == name)
+                })
+                .or_else(|| {
+                    tab.path
+                        .rsplit_once('/')
+                        .map(|(name, _)| name)
+                        .and_then(|name| self.host_projects.iter().find(|p| p.name == name))
+                })
         } else {
             None
         };
-        project_name
-            .and_then(|name| {
-                self.host_projects
-                    .iter()
-                    .find(|p| p.host == HostKind::ThisPc && p.name == name)
-            })
+        project_ref
             .or_else(|| {
                 self.new_chat
                     .project_id
@@ -738,15 +748,17 @@ impl FmState {
             + 1;
 
         for space in spaces {
-            let project_idx = self.host_projects.iter().position(|p| {
-                p.host == HostKind::ThisPc && same_host_path(&p.path, &space.root_dir)
-            });
+            let host = HostKind::for_project_path(&space.root_dir);
+            let project_idx = self
+                .host_projects
+                .iter()
+                .position(|p| p.host == host && same_host_path(&p.path, &space.root_dir));
             let project_idx = match project_idx {
                 Some(idx) => idx,
                 None => {
                     let project = HostProject {
                         id: next_project_id,
-                        host: HostKind::ThisPc,
+                        host,
                         name: space.name.chars().take(32).collect(),
                         path: space.root_dir.clone(),
                         updated_rank: self.project_rank_seq + 1,
@@ -879,6 +891,7 @@ impl FmState {
             .or_insert_with(|| ChatThread::live_for(""));
 
         let mut sync_tel: Option<crate::fm_state::SessionTelemetry> = None;
+        let mut cached_models: Option<(String, Vec<arcpi_contract::AgentModelInfo>)> = None;
         match event {
             AgentEvent::SessionStarted {
                 external_session_id,
@@ -1171,6 +1184,44 @@ impl FmState {
                 }
                 sync_tel = Some(thread.telemetry.clone());
             }
+            AgentEvent::SessionConfig {
+                models,
+                current_model,
+                permission_mode,
+                fast_mode_state,
+                claude_code_version,
+            } => {
+                if !models.is_empty() {
+                    thread.model_catalog = models.clone();
+                    let agent_key = match thread.agent_label.to_ascii_lowercase().as_str() {
+                        label if label.contains("codex") => "codex",
+                        label if label.contains("pi") => "pi",
+                        _ => "claude",
+                    };
+                    cached_models = Some((agent_key.to_owned(), models.clone()));
+                }
+                if let Some(model) = current_model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    thread.config_model = Some(model.to_owned());
+                    thread.telemetry.live_model = Some(model.to_owned());
+                    sync_tel = Some(thread.telemetry.clone());
+                }
+                if let Some(mode) = permission_mode {
+                    thread.config_permission = Some(*mode);
+                    thread.launch_permission = Some(*mode);
+                }
+                thread.fast_mode_state = fast_mode_state.clone();
+                if let Some(version) = claude_code_version
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    thread.claude_code_version = Some(version.to_owned());
+                }
+            }
             AgentEvent::ProtocolWarning { reason, .. } => {
                 thread.last_error = Some(summarize_inline(reason));
                 if !matches!(thread.items.last(), Some(ChatMessageItem::Assistant { .. })) {
@@ -1225,6 +1276,13 @@ impl FmState {
         }
         if let Some(tel) = sync_tel {
             self.telemetry_snapshots.insert(key.to_owned(), tel);
+        }
+        if let Some((agent_key, models)) = cached_models {
+            match agent_key.as_str() {
+                "codex" => self.codex_models = models,
+                "pi" => self.pi_models = models,
+                _ => self.claude_models = models,
+            }
         }
     }
 
@@ -1406,6 +1464,9 @@ impl FmState {
             thread.launch_profile_id = snapshot.profile_id.clone();
             thread.launch_model = snapshot.model.clone();
             thread.launch_permission = snapshot.permission;
+            thread.launch_effort = snapshot.effort.clone();
+            thread.launch_fast_mode = snapshot.fast_mode;
+            thread.launch_ultracode = snapshot.ultracode;
         }
         self.launch_snapshots.insert(key.to_owned(), snapshot);
     }
@@ -1418,6 +1479,9 @@ impl FmState {
             thread.launch_profile_id = snapshot.profile_id;
             thread.launch_model = snapshot.model;
             thread.launch_permission = snapshot.permission;
+            thread.launch_effort = snapshot.effort;
+            thread.launch_fast_mode = snapshot.fast_mode;
+            thread.launch_ultracode = snapshot.ultracode;
         }
     }
 

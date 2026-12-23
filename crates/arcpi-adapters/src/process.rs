@@ -1,5 +1,5 @@
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -44,6 +44,85 @@ pub fn resolve_executable(executable: &str) -> String {
         }
     }
     trimmed.to_owned()
+}
+
+#[cfg(windows)]
+fn resolve_windows_npm_entry(dir: &Path, stem: &str) -> Option<(String, String)> {
+    let relative: &[&str] = match stem {
+        "codex" => &["node_modules", "@openai", "codex", "bin", "codex.js"],
+        "pi" => &[
+            "node_modules",
+            "@earendil-works",
+            "pi-coding-agent",
+            "dist",
+            "bundle",
+            "cli.js",
+        ],
+        _ => return None,
+    };
+    let mut script = dir.to_path_buf();
+    for part in relative {
+        script.push(part);
+    }
+    if !script.is_file() {
+        return None;
+    }
+    let local_node = dir.join("node.exe");
+    let program = if local_node.is_file() {
+        local_node.to_string_lossy().into_owned()
+    } else {
+        "node".to_owned()
+    };
+    Some((program, script.to_string_lossy().into_owned()))
+}
+
+#[cfg(windows)]
+fn windows_executable_stem(executable: &str) -> String {
+    let trimmed = executable.trim();
+    let path = Path::new(trimmed);
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase()
+}
+
+/// 解析实际启动命令与参数。
+///
+/// Windows 上 npm 全局安装的 `codex` / `pi` 是 `.cmd` 垫片，`CreateProcess` 无法直接执行；
+/// 若在可执行文件同目录（PATH 中的 node 安装目录）找到对应 npm 包的 JS 入口，则改用
+/// 本地 `node.exe` 直接运行脚本，既避免 `cmd.exe` 黑框与 shell 拼接，又保持数组传参。
+pub fn resolve_command(executable: &str, args: &[String]) -> (String, Vec<String>) {
+    let trimmed = executable.trim();
+    #[cfg(windows)]
+    {
+        let stem = windows_executable_stem(trimmed);
+        if matches!(stem.as_str(), "codex" | "pi") {
+            let explicit_dir = Path::new(trimmed)
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(Path::to_path_buf);
+            let dirs: Vec<PathBuf> = match explicit_dir {
+                Some(dir) => vec![dir],
+                None => std::env::var_os("PATH")
+                    .map(|path_var| std::env::split_paths(&path_var).collect())
+                    .unwrap_or_default(),
+            };
+            for dir in dirs {
+                if let Some((program, script)) = resolve_windows_npm_entry(&dir, &stem) {
+                    let mut full_args = Vec::with_capacity(args.len() + 1);
+                    full_args.push(script);
+                    full_args.extend(args.iter().cloned());
+                    return (program, full_args);
+                }
+                let direct = dir.join(format!("{stem}.exe"));
+                if direct.is_file() {
+                    return (direct.to_string_lossy().into_owned(), args.to_vec());
+                }
+            }
+        }
+    }
+    let _ = trimmed;
+    (resolve_executable(executable), args.to_vec())
 }
 
 use arcpi_contract::{
@@ -120,14 +199,14 @@ impl ProcessSession {
                 .stderr(Stdio::piped());
             (format!("wsl:{distro}:{wsl_bin}"), cmd)
         } else {
-            let resolved = resolve_executable(&raw_exec);
-            let mut cmd = Command::new(&resolved);
-            cmd.args(&args)
+            let (program, full_args) = resolve_command(&raw_exec, &args);
+            let mut cmd = Command::new(&program);
+            cmd.args(&full_args)
                 .current_dir(cwd)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            (resolved, cmd)
+            (program, cmd)
         };
         #[cfg(windows)]
         {
@@ -395,6 +474,45 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn resolve_windows_npm_shim_uses_local_node_and_js_entry() {
+        let tmp = std::env::temp_dir().join(format!("arcpi-npm-res-{}", std::process::id()));
+        let codex_dir = tmp
+            .join("node_modules")
+            .join("@openai")
+            .join("codex")
+            .join("bin");
+        let pi_dir = tmp
+            .join("node_modules")
+            .join("@earendil-works")
+            .join("pi-coding-agent")
+            .join("dist")
+            .join("bundle");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&codex_dir).expect("create codex dir");
+        std::fs::create_dir_all(&pi_dir).expect("create pi dir");
+        std::fs::write(tmp.join("node.exe"), b"").expect("fake node");
+        std::fs::write(codex_dir.join("codex.js"), b"").expect("fake codex.js");
+        std::fs::write(pi_dir.join("cli.js"), b"").expect("fake cli.js");
+        let shim = tmp.join("codex.cmd");
+
+        let args = vec!["app-server".to_owned(), "--stdio".to_owned()];
+        let (program, full) = resolve_command(shim.to_string_lossy().as_ref(), &args);
+        assert!(program.ends_with("node.exe"));
+        assert!(full[0].ends_with("codex.js"));
+        assert_eq!(&full[1..], args.as_slice());
+
+        let pi_shim = tmp.join("pi.cmd");
+        let (program, full) = resolve_command(
+            pi_shim.to_string_lossy().as_ref(),
+            &["--mode".to_owned(), "rpc".to_owned()],
+        );
+        assert!(program.ends_with("node.exe"));
+        assert!(full[0].ends_with("cli.js"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     fn process_exited_reports_real_exit_code() {
         let cwd = std::env::current_dir().expect("cwd");
@@ -407,6 +525,9 @@ mod tests {
             permission_mode: arcpi_contract::PermissionMode::Manual,
             extra_args: Vec::new(),
             resume_external_id: None,
+            effort: None,
+            fast_mode: None,
+            ultracode: None,
         };
         let mut session = ProcessSession::spawn(session_id, Box::new(ExitCodeCodec), &start_cmd)
             .expect("spawn short-lived process");

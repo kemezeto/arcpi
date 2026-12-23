@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
+pub use arcpi_contract::normalize_wsl_agent_executable;
 use arcpi_contract::{
     is_safe_wsl_distro_name, AppError, AppErrorCode, AppResult, WslDirEntry, WslDirListing,
     WslDistroInfo, WslDistroState,
@@ -186,44 +187,6 @@ fn rsplit_multi_space(s: &str) -> Option<(&str, &str)> {
         Some((&s[..i], &s[state_start..]))
     } else {
         None
-    }
-}
-
-/// 当项目位于 WSL 时，把可能来自 Windows Profile 的可执行文件路径/扩展名映射为 WSL 内 CLI 名称。
-/// - `C:\...\claude.exe` / `claude.cmd` / `claude.ps1` / 空 -> `"claude"`（按 `AgentKind` 默认名）
-/// - `/home/u/.local/bin/claude` / `"claude"` -> 原样保留。
-pub fn normalize_wsl_agent_executable(raw_exec: &str, default_name: &str) -> String {
-    let trimmed = raw_exec.trim();
-    if trimmed.is_empty() {
-        return default_name.to_owned();
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let looks_windows_path = trimmed.contains('\\')
-        || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':')
-        || lower.ends_with(".exe")
-        || lower.ends_with(".cmd")
-        || lower.ends_with(".ps1")
-        || lower.ends_with(".bat");
-    if looks_windows_path {
-        let base = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
-        let stem = base
-            .strip_suffix(".exe")
-            .or_else(|| base.strip_suffix(".EXE"))
-            .or_else(|| base.strip_suffix(".cmd"))
-            .or_else(|| base.strip_suffix(".CMD"))
-            .or_else(|| base.strip_suffix(".ps1"))
-            .or_else(|| base.strip_suffix(".PS1"))
-            .or_else(|| base.strip_suffix(".bat"))
-            .or_else(|| base.strip_suffix(".BAT"))
-            .unwrap_or(base)
-            .trim();
-        if stem.is_empty() {
-            default_name.to_owned()
-        } else {
-            stem.to_owned()
-        }
-    } else {
-        trimmed.to_owned()
     }
 }
 
@@ -448,9 +411,10 @@ pub fn list_wsl_directories(distro: &str, posix_path: &str) -> AppResult<WslDirL
     let target = if target.is_empty() { "~" } else { target };
     let script = r#"
 target="$1"
-if [ "$target" = "~" ]; then
-  target="$HOME"
-fi
+case "$target" in
+  "~") target="$HOME" ;;
+  "~/"*) target="$HOME/${target#\~/}" ;;
+esac
 cd "$target" 2>/dev/null || { echo "无法打开目录: $target" >&2; exit 2; }
 printf 'PWD\t%s\n' "$(pwd -P 2>/dev/null || pwd)"
 for entry in */; do

@@ -211,6 +211,9 @@ pub struct PersistedSessionLaunch {
     pub profile_id: Option<String>,
     pub model: Option<String>,
     pub permission: Option<String>,
+    pub effort: Option<String>,
+    pub fast_mode: Option<bool>,
+    pub ultracode: Option<bool>,
 }
 
 fn permission_str(mode: PermissionMode) -> &'static str {
@@ -218,6 +221,8 @@ fn permission_str(mode: PermissionMode) -> &'static str {
         PermissionMode::Manual => "manual",
         PermissionMode::AcceptEdits => "accept_edits",
         PermissionMode::ReadOnly => "read_only",
+        PermissionMode::Auto => "auto",
+        PermissionMode::FullAccess => "full_access",
     }
 }
 
@@ -226,6 +231,8 @@ fn parse_permission_mode(raw: &str) -> Option<PermissionMode> {
         "manual" => Some(PermissionMode::Manual),
         "accept_edits" => Some(PermissionMode::AcceptEdits),
         "read_only" => Some(PermissionMode::ReadOnly),
+        "auto" => Some(PermissionMode::Auto),
+        "full_access" => Some(PermissionMode::FullAccess),
         _ => None,
     }
 }
@@ -335,6 +342,9 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
                             .map(|id| id.as_str().to_owned()),
                         model: snapshot.model.clone(),
                         permission: snapshot.permission.map(permission_str).map(str::to_owned),
+                        effort: snapshot.effort.clone(),
+                        fast_mode: snapshot.fast_mode,
+                        ultracode: snapshot.ultracode,
                     },
                 )
             })
@@ -541,6 +551,9 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
                 .permission
                 .as_deref()
                 .and_then(parse_permission_mode),
+            effort: persisted.effort.clone(),
+            fast_mode: persisted.fast_mode,
+            ultracode: persisted.ultracode,
         };
         fm.launch_snapshots.insert(key.clone(), snapshot);
         fm.apply_launch_snapshot_to_thread(key);
@@ -586,10 +599,7 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
             // 未接入的占位标签不再恢复到界面（保持入口与内容一致）。
             if matches!(
                 mode,
-                RightPanelMode::Apps
-                    | RightPanelMode::Artifacts
-                    | RightPanelMode::SideChat
-                    | RightPanelMode::Requests
+                RightPanelMode::Apps | RightPanelMode::Artifacts | RightPanelMode::SideChat
             ) {
                 continue;
             }
@@ -977,6 +987,43 @@ mod tests {
     }
 
     #[test]
+    fn wsl_project_space_persists_and_restores_as_wsl_host() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let mut fm = FmState::new();
+        let wsl_root = r"\\wsl.localhost\Ubuntu-24.04\home\dev\arcpi";
+        let pid = add_project(&mut core, &mut fm, HostKind::Wsl, wsl_root.to_owned())
+            .expect("add wsl project");
+        let space = core
+            .find_space_by_root_dir(wsl_root)
+            .expect("find wsl space")
+            .expect("wsl space created");
+        let project = fm
+            .host_projects
+            .iter()
+            .find(|p| p.id == pid)
+            .expect("wsl project");
+        assert_eq!(project.host, HostKind::Wsl);
+        assert_eq!(project.db_space_id.as_ref(), Some(&space.id));
+
+        let session_id = create_persisted_session(&mut core, wsl_root, "WSL 持久化测试");
+        let mut fm2 = FmState::new();
+        fm2.restore_sessions_from_core(&core);
+        let restored = fm2
+            .host_projects
+            .iter()
+            .find(|p| p.db_space_id.as_ref() == Some(&space.id))
+            .expect("restored wsl project");
+        assert_eq!(restored.host, HostKind::Wsl);
+        assert_eq!(restored.path, wsl_root);
+        let (project_name, title, agent) = fm2
+            .find_project_session_by_db_id(&session_id)
+            .expect("wsl sidebar session");
+        fm2.open_session_tab_with_core(&project_name, &title, &agent, &session_id, &core)
+            .expect("open wsl session tab");
+        assert_eq!(fm2.active_space_id(), Some(space.id));
+    }
+
+    #[test]
     fn split_pane_layout_persists_and_restores() {
         let mut core = AppCore::open_in_memory().expect("open core");
         let cwd = cwd_string();
@@ -1226,6 +1273,7 @@ mod tests {
         fm.right_panel.tabs = vec![
             RightPanelTab::new(1, RightPanelMode::Apps),
             RightPanelTab::new(2, RightPanelMode::Terminal),
+            RightPanelTab::new(3, RightPanelMode::Requests),
         ];
         fm.right_panel.active_tab_idx = 1;
         let ui = snapshot_ui_state(&fm, 300.0);
@@ -1236,6 +1284,7 @@ mod tests {
         let modes: Vec<RightPanelMode> = fm2.right_panel.tabs.iter().map(|t| t.mode).collect();
         assert!(!modes.contains(&RightPanelMode::Apps));
         assert!(modes.contains(&RightPanelMode::Terminal));
+        assert!(modes.contains(&RightPanelMode::Requests));
     }
 
     #[test]
@@ -1258,6 +1307,9 @@ mod tests {
                 profile_id: Some(profile_id.clone()),
                 model: Some("gpt-5.3-codex".to_owned()),
                 permission: Some(PermissionMode::AcceptEdits),
+                effort: Some("high".to_owned()),
+                fast_mode: Some(true),
+                ultracode: Some(false),
             },
         );
         let ui = snapshot_ui_state(&fm, 300.0);
@@ -1271,9 +1323,14 @@ mod tests {
         assert_eq!(snapshot.profile_id.as_ref(), Some(&profile_id));
         assert_eq!(snapshot.model.as_deref(), Some("gpt-5.3-codex"));
         assert_eq!(snapshot.permission, Some(PermissionMode::AcceptEdits));
+        assert_eq!(snapshot.effort.as_deref(), Some("high"));
+        assert_eq!(snapshot.fast_mode, Some(true));
+        assert_eq!(snapshot.ultracode, Some(false));
         let thread = fm2.chat_threads.get(&key).expect("restored thread");
         assert_eq!(thread.launch_model.as_deref(), Some("gpt-5.3-codex"));
         assert_eq!(thread.launch_permission, Some(PermissionMode::AcceptEdits));
+        assert_eq!(thread.launch_effort.as_deref(), Some("high"));
+        assert_eq!(thread.launch_fast_mode, Some(true));
     }
 
     #[test]

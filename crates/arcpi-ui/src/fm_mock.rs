@@ -1,6 +1,12 @@
 use crate::fm_state::{HostKind, HostProject, ProjectSession, SessionSortMode};
 
 pub(crate) fn same_host_path(a: &str, b: &str) -> bool {
+    if let (Some(pa), Some(pb)) = (
+        arcpi_contract::wsl_target_for_path(a),
+        arcpi_contract::wsl_target_for_path(b),
+    ) {
+        return pa.0.eq_ignore_ascii_case(&pb.0) && pa.1 == pb.1;
+    }
     let na = a.trim().replace('/', "\\");
     let nb = b.trim().replace('/', "\\");
     na.trim_end_matches('\\')

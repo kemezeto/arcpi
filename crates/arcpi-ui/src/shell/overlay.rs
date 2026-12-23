@@ -65,6 +65,19 @@ impl ArcPiShell {
         let overlay = self.fm.overlay.as_ref()?;
         let cur_path = self.fm.current_path();
         let prefs = self.fm.prefs_for(&cur_path);
+        let viewport = window.viewport_size();
+        let viewport_w = f32::from(viewport.width);
+        let viewport_h = f32::from(viewport.height);
+        let model_metrics = {
+            let baseline_y = self
+                .composer_probes
+                .inner_bar_top
+                .get()
+                .unwrap_or(viewport_h - 110.0);
+            let max_height = (viewport_h - 24.0).max(240.0);
+            let available = (baseline_y - 14.0).clamp(240.0, max_height);
+            crate::new_chat_popovers::model_menu_metrics(viewport_w, available)
+        };
 
         let content = match overlay {
             FmOverlay::ProfileEditorModal(state) => {
@@ -77,6 +90,8 @@ impl ArcPiShell {
                     PermissionMode::Manual => "手动审批",
                     PermissionMode::AcceptEdits => "自动接受编辑",
                     PermissionMode::ReadOnly => "只读",
+                    PermissionMode::Auto => "自动",
+                    PermissionMode::FullAccess => "完全访问",
                 };
                 let title = if state.profile_id.is_some() {
                     "编辑 Agent 模板"
@@ -143,7 +158,11 @@ impl ArcPiShell {
                                                 PermissionMode::AcceptEdits => {
                                                     PermissionMode::ReadOnly
                                                 }
-                                                PermissionMode::ReadOnly => PermissionMode::Manual,
+                                                PermissionMode::ReadOnly => PermissionMode::Auto,
+                                                PermissionMode::Auto => PermissionMode::FullAccess,
+                                                PermissionMode::FullAccess => {
+                                                    PermissionMode::Manual
+                                                }
                                             };
                                         }
                                         cx.notify();
@@ -491,7 +510,7 @@ impl ArcPiShell {
             }
             FmOverlay::NewChatAttachMenu => render_attach_menu(&palette, cx),
             FmOverlay::NewChatApprovalMenu => render_approval_menu(&self.fm, &palette, cx),
-            FmOverlay::NewChatModelMenu => render_model_menu(&self.fm, &palette, cx),
+            FmOverlay::NewChatModelMenu => render_model_menu(&self.fm, &palette, model_metrics, cx),
             FmOverlay::NewChatProfileMenu => render_profile_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatHostMenu => render_host_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatProjectMenu => render_project_menu(&self.fm, window, &palette, cx),
@@ -1526,7 +1545,7 @@ impl ArcPiShell {
                 Some((320.0, 42.0 + (entries.len().min(8) as f32 * 30.0)))
             }
             FmOverlay::NewChatApprovalMenu => Some((356.0, 326.0)),
-            FmOverlay::NewChatModelMenu => Some((452.0, 396.0)),
+            FmOverlay::NewChatModelMenu => Some((model_metrics.width, model_metrics.height)),
             FmOverlay::NewChatProfileMenu => Some((316.0, 252.0)),
             FmOverlay::NewChatHostMenu => Some((272.0, 114.0)),
             FmOverlay::NewChatProjectMenu => Some((296.0, 260.0)),

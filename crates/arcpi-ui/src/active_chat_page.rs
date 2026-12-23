@@ -4,6 +4,7 @@ use gpui::{
 };
 use std::time::Duration;
 
+use crate::chat_text::truncate_parts_for_display;
 use crate::components::{
     animated_arc_spinner, blinking_caret, button, circular_progress_ring, icon, icon_button,
     ButtonSize, ButtonVariant, IconButtonSize,
@@ -37,7 +38,8 @@ pub struct ChatAnimFrame<'a> {
     pub changes: &'a [(usize, ChangeAnimState)],
     pub traces: &'a [(u64, TraceAnimState)],
     pub find: &'a crate::session_find::SessionFindState,
-    pub decision_selections: &'a std::collections::HashMap<String, usize>,
+    pub decision_selections:
+        &'a std::collections::HashMap<String, std::collections::HashMap<usize, usize>>,
 }
 
 fn copy_toast(this: &mut ArcPiShell, msg: &'static str) {
@@ -85,13 +87,10 @@ pub fn render_active_chat_page(
         thread.agent_label.as_str()
     };
     let agent_color = palette.agent_color(active_agent_label);
-    let active_model_label = thread
-        .telemetry
-        .live_model
-        .clone()
-        .or_else(|| thread.launch_model.clone())
-        .filter(|m| !m.trim().is_empty())
-        .unwrap_or_else(|| draft.model_button_label());
+    let default_model_label = draft.model_button_label();
+    let active_model_label = crate::chat_text::active_model_label(&thread, &default_model_label);
+    let active_approval_label =
+        crate::chat_text::active_approval_label(&thread, draft.approval.label());
 
     let (project_label, host_kind) = fm
         .active_thread_project_host(&tab_key)
@@ -491,6 +490,11 @@ pub fn render_active_chat_page(
                                     cx,
                                 )
                             };
+                            let reply_text = parts
+                                .iter()
+                                .map(|(_, text)| text.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n");
                             div()
                                 .w_full()
                                 .group(grp.clone())
@@ -561,14 +565,34 @@ pub fn render_active_chat_page(
                                         .text_color(palette.text_subtle())
                                         .child(copy_btn(
                                             format!("asst-copy-{asst_mi}"),
-                                            parts
-                                                .iter()
-                                                .map(|(_, text)| text.as_str())
-                                                .collect::<Vec<_>>()
-                                                .join("\n"),
+                                            reply_text.clone(),
                                             "已复制输出内容",
                                             cx,
                                         ))
+                                        .child({
+                                            let quote_text = reply_text.clone();
+                                            icon_button(
+                                                format!("asst-quote-{asst_mi}"),
+                                                LucideIcon::MessageSquare,
+                                                IconButtonSize::Compact,
+                                                false,
+                                                true,
+                                                &palette,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let current =
+                                                    this.fm.chat_reply_input.value.clone();
+                                                let next = crate::chat_export::append_selection_quote(
+                                                    &current,
+                                                    &quote_text,
+                                                );
+                                                this.fm.chat_reply_input.set_value(next);
+                                                this.fm.chat_reply_focused = true;
+                                                this.fm.new_chat.focused = false;
+                                                copy_toast(this, "已引用回复到输入框");
+                                                cx.notify();
+                                            }))
+                                        })
                                         .child({
                                             let fork_tab = tab_key.clone();
                                             icon_button(
@@ -580,15 +604,10 @@ pub fn render_active_chat_page(
                                                 &palette,
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                if this
-                                                    .fm
-                                                    .fork_chat_at_message(&fork_tab, asst_mi)
-                                                    .is_some()
-                                                {
+                                                if this.fork_chat_at_message_persisted(
+                                                    &fork_tab, asst_mi, cx,
+                                                ) {
                                                     this.nav_open_spring.snap_to(0.0);
-                                                    copy_toast(this, "已从该回复分叉出新会话");
-                                                } else {
-                                                    copy_toast(this, "无法分叉当前回复");
                                                 }
                                                 cx.notify();
                                             }))
@@ -884,15 +903,14 @@ pub fn render_active_chat_page(
                             let questions =
                                 crate::decision_card::parse_decision_questions(&req.raw_details_json);
                             if !questions.is_empty() {
-                                let selected_idx = anim
+                                let selected = anim
                                     .decision_selections
-                                    .get(&req.external_request_id)
-                                    .copied();
+                                    .get(&req.external_request_id);
                                 return crate::decision_card::render_decision_card(
                                     &tab_key,
                                     &req,
                                     &questions,
-                                    selected_idx,
+                                    selected,
                                     &palette,
                                     cx,
                                 );
@@ -1473,7 +1491,7 @@ pub fn render_active_chat_page(
                                                             14.0,
                                                             palette.text_subtle(),
                                                         ))
-                                                        .child(draft.approval.label()),
+                                                        .child(active_approval_label),
                                                 ),
                                         )
                                         .child(
@@ -1726,6 +1744,34 @@ pub fn render_active_chat_page(
                                         .flex()
                                         .items_center()
                                         .gap(px(S_8))
+                                        .child({
+                                            let export_key = tab_key.clone();
+                                            div()
+                                                .id("ac-export-btn")
+                                                .h(px(26.0))
+                                                .w(px(26.0))
+                                                .rounded(px(R_8))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .text_color(palette.text_muted())
+                                                .hover(|s| {
+                                                    s.bg(palette.wash()).text_color(palette.text())
+                                                })
+                                                .on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.export_chat_markdown_for_tab(
+                                                            &export_key, cx,
+                                                        );
+                                                    },
+                                                ))
+                                                .child(icon(
+                                                    LucideIcon::FileText,
+                                                    13.0,
+                                                    palette.text_muted(),
+                                                ))
+                                        })
                                         .when(show_speed_btn, |el| {
                                             el.child(
                                             div()
@@ -1920,26 +1966,6 @@ pub fn render_active_chat_page(
 pub(crate) fn should_show_scroll_bottom(offset_y: f32, max_offset_y: f32) -> bool {
     let max_y = max_offset_y.max(0.0);
     max_y > 1.0 && (max_y + offset_y) > 16.0
-}
-
-fn truncate_parts_for_display(parts: &[(bool, String)], max_chars: usize) -> Vec<(bool, String)> {
-    let mut remaining = max_chars;
-    let mut out = Vec::new();
-    for (is_code, text) in parts {
-        if remaining == 0 {
-            break;
-        }
-        let count = text.chars().count();
-        if count <= remaining {
-            out.push((*is_code, text.clone()));
-            remaining -= count;
-        } else {
-            let clipped: String = text.chars().take(remaining).collect();
-            out.push((*is_code, format!("{clipped}\n…")));
-            remaining = 0;
-        }
-    }
-    out
 }
 
 #[cfg(test)]

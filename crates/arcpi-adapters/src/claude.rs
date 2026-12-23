@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use arcpi_contract::{
-    AgentCommand, AgentEvent, AgentKind, AppError, AppErrorCode, AppResult, ApprovalDecision,
-    ApprovalKind, ApprovalOption, ModelUsageSnapshot, PermissionMode, TurnUsage,
+    AgentCommand, AgentEvent, AgentKind, AgentModelInfo, AppError, AppErrorCode, AppResult,
+    ApprovalDecision, ApprovalKind, ApprovalOption, ModelUsageSnapshot, PermissionMode, TurnUsage,
 };
 use serde_json::{json, Value};
 
@@ -10,12 +10,32 @@ use crate::claude_transcript::{parse_model_usage_map, spent_since_model_usage, u
 use crate::common::{extract_inline_diff, parse_json_line, protocol_warning};
 use crate::ProtocolCodec;
 
+#[derive(Debug, Clone)]
+enum ClaudePendingRequest {
+    Initialize,
+    SetModel,
+    SetPermissionMode,
+    ApplyFlags,
+    Interrupt,
+}
+
 /// Claude Code `stream-json` 双向协议编解码器。
 #[derive(Debug, Clone, Default)]
 pub struct ClaudeAdapter {
     tool_diffs: HashMap<String, Option<String>>,
     saw_stream_text_delta: bool,
     session_model: Option<String>,
+    /// 等待宿主审批的工具名与原始 input（用于 `AskUserQuestion` 回传 `updatedInput.answers`）。
+    pending_permission_inputs: HashMap<String, (String, Value)>,
+    /// 控制通道待响应请求（唯一 request_id -> 类型）。
+    next_request_id: u64,
+    pending_requests: HashMap<String, ClaudePendingRequest>,
+    /// `initialize` / `list_models` 返回的实时模型目录。
+    models: Vec<AgentModelInfo>,
+    current_model: Option<String>,
+    permission_mode: Option<PermissionMode>,
+    fast_mode_state: Option<String>,
+    claude_code_version: Option<String>,
     /// 上一次 `result.modelUsage` 累计快照，用于计算单轮增量。
     session_totals: Option<BTreeMap<String, ModelUsageSnapshot>>,
     /// `--resume` 前从本地 `.jsonl` `cost-state` 读取的基线快照（防止重开后 Token 双倍计数）。
@@ -39,6 +59,236 @@ impl ClaudeAdapter {
             PermissionMode::Manual => "manual",
             PermissionMode::AcceptEdits => "acceptEdits",
             PermissionMode::ReadOnly => "plan",
+            PermissionMode::Auto => "auto",
+            PermissionMode::FullAccess => "bypassPermissions",
+        }
+    }
+
+    fn parse_permission_mode(raw: &str) -> Option<PermissionMode> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "manual" | "default" | "dontask" => Some(PermissionMode::Manual),
+            "acceptedits" | "accept_edits" => Some(PermissionMode::AcceptEdits),
+            "plan" | "read_only" => Some(PermissionMode::ReadOnly),
+            "auto" => Some(PermissionMode::Auto),
+            "bypasspermissions" | "full_access" => Some(PermissionMode::FullAccess),
+            _ => None,
+        }
+    }
+
+    fn parse_model_info(value: &Value) -> Option<AgentModelInfo> {
+        let value_str = value.get("value").and_then(Value::as_str)?.trim();
+        if value_str.is_empty() {
+            return None;
+        }
+        let resolved_model = value
+            .get("resolvedModel")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let display_name = value
+            .get("displayName")
+            .or_else(|| value.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(value_str)
+            .to_owned();
+        let description = value
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let supported_effort_levels: Vec<String> = value
+            .get("supportedEffortLevels")
+            .and_then(Value::as_array)
+            .map(|levels| {
+                levels
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(AgentModelInfo {
+            value: value_str.to_owned(),
+            resolved_model,
+            display_name,
+            description,
+            supports_effort: value
+                .get("supportsEffort")
+                .and_then(Value::as_bool)
+                .unwrap_or(!supported_effort_levels.is_empty()),
+            supported_effort_levels,
+            supports_fast_mode: value
+                .get("supportsFastMode")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            supports_auto_mode: value
+                .get("supportsAutoMode")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+
+    fn parse_models(payload: &Value) -> Vec<AgentModelInfo> {
+        payload
+            .get("models")
+            .and_then(Value::as_array)
+            .map(|models| models.iter().filter_map(Self::parse_model_info).collect())
+            .unwrap_or_default()
+    }
+
+    fn session_config_event(&self) -> AgentEvent {
+        AgentEvent::SessionConfig {
+            models: self.models.clone(),
+            current_model: self.current_model.clone(),
+            permission_mode: self.permission_mode,
+            fast_mode_state: self.fast_mode_state.clone(),
+            claude_code_version: self.claude_code_version.clone(),
+        }
+    }
+
+    fn next_request_id(&mut self, kind: ClaudePendingRequest) -> String {
+        self.next_request_id = self.next_request_id.saturating_add(1);
+        let prefix = match kind {
+            ClaudePendingRequest::Initialize => "init",
+            ClaudePendingRequest::SetModel => "model",
+            ClaudePendingRequest::SetPermissionMode => "mode",
+            ClaudePendingRequest::ApplyFlags => "flags",
+            ClaudePendingRequest::Interrupt => "interrupt",
+        };
+        let id = format!("arcpi-{prefix}-{}", self.next_request_id);
+        self.pending_requests.insert(id.clone(), kind);
+        id
+    }
+
+    fn control_request_frame(
+        &mut self,
+        kind: ClaudePendingRequest,
+        request: Value,
+    ) -> AppResult<String> {
+        let request_id = self.next_request_id(kind);
+        let frame = json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": request,
+        });
+        serde_json::to_string(&frame).map_err(|err| {
+            AppError::new(
+                AppErrorCode::AdapterProtocolError,
+                format!("序列化 Claude 控制请求失败：{err}"),
+            )
+        })
+    }
+
+    fn parse_control_response(&mut self, val: &Value, raw: &str) -> Vec<AgentEvent> {
+        let Some(response) = val.get("response") else {
+            return vec![protocol_warning(raw, "control_response 缺少 response")];
+        };
+        let request_id = response
+            .get("request_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let subtype = response
+            .get("subtype")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let pending = if request_id.is_empty() {
+            None
+        } else {
+            self.pending_requests.remove(&request_id)
+        };
+        if subtype != "success" {
+            let error_text = response
+                .get("error")
+                .or_else(|| response.get("message"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Claude 控制请求失败");
+            let reason = match pending {
+                Some(ClaudePendingRequest::SetModel) => format!("切换模型失败：{error_text}"),
+                Some(ClaudePendingRequest::SetPermissionMode) => {
+                    format!("切换权限模式失败：{error_text}")
+                }
+                Some(ClaudePendingRequest::ApplyFlags) => {
+                    format!("更新会话选项失败：{error_text}")
+                }
+                Some(ClaudePendingRequest::Initialize) => {
+                    format!("初始化 Claude 会话失败：{error_text}")
+                }
+                _ => error_text.to_owned(),
+            };
+            return vec![AgentEvent::ProtocolWarning {
+                reason,
+                raw_snippet: raw.chars().take(256).collect(),
+            }];
+        }
+        let payload = response.get("response").cloned().unwrap_or(Value::Null);
+        match pending {
+            Some(ClaudePendingRequest::Initialize) => {
+                let models = Self::parse_models(&payload);
+                if !models.is_empty() {
+                    self.models = models;
+                }
+                if let Some(mode) = payload
+                    .get("current_permission_mode")
+                    .and_then(Value::as_str)
+                    .and_then(Self::parse_permission_mode)
+                {
+                    self.permission_mode = Some(mode);
+                }
+                if let Some(state) = payload.get("fast_mode_state").and_then(Value::as_str) {
+                    self.fast_mode_state = Some(state.to_owned());
+                }
+                if let Some(version) = payload
+                    .get("claude_code_version")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.claude_code_version = Some(version.to_owned());
+                }
+                if let Some(model) = payload
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.current_model = Some(model.to_owned());
+                    self.session_model = Some(model.to_owned());
+                }
+                vec![self.session_config_event()]
+            }
+            Some(ClaudePendingRequest::SetModel) => {
+                if let Some(model) = payload
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.current_model = Some(model.to_owned());
+                    self.session_model = Some(model.to_owned());
+                }
+                vec![self.session_config_event()]
+            }
+            Some(ClaudePendingRequest::SetPermissionMode) => {
+                if let Some(mode) = payload
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .and_then(Self::parse_permission_mode)
+                {
+                    self.permission_mode = Some(mode);
+                }
+                vec![self.session_config_event()]
+            }
+            Some(ClaudePendingRequest::ApplyFlags) => vec![self.session_config_event()],
+            _ => Vec::new(),
         }
     }
 }
@@ -55,6 +305,7 @@ impl ProtocolCodec for ClaudeAdapter {
             permission_mode,
             extra_args,
             resume_external_id,
+            effort,
             ..
         } = cmd
         else {
@@ -72,16 +323,29 @@ impl ProtocolCodec for ClaudeAdapter {
             "stream-json".to_owned(),
             "--verbose".to_owned(),
             "--include-partial-messages".to_owned(),
+            "--replay-user-messages".to_owned(),
+            "--forward-subagent-text".to_owned(),
+            "--setting-sources".to_owned(),
+            "user,project,local".to_owned(),
             "--permission-mode".to_owned(),
             Self::permission_mode_arg(*permission_mode).to_owned(),
             "--permission-prompts".to_owned(),
             "host".to_owned(),
-            "--permission-prompt-tool".to_owned(),
-            "stdio".to_owned(),
         ];
-        if let Some(m) = model.as_deref().filter(|s| !s.trim().is_empty()) {
+        if *permission_mode == PermissionMode::FullAccess {
+            args.push("--allow-dangerously-skip-permissions".to_owned());
+        }
+        if let Some(m) = model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        {
             args.push("--model".to_owned());
             args.push(m.to_owned());
+        }
+        if let Some(level) = effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--effort".to_owned());
+            args.push(level.to_owned());
         }
         if let Some(resume_id) = resume_external_id
             .as_deref()
@@ -136,8 +400,28 @@ impl ProtocolCodec for ClaudeAdapter {
                     ApprovalDecision::Deny | ApprovalDecision::Cancelled => "deny",
                 };
                 let mut response = json!({ "behavior": behavior });
-                if let Some(msg) = feedback.as_deref().filter(|s| !s.trim().is_empty()) {
-                    response["message"] = Value::String(msg.to_owned());
+                let pending = self.pending_permission_inputs.remove(external_request_id);
+                let mut used_updated_input = false;
+                if behavior == "allow" {
+                    if let (Some((tool_name, input)), Some(feedback)) = (
+                        pending.as_ref(),
+                        feedback.as_deref().filter(|s| !s.trim().is_empty()),
+                    ) {
+                        if tool_name == "AskUserQuestion" || input.get("questions").is_some() {
+                            let answers = parse_question_answers(input, feedback);
+                            if !answers.is_empty() {
+                                let mut updated = input.clone();
+                                updated["answers"] = Value::Object(answers);
+                                response["updatedInput"] = updated;
+                                used_updated_input = true;
+                            }
+                        }
+                    }
+                }
+                if !used_updated_input {
+                    if let Some(msg) = feedback.as_deref().filter(|s| !s.trim().is_empty()) {
+                        response["message"] = Value::String(msg.to_owned());
+                    }
                 }
                 // Claude CLI 2.1 stream-json 控制协议：request_id 嵌在 response 对象内
                 let frame = json!({
@@ -157,43 +441,107 @@ impl ProtocolCodec for ClaudeAdapter {
                 Ok(vec![encoded])
             }
             AgentCommand::InterruptTurn { .. } => {
-                let frame = json!({
-                    "type": "control_request",
-                    "request_id": "arcpi-interrupt",
-                    "request": { "subtype": "interrupt" }
-                });
-                let encoded = serde_json::to_string(&frame).map_err(|err| {
-                    AppError::new(
-                        AppErrorCode::AdapterProtocolError,
-                        format!("序列化 Claude 中断指令失败: {err}"),
-                    )
-                })?;
-                Ok(vec![encoded])
+                let frame = self.control_request_frame(
+                    ClaudePendingRequest::Interrupt,
+                    json!({ "subtype": "interrupt" }),
+                )?;
+                Ok(vec![frame])
             }
             AgentCommand::SetModel { model, .. } => {
                 let model_val = model
                     .as_deref()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
                     .map(|s| Value::String(s.to_owned()))
                     .unwrap_or(Value::Null);
-                let frame = json!({
-                    "type": "control_request",
-                    "request_id": "arcpi-set-model",
-                    "request": {
-                        "subtype": "set_model",
-                        "model": model_val
-                    }
-                });
-                let encoded = serde_json::to_string(&frame).map_err(|err| {
-                    AppError::new(
-                        AppErrorCode::AdapterProtocolError,
-                        format!("序列化 Claude 切换模型指令失败: {err}"),
-                    )
-                })?;
-                Ok(vec![encoded])
+                let frame = self.control_request_frame(
+                    ClaudePendingRequest::SetModel,
+                    json!({ "subtype": "set_model", "model": model_val }),
+                )?;
+                Ok(vec![frame])
             }
-            AgentCommand::StartSession { .. } | AgentCommand::StopSession { .. } => Ok(Vec::new()),
+            AgentCommand::SetPermissionMode { mode, .. } => {
+                let frame = self.control_request_frame(
+                    ClaudePendingRequest::SetPermissionMode,
+                    json!({
+                        "subtype": "set_permission_mode",
+                        "mode": Self::permission_mode_arg(*mode),
+                    }),
+                )?;
+                Ok(vec![frame])
+            }
+            AgentCommand::SetEffort { effort, .. } => {
+                let value = effort
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+                    .map(|s| Value::String(s.to_owned()))
+                    .unwrap_or(Value::Null);
+                let frame = self.control_request_frame(
+                    ClaudePendingRequest::ApplyFlags,
+                    json!({
+                        "subtype": "apply_flag_settings",
+                        "settings": { "effortLevel": value },
+                    }),
+                )?;
+                Ok(vec![frame])
+            }
+            AgentCommand::SetFastMode { fast, .. } => {
+                let frame = self.control_request_frame(
+                    ClaudePendingRequest::ApplyFlags,
+                    json!({
+                        "subtype": "apply_flag_settings",
+                        "settings": { "fastMode": *fast },
+                    }),
+                )?;
+                Ok(vec![frame])
+            }
+            AgentCommand::SetUltracode { enabled, .. } => {
+                let frame = self.control_request_frame(
+                    ClaudePendingRequest::ApplyFlags,
+                    json!({
+                        "subtype": "apply_flag_settings",
+                        "settings": { "ultracode": *enabled },
+                    }),
+                )?;
+                Ok(vec![frame])
+            }
+            AgentCommand::StartSession {
+                effort,
+                fast_mode,
+                ultracode,
+                ..
+            } => {
+                let mut frames = vec![self.control_request_frame(
+                    ClaudePendingRequest::Initialize,
+                    json!({ "subtype": "initialize" }),
+                )?];
+                let mut settings = serde_json::Map::new();
+                if let Some(level) = effort
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+                {
+                    settings.insert("effortLevel".to_owned(), Value::String(level.to_owned()));
+                }
+                if let Some(fast) = fast_mode {
+                    settings.insert("fastMode".to_owned(), Value::Bool(*fast));
+                }
+                if let Some(enabled) = ultracode {
+                    settings.insert("ultracode".to_owned(), Value::Bool(*enabled));
+                }
+                if !settings.is_empty() {
+                    frames.push(self.control_request_frame(
+                        ClaudePendingRequest::ApplyFlags,
+                        json!({
+                            "subtype": "apply_flag_settings",
+                            "settings": Value::Object(settings),
+                        }),
+                    )?);
+                }
+                Ok(frames)
+            }
+            AgentCommand::StopSession { .. } => Ok(Vec::new()),
         }
     }
 
@@ -206,31 +554,58 @@ impl ProtocolCodec for ClaudeAdapter {
             Ok(v) => v,
             Err(warn) => return vec![*warn],
         };
+        // 子 Agent 转发消息带 parent_tool_use_id；当前版本尚未提供子 Agent 独立会话卡片，避免混入主对话。
+        if val
+            .get("parent_tool_use_id")
+            .is_some_and(|value| !value.is_null())
+        {
+            return Vec::new();
+        }
 
         let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
         match event_type {
-            "system" => {
-                // 仅 Init 帧代表会话启动；hook/status 等后续 system 帧不能重置 UI 状态
-                if val.get("subtype").and_then(Value::as_str) != Some("init") {
-                    return Vec::new();
+            "system" => match val.get("subtype").and_then(Value::as_str).unwrap_or("") {
+                // 仅 Init 帧代表会话启动；hook 等后续 system 帧不能重置 UI 状态
+                "init" => {
+                    let session_id = val
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    if session_id.is_empty() {
+                        return Vec::new();
+                    }
+                    let model = val.get("model").and_then(Value::as_str).map(str::to_owned);
+                    if model.is_some() {
+                        self.session_model = model.clone();
+                        self.current_model = model.clone();
+                    }
+                    let mut out = vec![AgentEvent::SessionStarted {
+                        external_session_id: session_id,
+                        model,
+                    }];
+                    if !self.models.is_empty() {
+                        out.push(self.session_config_event());
+                    }
+                    out
                 }
-                let session_id = val
-                    .get("session_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                if session_id.is_empty() {
-                    return Vec::new();
+                // CLI 在 /plan、审批切换等场景主动回报当前权限模式（如 system/status permissionMode=plan）
+                "status" => {
+                    let Some(mode) = val
+                        .get("permissionMode")
+                        .and_then(Value::as_str)
+                        .and_then(Self::parse_permission_mode)
+                    else {
+                        return Vec::new();
+                    };
+                    if self.permission_mode == Some(mode) {
+                        return Vec::new();
+                    }
+                    self.permission_mode = Some(mode);
+                    vec![self.session_config_event()]
                 }
-                let model = val.get("model").and_then(Value::as_str).map(str::to_owned);
-                if model.is_some() {
-                    self.session_model = model.clone();
-                }
-                vec![AgentEvent::SessionStarted {
-                    external_session_id: session_id,
-                    model,
-                }]
-            }
+                _ => Vec::new(),
+            },
             "stream_event" => {
                 let Some(delta) = val.pointer("/event/delta") else {
                     return Vec::new();
@@ -255,6 +630,7 @@ impl ProtocolCodec for ClaudeAdapter {
             "assistant" => self.parse_assistant_message(&val),
             "user" => self.parse_user_tool_results(&val),
             "control_request" => self.parse_control_request(&val, trimmed),
+            "control_response" => self.parse_control_response(&val, trimmed),
             "result" => {
                 let mut out = Vec::new();
                 if val.get("is_error").and_then(Value::as_bool) == Some(true) {
@@ -340,6 +716,28 @@ impl ProtocolCodec for ClaudeAdapter {
     }
 }
 
+fn parse_question_answers(input: &Value, feedback: &str) -> serde_json::Map<String, Value> {
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(feedback) {
+        return map.into_iter().collect();
+    }
+    let mut answers = serde_json::Map::new();
+    if let Some(question) = input
+        .get("questions")
+        .and_then(Value::as_array)
+        .and_then(|questions| questions.first())
+        .and_then(|item| item.get("question"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        answers.insert(
+            question.to_owned(),
+            Value::String(feedback.trim().to_owned()),
+        );
+    }
+    answers
+}
+
 impl ClaudeAdapter {
     fn parse_assistant_message(&mut self, val: &Value) -> Vec<AgentEvent> {
         let Some(items) = val.pointer("/message/content").and_then(Value::as_array) else {
@@ -420,7 +818,7 @@ impl ClaudeAdapter {
         out
     }
 
-    fn parse_control_request(&self, val: &Value, raw: &str) -> Vec<AgentEvent> {
+    fn parse_control_request(&mut self, val: &Value, raw: &str) -> Vec<AgentEvent> {
         let Some(request_id) = val.get("request_id").and_then(Value::as_str) else {
             return vec![protocol_warning(raw, "control_request 缺少 request_id")];
         };
@@ -435,6 +833,8 @@ impl ClaudeAdapter {
             .and_then(Value::as_str)
             .unwrap_or("Tool");
         let input = req.get("input").cloned().unwrap_or_else(|| json!({}));
+        self.pending_permission_inputs
+            .insert(request_id.to_owned(), (tool_name.to_owned(), input.clone()));
         let kind = match tool_name {
             "Bash" => ApprovalKind::CommandExec,
             "Write" | "Edit" | "MultiEdit" => ApprovalKind::FileChange,
@@ -478,6 +878,9 @@ mod tests {
             permission_mode: PermissionMode::Manual,
             extra_args: vec![],
             resume_external_id: None,
+            effort: None,
+            fast_mode: None,
+            ultracode: None,
         };
         let (exec, args) = adapter.build_spawn_args(&start).expect("build args");
         assert_eq!(exec, "claude");
@@ -485,9 +888,35 @@ mod tests {
         assert!(args.contains(&"manual".to_owned()));
         assert!(args.contains(&"--permission-prompts".to_owned()));
         assert!(args.contains(&"host".to_owned()));
-        assert!(args.contains(&"--permission-prompt-tool".to_owned()));
-        assert!(args.contains(&"stdio".to_owned()));
+        assert!(!args.iter().any(|a| a == "--permission-prompt-tool"));
+        assert!(args.contains(&"--setting-sources".to_owned()));
+        assert!(args.contains(&"user,project,local".to_owned()));
+        assert!(args.contains(&"--replay-user-messages".to_owned()));
+        assert!(args.contains(&"--forward-subagent-text".to_owned()));
         assert!(!args.iter().any(|a| a.contains("skip-permissions")));
+        assert!(args.contains(&"--model".to_owned()));
+        assert!(args.contains(&"sonnet".to_owned()));
+
+        let full_access = AgentCommand::StartSession {
+            session_id: SessionId::from_raw("s1"),
+            cwd: PathBuf::from("E:\\repo"),
+            executable: "claude".to_owned(),
+            model: Some("default".to_owned()),
+            permission_mode: PermissionMode::FullAccess,
+            extra_args: vec![],
+            resume_external_id: None,
+            effort: Some("high".to_owned()),
+            fast_mode: None,
+            ultracode: None,
+        };
+        let (_, args) = adapter
+            .build_spawn_args(&full_access)
+            .expect("full access args");
+        assert!(args.contains(&"bypassPermissions".to_owned()));
+        assert!(args.contains(&"--allow-dangerously-skip-permissions".to_owned()));
+        assert!(args.contains(&"--effort".to_owned()));
+        assert!(args.contains(&"high".to_owned()));
+        assert!(!args.contains(&"--model".to_owned()));
 
         let bad = AgentCommand::StartSession {
             session_id: SessionId::from_raw("s1"),
@@ -497,11 +926,212 @@ mod tests {
             permission_mode: PermissionMode::Manual,
             extra_args: vec!["--dangerously-skip-permissions".to_owned()],
             resume_external_id: None,
+            effort: None,
+            fast_mode: None,
+            ultracode: None,
         };
         let err = adapter
             .build_spawn_args(&bad)
             .expect_err("must reject skip permissions");
         assert_eq!(err.code, AppErrorCode::AdapterProtocolError);
+    }
+
+    #[test]
+    fn claude_start_session_emits_initialize_and_flag_settings() {
+        let mut adapter = ClaudeAdapter::new();
+        let frames = adapter
+            .encode_command(&AgentCommand::StartSession {
+                session_id: SessionId::from_raw("s1"),
+                cwd: PathBuf::from("E:\\repo"),
+                executable: "claude".to_owned(),
+                model: None,
+                permission_mode: PermissionMode::Manual,
+                extra_args: vec![],
+                resume_external_id: None,
+                effort: Some("medium".to_owned()),
+                fast_mode: Some(true),
+                ultracode: Some(false),
+            })
+            .expect("encode start");
+        assert_eq!(frames.len(), 2);
+        let init: Value = serde_json::from_str(&frames[0]).expect("init json");
+        assert_eq!(init["type"], "control_request");
+        assert_eq!(init["request"]["subtype"], "initialize");
+        let flags: Value = serde_json::from_str(&frames[1]).expect("flags json");
+        assert_eq!(flags["request"]["subtype"], "apply_flag_settings");
+        assert_eq!(flags["request"]["settings"]["effortLevel"], "medium");
+        assert_eq!(flags["request"]["settings"]["fastMode"], true);
+        assert_eq!(flags["request"]["settings"]["ultracode"], false);
+        assert_ne!(init["request_id"], flags["request_id"]);
+    }
+
+    #[test]
+    fn claude_initialize_response_populates_models_and_config() {
+        let mut adapter = ClaudeAdapter::new();
+        let frames = adapter
+            .encode_command(&AgentCommand::StartSession {
+                session_id: SessionId::from_raw("s1"),
+                cwd: PathBuf::from("E:\\repo"),
+                executable: "claude".to_owned(),
+                model: None,
+                permission_mode: PermissionMode::Manual,
+                extra_args: vec![],
+                resume_external_id: None,
+                effort: None,
+                fast_mode: None,
+                ultracode: None,
+            })
+            .expect("encode start");
+        let init: Value = serde_json::from_str(&frames[0]).expect("init json");
+        let request_id = init["request_id"].as_str().expect("request id");
+        let line = serde_json::json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": request_id,
+                "response": {
+                    "models": [
+                        {
+                            "value": "default",
+                            "resolvedModel": "claude-opus-5-5[1m]",
+                            "displayName": "Default (recommended)",
+                            "description": "Use the default model",
+                            "supportsEffort": true,
+                            "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"],
+                            "supportsAutoMode": true
+                        },
+                        {
+                            "value": "sonnet",
+                            "resolvedModel": "claude-sonnet-5-5",
+                            "displayName": "Sonnet 5.5",
+                            "description": "Balanced",
+                            "supportsEffort": true,
+                            "supportedEffortLevels": ["low", "medium", "high"]
+                        }
+                    ],
+                    "current_permission_mode": "manual",
+                    "fast_mode_state": "off",
+                    "claude_code_version": "2.1.332"
+                }
+            }
+        })
+        .to_string();
+        let events = adapter.parse_line(&line);
+        match &events[0] {
+            AgentEvent::SessionConfig {
+                models,
+                permission_mode,
+                fast_mode_state,
+                claude_code_version,
+                ..
+            } => {
+                assert_eq!(models.len(), 2);
+                assert_eq!(models[0].value, "default");
+                assert_eq!(
+                    models[0].resolved_model.as_deref(),
+                    Some("claude-opus-5-5[1m]")
+                );
+                assert_eq!(
+                    models[0].supported_effort_levels,
+                    vec!["low", "medium", "high", "xhigh", "max"]
+                );
+                assert!(models[0].supports_effort);
+                assert_eq!(models[1].value, "sonnet");
+                assert_eq!(*permission_mode, Some(PermissionMode::Manual));
+                assert_eq!(fast_mode_state.as_deref(), Some("off"));
+                assert_eq!(claude_code_version.as_deref(), Some("2.1.332"));
+            }
+            other => panic!("expected SessionConfig, got {other:?}"),
+        }
+
+        let frames = adapter
+            .encode_command(&AgentCommand::SetModel {
+                session_id: SessionId::from_raw("s1"),
+                model: Some("sonnet".to_owned()),
+            })
+            .expect("encode set_model");
+        let set_model: Value = serde_json::from_str(&frames[0]).expect("set_model json");
+        assert_eq!(set_model["request"]["subtype"], "set_model");
+        assert_eq!(set_model["request"]["model"], "sonnet");
+        let response = serde_json::json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": set_model["request_id"],
+                "response": { "model": "claude-sonnet-5-5" }
+            }
+        })
+        .to_string();
+        let events = adapter.parse_line(&response);
+        assert!(matches!(
+            &events[0],
+            AgentEvent::SessionConfig { current_model: Some(model), models, .. }
+                if model == "claude-sonnet-5-5" && models.len() == 2
+        ));
+
+        let frames = adapter
+            .encode_command(&AgentCommand::SetPermissionMode {
+                session_id: SessionId::from_raw("s1"),
+                mode: PermissionMode::ReadOnly,
+            })
+            .expect("encode set_permission_mode");
+        let set_mode: Value = serde_json::from_str(&frames[0]).expect("set_mode json");
+        assert_eq!(set_mode["request"]["subtype"], "set_permission_mode");
+        assert_eq!(set_mode["request"]["mode"], "plan");
+        let response = serde_json::json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": set_mode["request_id"],
+                "response": { "mode": "plan" }
+            }
+        })
+        .to_string();
+        let events = adapter.parse_line(&response);
+        assert!(matches!(
+            &events[0],
+            AgentEvent::SessionConfig {
+                permission_mode: Some(PermissionMode::ReadOnly),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn claude_status_permission_mode_and_control_error_are_handled() {
+        let mut adapter = ClaudeAdapter::new();
+        let events = adapter.parse_line(
+            r#"{"type":"system","subtype":"status","status":null,"permissionMode":"plan","session_id":"s"}"#,
+        );
+        assert!(matches!(
+            &events[0],
+            AgentEvent::SessionConfig {
+                permission_mode: Some(PermissionMode::ReadOnly),
+                ..
+            }
+        ));
+
+        let frames = adapter
+            .encode_command(&AgentCommand::SetModel {
+                session_id: SessionId::from_raw("s1"),
+                model: Some("missing".to_owned()),
+            })
+            .expect("encode set_model");
+        let set_model: Value = serde_json::from_str(&frames[0]).expect("set_model json");
+        let response = serde_json::json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "error",
+                "request_id": set_model["request_id"],
+                "error": "unknown model"
+            }
+        })
+        .to_string();
+        let events = adapter.parse_line(&response);
+        assert!(matches!(
+            &events[0],
+            AgentEvent::ProtocolWarning { reason, .. } if reason.contains("unknown model")
+        ));
     }
 
     #[test]
@@ -581,6 +1211,53 @@ mod tests {
         let value: Value = serde_json::from_str(&deny[0]).expect("valid json");
         assert_eq!(value["response"]["response"]["behavior"], "deny");
         assert_eq!(value["response"]["response"]["message"], "不安全");
+    }
+
+    #[test]
+    fn claude_ask_user_question_answers_are_returned_as_updated_input() {
+        let mut adapter = ClaudeAdapter::new();
+        let events = adapter.parse_line(
+            r#"{"type":"control_request","request_id":"q-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"header":"方案","question":"布局？","options":[{"label":"单栏"},{"label":"分屏"}]}]}}}"#,
+        );
+        assert!(matches!(
+            &events[0],
+            AgentEvent::ApprovalRequested { external_request_id, .. } if external_request_id == "q-1"
+        ));
+        let frames = adapter
+            .encode_command(&AgentCommand::RespondApproval {
+                session_id: SessionId::from_raw("s1"),
+                external_request_id: "q-1".to_owned(),
+                decision: ApprovalDecision::AllowOnce,
+                feedback: Some("分屏".to_owned()),
+            })
+            .expect("encode question answer");
+        let value: Value = serde_json::from_str(&frames[0]).expect("valid json");
+        assert_eq!(value["response"]["response"]["behavior"], "allow");
+        assert_eq!(
+            value["response"]["response"]["updatedInput"]["answers"]["布局？"],
+            "分屏"
+        );
+
+        let _ = adapter.parse_line(
+            r#"{"type":"control_request","request_id":"q-2","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"A？","options":[]},{"question":"B？","options":[]}]}}}"#,
+        );
+        let frames = adapter
+            .encode_command(&AgentCommand::RespondApproval {
+                session_id: SessionId::from_raw("s1"),
+                external_request_id: "q-2".to_owned(),
+                decision: ApprovalDecision::AllowOnce,
+                feedback: Some(r#"{"A？":"x","B？":"y"}"#.to_owned()),
+            })
+            .expect("encode multi answers");
+        let value: Value = serde_json::from_str(&frames[0]).expect("valid json");
+        assert_eq!(
+            value["response"]["response"]["updatedInput"]["answers"]["A？"],
+            "x"
+        );
+        assert_eq!(
+            value["response"]["response"]["updatedInput"]["answers"]["B？"],
+            "y"
+        );
     }
 
     #[test]

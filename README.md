@@ -46,7 +46,7 @@
 
 ### 右侧拓展栏：Git 状态、Diff 预览与文件联动
 
-右侧拓展栏集成只读 **Git 状态面板**（分支、ahead/behind、工作区变更列表与内联 Diff 预览）、**文件浏览**（搜索、复制路径、主区打开、终端打开）、**逐行命令终端**（`cmd` / PowerShell）和**网页外链**入口。
+右侧拓展栏集成只读 **Git 状态面板**（分支、ahead/behind、工作区变更列表与内联 Diff 预览）、**文件浏览**（搜索、复制路径、主区打开、终端打开）、**逐行命令终端**（`cmd` / PowerShell / WSL `sh`）和**网页外链**入口。
 
 ![ArcPi 右侧 Git 面板：分支状态、工作区变更列表与内联 Diff 预览](./assets/screenshots/04-git-panel.png)
 
@@ -56,11 +56,12 @@
 
 | 领域 | 能力概览 |
 | --- | --- |
-| **多 Agent 适配** | 支持 Claude Code、Codex、Pi 会话分发（按 `AgentKind` 与 `AgentProfile` 启动），复用 CLI 自身登录态 |
+| **多 Agent 适配** | 支持 Claude Code、Codex、Pi 会话分发（按 `AgentKind` 与 `AgentProfile` 启动），复用 CLI 自身登录态；三者均通过协议握手获取实时模型目录，支持模型/Effort 实时切换（Claude 另支持权限/Fast/Ultracode，Codex 支持权限/Fast，Pi 权限门控扩展待内置） |
+| **本机 WSL2 项目** | 自动探测本机 WSL2 发行版、应用内 POSIX 目录浏览器、WSL 项目直连 Agent/终端、`/mnt/<盘符>` 保持 WSL 内执行、项目与重启恢复持久化 |
 | **对话与渲染** | 流式 Markdown、零依赖代码高亮、思考过程与工具调用卡片、大输出预览与复制、长回复折叠与历史分页加载 |
 | **分屏与导航** | 2~4 栏并排分屏、拖拽会话进主区、分屏广播、会话内查找、`Ctrl+K` / `Ctrl+Shift+P` 命令面板、`@` 路径补全 |
 | **权限与安全** | 默认 `Manual` 审批、原子条件决策回传、日志与崩溃记录自动脱敏、只读本地文件工作区 |
-| **右侧拓展栏** | 文件浏览与搜索、只读 Git 分支与 Diff 预览、逐行命令终端（`cmd` / PowerShell）、系统浏览器外链 |
+| **右侧拓展栏** | 文件浏览与搜索、只读 Git 分支与 Diff 预览、请求计量、逐行命令终端（`cmd` / PowerShell）、系统浏览器外链 |
 | **桌面集成** | Windows 系统托盘、后台常驻、系统通知（点击直达会话）、开机启动项、Dark / Gray / Light 主题切换 |
 | **运维与恢复** | SQLite 定时/手动备份、完整性检查、WAL checkpoint、5MB 文件日志轮转与崩溃记录 |
 
@@ -139,8 +140,9 @@ arcpi-app
 
 ## 已知限制
 
-- 终端为逐行命令模式（非完整 ConPTY），不适用于 `vim`、`top` 等全屏交互程序。
-- Codex / Pi 协议解析已通过 fixture 与伪 CLI 测试覆盖，实机端到端验收需在对应 CLI 可用环境下完成。
+- 终端为逐行命令模式（非完整 ConPTY），不适用于 `vim`、`top` 等全屏交互程序；WSL 终端为发行版内逐行 `sh`。
+- WSL 项目依赖本机 `wsl.exe` 与发行版内已安装并登录的 Agent CLI；WSL 项目的 Git 面板通过 `wsl.exe --exec git` 在发行版内执行。
+- Codex / Pi 协议握手、模型目录与配置下发已按本机 `codex 0.180.0` / `pi 1.11.0` 校准并由 fixture、伪 CLI 与单测覆盖；Pi 权限模式切换依赖 Pi 权限门控扩展，当前会提示暂不支持。
 - 当前 release 安装包未做代码签名，Windows SmartScreen 可能提示未知发布者。
 
 ---

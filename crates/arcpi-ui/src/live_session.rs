@@ -293,6 +293,7 @@ impl ClaudeLiveStore {
                 }
             }
             AgentEvent::ProtocolWarning { .. } => {}
+            AgentEvent::SessionConfig { .. } => {}
             AgentEvent::ProcessExited {
                 exit_code,
                 stderr_summary,
@@ -763,6 +764,14 @@ pub fn restore_thread_from_core(
         launch_profile_id: None,
         launch_model: None,
         launch_permission: None,
+        launch_effort: None,
+        launch_fast_mode: None,
+        launch_ultracode: None,
+        model_catalog: Vec::new(),
+        config_model: None,
+        config_permission: None,
+        fast_mode_state: None,
+        claude_code_version: None,
         telemetry: crate::fm_state::SessionTelemetry::default(),
     };
     thread.sync_nav_items();

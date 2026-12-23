@@ -250,6 +250,14 @@ fn launcher_items_column(
             Some(RightPanelMode::Git),
             cx,
         ))
+        .child(row(
+            "requests",
+            LucideIcon::ChartColumn,
+            "请求",
+            LauncherHint::Shortcut("R"),
+            Some(RightPanelMode::Requests),
+            cx,
+        ))
 }
 
 /// 右侧拓展栏顶栏 `+` 按钮点击后弹出的新建标签下拉菜单。
@@ -1326,6 +1334,185 @@ fn render_web_panel(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShe
         .into_any_element()
 }
 
+fn format_request_tokens(value: u64) -> String {
+    if value >= 1_000_000 {
+        format!("{:.2}M", value as f64 / 1_000_000.0)
+    } else if value >= 1_000 {
+        format!("{:.1}K", value as f64 / 1_000.0)
+    } else {
+        value.to_string()
+    }
+}
+
+/// 右侧「请求」标签：实时展示当前会话每次请求的 Token 明细与费用估算。
+fn render_requests_panel(fm: &FmState, palette: &FmPalette) -> AnyElement {
+    let tab_key = fm.active_tab().chat_key().to_owned();
+    let Some(thread) = fm.chat_threads.get(&tab_key) else {
+        return div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .p(px(S_20))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(S_8))
+            .child(icon(LucideIcon::ChartColumn, 24.0, palette.text_subtle()))
+            .child(
+                div()
+                    .text_size(px(FS_13))
+                    .text_color(palette.text_subtle())
+                    .child("当前没有活跃会话的请求计量"),
+            )
+            .into_any_element();
+    };
+    let tel = &thread.telemetry;
+    let total_input = tel
+        .total_input_tokens
+        .saturating_add(tel.total_cache_read)
+        .saturating_add(tel.total_cache_creation);
+    let cost_label = tel
+        .total_cost_microusd
+        .map(|micro| format!("≈ US${:.2}", micro as f64 / 1_000_000.0))
+        .unwrap_or_else(|| "—".to_owned());
+    let summary = div()
+        .w_full()
+        .p(px(S_12))
+        .rounded(px(R_8))
+        .bg(palette.card())
+        .border_1()
+        .border_color(palette.line())
+        .flex()
+        .flex_col()
+        .gap(px(S_4))
+        .child(
+            div()
+                .text_size(px(FS_12))
+                .text_color(palette.text_subtle())
+                .child(format!(
+                    "最近 {} 次请求 · 会话累计",
+                    tel.recent_requests.len()
+                )),
+        )
+        .child(
+            div()
+                .text_size(px(FS_13))
+                .text_color(palette.text())
+                .ui_font()
+                .child(format!(
+                    "入 {} · 出 {} · {}",
+                    format_request_tokens(total_input),
+                    format_request_tokens(tel.total_output_tokens),
+                    cost_label
+                )),
+        );
+    let rows: Vec<AnyElement> = tel
+        .recent_requests
+        .iter()
+        .enumerate()
+        .map(|(i, req)| {
+            let input_total = req
+                .input_tokens
+                .saturating_add(req.cache_read_tokens)
+                .saturating_add(req.cache_creation_tokens);
+            let ts = req
+                .timestamp
+                .as_deref()
+                .and_then(|s| {
+                    s.split('T')
+                        .nth(1)
+                        .map(|t| t.chars().take(8).collect::<String>())
+                })
+                .or_else(|| req.timestamp.clone())
+                .unwrap_or_else(|| format!("#{}", tel.recent_requests.len().saturating_sub(i)));
+            div()
+                .w_full()
+                .p(px(S_8))
+                .rounded(px(R_8))
+                .bg(palette.card())
+                .border_1()
+                .border_color(palette.line())
+                .flex()
+                .flex_col()
+                .gap(px(S_2))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(S_6))
+                        .child(
+                            div()
+                                .text_size(px(FS_12))
+                                .text_color(palette.text_muted())
+                                .truncate()
+                                .child(req.model.clone().unwrap_or_else(|| "模型未知".to_owned())),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FS_11))
+                                .text_color(palette.text_subtle())
+                                .child(ts),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(FS_12))
+                        .text_color(palette.text_subtle())
+                        .ui_font()
+                        .child(format!(
+                            "入 {} · 缓存 {} · 出 {}",
+                            format_request_tokens(input_total),
+                            format_request_tokens(req.cache_read_tokens),
+                            format_request_tokens(req.output_tokens)
+                        )),
+                )
+                .into_any_element()
+        })
+        .collect();
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .p(px(S_12))
+        .flex()
+        .flex_col()
+        .gap(px(S_8))
+        .child(
+            div()
+                .text_size(px(FS_12))
+                .text_color(palette.text_subtle())
+                .child("汇总当前会话的每次请求 Token、缓存命中与估算费用（来自 Agent 返回的真实 usage）"),
+        )
+        .child(summary)
+        .child(
+            div()
+                .id("rp-requests-list")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(S_4))
+                .when(rows.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .p(px(S_12))
+                            .rounded(px(R_8))
+                            .bg(palette.wash())
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_subtle())
+                            .child("暂无单次请求记录；完成一次回复后这里会显示明细。"),
+                    )
+                })
+                .children(rows),
+        )
+        .into_any_element()
+}
+
 fn render_placeholder(fm: &FmState, mode: RightPanelMode, palette: &FmPalette) -> AnyElement {
     let (glyph, title, desc) = match mode {
         RightPanelMode::Apps => (
@@ -1468,6 +1655,7 @@ pub fn render_right_panel(
         RightPanelMode::Terminal => render_terminal_panel(fm, window, palette, cx),
         RightPanelMode::Git => crate::git_panel_ext::render_git_panel(fm, git_view, palette, cx),
         RightPanelMode::Web => render_web_panel(fm, palette, cx),
+        RightPanelMode::Requests => render_requests_panel(fm, palette),
         other => render_placeholder(fm, other, palette),
     };
 

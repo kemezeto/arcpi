@@ -1,4 +1,4 @@
-//! `arcpi-kit` 通用 UI 组件（按职责拆分为 `button`、`control`、`surface`、`feedback`、`model_picker`、`telemetry_popovers`）。
+//! `arcpi-kit` 通用 UI 组件（按职责拆分为 `button`、`control`、`surface`、`feedback`、`model_picker`（模型切换弹窗组件）、`telemetry_popovers`）。
 
 use gpui::{
     canvas, div, point, prelude::*, px, Animation, AnimationExt as _, Div, PathBuilder, Rgba,
@@ -33,8 +33,9 @@ pub use feedback::{
     circular_progress_ring, ring_arc_endpoint,
 };
 pub use model_picker::{
-    model_option_row, model_picker_card, model_picker_notice_footer, model_rating_meter,
-    popover_badge, ModelPickerLayout, ModelRowSpec,
+    model_rating_meter, model_switcher_card, model_switcher_notice_footer, model_switcher_rail_tab,
+    model_switcher_row, model_switcher_settings_button, popover_badge, ModelChip, ModelRating,
+    ModelSwitcherHeader, ModelSwitcherLayout, ModelSwitcherModel,
 };
 pub use surface::{card, dialog_surface, menu_row, menu_surface, side_rule};
 pub use telemetry_popovers::{

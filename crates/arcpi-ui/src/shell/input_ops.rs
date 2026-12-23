@@ -195,7 +195,7 @@ impl ArcPiShell {
                     if host == HostKind::Wsl {
                         let typed = input.value.trim().to_owned();
                         if let Some(distro) = self.fm.wsl_selected_distro.clone() {
-                            if typed.starts_with('/') || typed == "~" {
+                            if typed.starts_with('/') || typed == "~" || typed.starts_with("~/") {
                                 self.fm.overlay = Some(FmOverlay::AddProjectModal { host, input });
                                 self.browse_wsl_dir(distro, typed, cx);
                                 return;
