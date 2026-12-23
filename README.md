@@ -1,36 +1,88 @@
+<div align="center">
+
+<img src="./assets/arcpi-logo.svg" alt="ArcPi" width="64" height="64" />
+
 # ArcPi
 
-Windows 原生多 Agent 一站式专注工作台（Rust + GPUI + 结构化 JSON/RPC 协议）。
+**Windows 原生多 Agent 一站式专注工作台**
 
-## 目标状态
-- 并排运行 Claude Code、Codex、Pi 等编码 Agent，纯原生 GUI 对话流与审批卡片。
-- 单侧栏 `Space` + `Pinned` / `Today` 组织，支持 2~4 栏并排分屏与 `Ctrl+K` 命令面板。
-- 不嵌入 ConPTY 终端模拟器，不含内置代码编辑器；轻量本地 Git 分支集成与右侧本地文件浏览辅助面板分别见 ADR-003 / ADR-004。
+用 Rust + GPUI 原生 GUI 把 **Claude Code**、**Codex**、**Pi** 等编码 Agent 放进同一个窗口并排运行，通过结构化 JSON/RPC 协议直连，告别在多个命令行窗口间来回切换。
 
-## 当前进度（按 `ai-dev-playbook` 流程）
-- ✅ 阶段 1：需求文档 v1.0（门禁 1 已冻结）
-- ✅ 阶段 2：架构与详细设计 v1.0（门禁 2 已冻结）
-- 🟡 阶段 3/4：工程基础与任务驱动实现并行推进
-  - ✅ Claude Code 主链路：新建对话 → 发送 → 流式/工具调用/审批 → SQLite 落库 → 重启恢复与 `--resume` 续聊
-  - ✅ Codex / Pi 真实会话分发：按 AgentKind 与 AgentProfile 启动对应适配器（协议能力随各自 CLI 版本演进）
-  - ✅ Space / Profile 增删改检测 / 设置 / 布局 / 侧栏会话操作持久化
-  - ✅ 左右 2~4 栏并排分屏、拖动比例、最大化/还原、布局恢复与分屏广播（Ctrl+Enter）
-  - ✅ 主工作区真实本地目录浏览与新建文件夹；右侧拓展栏真实文件面板与逐行命令终端
-  - ✅ 文本输入框完整交互、零依赖 Markdown 代码高亮、大输出工具卡片、审批详情、@路径补全与会话转发
-  - ✅ 二轮稳定性增强：Codex 握手队列、Pi 事件映射、异步 Profile 检测与超时、目录缓存/递归搜索、终端历史/重启、文本预览、会话草稿、侧栏待审批提示、文件日志轮转
-  - ✅ UI 打磨：语义色令牌收口、减少动画模式、分屏窄宽度保护、每栏独立滚动与草稿、快捷键帮助弹窗、命令面板动作、待审批角标、终端运行标识与纯文本降级
-  - ✅ 工程整理：本地文件辅助抽取到 fm_files 模块，滚动/日志/检测等运行状态统一收口
-  - ✅ 平台集成：Windows 托盘图标与菜单、后台常驻、系统通知（点击定位会话）、开机启动项、外部链接安全打开；设置页明确标注未接入开关
-  - ✅ 多 Agent 协议回归：Codex / Pi JSONL fixture、伪 CLI 进程级握手/工具/审批测试与多 Agent 文案统一（本机仅安装 Claude Code 2.1.332，Codex/Pi 实机待 CLI 可用）
-  - ✅ 右侧栏与文件工作区：只读 Git 状态面板、网页外链面板、终端 Shell/cwd/搜索/复制增强、可编辑地址栏/历史/右键菜单、图片预览、真实项目主页与右侧文件搜索
-  - ✅ 分屏与长会话：分屏广播/Ctrl+1~4/拖拽会话到分屏、最近 80 条消息窗口与长回复折叠、Markdown/高亮缓存、Profile 模板选择与模型优先级启动快照
-  - ✅ 运维能力：SQLite 备份/完整性检查/WAL checkpoint、日志敏感信息脱敏、panic 崩溃记录、性能基线脚本与旧 Mock 数据清理
-  - ✅ 工程与无障碍：shell.rs 拆分为 11 个职责子模块（约 2.6K 行）、控件/弹窗/导航 ARIA 语义与 Esc 行为、快捷键同步、手工验收清单
-  - ✅ 发布与文档：版本一致性校验脚本、安装包构建与冒烟、用户手册、发布/签名说明；release 安装包 `dist/ArcPi-Setup-0.1.0-x64.exe`
-  - ✅ 阶段 5：发布打包与用户手册（代码签名证书与 Codex/Pi 实机 CLI 验收为外部前置条件）
+![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square)
+![Rust](https://img.shields.io/badge/Rust-1.100.1-DEA584?style=flat-square)
+![UI](https://img.shields.io/badge/UI-GPUI%200.3.0-2F80ED?style=flat-square)
+![License](https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square)
 
+</div>
+
+![ArcPi 主工作区：左侧项目与会话管理、中间结构化对话流与右侧文件面板](./assets/screenshots/01-hero-workspace.png)
+
+---
+
+## 为什么做 ArcPi
+
+在 Windows 上同时跑多个编码 Agent 时，命令行窗口很难一眼看清「谁在跑、谁卡在审批、谁已完成」。ArcPi 追求克制、专注的桌面体验：
+
+- **纯原生桌面界面**：基于 Rust + GPUI 渲染，不嵌入 ConPTY 终端模拟器，不内置代码编辑器。
+- **结构化协议直连**：直接对接各 CLI 的 JSONL / JSON-RPC 协议，流式输出、思考过程、工具调用与文件变更一目了然。
+- **本地单文件持久化**：所有会话、项目、布局与设置存储在 `%LOCALAPPDATA%\ArcPi\data\arcpi.db`（SQLite WAL），重启自动恢复，支持 `--resume` 续聊。
+- **默认安全边界**：不读取、不保存、不打印 API Key / Token，复用各 CLI 自身登录态；默认权限模式为手动确认，不默认跳过审批。
+
+---
+
+## 功能截图
+
+### 多会话并排分屏与广播
+
+支持左右 **2~4 栏**并排显示多个会话。每栏拥有独立的滚动位置与输入草稿，可拖动分隔条调整比例，使用 `Ctrl+1~4` 快速聚焦，或通过 `Ctrl+Enter` / 标题栏广播按钮把同一条指令同时发给全部会话。
+
+![ArcPi 双栏并排分屏：独立会话、思考/读取/命令执行过程与独立草稿](./assets/screenshots/02-split-panes.png)
+
+### 可控的权限模式与人工审批
+
+底部输入栏内置权限模式切换器（`Shift+Tab` 快捷切换），支持 **编辑前询问 / 接受编辑 / 仅计划 / 自动 / 完全访问**，默认固定为人工确认模式；工具调用审批卡片与标题栏「待审批 N」角标帮助你在并行任务中及时响应。
+
+![ArcPi 权限模式切换弹窗：编辑前询问、接受编辑、仅计划、自动、完全访问](./assets/screenshots/03-permission-modes.png)
+
+### 右侧拓展栏：Git 状态、Diff 预览与文件联动
+
+右侧拓展栏集成只读 **Git 状态面板**（分支、ahead/behind、工作区变更列表与内联 Diff 预览）、**文件浏览**（搜索、复制路径、主区打开、终端打开）、**逐行命令终端**（`cmd` / PowerShell）和**网页外链**入口。
+
+![ArcPi 右侧 Git 面板：分支状态、工作区变更列表与内联 Diff 预览](./assets/screenshots/04-git-panel.png)
+
+---
+
+## 核心特性
+
+| 领域 | 能力概览 |
+| --- | --- |
+| **多 Agent 适配** | 支持 Claude Code、Codex、Pi 会话分发（按 `AgentKind` 与 `AgentProfile` 启动），复用 CLI 自身登录态 |
+| **对话与渲染** | 流式 Markdown、零依赖代码高亮、思考过程与工具调用卡片、大输出预览与复制、长回复折叠与历史分页加载 |
+| **分屏与导航** | 2~4 栏并排分屏、拖拽会话进主区、分屏广播、会话内查找、`Ctrl+K` / `Ctrl+Shift+P` 命令面板、`@` 路径补全 |
+| **权限与安全** | 默认 `Manual` 审批、原子条件决策回传、日志与崩溃记录自动脱敏、只读本地文件工作区 |
+| **右侧拓展栏** | 文件浏览与搜索、只读 Git 分支与 Diff 预览、逐行命令终端（`cmd` / PowerShell）、系统浏览器外链 |
+| **桌面集成** | Windows 系统托盘、后台常驻、系统通知（点击直达会话）、开机启动项、Dark / Gray / Light 主题切换 |
+| **运维与恢复** | SQLite 定时/手动备份、完整性检查、WAL checkpoint、5MB 文件日志轮转与崩溃记录 |
+
+---
 
 ## 快速开始
+
+### 环境要求
+
+- **操作系统**：Windows x64
+- **Rust 工具链**：`1.100.1`（`x86_64-pc-windows-msvc`）
+- **Agent CLI**（至少安装并登录一个）：
+  - Claude Code：`claude --version`
+  - Codex：`codex --version`
+  - Pi：`pi --version`
+
+### 安装包
+
+下载或构建安装包 `dist\ArcPi-Setup-0.1.0-x64.exe` 按向导安装（已打包 `vcruntime140.dll`，无需额外安装运行库）。
+
+### 从源码运行与检查
+
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
@@ -38,17 +90,63 @@ cargo test --workspace
 cargo run -p arcpi-app
 ```
 
+---
+
+## 常用快捷键
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `Ctrl+K` / `Ctrl+T` | 打开命令面板 / 快速跳转 |
+| `Ctrl+Shift+P` | 直接进入命令模式 |
+| `Ctrl+1~4` | 聚焦第 1~4 栏分屏会话 |
+| `Ctrl+Enter` | 将当前输入广播到全部并排会话 |
+| `Shift+Tab` | 切换权限模式 |
+| `Ctrl+B` | 折叠 / 展开左侧边栏 |
+| `Ctrl+F` | 聚焦搜索 |
+| `Space` / `F5` | 文件工作区快速预览 / 刷新 |
+| `Esc` | 关闭浮层 / 取消输入 |
+
+---
+
+## 架构与分层
+
+项目保持严格的单向依赖（由 `checks/check-layering.ps1` 自动校验）：
+
+```text
+arcpi-app
+├── arcpi-ui ──────── arcpi-core ──── arcpi-contract
+└── arcpi-adapters ────────────────── arcpi-contract
+```
+
+- **`arcpi-contract`**：纯契约类型、枚举与错误码，零文件 / 网络 / 数据库 / 子进程 IO。
+- **`arcpi-core`**：状态机、业务编排与 SQLite 仓储（单文件 + WAL）。
+- **`arcpi-adapters`**：管理子进程与解析 Claude Code / Codex / Pi 协议，屏蔽原始 CLI JSON 细节。
+- **`arcpi-ui`**：GPUI 原生视图与交互，禁止直接依赖 `arcpi-adapters` 或 `rusqlite`。
+
+---
+
 ## 文档入口
-- 需求与验收：[docs/01-需求/PRD.md](./docs/01-需求/PRD.md)
-- 架构与模块：[docs/02-架构/架构设计.md](./docs/02-架构/架构设计.md)
-- 详细设计：[docs/03-详细设计/](./docs/03-详细设计/)
-- 后续项目规划：[docs/04-规划/ArcPi后续项目规划.md](./docs/04-规划/ArcPi后续项目规划.md)
-- 用户手册：[docs/05-用户手册/用户手册.md](./docs/05-用户手册/用户手册.md)
-- 发布与签名：[docs/05-用户手册/发布与签名说明.md](./docs/05-用户手册/发布与签名说明.md)
-- 手工验收：[docs/03-详细设计/手工验收清单.md](./docs/03-详细设计/手工验收清单.md)
-- AI 规范与检查：[specs/](./specs/) · [checks/](./checks/)
+
+- [用户手册](./docs/05-用户手册/用户手册.md)
+- [发布与签名说明](./docs/05-用户手册/发布与签名说明.md)
+- [需求文档 PRD](./docs/01-需求/PRD.md)
+- [架构设计](./docs/02-架构/架构设计.md)
+- [详细设计](./docs/03-详细设计/)
+- [手工验收清单](./docs/03-详细设计/手工验收清单.md)
+- [AI 协作规范与自动检查](./specs/) · [checks/](./checks/)
+
+---
+
+## 已知限制
+
+- 终端为逐行命令模式（非完整 ConPTY），不适用于 `vim`、`top` 等全屏交互程序。
+- Codex / Pi 协议解析已通过 fixture 与伪 CLI 测试覆盖，实机端到端验收需在对应 CLI 可用环境下完成。
+- 当前 release 安装包未做代码签名，Windows SmartScreen 可能提示未知发布者。
+
+---
 
 ## 许可证
+
 本项目采用 **GNU Affero General Public License v3.0（`AGPL-3.0-only`）**，完整条款见 [LICENSE](./LICENSE)。
 
 内嵌界面图标来自 **theSVG UI icons by GLINR Studios**（[CC BY 4.0](https://thesvg.org/ui)）与少量 **Lucide 1.89.0** 回退图标（ISC），详细署名与映射见 [assets/icons/NOTICE.md](./assets/icons/NOTICE.md)。
