@@ -1672,9 +1672,7 @@ pub fn render_active_chat_page(
                                                 .text_size(px(FS_13))
                                                 .text_color(palette.text_muted())
                                                 .child(arcpi_kit::components::os_icon(
-                                                    host_brand,
-                                                    13.0,
-                                                    host_brand.brand_color(&palette),
+                                                    host_brand, 13.0,
                                                 ))
                                                 .child(host_label),
                                         )

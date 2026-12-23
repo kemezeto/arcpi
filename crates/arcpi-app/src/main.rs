@@ -455,7 +455,7 @@ mod tests {
         let lucide_list = source
             .list("icons/lucide")
             .expect("lucide list should succeed");
-        assert_eq!(lucide_list.len(), 54);
+        assert_eq!(lucide_list.len(), 57);
         let os_list = source.list("icons/os").expect("os list should succeed");
         assert_eq!(os_list.len(), 2);
         let agent_list = source
@@ -475,17 +475,18 @@ mod tests {
                 "{path} must resolve from ArcPiAssetSource"
             );
         }
-        for path in ["icons/os/windows.svg", "icons/os/linux.svg"] {
-            let bytes = source
-                .load(path)
-                .expect("os load should succeed")
-                .expect("os brand icon must exist");
-            let svg = std::str::from_utf8(&bytes).expect("os svg must be valid utf-8");
-            assert!(
-                svg.contains("fill=\"currentColor\""),
-                "{path} must use currentColor"
-            );
-        }
+        let win_bytes = source
+            .load("icons/os/windows.svg")
+            .expect("os load should succeed")
+            .expect("windows icon must exist");
+        let win_svg = std::str::from_utf8(&win_bytes).expect("os svg must be valid utf-8");
+        assert!(win_svg.contains("#0078d4"));
+        let linux_bytes = source
+            .load("icons/os/linux.svg")
+            .expect("os load should succeed")
+            .expect("linux icon must exist");
+        let linux_svg = std::str::from_utf8(&linux_bytes).expect("os svg must be valid utf-8");
+        assert!(linux_svg.contains("linearGradient"));
         for path in ["icons/lucide/house.svg", "icons/lucide/terminal.svg"] {
             let bytes = source
                 .load(path)

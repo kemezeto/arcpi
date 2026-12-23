@@ -882,11 +882,7 @@ pub(crate) fn render_host_menu(
                         .gap(px(S_8))
                         .text_size(px(FS_13))
                         .text_color(palette.text())
-                        .child(arcpi_kit::components::os_icon(
-                            brand,
-                            14.0,
-                            brand.brand_color(palette),
-                        ))
+                        .child(arcpi_kit::components::os_icon(brand, 14.0))
                         .child(label),
                 )
                 .child(

@@ -1703,7 +1703,7 @@ impl ArcPiShell {
                 cx.notify();
             }))
             .child(icon(
-                LucideIcon::FolderCode,
+                LucideIcon::Folders,
                 TILE_ICON,
                 if is_active {
                     palette.signal()

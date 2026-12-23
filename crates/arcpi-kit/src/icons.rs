@@ -2,7 +2,7 @@ use gpui::{svg, Rgba, Svg};
 
 use crate::theme::FmPalette;
 
-/// 按需嵌入的界面矢量图标（51 个 `@thesvg/ui@5.1.0` 填充柔和圆角图标 + 3 个 Lucide 1.89.0 回退图标）。
+/// 按需嵌入的界面矢量图标（54 个 `@thesvg/ui@5.1.0` 填充柔和圆角图标 + 3 个 Lucide 1.89.0 回退图标）。
 ///
 /// 署名与许可说明见 `assets/icons/NOTICE.md`（theSVG UI icons: CC BY 4.0；Lucide: ISC）。
 macro_rules! define_lucide_icons {
@@ -62,7 +62,10 @@ define_lucide_icons! {
     FileText => "file-text",
     Folder => "folder",
     FolderCode => "folder-code",
+    FolderInput => "folder-input",
     FolderPlus => "folder-plus",
+    Folders => "folders",
+    GitFork => "git-fork",
     Globe => "globe",
     GripVertical => "grip-vertical",
     HardDrive => "hard-drive",
@@ -120,10 +123,14 @@ impl LucideIcon {
     pub fn semantic_tint(self, palette: &FmPalette) -> Option<Rgba> {
         Some(match self {
             // 文件夹 / 项目
-            Self::Folder | Self::FolderCode | Self::FolderPlus => palette.folder_yellow,
+            Self::Folder
+            | Self::FolderCode
+            | Self::FolderInput
+            | Self::FolderPlus
+            | Self::Folders => palette.folder_yellow,
             // AI / 智能体 / 算力（对齐 thesvg default-color 语义）
             Self::Bot | Self::Brain => palette.fav_docs,
-            Self::Cpu | Self::Terminal | Self::Radio => palette.fav_music,
+            Self::Cpu | Self::Terminal | Self::Radio | Self::GitFork => palette.fav_music,
             // 安全 / 权限 / 密钥
             Self::Shield => palette.warning,
             Self::KeyRound => palette.brand,
@@ -273,7 +280,7 @@ mod tests {
     #[test]
     fn all_on_demand_lucide_icons_are_valid_thin_svgs() {
         let listed = list_lucide_assets();
-        assert_eq!(listed.len(), 54);
+        assert_eq!(listed.len(), 57);
         assert_eq!(listed.len(), LucideIcon::ALL.len());
 
         let mut thesvg_count = 0;
@@ -322,7 +329,7 @@ mod tests {
             }
         }
 
-        assert_eq!(thesvg_count, 51);
+        assert_eq!(thesvg_count, 54);
         assert_eq!(fallback_count, 3);
         assert!(load_lucide_asset("icons/lucide/not-included.svg").is_none());
     }
@@ -330,17 +337,12 @@ mod tests {
     #[test]
     fn os_brand_icons_resolve_and_inherit_color() {
         assert_eq!(list_os_assets().len(), 2);
-        for brand in OsBrandIcon::ALL {
-            let path = brand.asset_path();
-            let bytes = load_os_asset(path).expect("os icon must resolve");
-            let svg = std::str::from_utf8(bytes).expect("os svg must be valid utf-8");
-            assert!(svg.contains("<svg"), "{path} missing <svg>");
-            assert!(
-                svg.contains("fill=\"currentColor\""),
-                "{path} must use currentColor"
-            );
-            assert!(svg.contains("</svg>"), "{path} missing </svg>");
-        }
+        let win = std::str::from_utf8(load_os_asset(OS_WINDOWS_PATH).expect("windows icon"))
+            .expect("valid utf-8");
+        assert!(win.contains("<svg") && win.contains("#0078d4"));
+        let linux = std::str::from_utf8(load_os_asset(OS_LINUX_PATH).expect("linux icon"))
+            .expect("valid utf-8");
+        assert!(linux.contains("<svg") && linux.contains("linearGradient"));
         assert!(load_os_asset("icons/os/unknown.svg").is_none());
     }
 

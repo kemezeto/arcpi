@@ -222,15 +222,7 @@ impl ArcPiShell {
                     this.fm.show_last_chat_or_new();
                     cx.notify();
                 }))
-                .child(arcpi_kit::components::os_icon(
-                    brand,
-                    16.0,
-                    if active {
-                        palette.text()
-                    } else {
-                        brand.brand_color(&palette)
-                    },
-                ))
+                .child(arcpi_kit::components::os_icon(brand, 16.0))
         };
 
         div()

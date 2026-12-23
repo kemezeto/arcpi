@@ -2,7 +2,7 @@
 
 本目录内嵌的界面矢量图标遵循各自上游许可，文件浏览器中的类型图标（`crates/arcpi-kit/src/file_icons.rs`）为程序化自绘实现，不在此清单内。
 
-## 1. theSVG UI Icons（`@thesvg/ui@5.1.0`，51 个）
+## 1. theSVG UI Icons（`@thesvg/ui@5.1.0`，54 个）
 
 - **来源**：thesvg UI icons by GLINR Studios — https://thesvg.org/ui
 - **仓库**：https://github.com/glincker/thesvg
@@ -17,8 +17,8 @@
   - `key-round.svg` ← `key`
   - `undo-2.svg` ← `undo`
   - `panel-right.svg` ← `panel-left` 水平镜像
-- **直接引用（47 个）**：
-  `archive`, `arrow-up`, `arrow-up-down`, `bell`, `bot`, `brain`, `chart-column`, `chevron-down`, `chevron-right`, `chevron-up`, `clipboard-paste`, `columns-2`, `cpu`, `ellipsis`, `file-text`, `folder`, `folder-plus`, `globe`, `grip-vertical`, `house`, `info`, `keyboard`, `layout-grid`, `layout-list`, `list`, `message-square`, `minus`, `moon`, `palette`, `panel-left`, `pencil`, `pin`, `plus`, `radio`, `refresh-cw`, `search`, `settings`, `shield`, `square`, `square-check`, `star`, `sun`, `terminal`, `trash`, `user`, `wrench`, `x`
+- **直接引用（50 个）**：
+  `archive`, `arrow-up`, `arrow-up-down`, `bell`, `bot`, `brain`, `chart-column`, `chevron-down`, `chevron-right`, `chevron-up`, `clipboard-paste`, `columns-2`, `cpu`, `ellipsis`, `file-text`, `folder`, `folder-input`, `folder-plus`, `folders`, `git-fork`, `globe`, `grip-vertical`, `house`, `info`, `keyboard`, `layout-grid`, `layout-list`, `list`, `message-square`, `minus`, `moon`, `palette`, `panel-left`, `pencil`, `pin`, `plus`, `radio`, `refresh-cw`, `search`, `settings`, `shield`, `square`, `square-check`, `star`, `sun`, `terminal`, `trash`, `user`, `wrench`, `x`
 
 ## 2. Lucide（`1.89.0`，3 个回退引用）
 
@@ -32,4 +32,4 @@
 ## 3. 操作系统品牌图标（`assets/icons/os/`，2 个）
 
 - **来源**：thesvg 品牌图标集合 — https://thesvg.org（取自 `windows11/default.svg` 与 `linux/mono.svg`）
-- **说明**：仅用于标识「此电脑 / 本机（Windows）」与「WSL（Linux）」主机环境，已改为 `fill="currentColor"` 以适配深/灰/浅主题；对应原占位图标 `laptop.svg` 已按需移除。商标归各自权利人所有。
+- **说明**：仅用于标识「此电脑 / 本机（Windows）」与「WSL（Linux）」主机环境，保留原始品牌配色并通过 GPUI `img()` 渲染多色与渐变；对应原占位图标 `laptop.svg` 已按需移除。商标归各自权利人所有。

@@ -12,13 +12,9 @@ pub fn tinted_icon(glyph: LucideIcon, size_px: f32, palette: &FmPalette) -> impl
     icon(glyph, size_px, glyph.semantic_color(palette))
 }
 
-/// 渲染主机操作系统品牌图标（Windows 11 / Linux Tux）。
-pub fn os_icon(brand: crate::icons::OsBrandIcon, size_px: f32, color: Rgba) -> impl IntoElement {
-    gpui::svg()
-        .path(brand.asset_path())
-        .size(px(size_px))
-        .flex_none()
-        .text_color(color)
+/// 渲染主机操作系统原色品牌图标（Windows 11 / Linux Tux，使用 `img` 保留原始多色与渐变）。
+pub fn os_icon(brand: crate::icons::OsBrandIcon, size_px: f32) -> impl IntoElement {
+    gpui::img(brand.asset_path()).size(px(size_px)).flex_none()
 }
 
 /// Arke 按钮变体（对齐 `arke-ui-src/components/button.rs`）。
@@ -61,7 +57,10 @@ pub fn icon_aria_label(glyph: LucideIcon) -> &'static str {
         LucideIcon::FileText => "文件",
         LucideIcon::Folder => "文件夹",
         LucideIcon::FolderCode => "项目",
+        LucideIcon::FolderInput => "打开项目",
         LucideIcon::FolderPlus => "新建文件夹",
+        LucideIcon::Folders => "常用项目",
+        LucideIcon::GitFork => "Git",
         LucideIcon::Globe => "网页",
         LucideIcon::GripVertical => "拖动排序",
         LucideIcon::HardDrive => "磁盘",

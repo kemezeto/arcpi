@@ -315,15 +315,7 @@ impl ArcPiShell {
                                 this.fm.show_last_chat_or_new();
                                 cx.notify();
                             }))
-                            .child(arcpi_kit::components::os_icon(
-                                host_brand,
-                                15.0,
-                                if is_active {
-                                    palette.signal()
-                                } else {
-                                    host_brand.brand_color(&palette)
-                                },
-                            ))
+                            .child(arcpi_kit::components::os_icon(host_brand, 15.0))
                             .child(host_label),
                     )
                     .child(
@@ -368,7 +360,7 @@ impl ArcPiShell {
                             .child(
                                 icon_button(
                                     format!("host-add-{id_prefix}"),
-                                    LucideIcon::FolderPlus,
+                                    LucideIcon::FolderInput,
                                     IconButtonSize::Compact,
                                     false,
                                     true,

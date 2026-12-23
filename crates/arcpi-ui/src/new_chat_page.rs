@@ -614,9 +614,7 @@ pub fn render_new_chat_page(
                                                     },
                                                 ))
                                                 .child(arcpi_kit::components::os_icon(
-                                                    host_brand,
-                                                    12.0,
-                                                    host_brand.brand_color(&palette),
+                                                    host_brand, 12.0,
                                                 ))
                                                 .child(host_label),
                                         )

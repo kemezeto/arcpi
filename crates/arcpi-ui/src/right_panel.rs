@@ -244,7 +244,7 @@ fn launcher_items_column(
         ))
         .child(row(
             "git",
-            LucideIcon::ArrowUpDown,
+            LucideIcon::GitFork,
             "Git",
             LauncherHint::Shortcut("G"),
             Some(RightPanelMode::Git),
@@ -317,7 +317,7 @@ fn tab_mode_icon(mode: RightPanelMode) -> LucideIcon {
         RightPanelMode::Apps => LucideIcon::LayoutGrid,
         RightPanelMode::Terminal => LucideIcon::Terminal,
         RightPanelMode::Web => LucideIcon::Globe,
-        RightPanelMode::Git => LucideIcon::ArrowUpDown,
+        RightPanelMode::Git => LucideIcon::GitFork,
         RightPanelMode::Artifacts => LucideIcon::Star,
         RightPanelMode::SideChat => LucideIcon::MessageSquare,
         RightPanelMode::Requests => LucideIcon::ChartColumn,

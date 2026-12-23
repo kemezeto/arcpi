@@ -62,7 +62,7 @@ pub fn render_git_panel(
                 .items_center()
                 .gap(px(S_8))
                 .min_w_0()
-                .child(icon(LucideIcon::ArrowUpDown, 15.0, palette.text_muted()))
+                .child(icon(LucideIcon::GitFork, 15.0, palette.fav_music))
                 .child(
                     div()
                         .mono_font()
@@ -133,7 +133,7 @@ pub fn render_git_panel(
             .items_center()
             .justify_center()
             .gap(px(S_8))
-            .child(icon(LucideIcon::ArrowUpDown, 24.0, palette.text_subtle()))
+            .child(icon(LucideIcon::GitFork, 24.0, palette.fav_music))
             .child(
                 div()
                     .text_size(px(FS_15))
