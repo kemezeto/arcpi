@@ -122,6 +122,16 @@ pub trait SessionRuntime: Send {
             "当前运行时不支持打开外部链接",
         ))
     }
+
+    /// 读取本地 Agent 会话日志（如 Claude `.jsonl`）恢复历史真实计量与最近请求明细。
+    fn load_transcript_telemetry(
+        &self,
+        cwd: &str,
+        external_session_id: &str,
+    ) -> Option<arcpi_contract::TranscriptTelemetry> {
+        let _ = (cwd, external_session_id);
+        None
+    }
 }
 
 /// 测试/离线占位运行时。

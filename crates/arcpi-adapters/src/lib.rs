@@ -1,4 +1,5 @@
 pub mod claude;
+pub mod claude_transcript;
 pub mod codex;
 pub mod common;
 pub mod pi;

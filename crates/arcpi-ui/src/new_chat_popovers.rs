@@ -572,21 +572,7 @@ pub(crate) fn render_model_menu(
                     && this.fm.active_tab().agent.is_some();
                 if is_chat {
                     let key = this.fm.active_tab().chat_key().to_owned();
-                    let mut snap = this
-                        .fm
-                        .launch_snapshots
-                        .get(&key)
-                        .cloned()
-                        .unwrap_or_default();
-                    snap.model = Some(preset.model_name.to_owned());
-                    this.fm.set_session_launch_snapshot(&key, snap);
-                    this.fm.toast = Some(ToastNotice {
-                        message: format!(
-                            "已将本会话模型设为 {}（下次启动/新会话生效）",
-                            preset.model_name
-                        ),
-                        can_undo: false,
-                    });
+                    this.switch_active_chat_model(&key, preset.model_name, cx);
                 } else {
                     if this.fm.new_chat.agent != preset.agent {
                         this.fm.new_chat.profile_id = None;
@@ -594,8 +580,8 @@ pub(crate) fn render_model_menu(
                     this.fm.new_chat.agent = preset.agent.to_owned();
                     this.fm.new_chat.model_name = preset.model_name.to_owned();
                     this.fm.new_chat.model_explicit = true;
+                    cx.notify();
                 }
-                cx.notify();
             }))
             .into_any_element()
         })
@@ -604,7 +590,7 @@ pub(crate) fn render_model_menu(
     let footer: AnyElement = if in_active_chat {
         model_picker_notice_footer(
             live_model.as_deref(),
-            "活跃会话切换模型将在下次启动或新会话生效",
+            "活跃会话切换将下发 set_model（未启动则下次生效）",
             palette,
         )
     } else {
@@ -790,7 +776,7 @@ pub(crate) fn render_model_menu(
     };
 
     let mode_badge = if in_active_chat {
-        Some((SharedString::from("下次启动生效"), palette.text_subtle()))
+        Some((SharedString::from("实时 / 下次生效"), palette.text_subtle()))
     } else {
         Some((SharedString::from("新会话默认"), active_accent))
     };

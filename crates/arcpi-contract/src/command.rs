@@ -58,6 +58,10 @@ pub enum AgentCommand {
     InterruptTurn {
         session_id: SessionId,
     },
+    SetModel {
+        session_id: SessionId,
+        model: Option<String>,
+    },
     StopSession {
         session_id: SessionId,
     },

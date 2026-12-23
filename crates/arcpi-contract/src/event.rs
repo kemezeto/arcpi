@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ids::SessionId;
@@ -25,6 +27,52 @@ pub struct ApprovalOption {
     pub label: String,
 }
 
+/// 单个模型的累计用量快照（对应 Claude Code `modelUsage[model]` / `cost-state`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelUsageSnapshot {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub context_window: Option<u64>,
+    pub cost_microusd: Option<u64>,
+}
+
+/// 单次 API 请求的计量明细（供「每次请求」面板展示，对齐 Kettu `model-requests`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RequestMetric {
+    pub request_id: String,
+    pub model: Option<String>,
+    pub timestamp: Option<String>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_creation_tokens: u64,
+}
+
+/// 从本地 Agent 会话日志（如 Claude `.jsonl`）恢复的真实累计计量与请求历史。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranscriptTelemetry {
+    pub last_model: Option<String>,
+    pub context_window: Option<u64>,
+    pub total_cost_microusd: Option<u64>,
+    pub total_input_tokens: u64,
+    pub total_output_tokens: u64,
+    pub total_cache_read_tokens: u64,
+    pub total_cache_creation_tokens: u64,
+    pub last_input_tokens: u64,
+    pub last_output_tokens: u64,
+    pub last_cache_read_tokens: u64,
+    pub last_cache_creation_tokens: u64,
+    /// 基线 `modelUsage`（来源 `cost-state` 或累加结果），供 `--resume` 差值去重。
+    pub model_usage: BTreeMap<String, ModelUsageSnapshot>,
+    /// 最近请求明细（倒序：最新在前，最多 50 条）。
+    pub recent_requests: Vec<RequestMetric>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TurnUsage {
     pub input_tokens: Option<u64>,
@@ -35,6 +83,10 @@ pub struct TurnUsage {
     pub cache_creation_tokens: Option<u64>,
     #[serde(default)]
     pub context_window: Option<u64>,
+    #[serde(default)]
+    pub total_cost_microusd: Option<u64>,
+    #[serde(default)]
+    pub model_usage: Option<BTreeMap<String, ModelUsageSnapshot>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

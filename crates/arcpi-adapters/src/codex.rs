@@ -215,7 +215,7 @@ impl ProtocolCodec for CodexAdapter {
                     AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
                 })?])
             }
-            AgentCommand::StopSession { .. } => Ok(Vec::new()),
+            AgentCommand::SetModel { .. } | AgentCommand::StopSession { .. } => Ok(Vec::new()),
         }
     }
 
@@ -226,7 +226,7 @@ impl ProtocolCodec for CodexAdapter {
         }
         let val = match parse_json_line(trimmed) {
             Ok(v) => v,
-            Err(warn) => return vec![warn],
+            Err(warn) => return vec![*warn],
         };
 
         let method = val.get("method").and_then(Value::as_str).unwrap_or("");

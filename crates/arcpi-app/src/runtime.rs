@@ -49,13 +49,38 @@ impl ProcessRuntimeBridge {
 
 impl SessionRuntime for ProcessRuntimeBridge {
     fn ensure_started(&mut self, kind: AgentKind, start_cmd: &AgentCommand) -> AppResult<()> {
-        let AgentCommand::StartSession { session_id, .. } = start_cmd else {
+        let AgentCommand::StartSession {
+            session_id,
+            cwd,
+            resume_external_id,
+            ..
+        } = start_cmd
+        else {
             return Ok(());
         };
         if self.sessions.contains_key(session_id) {
             return Ok(());
         }
-        let codec = Self::make_codec(kind);
+        let codec: Box<dyn ProtocolCodec> = match kind {
+            AgentKind::Claude => {
+                let mut adapter = ClaudeAdapter::new();
+                if let Some(ext_id) = resume_external_id
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    let cwd_str = cwd.to_string_lossy();
+                    if let Some(tel) =
+                        arcpi_adapters::claude_transcript::read_claude_transcript_telemetry(
+                            &cwd_str, ext_id,
+                        )
+                    {
+                        adapter = adapter.with_inherited_totals(tel.model_usage);
+                    }
+                }
+                Box::new(adapter)
+            }
+            _ => Self::make_codec(kind),
+        };
         let session = ProcessSession::spawn(session_id.clone(), codec, start_cmd)?;
         self.sessions.insert(session_id.clone(), session);
         Ok(())
@@ -170,6 +195,17 @@ impl SessionRuntime for ProcessRuntimeBridge {
 
     fn open_external_url(&mut self, url: &str) -> AppResult<()> {
         self.platform.open_url(url)
+    }
+
+    fn load_transcript_telemetry(
+        &self,
+        cwd: &str,
+        external_session_id: &str,
+    ) -> Option<arcpi_contract::TranscriptTelemetry> {
+        arcpi_adapters::claude_transcript::read_claude_transcript_telemetry(
+            cwd,
+            external_session_id,
+        )
     }
 }
 

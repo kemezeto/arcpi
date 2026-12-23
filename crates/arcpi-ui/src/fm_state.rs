@@ -506,9 +506,46 @@ pub struct SessionTelemetry {
     pub last_request_ms: u64,
     pub last_first_token_ms: Option<u64>,
     pub first_token_at: Option<Instant>,
+    pub total_cost_microusd: Option<u64>,
+    pub recent_requests: Vec<arcpi_contract::RequestMetric>,
+    pub requests_drawer_open: bool,
 }
 
 impl SessionTelemetry {
+    /// 用本地 `.jsonl` 会话日志回填历史计量与请求明细（保留已有的实时 `speed_readings`）。
+    pub fn hydrate_from_transcript(&mut self, src: &arcpi_contract::TranscriptTelemetry) {
+        if self.live_model.is_none() {
+            self.live_model = src.last_model.clone();
+        }
+        if let Some(win) = src.context_window.filter(|w| *w > 0) {
+            self.context_window = Some(win);
+        }
+        if src.total_cost_microusd.is_some() {
+            self.total_cost_microusd = src.total_cost_microusd;
+        }
+        let src_total = src.total_input_tokens
+            + src.total_output_tokens
+            + src.total_cache_read_tokens
+            + src.total_cache_creation_tokens;
+        let cur_total = self.total_input_tokens
+            + self.total_output_tokens
+            + self.total_cache_read
+            + self.total_cache_creation;
+        if src_total >= cur_total {
+            self.total_input_tokens = src.total_input_tokens;
+            self.total_output_tokens = src.total_output_tokens;
+            self.total_cache_read = src.total_cache_read_tokens;
+            self.total_cache_creation = src.total_cache_creation_tokens;
+            self.last_input_tokens = src.last_input_tokens;
+            self.last_output_tokens = src.last_output_tokens;
+            self.last_cache_read = src.last_cache_read_tokens;
+            self.last_cache_creation = src.last_cache_creation_tokens;
+        }
+        if !src.recent_requests.is_empty() {
+            self.recent_requests = src.recent_requests.clone();
+        }
+    }
+
     /// 将累计统计重新同步到 `ChatThread` 的展示字段（恢复持久化后复用）。
     pub fn apply_to_thread(&self, thread: &mut ChatThread) {
         thread.telemetry = self.clone();

@@ -1094,6 +1094,24 @@ impl FmState {
                         if let Some(win) = u.context_window.filter(|w| *w > 0) {
                             tel.context_window = Some(win);
                         }
+                        if let Some(cost) = u.total_cost_microusd {
+                            tel.total_cost_microusd = Some(cost);
+                        }
+                        if inp + out + cache_r + cache_w > 0 {
+                            tel.recent_requests.insert(
+                                0,
+                                arcpi_contract::RequestMetric {
+                                    request_id: format!("live-{}", tel.session_speed_requests + 1),
+                                    model: tel.live_model.clone(),
+                                    timestamp: Some("刚刚".to_owned()),
+                                    input_tokens: inp,
+                                    output_tokens: out,
+                                    cache_read_tokens: cache_r,
+                                    cache_creation_tokens: cache_w,
+                                },
+                            );
+                            tel.recent_requests.truncate(50);
+                        }
                         // 对齐 Kettu `SPEED_BASIS = 'overall'`：仅采样 >= 50 tokens 且 >= 500ms 的请求
                         if out >= 50 && elapsed_ms >= 500 {
                             tel.speed_readings.push((out, elapsed_ms));
@@ -1400,6 +1418,25 @@ impl FmState {
         };
         if let Some(thread) = self.chat_threads.get_mut(key) {
             tel.apply_to_thread(thread);
+        }
+    }
+
+    pub fn toggle_chat_requests_drawer(&mut self, key: &str) {
+        if let Some(thread) = self.chat_threads.get_mut(key) {
+            thread.telemetry.requests_drawer_open = !thread.telemetry.requests_drawer_open;
+        }
+    }
+
+    pub fn hydrate_thread_from_transcript(
+        &mut self,
+        key: &str,
+        src: &arcpi_contract::TranscriptTelemetry,
+    ) {
+        if let Some(thread) = self.chat_threads.get_mut(key) {
+            thread.telemetry.hydrate_from_transcript(src);
+            let snap = thread.telemetry.clone();
+            snap.apply_to_thread(thread);
+            self.telemetry_snapshots.insert(key.to_owned(), snap);
         }
     }
 

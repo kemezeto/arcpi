@@ -1170,6 +1170,7 @@ fn telemetry_computes_real_context_pct_model_and_filters_short_speed_samples() {
                 cache_read_tokens: Some(38_000),
                 cache_creation_tokens: Some(1_000),
                 context_window: Some(200_000),
+                ..TurnUsage::default()
             }),
         },
     );
@@ -1196,6 +1197,7 @@ fn telemetry_computes_real_context_pct_model_and_filters_short_speed_samples() {
                 cache_read_tokens: Some(48_000),
                 cache_creation_tokens: Some(0),
                 context_window: Some(200_000),
+                ..TurnUsage::default()
             }),
         },
     );

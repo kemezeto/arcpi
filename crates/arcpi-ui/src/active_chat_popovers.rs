@@ -579,32 +579,158 @@ pub(crate) fn render_context_menu(
         .into_any_element()
     });
 
+    let req_drawer_open = tel.requests_drawer_open;
+    let req_count = tel.recent_requests.len();
+    let req_key = tab_key.clone();
+    let sess_head = match tel.total_cost_microusd {
+        Some(micro) if micro > 0 => format!(
+            "{} tokens · ≈ US${:.2}",
+            fmt_tok(sess_total),
+            micro as f64 / 1_000_000.0
+        ),
+        _ => format!("{} tokens", fmt_tok(sess_total)),
+    };
+
+    let req_list = req_drawer_open.then(|| {
+        div()
+            .id("ctx-requests-list")
+            .w_full()
+            .max_h(px(164.0))
+            .overflow_y_scroll()
+            .px(px(12.0))
+            .pb(px(S_8))
+            .flex()
+            .flex_col()
+            .gap(px(S_4))
+            .when(tel.recent_requests.is_empty(), |el| {
+                el.child(
+                    div()
+                        .py(px(S_6))
+                        .text_size(px(FS_12))
+                        .text_color(palette.text_subtle())
+                        .child("暂无单次请求记录"),
+                )
+            })
+            .children(tel.recent_requests.iter().enumerate().map(|(i, req)| {
+                let in_all = req
+                    .input_tokens
+                    .saturating_add(req.cache_read_tokens)
+                    .saturating_add(req.cache_creation_tokens);
+                let ts = req
+                    .timestamp
+                    .as_deref()
+                    .and_then(|s| {
+                        s.split('T')
+                            .nth(1)
+                            .map(|t| t.chars().take(8).collect::<String>())
+                    })
+                    .or_else(|| req.timestamp.clone())
+                    .unwrap_or_else(|| format!("#{}", req_count.saturating_sub(i)));
+                div()
+                    .w_full()
+                    .px(px(S_8))
+                    .py(px(S_4))
+                    .rounded(px(R_8))
+                    .bg(palette.surface())
+                    .border_1()
+                    .border_color(palette.line())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(S_8))
+                    .text_size(px(FS_12))
+                    .ui_font()
+                    .child(
+                        div()
+                            .text_color(palette.text_subtle())
+                            .flex_none()
+                            .child(ts),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(palette.text_muted())
+                            .truncate()
+                            .child(format!(
+                                "入 {} · 缓 {} · 出 {}",
+                                fmt_tok(in_all),
+                                fmt_tok(req.cache_read_tokens),
+                                fmt_tok(req.output_tokens)
+                            )),
+                    )
+            }))
+    });
+
     let footer_row = div()
-        .id("ctx-open-usage-row")
-        .h(px(38.0))
-        .px(px(14.0))
+        .w_full()
         .flex()
-        .items_center()
-        .justify_between()
-        .text_size(px(FS_12))
-        .text_color(palette.text_muted())
-        .cursor_pointer()
-        .hover(|s| s.bg(palette.wash()).text_color(palette.text()))
-        .on_click(cx.listener(|this, _, _, cx| {
-            close_chat_popover(this);
-            this.fm.settings.active = SettingsCategory::Usage;
-            this.fm.open_settings_page();
-            cx.notify();
-        }))
+        .flex_col()
         .child(
             div()
+                .id("ctx-open-requests-row")
+                .h(px(36.0))
+                .px(px(14.0))
                 .flex()
                 .items_center()
-                .gap(px(S_8))
-                .child(icon(LucideIcon::ChartColumn, 14.0, palette.text_muted()))
-                .child("查看全局用量统计"),
+                .justify_between()
+                .text_size(px(FS_12))
+                .text_color(palette.text_muted())
+                .cursor_pointer()
+                .hover(|s| s.bg(palette.wash()).text_color(palette.text()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.fm.toggle_chat_requests_drawer(&req_key);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(S_8))
+                        .child(icon(LucideIcon::List, 14.0, palette.text_muted()))
+                        .child(format!("每次请求（{req_count}）")),
+                )
+                .child(icon(
+                    if req_drawer_open {
+                        LucideIcon::ChevronUp
+                    } else {
+                        LucideIcon::ChevronDown
+                    },
+                    14.0,
+                    palette.text_subtle(),
+                )),
         )
-        .child(icon(LucideIcon::ChevronRight, 14.0, palette.text_subtle()))
+        .when_some(req_list, |el, list| el.child(list))
+        .child(
+            div()
+                .id("ctx-open-usage-row")
+                .h(px(34.0))
+                .px(px(14.0))
+                .border_t_1()
+                .border_color(palette.line())
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(FS_12))
+                .text_color(palette.text_subtle())
+                .cursor_pointer()
+                .hover(|s| s.bg(palette.wash()).text_color(palette.text()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    close_chat_popover(this);
+                    this.fm.settings.active = SettingsCategory::Usage;
+                    this.fm.open_settings_page();
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(S_8))
+                        .child(icon(LucideIcon::ChartColumn, 13.0, palette.text_subtle()))
+                        .child("查看全局用量统计"),
+                )
+                .child(icon(LucideIcon::ChevronRight, 13.0, palette.text_subtle())),
+        )
         .into_any_element();
 
     context_popover_card(
@@ -617,7 +743,7 @@ pub(crate) fn render_context_menu(
             segments,
             detail_toggle,
             detail_drawer,
-            sess_head: SharedString::from(format!("{} tokens", fmt_tok(sess_total))),
+            sess_head: SharedString::from(sess_head),
             sess_in: SharedString::from(format!("输入 {}", fmt_tok(sess_ctx_input))),
             sess_out: SharedString::from(format!("输出 {}", fmt_tok(tel.total_output_tokens))),
             sess_cache: SharedString::from(sess_cache_hit),

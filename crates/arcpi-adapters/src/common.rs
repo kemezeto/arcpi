@@ -21,9 +21,9 @@ pub fn protocol_warning(raw: &str, reason: impl Into<String>) -> AgentEvent {
     }
 }
 
-pub fn parse_json_line(line: &str) -> Result<Value, AgentEvent> {
+pub fn parse_json_line(line: &str) -> Result<Value, Box<AgentEvent>> {
     serde_json::from_str::<Value>(line)
-        .map_err(|err| protocol_warning(line, format!("JSONL 解析失败: {err}")))
+        .map_err(|err| Box::new(protocol_warning(line, format!("JSONL 解析失败: {err}"))))
 }
 
 /// 提取工具输入中可能自带的局部变更预览（仅针对工具事件自身，无独立 Git 逻辑）。

@@ -1874,9 +1874,12 @@ pub fn render_active_chat_page(
                                 ),
                         ),
                         )
-                        // 悬浮回底按钮：放在托盘上方 10px 净空处（top = -38px），弹窗打开时隐藏以免穿帮
+                        // 悬浮回底按钮：距底部 <= 16px 或内容未超一屏时隐藏（复刻 Kettu `MessageScrollerButton`），弹窗打开时亦隐藏
                         .when(
-                            !matches!(
+                            should_show_scroll_bottom(
+                                f32::from(chat_scroll.offset().y),
+                                f32::from(chat_scroll.max_offset().y),
+                            ) && !matches!(
                                 fm.overlay,
                                 Some(
                                     FmOverlay::NewChatAttachMenu
@@ -1905,6 +1908,7 @@ pub fn render_active_chat_page(
                                         .cursor_pointer()
                                         .hover(|s| s.bg(palette.wash_strong()))
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.request_scroll_to_bottom();
                                             let max_y =
                                                 f32::from(this.chat_scroll.max_offset().y).max(0.0);
                                             if max_y > 0.0 {
@@ -1932,6 +1936,12 @@ pub fn render_active_chat_page(
         }))
 }
 
+/// 内容超出视口且距底部超过 16px 时显示回底箭头（复刻 Kettu `MessageScrollerButton` 可见性条件）。
+pub(crate) fn should_show_scroll_bottom(offset_y: f32, max_offset_y: f32) -> bool {
+    let max_y = max_offset_y.max(0.0);
+    max_y > 1.0 && (max_y + offset_y) > 16.0
+}
+
 fn truncate_parts_for_display(parts: &[(bool, String)], max_chars: usize) -> Vec<(bool, String)> {
     let mut remaining = max_chars;
     let mut out = Vec::new();
@@ -1955,6 +1965,15 @@ fn truncate_parts_for_display(parts: &[(bool, String)], max_chars: usize) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_bottom_button_hides_at_bottom_and_short_threads() {
+        assert!(!should_show_scroll_bottom(0.0, 0.0));
+        assert!(!should_show_scroll_bottom(-500.0, 500.0));
+        assert!(!should_show_scroll_bottom(-488.0, 500.0));
+        assert!(should_show_scroll_bottom(-450.0, 500.0));
+        assert!(should_show_scroll_bottom(0.0, 200.0));
+    }
 
     #[test]
     fn long_message_truncation_keeps_char_boundaries_and_marks_ellipsis() {

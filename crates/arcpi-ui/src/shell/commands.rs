@@ -195,6 +195,12 @@ impl ArcPiShell {
         self.dispatch_live_agent_message(tab_key.to_owned(), proj_dir, prompt.to_owned(), cx);
     }
     /// 提交当前对话页追加回复；`broadcast` 为真且处于分屏时，将同一指令分发到所有分屏会话。
+    /// 无论当前滚动位置在哪，发送新消息后强制重新贴底并平滑滚向最新消息（对齐 Kettu `MessageScroller`）。
+    pub(crate) fn request_scroll_to_bottom(&mut self) {
+        self.chat_stick_to_bottom = true;
+        self.chat_scroll_bottom_frames = 3;
+    }
+
     pub(crate) fn submit_active_chat_reply(&mut self, cx: &mut Context<Self>) {
         self.submit_active_chat_reply_with_broadcast(false, cx);
     }
@@ -260,12 +266,14 @@ impl ArcPiShell {
         }
         if self.fm.active_thread_db_session(&tab_key).is_none() {
             if self.fm.submit_chat_reply() {
+                self.request_scroll_to_bottom();
                 cx.notify();
             }
             return;
         }
         self.fm.chat_reply_input.clear();
         self.submit_live_prompt_for_tab(&tab_key, &prompt, cx);
+        self.request_scroll_to_bottom();
         cx.notify();
     }
     pub(crate) fn ensure_runtime_poller(&mut self, cx: &mut Context<Self>) {
@@ -501,11 +509,11 @@ impl ArcPiShell {
                         if terminal_updated {
                             cx.notify();
                         }
-                        // 若用户停留在当前流式会话底部附近（160px 内），平滑自动跟随最新输出
-                        if active_updated {
+                        // 对齐 Kettu `MessageScroller`：处于贴底跟随时平滑追随最新流式输出
+                        if active_updated && shell.chat_stick_to_bottom {
                             let max_y = f32::from(shell.chat_scroll.max_offset().y).max(0.0);
                             let cur_y = f32::from(shell.chat_scroll.offset().y);
-                            if max_y > 0.0 && (cur_y - (-max_y)).abs() <= 160.0 {
+                            if max_y > 0.0 && (max_y + cur_y) > 1.0 {
                                 shell.chat_scroll_spring.set_target(-max_y);
                             }
                         }
@@ -801,7 +809,91 @@ impl ArcPiShell {
                 message: "已作为立即引导发送".to_owned(),
                 can_undo: false,
             });
+            self.request_scroll_to_bottom();
         }
+        cx.notify();
+    }
+
+    /// 从本地 Agent `.jsonl` 会话日志回填历史真实计量与「每次请求」明细（对齐 Kettu `model-requests`）。
+    pub(crate) fn hydrate_thread_telemetry_from_transcript(&mut self, tab_key: &str) {
+        let Some(ext_id) = self
+            .fm
+            .chat_threads
+            .get(tab_key)
+            .and_then(|t| t.external_session_id.clone())
+            .filter(|s| !s.trim().is_empty())
+        else {
+            return;
+        };
+        let cwd = self
+            .fm
+            .chat_threads
+            .get(tab_key)
+            .and_then(|t| t.db_session_id.as_ref())
+            .and_then(|id| self.core.get_session(id).ok().flatten())
+            .map(|s| s.cwd)
+            .or_else(|| self.fm.project_path_for_chat_key(tab_key))
+            .unwrap_or_default();
+        if let Some(tel) = self.runtime.load_transcript_telemetry(&cwd, &ext_id) {
+            self.fm.hydrate_thread_from_transcript(tab_key, &tel);
+        }
+    }
+
+    /// 启动时为全部已恢复的历史会话回填 `.jsonl` 真实计量。
+    pub(crate) fn hydrate_all_restored_transcripts(&mut self) {
+        let keys: Vec<String> = self
+            .fm
+            .chat_threads
+            .iter()
+            .filter(|(_, t)| t.external_session_id.is_some())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in keys {
+            self.hydrate_thread_telemetry_from_transcript(&key);
+        }
+    }
+
+    /// 在活跃会话中切换模型：若子进程存活则实时下发 `set_model`，同时写入会话启动快照。
+    pub(crate) fn switch_active_chat_model(
+        &mut self,
+        tab_key: &str,
+        model_name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let mut snap = self
+            .fm
+            .launch_snapshots
+            .get(tab_key)
+            .cloned()
+            .unwrap_or_default();
+        snap.model = Some(model_name.to_owned());
+        self.fm.set_session_launch_snapshot(tab_key, snap);
+
+        let live_sid = self.live_sessions.get(tab_key).cloned();
+        let mut live_sent = false;
+        if let Some(sid) = live_sid {
+            let cmd = AgentCommand::SetModel {
+                session_id: sid.clone(),
+                model: Some(model_name.to_owned()),
+            };
+            if let Ok(()) = self.runtime.send_command(&sid, cmd) {
+                live_sent = true;
+                if let Some(thread) = self.fm.chat_threads.get_mut(tab_key) {
+                    thread.telemetry.live_model = Some(model_name.to_owned());
+                    self.fm
+                        .telemetry_snapshots
+                        .insert(tab_key.to_owned(), thread.telemetry.clone());
+                }
+            }
+        }
+        self.fm.toast = Some(ToastNotice {
+            message: if live_sent {
+                format!("已向活跃会话下发模型切换：{model_name}")
+            } else {
+                format!("已将本会话模型设为 {model_name}（下次启动/新会话生效）")
+            },
+            can_undo: false,
+        });
         cx.notify();
     }
 }

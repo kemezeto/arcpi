@@ -100,6 +100,7 @@ impl ProtocolCodec for PiAdapter {
             }
             AgentCommand::StartSession { .. }
             | AgentCommand::RespondApproval { .. }
+            | AgentCommand::SetModel { .. }
             | AgentCommand::StopSession { .. } => Ok(Vec::new()),
         }
     }
@@ -111,7 +112,7 @@ impl ProtocolCodec for PiAdapter {
         }
         let val = match parse_json_line(trimmed) {
             Ok(v) => v,
-            Err(warn) => return vec![warn],
+            Err(warn) => return vec![*warn],
         };
         let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
         match event_type {

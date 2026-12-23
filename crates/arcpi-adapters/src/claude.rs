@@ -1,11 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use arcpi_contract::{
     AgentCommand, AgentEvent, AgentKind, AppError, AppErrorCode, AppResult, ApprovalDecision,
-    ApprovalKind, ApprovalOption, PermissionMode, TurnUsage,
+    ApprovalKind, ApprovalOption, ModelUsageSnapshot, PermissionMode, TurnUsage,
 };
 use serde_json::{json, Value};
 
+use crate::claude_transcript::{parse_model_usage_map, spent_since_model_usage, usd_to_microusd};
 use crate::common::{extract_inline_diff, parse_json_line, protocol_warning};
 use crate::ProtocolCodec;
 
@@ -15,11 +16,22 @@ pub struct ClaudeAdapter {
     tool_diffs: HashMap<String, Option<String>>,
     saw_stream_text_delta: bool,
     session_model: Option<String>,
+    /// 上一次 `result.modelUsage` 累计快照，用于计算单轮增量。
+    session_totals: Option<BTreeMap<String, ModelUsageSnapshot>>,
+    /// `--resume` 前从本地 `.jsonl` `cost-state` 读取的基线快照（防止重开后 Token 双倍计数）。
+    inherited_totals: Option<BTreeMap<String, ModelUsageSnapshot>>,
 }
 
 impl ClaudeAdapter {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_inherited_totals(mut self, totals: BTreeMap<String, ModelUsageSnapshot>) -> Self {
+        if !totals.is_empty() {
+            self.inherited_totals = Some(totals);
+        }
+        self
     }
 
     fn permission_mode_arg(mode: PermissionMode) -> &'static str {
@@ -158,6 +170,29 @@ impl ProtocolCodec for ClaudeAdapter {
                 })?;
                 Ok(vec![encoded])
             }
+            AgentCommand::SetModel { model, .. } => {
+                let model_val = model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| Value::String(s.to_owned()))
+                    .unwrap_or(Value::Null);
+                let frame = json!({
+                    "type": "control_request",
+                    "request_id": "arcpi-set-model",
+                    "request": {
+                        "subtype": "set_model",
+                        "model": model_val
+                    }
+                });
+                let encoded = serde_json::to_string(&frame).map_err(|err| {
+                    AppError::new(
+                        AppErrorCode::AdapterProtocolError,
+                        format!("序列化 Claude 切换模型指令失败: {err}"),
+                    )
+                })?;
+                Ok(vec![encoded])
+            }
             AgentCommand::StartSession { .. } | AgentCommand::StopSession { .. } => Ok(Vec::new()),
         }
     }
@@ -169,7 +204,7 @@ impl ProtocolCodec for ClaudeAdapter {
         }
         let val = match parse_json_line(trimmed) {
             Ok(v) => v,
-            Err(warn) => return vec![warn],
+            Err(warn) => return vec![*warn],
         };
 
         let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
@@ -235,32 +270,45 @@ impl ProtocolCodec for ClaudeAdapter {
                     }
                 }
                 self.saw_stream_text_delta = false;
-                let context_window = val
+                let parsed_model_usage = val
                     .get("modelUsage")
-                    .and_then(Value::as_object)
+                    .map(parse_model_usage_map)
+                    .filter(|m| !m.is_empty());
+                let delta_model_usage = parsed_model_usage.as_ref().map(|totals| {
+                    let base = self
+                        .session_totals
+                        .as_ref()
+                        .or(self.inherited_totals.as_ref());
+                    let diff = match base {
+                        Some(before) => spent_since_model_usage(totals, before),
+                        None => totals.clone(),
+                    };
+                    self.session_totals = Some(totals.clone());
+                    diff
+                });
+                let total_cost_microusd = val
+                    .get("total_cost_usd")
+                    .and_then(Value::as_f64)
+                    .and_then(usd_to_microusd);
+                let context_window = parsed_model_usage
+                    .as_ref()
                     .and_then(|mu| {
                         let preferred = self
                             .session_model
                             .as_deref()
                             .and_then(|m| mu.get(m))
-                            .and_then(|v| v.get("contextWindow"))
-                            .and_then(Value::as_u64)
+                            .and_then(|v| v.context_window)
                             .filter(|w| *w > 0);
                         preferred.or_else(|| {
                             mu.values()
                                 .filter_map(|v| {
-                                    let win = v.get("contextWindow").and_then(Value::as_u64)?;
+                                    let win = v.context_window?;
                                     if win == 0 {
                                         return None;
                                     }
-                                    let inp =
-                                        v.get("inputTokens").and_then(Value::as_u64).unwrap_or(0)
-                                            + v.get("cacheReadInputTokens")
-                                                .and_then(Value::as_u64)
-                                                .unwrap_or(0)
-                                            + v.get("cacheCreationInputTokens")
-                                                .and_then(Value::as_u64)
-                                                .unwrap_or(0);
+                                    let inp = v.input_tokens
+                                        + v.cache_read_tokens
+                                        + v.cache_creation_tokens;
                                     Some((inp, win))
                                 })
                                 .max_by_key(|(inp, _)| *inp)
@@ -281,6 +329,8 @@ impl ProtocolCodec for ClaudeAdapter {
                         .get("cache_creation_input_tokens")
                         .and_then(Value::as_u64),
                     context_window,
+                    total_cost_microusd,
+                    model_usage: delta_model_usage.or(parsed_model_usage),
                 });
                 out.push(AgentEvent::TurnCompleted { usage });
                 out
@@ -612,6 +662,7 @@ mod tests {
                     cache_read_tokens: Some(48000),
                     cache_creation_tokens: Some(800),
                     context_window: Some(200000),
+                    ..
                 })
             }]
         ));

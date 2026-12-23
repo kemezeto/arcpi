@@ -286,6 +286,10 @@ pub struct ArcPiShell {
     pub(crate) chat_scroll: ScrollHandle,
     pub(crate) chat_scroll_spring: SpringValue,
     pub(crate) chat_scroll_tab_key: String,
+    /// 对齐 Kettu `MessageScroller`：是否自动贴底跟随流式输出（用户上滚即接管退出）。
+    pub(crate) chat_stick_to_bottom: bool,
+    /// 发送新消息/点击回底后连续多帧强制追底（等待新气泡布局更新 `max_offset`）。
+    pub(crate) chat_scroll_bottom_frames: u8,
     /// 非聚焦分屏会话各自的滚动句柄与弹簧状态。
     pub(crate) pane_scroll_handles: HashMap<String, ScrollHandle>,
     pub(crate) pane_scroll_springs: HashMap<String, SpringValue>,
@@ -360,6 +364,8 @@ impl ArcPiShell {
             chat_scroll: ScrollHandle::new(),
             chat_scroll_spring: SpringValue::new(0.0, SpringSpec::SCROLL),
             chat_scroll_tab_key: String::new(),
+            chat_stick_to_bottom: true,
+            chat_scroll_bottom_frames: 0,
             pane_scroll_handles: HashMap::new(),
             pane_scroll_springs: HashMap::new(),
             nav_wave_spring: SpringValue::new(0.0, SpringSpec::SNAPPY),
@@ -385,6 +391,7 @@ impl ArcPiShell {
             activate_requested: false,
         };
         shell.sync_platform_settings();
+        shell.hydrate_all_restored_transcripts();
         shell.ensure_runtime_poller(cx);
         shell
     }
@@ -665,6 +672,13 @@ impl ArcPiShell {
             // 高精度触控板：直接 1:1 跟手并保持弹簧状态同步
             let cur_y = f32::from(self.chat_scroll.offset().y);
             let next_y = (cur_y + dy).clamp(-max_y, 0.0);
+            if dy > 0.5 {
+                // 对齐 Kettu `takeOver`：用户向上滚动立即接管，停止自动拉回底部
+                self.chat_stick_to_bottom = false;
+                self.chat_scroll_bottom_frames = 0;
+            } else if max_y + next_y <= 16.0 {
+                self.chat_stick_to_bottom = true;
+            }
             self.chat_scroll_spring.snap_to(next_y);
             self.chat_scroll.set_offset(point(px(0.0), px(next_y)));
             cx.stop_propagation();
@@ -679,6 +693,12 @@ impl ArcPiShell {
             self.chat_scroll_spring.snap_to(cur_y);
         }
         let next_target = (self.chat_scroll_spring.target + dy * 1.15).clamp(-max_y, 0.0);
+        if dy > 0.5 {
+            self.chat_stick_to_bottom = false;
+            self.chat_scroll_bottom_frames = 0;
+        } else if max_y + next_target <= 16.0 {
+            self.chat_stick_to_bottom = true;
+        }
         self.chat_scroll_spring.set_target(next_target);
         cx.notify();
     }
@@ -1352,6 +1372,7 @@ impl ArcPiShell {
                 "restore persisted claude session failed"
             );
         }
+        self.hydrate_thread_telemetry_from_transcript(db_session_id.as_str());
         self.nav_open_spring.snap_to(0.0);
         self.spawn_git_probe_if_needed(cx);
         cx.notify();
@@ -1822,6 +1843,8 @@ impl ArcPiShell {
 
     pub(crate) fn scroll_tab_to_item(&mut self, key: &str, item_idx: usize) {
         if self.chat_scroll_tab_key == key {
+            self.chat_stick_to_bottom = false;
+            self.chat_scroll_bottom_frames = 0;
             self.chat_scroll.scroll_to_item(item_idx);
         } else if let Some(handle) = self.pane_scroll_handles.get(key) {
             handle.scroll_to_item(item_idx);

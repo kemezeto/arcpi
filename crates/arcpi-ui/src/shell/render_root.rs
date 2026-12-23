@@ -90,15 +90,29 @@ impl Render for ArcPiShell {
             let key = self.fm.active_tab().chat_key().to_owned();
             self.ensure_active_chat_scroll(&key);
             let max_y = f32::from(self.chat_scroll.max_offset().y).max(0.0);
+            let cur_y = f32::from(self.chat_scroll.offset().y).clamp(-max_y, 0.0);
             if max_y <= 0.0 {
                 self.chat_scroll_spring.snap_to(0.0);
+                self.chat_scroll_bottom_frames = self.chat_scroll_bottom_frames.saturating_sub(1);
+            } else if self.chat_scroll_bottom_frames > 0 {
+                self.chat_scroll_bottom_frames -= 1;
+                if !self.chat_scroll_spring.is_animating() {
+                    self.chat_scroll_spring.snap_to(cur_y);
+                }
+                self.chat_scroll_spring.set_target(-max_y);
+                let next_y = self.chat_scroll_spring.tick(window).clamp(-max_y, 0.0);
+                self.chat_scroll.set_offset(point(px(0.0), px(next_y)));
             } else if self.chat_scroll_spring.is_animating() {
                 let clamped_target = self.chat_scroll_spring.target.clamp(-max_y, 0.0);
                 self.chat_scroll_spring.target = clamped_target;
                 let next_y = self.chat_scroll_spring.tick(window).clamp(-max_y, 0.0);
                 self.chat_scroll.set_offset(point(px(0.0), px(next_y)));
+            } else if self.chat_stick_to_bottom && (max_y + cur_y) > 1.0 {
+                self.chat_scroll_spring.snap_to(cur_y);
+                self.chat_scroll_spring.set_target(-max_y);
+                let next_y = self.chat_scroll_spring.tick(window).clamp(-max_y, 0.0);
+                self.chat_scroll.set_offset(point(px(0.0), px(next_y)));
             } else {
-                let cur_y = f32::from(self.chat_scroll.offset().y).clamp(-max_y, 0.0);
                 self.chat_scroll_spring.snap_to(cur_y);
             }
             let changes_anim = self.tick_changes_animations(&key, window);

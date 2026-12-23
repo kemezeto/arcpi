@@ -231,6 +231,8 @@ pub struct PersistedSessionTelemetry {
     pub session_speed_requests: u32,
     pub last_request_ms: u64,
     pub last_first_token_ms: Option<u64>,
+    pub total_cost_microusd: Option<u64>,
+    pub recent_requests: Vec<arcpi_contract::RequestMetric>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -342,6 +344,8 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
                         session_speed_requests: t.session_speed_requests,
                         last_request_ms: t.last_request_ms,
                         last_first_token_ms: t.last_first_token_ms,
+                        total_cost_microusd: t.total_cost_microusd,
+                        recent_requests: t.recent_requests.iter().take(50).cloned().collect(),
                     },
                 )
             })
@@ -543,6 +547,9 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
             last_request_ms: p.last_request_ms,
             last_first_token_ms: p.last_first_token_ms,
             first_token_at: None,
+            total_cost_microusd: p.total_cost_microusd,
+            recent_requests: p.recent_requests.clone(),
+            requests_drawer_open: false,
         };
         fm.telemetry_snapshots.insert(key.clone(), tel);
         fm.apply_telemetry_snapshot_to_thread(key);
@@ -1289,6 +1296,9 @@ mod tests {
                 last_request_ms: 18_300,
                 last_first_token_ms: Some(14_900),
                 first_token_at: None,
+                total_cost_microusd: Some(42_000),
+                recent_requests: Vec::new(),
+                requests_drawer_open: false,
             },
         );
         let ui = snapshot_ui_state(&fm, 260.0);
