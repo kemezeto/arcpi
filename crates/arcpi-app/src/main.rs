@@ -455,7 +455,7 @@ mod tests {
         let lucide_list = source
             .list("icons/lucide")
             .expect("lucide list should succeed");
-        assert_eq!(lucide_list.len(), 57);
+        assert_eq!(lucide_list.len(), 59);
         let os_list = source.list("icons/os").expect("os list should succeed");
         assert_eq!(os_list.len(), 2);
         let agent_list = source

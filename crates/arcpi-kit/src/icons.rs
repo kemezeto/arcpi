@@ -2,7 +2,7 @@ use gpui::{svg, Rgba, Svg};
 
 use crate::theme::FmPalette;
 
-/// 按需嵌入的界面矢量图标（54 个 `@thesvg/ui@5.1.0` 填充柔和圆角图标 + 3 个 Lucide 1.89.0 回退图标）。
+/// 按需嵌入的界面矢量图标（56 个 `@thesvg/ui@5.1.0` 填充柔和圆角图标 + 3 个 Lucide 1.89.0 回退图标）。
 ///
 /// 署名与许可说明见 `assets/icons/NOTICE.md`（theSVG UI icons: CC BY 4.0；Lucide: ISC）。
 macro_rules! define_lucide_icons {
@@ -57,6 +57,7 @@ define_lucide_icons! {
     ClipboardPaste => "clipboard-paste",
     Columns2 => "columns-2",
     Columns3 => "columns-3",
+    Copy => "copy",
     Cpu => "cpu",
     Ellipsis => "ellipsis",
     FileText => "file-text",
@@ -99,6 +100,7 @@ define_lucide_icons! {
     Trash => "trash",
     Undo2 => "undo-2",
     User => "user",
+    WorkflowGraph => "workflow-graph",
     Wrench => "wrench",
     X => "x",
 }
@@ -159,6 +161,7 @@ impl LucideIcon {
             | Self::ClipboardPaste
             | Self::Columns2
             | Self::Columns3
+            | Self::Copy
             | Self::Ellipsis
             | Self::GripVertical
             | Self::House
@@ -178,6 +181,7 @@ impl LucideIcon {
             | Self::TextAlignJustify
             | Self::Undo2
             | Self::User
+            | Self::WorkflowGraph
             | Self::X => return None,
         })
     }
@@ -280,7 +284,7 @@ mod tests {
     #[test]
     fn all_on_demand_lucide_icons_are_valid_thin_svgs() {
         let listed = list_lucide_assets();
-        assert_eq!(listed.len(), 57);
+        assert_eq!(listed.len(), 59);
         assert_eq!(listed.len(), LucideIcon::ALL.len());
 
         let mut thesvg_count = 0;
@@ -329,7 +333,7 @@ mod tests {
             }
         }
 
-        assert_eq!(thesvg_count, 54);
+        assert_eq!(thesvg_count, 56);
         assert_eq!(fallback_count, 3);
         assert!(load_lucide_asset("icons/lucide/not-included.svg").is_none());
     }

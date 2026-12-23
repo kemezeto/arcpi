@@ -147,7 +147,7 @@ pub fn render_active_chat_page(
             let glyph = if ok {
                 LucideIcon::SquareCheck
             } else {
-                LucideIcon::ClipboardPaste
+                LucideIcon::Copy
             };
             icon_button(
                 cid.clone(),
@@ -371,20 +371,26 @@ pub fn render_active_chat_page(
                                         .text_color(palette.text())
                                         .child(text),
                                 )
-                                .child(
+                                .child({
+                                    let meta_label = if source.trim().is_empty() || source == "本机"
+                                    {
+                                        timestamp
+                                    } else {
+                                        format!("从 {source} 发送 · {timestamp}")
+                                    };
                                     div()
                                         .invisible()
                                         .group_hover(grp, |s| s.visible())
                                         .flex()
                                         .items_center()
-                                        .gap(px(S_8))
+                                        .gap(px(S_6))
                                         .text_size(px(FS_13))
                                         .text_color(palette.text_subtle())
-                                        .child(format!("从 {source} 发送 · {timestamp}"))
+                                        .child(div().ui_font().child(meta_label))
                                         .child(
                                             icon_button(
                                                 format!("usr-edit-{mi}"),
-                                                LucideIcon::Pencil,
+                                                LucideIcon::Undo2,
                                                 IconButtonSize::Compact,
                                                 false,
                                                 true,
@@ -393,7 +399,9 @@ pub fn render_active_chat_page(
                                             .on_click({
                                                 let edit_text = forward_text_base.clone();
                                                 cx.listener(move |this, _, _, cx| {
-                                                    this.fm.chat_reply_input.set_value(edit_text.clone());
+                                                    this.fm
+                                                        .chat_reply_input
+                                                        .set_value(edit_text.clone());
                                                     this.fm.chat_reply_focused = true;
                                                     this.fm.new_chat.focused = false;
                                                     cx.notify();
@@ -406,29 +414,7 @@ pub fn render_active_chat_page(
                                             "已复制用户输入",
                                             cx,
                                         ))
-                                        .child(
-                                            icon_button(
-                                                format!("usr-forward-{mi}"),
-                                                LucideIcon::MessageSquare,
-                                                IconButtonSize::Compact,
-                                                false,
-                                                true,
-                                                &palette,
-                                            )
-                                            .on_click({
-                                                let forward_text = forward_text_base.clone();
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.fm.overlay = Some(
-                                                        crate::fm_state::FmOverlay::ForwardToSessionMenu {
-                                                            text: forward_text.clone(),
-                                                        },
-                                                    );
-                                                    this.fm.menu_anchor = None;
-                                                    cx.notify();
-                                                })
-                                            }),
-                                        ),
-                                )
+                                })
                                 .into_any_element()
                         }
                         DisplayItem::TraceOnly(group) => {
@@ -570,7 +556,7 @@ pub fn render_active_chat_page(
                                         .group_hover(grp, |s| s.visible())
                                         .flex()
                                         .items_center()
-                                        .gap(px(S_8))
+                                        .gap(px(S_6))
                                         .text_size(px(FS_13))
                                         .text_color(palette.text_subtle())
                                         .child(copy_btn(
@@ -583,37 +569,11 @@ pub fn render_active_chat_page(
                                             "已复制输出内容",
                                             cx,
                                         ))
-                                        .child(
-                                            icon_button(
-                                                format!("asst-forward-{asst_mi}"),
-                                                LucideIcon::MessageSquare,
-                                                IconButtonSize::Compact,
-                                                false,
-                                                true,
-                                                &palette,
-                                            )
-                                            .on_click({
-                                                let forward_text = parts
-                                                    .iter()
-                                                    .map(|(_, text)| text.as_str())
-                                                    .collect::<Vec<_>>()
-                                                    .join("\n");
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.fm.overlay = Some(
-                                                        crate::fm_state::FmOverlay::ForwardToSessionMenu {
-                                                            text: forward_text.clone(),
-                                                        },
-                                                    );
-                                                    this.fm.menu_anchor = None;
-                                                    cx.notify();
-                                                })
-                                            }),
-                                        )
                                         .child({
                                             let fork_tab = tab_key.clone();
                                             icon_button(
                                                 format!("asst-fork-{asst_mi}"),
-                                                LucideIcon::ArrowUpDown,
+                                                LucideIcon::WorkflowGraph,
                                                 IconButtonSize::Compact,
                                                 false,
                                                 true,
@@ -633,111 +593,7 @@ pub fn render_active_chat_page(
                                                 cx.notify();
                                             }))
                                         })
-                                        .child({
-                                            let quote_src = parts
-                                                .iter()
-                                                .map(|(_, text)| text.as_str())
-                                                .collect::<Vec<_>>()
-                                                .join("\n");
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "asst-quote-{asst_mi}"
-                                                )))
-                                                .px(px(S_6))
-                                                .py(px(2.0))
-                                                .rounded(px(R_8))
-                                                .text_size(px(FS_12))
-                                                .text_color(palette.text_subtle())
-                                                .cursor_pointer()
-                                                .hover(|s| {
-                                                    s.bg(palette.wash())
-                                                        .text_color(palette.text())
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let quoted =
-                                                        crate::chat_export::format_selection_quote(
-                                                            &quote_src,
-                                                        );
-                                                    if !quoted.is_empty() {
-                                                        let next = if this
-                                                            .fm
-                                                            .chat_reply_input
-                                                            .value
-                                                            .trim()
-                                                            .is_empty()
-                                                        {
-                                                            quoted
-                                                        } else {
-                                                            format!(
-                                                                "{}\n\n{quoted}",
-                                                                this.fm
-                                                                    .chat_reply_input
-                                                                    .value
-                                                                    .trim_end()
-                                                            )
-                                                        };
-                                                        this.fm.chat_reply_input.set_value(next);
-                                                        this.fm.chat_reply_focused = true;
-                                                        copy_toast(this, "已引用到回复框");
-                                                    }
-                                                    cx.notify();
-                                                }))
-                                                .child("引用")
-                                        })
-                                        .child({
-                                            let export_tab = tab_key.clone();
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "asst-export-{asst_mi}"
-                                                )))
-                                                .px(px(S_6))
-                                                .py(px(2.0))
-                                                .rounded(px(R_8))
-                                                .text_size(px(FS_12))
-                                                .text_color(palette.text_subtle())
-                                                .cursor_pointer()
-                                                .hover(|s| {
-                                                    s.bg(palette.wash())
-                                                        .text_color(palette.text())
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if let Some(t) =
-                                                        this.fm.chat_threads.get(&export_tab)
-                                                    {
-                                                        let title = this
-                                                            .fm
-                                                            .tabs
-                                                            .iter()
-                                                            .find(|tb| tb.chat_key() == export_tab)
-                                                            .map(|tb| {
-                                                                tb.path
-                                                                    .rsplit('/')
-                                                                    .next()
-                                                                    .filter(|s| !s.is_empty())
-                                                                    .unwrap_or("ArcPi 对话")
-                                                                    .to_owned()
-                                                            })
-                                                            .unwrap_or_else(|| {
-                                                                "ArcPi 对话".to_owned()
-                                                            });
-                                                        let md = crate::chat_export::export_thread_markdown(
-                                                            &title,
-                                                            &t.agent_label,
-                                                            &t.items,
-                                                        );
-                                                        cx.write_to_clipboard(
-                                                            ClipboardItem::new_string(md),
-                                                        );
-                                                        copy_toast(
-                                                            this,
-                                                            "已复制 Markdown 对话记录",
-                                                        );
-                                                    }
-                                                    cx.notify();
-                                                }))
-                                                .child("导出")
-                                        })
-                                        .child(meta),
+                                        .child(div().ui_font().child(meta)),
                                 )
                                 .into_any_element()
                         }

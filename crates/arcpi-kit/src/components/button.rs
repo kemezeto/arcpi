@@ -52,6 +52,7 @@ pub fn icon_aria_label(glyph: LucideIcon) -> &'static str {
         LucideIcon::ClipboardPaste => "剪贴板",
         LucideIcon::Columns2 => "双栏",
         LucideIcon::Columns3 => "多栏",
+        LucideIcon::Copy => "复制",
         LucideIcon::Cpu => "智能体",
         LucideIcon::Ellipsis => "更多",
         LucideIcon::FileText => "文件",
@@ -94,6 +95,7 @@ pub fn icon_aria_label(glyph: LucideIcon) -> &'static str {
         LucideIcon::Trash => "删除",
         LucideIcon::Undo2 => "撤销",
         LucideIcon::User => "账号",
+        LucideIcon::WorkflowGraph => "分叉会话",
         LucideIcon::Wrench => "工具",
         LucideIcon::X => "关闭",
     }

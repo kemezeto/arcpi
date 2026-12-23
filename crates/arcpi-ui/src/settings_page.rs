@@ -1231,7 +1231,7 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::Palette,
                         "图标资源",
-                        Some("按需嵌入 54 个 theSVG 圆角填充 + 3 个 Lucide 回退 + 2 个 OS 品牌标 + 3 个 Agent 矢量标"),
+                        Some("按需嵌入 56 个 theSVG 圆角填充 + 3 个 Lucide 回退 + 2 个 OS 品牌标 + 3 个 Agent 矢量标"),
                         false,
                         palette,
                         keycap("CC BY 4.0 / ISC", palette),
