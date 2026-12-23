@@ -31,5 +31,5 @@
 
 ## 3. 操作系统品牌图标（`assets/icons/os/`，2 个）
 
-- **来源**：thesvg 品牌图标集合 — https://thesvg.org（取自 `windows11/default.svg` 与 `linux/mono.svg`）
+- **来源**：thesvg 品牌图标集合 — https://thesvg.org（取自 `microsoft/default.svg` 与 `linux/default.svg`）
 - **说明**：仅用于标识「此电脑 / 本机（Windows）」与「WSL（Linux）」主机环境，保留原始品牌配色并通过 GPUI `img()` 渲染多色与渐变；对应原占位图标 `laptop.svg` 已按需移除。商标归各自权利人所有。

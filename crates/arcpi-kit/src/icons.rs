@@ -223,7 +223,7 @@ pub fn list_agent_assets() -> Vec<&'static str> {
     vec![AGENT_CLAUDE_PATH, AGENT_CODEX_PATH, AGENT_PI_PATH]
 }
 
-/// 主机操作系统品牌图标（Windows 11 / Linux Tux），来自 thesvg 品牌图标集合。
+/// 主机操作系统品牌图标（Microsoft 四色 / Linux Tux），来自 thesvg 品牌图标集合。
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum OsBrandIcon {
     Windows,
@@ -339,7 +339,7 @@ mod tests {
         assert_eq!(list_os_assets().len(), 2);
         let win = std::str::from_utf8(load_os_asset(OS_WINDOWS_PATH).expect("windows icon"))
             .expect("valid utf-8");
-        assert!(win.contains("<svg") && win.contains("#0078d4"));
+        assert!(win.contains("<svg") && win.contains("#F1511B") && win.contains("#00ADEF"));
         let linux = std::str::from_utf8(load_os_asset(OS_LINUX_PATH).expect("linux icon"))
             .expect("valid utf-8");
         assert!(linux.contains("<svg") && linux.contains("linearGradient"));

@@ -12,7 +12,7 @@ pub fn tinted_icon(glyph: LucideIcon, size_px: f32, palette: &FmPalette) -> impl
     icon(glyph, size_px, glyph.semantic_color(palette))
 }
 
-/// 渲染主机操作系统原色品牌图标（Windows 11 / Linux Tux，使用 `img` 保留原始多色与渐变）。
+/// 渲染主机操作系统原色品牌图标（Microsoft 四色 / Linux Tux，使用 `img` 保留原始多色与渐变）。
 pub fn os_icon(brand: crate::icons::OsBrandIcon, size_px: f32) -> impl IntoElement {
     gpui::img(brand.asset_path()).size(px(size_px)).flex_none()
 }

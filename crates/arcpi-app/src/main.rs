@@ -480,7 +480,7 @@ mod tests {
             .expect("os load should succeed")
             .expect("windows icon must exist");
         let win_svg = std::str::from_utf8(&win_bytes).expect("os svg must be valid utf-8");
-        assert!(win_svg.contains("#0078d4"));
+        assert!(win_svg.contains("#F1511B") && win_svg.contains("#00ADEF"));
         let linux_bytes = source
             .load("icons/os/linux.svg")
             .expect("os load should succeed")
