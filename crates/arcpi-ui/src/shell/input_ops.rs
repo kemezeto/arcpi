@@ -317,6 +317,56 @@ impl ArcPiShell {
             return;
         }
 
+        if self.session_find.open
+            && !self.fm.settings_open
+            && self.fm.active_tab().kind == TabKind::Workspace
+            && self.fm.active_tab().agent.is_some()
+            && !self.fm.chat_reply_focused
+            && !self.fm.new_chat.focused
+            && !self.fm.search_focused
+        {
+            match key {
+                "escape" => {
+                    self.session_find.close_bar();
+                }
+                "enter" => {
+                    let tab_key = self.fm.active_tab().chat_key().to_owned();
+                    let thread = self.fm.ensure_chat_thread(&tab_key);
+                    let matches = crate::session_find::find_matches_in_thread(
+                        &thread.items,
+                        &self.session_find.query,
+                    );
+                    let delta = if shift { -1 } else { 1 };
+                    if let Some(idx) = self.session_find.step(delta, matches.len()) {
+                        let target_item = matches[idx].item_idx;
+                        self.fm.expand_chat_render_all(&tab_key);
+                        self.scroll_tab_to_item(&tab_key, target_item);
+                    }
+                }
+                "backspace" => {
+                    self.session_find.query.pop();
+                    self.session_find.active_match_idx = 0;
+                }
+                "v" if ctrl && !alt => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        let next = format!("{}{}", self.session_find.query, text);
+                        self.session_find.set_query(next);
+                    }
+                }
+                _ if !ctrl && !alt => {
+                    if let Some(kc) = ev.keystroke.key_char.as_deref() {
+                        if !kc.is_empty() && !kc.chars().any(char::is_control) {
+                            let next = format!("{}{kc}", self.session_find.query);
+                            self.session_find.set_query(next);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+
         if self.fm.active_tab().kind == TabKind::Workspace
             && self.fm.active_tab().agent.is_some()
             && self.fm.chat_reply_focused

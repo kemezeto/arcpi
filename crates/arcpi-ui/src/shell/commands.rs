@@ -697,6 +697,113 @@ impl ArcPiShell {
         }
         cx.notify();
     }
+
+    pub(crate) fn respond_to_approval_with_feedback(
+        &mut self,
+        tab_key: &str,
+        external_request_id: &str,
+        allow: bool,
+        feedback: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session_id) = self
+            .live_sessions
+            .get(tab_key)
+            .cloned()
+            .or_else(|| self.fm.active_thread_db_session(tab_key))
+        else {
+            return;
+        };
+        let decision = if allow {
+            ApprovalDecision::AllowOnce
+        } else {
+            ApprovalDecision::Deny
+        };
+        self.decision_selections.remove(external_request_id);
+        // C3：先在 SQLite 原子落定，仅 changed == 1 才允许回传子进程
+        match self.live_store.resolve_approval(
+            &mut self.core,
+            &session_id,
+            external_request_id,
+            decision,
+        ) {
+            Ok(true) => {
+                self.fm
+                    .resolve_pending_approval(tab_key, external_request_id);
+                let cmd = AgentCommand::RespondApproval {
+                    session_id: session_id.clone(),
+                    external_request_id: external_request_id.to_owned(),
+                    decision,
+                    feedback,
+                };
+                if let Err(err) = self.runtime.send_command(&session_id, cmd) {
+                    self.fm
+                        .record_live_error(tab_key, format!("回传审批失败：{}", err.message));
+                }
+            }
+            Ok(false) => {
+                self.fm
+                    .resolve_pending_approval(tab_key, external_request_id);
+            }
+            Err(err) => {
+                self.fm
+                    .resolve_pending_approval(tab_key, external_request_id);
+                self.fm
+                    .record_live_error(tab_key, format!("记录审批决议失败：{}", err.message));
+            }
+        }
+        cx.notify();
+    }
+
+    /// 将排队项以 `StreamingBehavior::Steer` 立即引导到当前活跃回合。
+    pub(crate) fn steer_queued_prompt(&mut self, tab_key: &str, id: u64, cx: &mut Context<Self>) {
+        let Some((removed, _anchor)) = self.fm.remove_queued_prompt(tab_key, id) else {
+            return;
+        };
+        let Some(session_id) = self
+            .live_sessions
+            .get(tab_key)
+            .cloned()
+            .or_else(|| self.fm.active_thread_db_session(tab_key))
+        else {
+            self.fm.enqueue_chat_prompt(tab_key, &removed.text);
+            cx.notify();
+            return;
+        };
+        let client_msg_id = MessageId::new_v7().to_string();
+        if let Err(err) =
+            self.live_store
+                .prepare_turn(&mut self.core, &session_id, &client_msg_id, &removed.text)
+        {
+            self.fm
+                .record_live_error(tab_key, format!("引导记录失败：{}", err.message));
+            cx.notify();
+            return;
+        }
+        let cmd = AgentCommand::SendUserMessage {
+            session_id: session_id.clone(),
+            client_msg_id,
+            text: removed.text.clone(),
+            streaming_behavior: Some(arcpi_contract::StreamingBehavior::Steer),
+        };
+        if let Err(err) = self.runtime.send_command(&session_id, cmd) {
+            self.fm
+                .record_live_error(tab_key, format!("立即引导发送失败：{}", err.message));
+        } else {
+            if let Some(thread) = self.fm.chat_threads.get_mut(tab_key) {
+                thread.items.push(ChatMessageItem::User {
+                    text: removed.text,
+                    source: "引导".to_owned(),
+                    timestamp: "刚刚".to_owned(),
+                });
+            }
+            self.fm.toast = Some(ToastNotice {
+                message: "已作为立即引导发送".to_owned(),
+                can_undo: false,
+            });
+        }
+        cx.notify();
+    }
 }
 
 #[cfg(test)]

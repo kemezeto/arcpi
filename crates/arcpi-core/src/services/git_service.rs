@@ -329,6 +329,47 @@ pub fn parse_worktree_porcelain(output: &str) -> Vec<GitWorktreeInfo> {
     items
 }
 
+/// 读取单个工作区/暂存区文件的 `git diff` 文本（供右侧 Git 面板内联预览）。
+pub fn file_diff(dir: &Path, rel_path: &str, staged: bool) -> AppResult<String> {
+    if !dir.is_dir() {
+        return Err(AppError::new(
+            AppErrorCode::SessionCwdNotFound,
+            format!("项目目录不存在：{}", dir.display()),
+        ));
+    }
+    let clean = rel_path.trim();
+    if clean.is_empty() || clean.starts_with('-') {
+        return Err(AppError::new(
+            AppErrorCode::AdapterProtocolError,
+            "无效的文件路径".to_owned(),
+        ));
+    }
+    let mut cmd = git_command(dir);
+    cmd.arg("diff");
+    if staged {
+        cmd.arg("--cached");
+    }
+    cmd.arg("--").arg(clean);
+    let out = cmd.output().map_err(|e| {
+        AppError::new(
+            AppErrorCode::AdapterSpawnFailed,
+            format!("执行 git diff 失败：{e}"),
+        )
+    })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(AppError::new(
+            AppErrorCode::AdapterProtocolError,
+            if stderr.is_empty() {
+                format!("读取 {clean} 差异失败")
+            } else {
+                stderr
+            },
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// 列出当前仓库关联的全部 Git Worktree。
 pub fn list_worktrees(repo_dir: &Path) -> AppResult<Vec<GitWorktreeInfo>> {
     if !repo_dir.is_dir() {
@@ -505,6 +546,7 @@ mod tests {
     fn detect_git_repo_on_non_repo_returns_none() {
         let dir = make_temp_dir("non-repo");
         assert!(detect_git_repo(&dir).is_none());
+
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -558,6 +600,9 @@ mod tests {
         checkout_or_create_branch(&dir, "main", false).unwrap();
         let back = detect_git_repo(&dir).expect("should detect back on main");
         assert_eq!(back.branch, "main");
+
+        let diff_out = file_diff(&dir, "README.md", false).unwrap();
+        assert!(diff_out.contains("+hello changed"));
 
         let _ = fs::remove_dir_all(&dir);
     }

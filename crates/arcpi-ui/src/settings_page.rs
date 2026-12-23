@@ -1006,16 +1006,7 @@ fn render_category_body(
             )],
             palette,
         ),
-        SettingsCategory::Usage => info_module_card(
-            "用量统计",
-            vec![(
-                LucideIcon::ChartColumn,
-                "Token 与会话统计",
-                "尚未接入真实用量统计",
-                keycap("未接入", palette).into_any_element(),
-            )],
-            palette,
-        ),
+        SettingsCategory::Usage => crate::usage_dashboard::render_usage_dashboard(fm, palette),
         SettingsCategory::Storage => settings_group_card(
             Some("本地存储"),
             vec![

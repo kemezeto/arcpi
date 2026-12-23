@@ -1012,6 +1012,7 @@ impl FmState {
                         kind_label,
                         summary: summary.clone(),
                         details: summarize_inline(details_json),
+                        raw_details_json: details_json.clone(),
                         safety_warning,
                         expanded: false,
                     });

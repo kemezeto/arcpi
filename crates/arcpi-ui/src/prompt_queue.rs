@@ -214,6 +214,7 @@ pub fn render_prompt_queue_bar(
         .flex_col()
         .gap(px(S_4))
         .children(items.iter().enumerate().map(|(idx, q)| {
+            let key_steer = tab_key.to_owned();
             let key_up = tab_key.to_owned();
             let key_rm = tab_key.to_owned();
             let qid = q.id;
@@ -245,6 +246,21 @@ pub fn render_prompt_queue_bar(
                         .text_color(palette.text())
                         .truncate()
                         .child(text_preview),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("ac-queue-steer-{qid}")))
+                        .px(px(S_6))
+                        .py(px(2.0))
+                        .rounded(px(R_4))
+                        .text_size(px(FS_12))
+                        .text_color(palette.signal())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(palette.wash_strong()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.steer_queued_prompt(&key_steer, qid, cx);
+                        }))
+                        .child("引导"),
                 )
                 .when(idx > 0, |el| {
                     el.child(

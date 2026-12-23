@@ -220,6 +220,7 @@ pub struct OutlineRailProps<'a> {
     pub glide: (f32, f32, f32),
     pub compact: bool,
     pub viewport_h: f32,
+    pub hit_counts: Option<&'a [usize]>,
 }
 
 /// 渲染通用左侧大纲导航轨与共享滑块悬浮列表。
@@ -281,17 +282,30 @@ pub fn render_outline_rail<V: OutlineRailHost>(
                     let wave = fisheye_weight(dist, 1.8);
                     let is_active = i == active_dash;
                     let is_hover = hover_dash == Some(i);
-                    let w = dash_length(density, spread_strength, Some(dist), is_active);
-                    let h =
-                        1.2 + 1.15 * wave * spread_strength + if is_active { 0.55 } else { 0.0 };
+                    let mapped_turn = message_for_dash(i, total_msgs, dashes);
+                    let hit_count = props
+                        .hit_counts
+                        .and_then(|hc| hc.get(mapped_turn).copied())
+                        .unwrap_or(0);
+                    let has_hit = hit_count > 0;
+                    let mut w = dash_length(density, spread_strength, Some(dist), is_active);
+                    if has_hit && spread_strength < 0.1 {
+                        let base_len = dash_length(density, 0.0, None, false);
+                        let bonus = (hit_count.min(4) as f32) * 3.0;
+                        w = w.max((base_len + 4.0 + bonus).min(24.0));
+                    }
+                    let h = 1.2
+                        + 1.15 * wave * spread_strength
+                        + if is_active || has_hit { 0.55 } else { 0.0 };
                     let bar_color = if is_hover || is_active || wave > 0.78 {
                         palette.text()
+                    } else if has_hit {
+                        palette.signal()
                     } else if wave > 0.35 && spread_strength > 0.1 {
                         palette.text_muted()
                     } else {
                         palette.line_strong()
                     };
-                    let mapped_turn = message_for_dash(i, total_msgs, dashes);
                     let target_idx = props
                         .items
                         .get(mapped_turn)

@@ -302,6 +302,10 @@ pub struct ArcPiShell {
     pub(crate) settings_glide: crate::glide_fill::GlideFillState,
     pub(crate) outline_rail: crate::outline_rail::OutlineRailState,
     pub(crate) idle_compact: crate::idle_compact::IdleCompactTracker,
+    pub(crate) session_find: crate::session_find::SessionFindState,
+    pub(crate) decision_selections: HashMap<String, usize>,
+    pub(crate) git_diff_view: Option<(String, String)>,
+    pub(crate) git_worktrees: HashMap<String, Vec<arcpi_core::GitWorktreeInfo>>,
     last_persisted_snapshot: String,
     /// 文本输入框右键菜单锚点（窗口坐标）。
     pub(crate) text_menu: Option<(f32, f32)>,
@@ -371,6 +375,10 @@ impl ArcPiShell {
             settings_glide: crate::glide_fill::GlideFillState::new(),
             outline_rail: crate::outline_rail::OutlineRailState::new(),
             idle_compact: crate::idle_compact::IdleCompactTracker::default(),
+            session_find: crate::session_find::SessionFindState::default(),
+            decision_selections: HashMap::new(),
+            git_diff_view: None,
+            git_worktrees: HashMap::new(),
             last_persisted_snapshot,
             text_menu: None,
             close_hook_registered: false,
@@ -864,53 +872,7 @@ impl ArcPiShell {
         allow: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(session_id) = self
-            .live_sessions
-            .get(tab_key)
-            .cloned()
-            .or_else(|| self.fm.active_thread_db_session(tab_key))
-        else {
-            return;
-        };
-        let decision = if allow {
-            ApprovalDecision::AllowOnce
-        } else {
-            ApprovalDecision::Deny
-        };
-        // C3：先在 SQLite 原子落定，仅 changed == 1 才允许回传子进程
-        match self.live_store.resolve_approval(
-            &mut self.core,
-            &session_id,
-            external_request_id,
-            decision,
-        ) {
-            Ok(true) => {
-                self.fm
-                    .resolve_pending_approval(tab_key, external_request_id);
-                let cmd = AgentCommand::RespondApproval {
-                    session_id: session_id.clone(),
-                    external_request_id: external_request_id.to_owned(),
-                    decision,
-                    feedback: None,
-                };
-                if let Err(err) = self.runtime.send_command(&session_id, cmd) {
-                    self.fm
-                        .record_live_error(tab_key, format!("回传审批失败：{}", err.message));
-                }
-            }
-            Ok(false) => {
-                // 已决议/不存在：只清理 UI，防止重复回传
-                self.fm
-                    .resolve_pending_approval(tab_key, external_request_id);
-            }
-            Err(err) => {
-                self.fm
-                    .resolve_pending_approval(tab_key, external_request_id);
-                self.fm
-                    .record_live_error(tab_key, format!("记录审批决议失败：{}", err.message));
-            }
-        }
-        cx.notify();
+        self.respond_to_approval_with_feedback(tab_key, external_request_id, allow, None, cx);
     }
 
     /// 当前会话是否正在运行真实 Agent 进程（含等待审批或仍在流式输出）。

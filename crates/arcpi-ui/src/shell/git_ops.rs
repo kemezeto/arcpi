@@ -79,13 +79,21 @@ impl ArcPiShell {
         }
         let dir_for_worker = dir_str.clone();
         cx.spawn(async move |this, cx| {
-            let info =
-                cx.background_executor()
-                    .spawn(async move {
-                        arcpi_core::detect_git_repo(std::path::Path::new(&dir_for_worker))
-                    })
-                    .await;
+            let (info, wts) = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = std::path::Path::new(&dir_for_worker);
+                    let info = arcpi_core::detect_git_repo(path);
+                    let wts = if info.is_some() {
+                        arcpi_core::list_worktrees(path).unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    (info, wts)
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
+                this.git_worktrees.insert(dir_str.clone(), wts);
                 if let Some(t) = this.fm.chat_threads.get_mut(&thread_key) {
                     t.apply_git_info(&dir_str, info);
                     cx.notify();
@@ -132,5 +140,37 @@ impl ArcPiShell {
             can_undo: false,
         });
         cx.notify();
+    }
+
+    pub(crate) fn open_git_file_diff(
+        &mut self,
+        repo_path: String,
+        rel_path: String,
+        staged: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let repo_dir = std::path::PathBuf::from(repo_path);
+        let file_for_ui = rel_path.clone();
+        cx.spawn(async move |this, cx| {
+            let diff = cx
+                .background_executor()
+                .spawn(async move { arcpi_core::file_diff(&repo_dir, &rel_path, staged) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match diff {
+                    Ok(text) => {
+                        this.git_diff_view = Some((file_for_ui, text));
+                    }
+                    Err(err) => {
+                        this.fm.toast = Some(ToastNotice {
+                            message: format!("读取 Diff 失败：{}", err.message),
+                            can_undo: false,
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }

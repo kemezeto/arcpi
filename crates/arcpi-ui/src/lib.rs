@@ -4,11 +4,14 @@ pub use arcpi_kit::{
 
 pub mod active_chat_page;
 pub mod active_chat_popovers;
+pub mod chat_export;
+pub mod decision_card;
 pub mod file_changes_view;
 pub mod fm_files;
 pub mod fm_mock;
 pub mod fm_state;
 pub mod fm_views;
+pub mod git_panel_ext;
 pub mod idle_compact;
 pub mod live_session;
 pub mod markdown_view;
@@ -18,12 +21,15 @@ pub mod plan_progress;
 pub mod prompt_queue;
 pub mod right_panel;
 pub mod runtime;
+pub mod session_find;
 pub mod settings_page;
 pub mod shell;
+pub mod slash_commands;
 pub mod terminal_text;
 pub mod trace_util;
 pub mod trace_view;
 pub mod ui_store;
+pub mod usage_dashboard;
 
 pub use icons::{
     agent_icon_path, list_agent_assets, list_lucide_assets, load_agent_asset, load_lucide_asset,

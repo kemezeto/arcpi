@@ -1,0 +1,569 @@
+//! Git 面板增强组件：变更文件内联 Diff 预览与 Worktree 增删查列表（复用 `arcpi_core::git_service`）。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use arcpi_core::{GitChangeEntry, GitWorktreeInfo};
+use gpui::{div, prelude::*, px, rgb, AnyElement, Context, SharedString};
+
+use crate::components::{icon, icon_button, IconButtonSize};
+use crate::fm_state::{FmState, ToastNotice};
+use crate::icons::LucideIcon;
+use crate::shell::ArcPiShell;
+use crate::theme::{
+    FmPalette, UiFont as _, FS_11, FS_12, FS_13, FS_15, FW_STRONG, R_4, R_8, S_12, S_16, S_2, S_20,
+    S_4, S_6, S_8,
+};
+
+/// 右侧 Git 面板外部只读视图快照（保持 `render_right_panel` 参数精简）。
+pub struct GitPanelView<'a> {
+    pub diff_view: Option<&'a (String, String)>,
+    pub worktrees: &'a HashMap<String, Vec<GitWorktreeInfo>>,
+}
+
+/// 渲染右侧拓展栏 Git 面板（分支与同步角标、可点击 Diff 预览的变更列表、Worktree 增删查）。
+pub fn render_git_panel(
+    fm: &FmState,
+    view: GitPanelView<'_>,
+    palette: &FmPalette,
+    cx: &mut Context<ArcPiShell>,
+) -> AnyElement {
+    let diff_view = view.diff_view;
+    let wt_map = view.worktrees;
+    let tab_key = fm.active_tab().chat_key().to_owned();
+    let thread = fm.chat_threads.get(&tab_key);
+    let repo_path = thread
+        .and_then(|t| t.git_repo_path.clone())
+        .or_else(|| fm.active_project_path());
+    let worktrees = repo_path
+        .as_deref()
+        .and_then(|p| wt_map.get(p))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let probed = thread.is_some_and(|t| t.git_probed);
+    let branch = thread.and_then(|t| t.git_branch.clone());
+    let ahead = thread.map(|t| t.git_ahead).unwrap_or(0);
+    let behind = thread.map(|t| t.git_behind).unwrap_or(0);
+    let changes: Vec<GitChangeEntry> = thread.map(|t| t.git_changes.clone()).unwrap_or_default();
+    let header = div()
+        .w_full()
+        .px(px(S_12))
+        .py(px(S_8))
+        .border_b_1()
+        .border_color(palette.line())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .gap(px(S_8))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S_8))
+                .min_w_0()
+                .child(icon(LucideIcon::ArrowUpDown, 15.0, palette.text_muted()))
+                .child(
+                    div()
+                        .mono_font()
+                        .text_size(px(FS_13))
+                        .text_color(palette.text())
+                        .truncate()
+                        .child(branch.clone().unwrap_or_else(|| "Git".to_owned())),
+                ),
+        )
+        .child(
+            icon_button(
+                "rp-git-refresh",
+                LucideIcon::RefreshCw,
+                IconButtonSize::Compact,
+                false,
+                true,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.refresh_active_git_panel(cx);
+            })),
+        );
+
+    let sync_badges = div()
+        .flex()
+        .items_center()
+        .gap(px(S_6))
+        .child(
+            div()
+                .px(px(S_6))
+                .py(px(2.0))
+                .rounded(px(R_8))
+                .bg(palette.wash())
+                .text_size(px(FS_12))
+                .text_color(palette.text_muted())
+                .child(format!("↑{ahead}")),
+        )
+        .child(
+            div()
+                .px(px(S_6))
+                .py(px(2.0))
+                .rounded(px(R_8))
+                .bg(palette.wash())
+                .text_size(px(FS_12))
+                .text_color(palette.text_muted())
+                .child(format!("↓{behind}")),
+        );
+
+    let body: AnyElement = if branch.is_none() {
+        let (title, desc) = if probed {
+            (
+                "未检测到 Git 仓库",
+                "当前项目不是 Git 仓库，或本机未安装 git CLI。",
+            )
+        } else {
+            (
+                "正在检测 Git 状态…",
+                "首次打开时会异步读取当前分支与工作区变更。",
+            )
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .p(px(S_20))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(S_8))
+            .child(icon(LucideIcon::ArrowUpDown, 24.0, palette.text_subtle()))
+            .child(
+                div()
+                    .text_size(px(FS_15))
+                    .font_weight(FW_STRONG)
+                    .text_color(palette.text())
+                    .child(title),
+            )
+            .child(
+                div()
+                    .max_w(px(240.0))
+                    .text_size(px(FS_13))
+                    .text_color(palette.text_subtle())
+                    .child(desc),
+            )
+            .into_any_element()
+    } else {
+        let rows: Vec<AnyElement> = if changes.is_empty() {
+            vec![div()
+                .p(px(S_16))
+                .text_size(px(FS_13))
+                .text_color(palette.text_subtle())
+                .child("工作区干净，没有待处理的文件变更")
+                .into_any_element()]
+        } else {
+            changes
+                .iter()
+                .enumerate()
+                .map(|(idx, change)| {
+                    let color = match change.status_label.as_str() {
+                        "删除" | "冲突" => palette.danger,
+                        "新增" => palette.diff_add_fg(),
+                        "未跟踪" => palette.text_subtle(),
+                        _ => palette.signal(),
+                    };
+                    let (rp_clk, path_clk, staged_clk) =
+                        (repo_path.clone(), change.path.clone(), change.staged);
+                    div()
+                        .id(SharedString::from(format!("rp-git-change-{idx}")))
+                        .w_full()
+                        .px(px(S_12))
+                        .py(px(S_6))
+                        .flex()
+                        .items_center()
+                        .gap(px(S_8))
+                        .rounded(px(R_8))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(palette.wash()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(ref repo) = rp_clk {
+                                this.open_git_file_diff(
+                                    repo.clone(),
+                                    path_clk.clone(),
+                                    staged_clk,
+                                    cx,
+                                );
+                            }
+                        }))
+                        .child(
+                            div()
+                                .w(px(58.0))
+                                .flex_none()
+                                .text_size(px(FS_12))
+                                .text_color(color)
+                                .child(change.status_label.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .mono_font()
+                                .text_size(px(FS_12))
+                                .text_color(palette.text_muted())
+                                .truncate()
+                                .child(change.path.clone()),
+                        )
+                        .when(change.staged, |el| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(FS_11))
+                                    .text_color(palette.text_subtle())
+                                    .child("已暂存"),
+                            )
+                        })
+                        .into_any_element()
+                })
+                .collect()
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(S_12))
+                    .py(px(S_8))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_subtle())
+                            .child(format!("工作区变更 · {} 项", changes.len())),
+                    )
+                    .child(sync_badges),
+            )
+            .child(
+                div()
+                    .id("rp-git-changes-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .p(px(S_6))
+                    .flex()
+                    .flex_col()
+                    .gap(px(S_2))
+                    .children(rows)
+                    .when_some(diff_view, |el, (fp, diff)| {
+                        el.child(render_git_diff_preview(fp, diff, palette, cx))
+                    })
+                    .child(render_worktree_section(
+                        repo_path.as_deref(),
+                        worktrees,
+                        palette,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(S_12))
+                    .py(px(S_6))
+                    .border_t_1()
+                    .border_color(palette.line())
+                    .text_size(px(FS_11))
+                    .text_color(palette.text_subtle())
+                    .child("只读状态视图 · 暂存/提交请在终端或外部 Git 工具中操作"),
+            )
+            .into_any_element()
+    };
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(body)
+        .into_any_element()
+}
+
+/// 渲染选中变更文件的内联 `git diff` 预览（增行绿底、删行红底、hunk 头蓝字）。
+pub fn render_git_diff_preview(
+    file_path: &str,
+    diff_text: &str,
+    palette: &FmPalette,
+    cx: &mut Context<ArcPiShell>,
+) -> AnyElement {
+    let lines: Vec<String> = diff_text.lines().take(240).map(str::to_owned).collect();
+    let empty = lines.is_empty();
+    let dark = palette.is_dark;
+    let add_bg = if dark { rgb(0x132b1c) } else { rgb(0xe7f6ec) };
+    let del_bg = if dark { rgb(0x351a1c) } else { rgb(0xfceaea) };
+    let add_fg = if dark { rgb(0x86efac) } else { rgb(0x166534) };
+    let del_fg = if dark { rgb(0xfca5a5) } else { rgb(0x991b1b) };
+    let hunk_fg = if dark { rgb(0x93c5fd) } else { rgb(0x1d4ed8) };
+
+    div()
+        .id("rp-git-diff-card")
+        .w_full()
+        .rounded(px(R_8))
+        .bg(palette.card())
+        .border_1()
+        .border_color(palette.line())
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .w_full()
+                .px(px(S_8))
+                .py(px(S_4))
+                .rounded_t(px(R_8 - 1.0))
+                .bg(palette.wash())
+                .border_b_1()
+                .border_color(palette.line())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(S_8))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .mono_font()
+                        .text_size(px(FS_12))
+                        .text_color(palette.text())
+                        .truncate()
+                        .child(file_path.to_owned()),
+                )
+                .child(
+                    div()
+                        .id("rp-git-diff-close")
+                        .p(px(2.0))
+                        .rounded(px(R_4))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(palette.wash_strong()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.git_diff_view = None;
+                            cx.notify();
+                        }))
+                        .child(icon(LucideIcon::X, 12.0, palette.text_subtle())),
+                ),
+        )
+        .child(
+            div()
+                .id("rp-git-diff-scroll")
+                .w_full()
+                .max_h(px(260.0))
+                .overflow_y_scroll()
+                .overflow_x_scroll()
+                .p(px(S_4))
+                .flex()
+                .flex_col()
+                .when(empty, |el| {
+                    el.child(
+                        div()
+                            .p(px(S_8))
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_subtle())
+                            .child("无文本差异（可能是未跟踪新文件或二进制文件）。"),
+                    )
+                })
+                .children(lines.into_iter().map(|line| {
+                    let (bg, fg) = if line.starts_with('+') && !line.starts_with("+++") {
+                        (add_bg, add_fg)
+                    } else if line.starts_with('-') && !line.starts_with("---") {
+                        (del_bg, del_fg)
+                    } else if line.starts_with("@@") {
+                        (gpui::rgba(0x00000000), hunk_fg)
+                    } else {
+                        (gpui::rgba(0x00000000), palette.text_muted())
+                    };
+                    div()
+                        .w_full()
+                        .px(px(S_6))
+                        .bg(bg)
+                        .mono_font()
+                        .text_size(px(FS_12))
+                        .line_height(px(18.0))
+                        .text_color(fg)
+                        .child(line)
+                })),
+        )
+        .into_any_element()
+}
+
+/// 渲染 Worktree 列表与安全创建/移除操作（拒绝 `--force` 强删未提交改动）。
+pub fn render_worktree_section(
+    repo_path: Option<&str>,
+    worktrees: &[GitWorktreeInfo],
+    palette: &FmPalette,
+    cx: &mut Context<ArcPiShell>,
+) -> AnyElement {
+    let Some(repo_str) = repo_path else {
+        return div().into_any_element();
+    };
+    let repo_for_create = repo_str.to_owned();
+    let repo_for_rm = repo_str.to_owned();
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(S_4))
+        .pt(px(S_8))
+        .border_t_1()
+        .border_color(palette.line())
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(FS_12))
+                        .text_color(palette.text_subtle())
+                        .child(format!("Worktree（{}）", worktrees.len())),
+                )
+                .child(
+                    div()
+                        .id("rp-wt-create")
+                        .px(px(S_8))
+                        .py(px(2.0))
+                        .rounded(px(R_4))
+                        .bg(palette.wash())
+                        .text_size(px(FS_12))
+                        .text_color(palette.text())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(palette.wash_strong()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let repo_dir = PathBuf::from(&repo_for_create);
+                            let repo_name = repo_dir
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "repo".to_owned());
+                            let stamp = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0);
+                            let branch = format!("wt/session-{stamp}");
+                            let wt_dir = repo_dir
+                                .parent()
+                                .unwrap_or(&repo_dir)
+                                .join(format!("{repo_name}-worktrees"))
+                                .join(format!("session-{stamp}"));
+                            match arcpi_core::create_worktree(&repo_dir, &branch, &wt_dir) {
+                                Ok(()) => {
+                                    let wt_path = wt_dir.to_string_lossy().into_owned();
+                                    if let Some(pid) = this.fm.add_host_project(
+                                        crate::fm_state::HostKind::ThisPc,
+                                        wt_path,
+                                    ) {
+                                        this.fm.open_new_chat_tab(Some(pid));
+                                        this.nav_open_spring.snap_to(0.0);
+                                    }
+                                    if let Ok(wts) = arcpi_core::list_worktrees(&repo_dir) {
+                                        this.git_worktrees.insert(repo_for_create.clone(), wts);
+                                    }
+                                    this.fm.toast = Some(ToastNotice {
+                                        message: format!("已创建 Worktree：{branch}"),
+                                        can_undo: false,
+                                    });
+                                }
+                                Err(err) => {
+                                    this.fm.toast = Some(ToastNotice {
+                                        message: format!("创建失败：{}", err.message),
+                                        can_undo: false,
+                                    });
+                                }
+                            }
+                            cx.notify();
+                        }))
+                        .child("新建"),
+                ),
+        )
+        .children(worktrees.iter().enumerate().map(|(idx, wt)| {
+            let is_main = idx == 0;
+            let wt_path_rm = wt.path.clone();
+            let repo_rm = repo_for_rm.clone();
+            let label = wt.branch.clone().unwrap_or_else(|| "(detached)".to_owned());
+            div()
+                .id(SharedString::from(format!("rp-wt-row-{idx}")))
+                .w_full()
+                .px(px(S_8))
+                .py(px(S_4))
+                .rounded(px(R_8))
+                .bg(palette.wash())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(S_8))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(S_2))
+                        .child(
+                            div()
+                                .mono_font()
+                                .text_size(px(FS_12))
+                                .text_color(palette.text())
+                                .truncate()
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FS_12))
+                                .text_color(palette.text_subtle())
+                                .truncate()
+                                .child(wt.path.clone()),
+                        ),
+                )
+                .when(!is_main, |el| {
+                    el.child(
+                        div()
+                            .id(SharedString::from(format!("rp-wt-rm-{idx}")))
+                            .px(px(S_6))
+                            .py(px(2.0))
+                            .rounded(px(R_4))
+                            .text_size(px(FS_12))
+                            .text_color(palette.danger)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.wash_strong()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                match arcpi_core::remove_worktree(
+                                    &PathBuf::from(&repo_rm),
+                                    &PathBuf::from(&wt_path_rm),
+                                ) {
+                                    Ok(()) => {
+                                        if let Ok(wts) =
+                                            arcpi_core::list_worktrees(&PathBuf::from(&repo_rm))
+                                        {
+                                            this.git_worktrees.insert(repo_rm.clone(), wts);
+                                        }
+                                        this.fm.toast = Some(ToastNotice {
+                                            message: "已安全移除 Worktree".to_owned(),
+                                            can_undo: false,
+                                        });
+                                    }
+                                    Err(err) => {
+                                        this.fm.toast = Some(ToastNotice {
+                                            message: format!("无法移除：{}", err.message),
+                                            can_undo: false,
+                                        });
+                                    }
+                                }
+                                cx.notify();
+                            }))
+                            .child("移除"),
+                    )
+                })
+        }))
+        .into_any_element()
+}

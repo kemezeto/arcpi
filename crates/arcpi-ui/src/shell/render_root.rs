@@ -312,6 +312,12 @@ impl Render for ArcPiShell {
             .on_action(cx.listener(|this, _: &FocusSearch, _, cx| {
                 if this.fm.settings_open {
                     this.fm.settings.search_focused = true;
+                } else if this.fm.active_tab().kind == TabKind::Workspace
+                    && this.fm.active_tab().agent.is_some()
+                {
+                    this.session_find.open_bar();
+                    this.fm.chat_reply_focused = false;
+                    this.fm.search_focused = false;
                 } else {
                     this.fm.search_focused = true;
                 }
@@ -515,6 +521,10 @@ impl Render for ArcPiShell {
                                                     &self.fm,
                                                     right_panel_w,
                                                     rp_fixed_inner_w,
+                                                    crate::git_panel_ext::GitPanelView {
+                                                        diff_view: self.git_diff_view.as_ref(),
+                                                        worktrees: &self.git_worktrees,
+                                                    },
                                                     window,
                                                     &palette,
                                                     cx,
@@ -561,6 +571,8 @@ impl Render for ArcPiShell {
                                                         || show_right_panel,
                                                     changes: &changes_anim,
                                                     traces: &trace_anim,
+                                                    find: &self.session_find,
+                                                    decision_selections: &self.decision_selections,
                                                 },
                                                 window,
                                                 palette,
@@ -577,6 +589,10 @@ impl Render for ArcPiShell {
                                                     &self.fm,
                                                     right_panel_w,
                                                     rp_fixed_inner_w,
+                                                    crate::git_panel_ext::GitPanelView {
+                                                        diff_view: self.git_diff_view.as_ref(),
+                                                        worktrees: &self.git_worktrees,
+                                                    },
                                                     window,
                                                     &palette,
                                                     cx,

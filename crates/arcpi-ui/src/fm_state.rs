@@ -437,6 +437,8 @@ pub struct PendingApproval {
     pub kind_label: String,
     pub summary: String,
     pub details: String,
+    /// 原始审批详情 JSON（供结构化决策卡片解析 `questions` / `options`）。
+    pub raw_details_json: String,
     /// 命令安全判定告警文案（仅高危或无法确定解析的命令非空；不替代人工审批）。
     pub safety_warning: Option<String>,
     /// 是否展开完整详情（默认折叠为单行摘要）。

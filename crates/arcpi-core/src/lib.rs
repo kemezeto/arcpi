@@ -14,7 +14,7 @@ pub use models::{
     SpaceRecord, ThemeMode, ToolCallRecord,
 };
 pub use services::git_service::{
-    checkout_or_create_branch, create_worktree, detect_git_repo, list_worktrees,
+    checkout_or_create_branch, create_worktree, detect_git_repo, file_diff, list_worktrees,
     parse_status_porcelain, parse_worktree_porcelain, remove_worktree, validate_branch_name,
     GitBranchEntry, GitChangeEntry, GitRepoInfo, GitWorktreeInfo,
 };

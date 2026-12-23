@@ -36,6 +36,8 @@ pub struct ChatAnimFrame<'a> {
     pub rail_compact: bool,
     pub changes: &'a [(usize, ChangeAnimState)],
     pub traces: &'a [(u64, TraceAnimState)],
+    pub find: &'a crate::session_find::SessionFindState,
+    pub decision_selections: &'a std::collections::HashMap<String, usize>,
 }
 
 fn copy_toast(this: &mut ArcPiShell, msg: &'static str) {
@@ -112,6 +114,17 @@ pub fn render_active_chat_page(
         TraceOnly(crate::fm_state::TraceGroup),
     }
 
+    let find_active = pane_focused && anim.find.open;
+    let find_matches = if find_active {
+        crate::session_find::find_matches_in_thread(&thread.items, &anim.find.query)
+    } else {
+        Vec::new()
+    };
+    let find_hits = if find_active && !find_matches.is_empty() {
+        crate::session_find::hit_counts_by_nav_turn(&thread.nav_items, &find_matches)
+    } else {
+        Vec::new()
+    };
     let raw_count = thread.items.len();
     let mut item_to_display_idx = vec![0usize; raw_count];
     let mut display_items: Vec<DisplayItem> = Vec::with_capacity(raw_count);
@@ -578,6 +591,110 @@ pub fn render_active_chat_page(
                                                 cx.notify();
                                             }))
                                         })
+                                        .child({
+                                            let quote_src = parts
+                                                .iter()
+                                                .map(|(_, text)| text.as_str())
+                                                .collect::<Vec<_>>()
+                                                .join("\n");
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "asst-quote-{asst_mi}"
+                                                )))
+                                                .px(px(S_6))
+                                                .py(px(2.0))
+                                                .rounded(px(R_8))
+                                                .text_size(px(FS_12))
+                                                .text_color(palette.text_subtle())
+                                                .cursor_pointer()
+                                                .hover(|s| {
+                                                    s.bg(palette.wash())
+                                                        .text_color(palette.text())
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let quoted =
+                                                        crate::chat_export::format_selection_quote(
+                                                            &quote_src,
+                                                        );
+                                                    if !quoted.is_empty() {
+                                                        let next = if this
+                                                            .fm
+                                                            .chat_reply_input
+                                                            .value
+                                                            .trim()
+                                                            .is_empty()
+                                                        {
+                                                            quoted
+                                                        } else {
+                                                            format!(
+                                                                "{}\n\n{quoted}",
+                                                                this.fm
+                                                                    .chat_reply_input
+                                                                    .value
+                                                                    .trim_end()
+                                                            )
+                                                        };
+                                                        this.fm.chat_reply_input.set_value(next);
+                                                        this.fm.chat_reply_focused = true;
+                                                        copy_toast(this, "已引用到回复框");
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child("引用")
+                                        })
+                                        .child({
+                                            let export_tab = tab_key.clone();
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "asst-export-{asst_mi}"
+                                                )))
+                                                .px(px(S_6))
+                                                .py(px(2.0))
+                                                .rounded(px(R_8))
+                                                .text_size(px(FS_12))
+                                                .text_color(palette.text_subtle())
+                                                .cursor_pointer()
+                                                .hover(|s| {
+                                                    s.bg(palette.wash())
+                                                        .text_color(palette.text())
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(t) =
+                                                        this.fm.chat_threads.get(&export_tab)
+                                                    {
+                                                        let title = this
+                                                            .fm
+                                                            .tabs
+                                                            .iter()
+                                                            .find(|tb| tb.chat_key() == export_tab)
+                                                            .map(|tb| {
+                                                                tb.path
+                                                                    .rsplit('/')
+                                                                    .next()
+                                                                    .filter(|s| !s.is_empty())
+                                                                    .unwrap_or("ArcPi 对话")
+                                                                    .to_owned()
+                                                            })
+                                                            .unwrap_or_else(|| {
+                                                                "ArcPi 对话".to_owned()
+                                                            });
+                                                        let md = crate::chat_export::export_thread_markdown(
+                                                            &title,
+                                                            &t.agent_label,
+                                                            &t.items,
+                                                        );
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(md),
+                                                        );
+                                                        copy_toast(
+                                                            this,
+                                                            "已复制 Markdown 对话记录",
+                                                        );
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child("导出")
+                                        })
                                         .child(meta),
                                 )
                                 .into_any_element()
@@ -732,6 +849,16 @@ pub fn render_active_chat_page(
                 .bg(palette.surface().alpha(0.88))
                 .child(render_chat_corner_actions(fm, "ac", &palette, cx)),
         )
+        .when(find_active, |el| {
+            el.child(crate::session_find::render_session_find_bar(
+                &tab_key,
+                anim.find,
+                &find_matches,
+                &item_to_display_idx,
+                &palette,
+                cx,
+            ))
+        })
         // Codex 风格磁吸鱼眼左侧对话导航栏（悬浮展开曲线 + 实时预览卡片 + 点击精准滚动跳转）
         .child({
             let outline_items: Vec<OutlineItem> = nav_items
@@ -755,6 +882,7 @@ pub fn render_active_chat_page(
                     glide: outline_glide,
                     compact: rail_compact,
                     viewport_h: 720.0,
+                    hit_counts: (!find_hits.is_empty()).then_some(find_hits.as_slice()),
                 },
                 &palette,
                 cx,
@@ -853,8 +981,24 @@ pub fn render_active_chat_page(
                                 cx,
                             ))
                         })
-                        // 权限审批内联卡片（C4：仅由用户显式允许或拒绝，绝不自动放行）
+                        // 权限审批内联卡片（C4：仅由用户显式允许或拒绝；结构化问题使用决策卡片）
                         .children(pending_approvals.into_iter().map(|req| {
+                            let questions =
+                                crate::decision_card::parse_decision_questions(&req.raw_details_json);
+                            if !questions.is_empty() {
+                                let selected_idx = anim
+                                    .decision_selections
+                                    .get(&req.external_request_id)
+                                    .copied();
+                                return crate::decision_card::render_decision_card(
+                                    &tab_key,
+                                    &req,
+                                    &questions,
+                                    selected_idx,
+                                    &palette,
+                                    cx,
+                                );
+                            }
                             let req_id_allow = req.external_request_id.clone();
                             let req_id_deny = req.external_request_id.clone();
                             let tab_allow = tab_key.clone();
@@ -1021,7 +1165,15 @@ pub fn render_active_chat_page(
                                                 .child("允许一次"),
                                         ),
                                 )
+                                .into_any_element()
                         }))
+                        .when(input_focused && reply_value.trim_start().starts_with('/'), |el| {
+                            el.child(crate::slash_commands::render_slash_menu(
+                                reply_value,
+                                &palette,
+                                cx,
+                            ))
+                        })
                         .child(
                             div()
                                 .relative()
