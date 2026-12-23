@@ -667,7 +667,7 @@ fn project_index(fm: &FmState, project_id: u64) -> Option<usize> {
     fm.host_projects.iter().position(|p| p.id == project_id)
 }
 
-/// 添加项目并同步 Space（仅此电脑真实目录）。
+/// 添加项目并同步 Space（此电脑真实目录与本机 WSL UNC 目录）。
 pub fn add_project(
     core: &mut AppCore,
     fm: &mut FmState,
@@ -675,23 +675,25 @@ pub fn add_project(
     raw_input: String,
 ) -> Option<u64> {
     let id = fm.add_host_project(host, raw_input)?;
-    if host == HostKind::ThisPc {
-        let info = fm
-            .host_projects
-            .iter()
-            .find(|p| p.id == id)
-            .map(|p| (p.path.clone(), p.name.clone()));
-        if let Some((path, name)) = info {
-            if Path::new(&path).is_dir() {
-                match ensure_space_and_profile(core, &path, &name) {
-                    Ok((space_id, _)) => {
-                        if let Some(project) = fm.host_projects.iter_mut().find(|p| p.id == id) {
-                            project.db_space_id = Some(space_id);
-                        }
+    let info = fm
+        .host_projects
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| (p.path.clone(), p.name.clone()));
+    if let Some((path, name)) = info {
+        let valid_dir = match host {
+            HostKind::ThisPc => Path::new(&path).is_dir(),
+            HostKind::Wsl => arcpi_contract::wsl_target_for_path(&path).is_some(),
+        };
+        if valid_dir {
+            match ensure_space_and_profile(core, &path, &name) {
+                Ok((space_id, _)) => {
+                    if let Some(project) = fm.host_projects.iter_mut().find(|p| p.id == id) {
+                        project.db_space_id = Some(space_id);
                     }
-                    Err(err) => {
-                        tracing::warn!(error = %err.message, "persist project space failed");
-                    }
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err.message, "persist project space failed");
                 }
             }
         }
@@ -715,7 +717,11 @@ pub fn rename_project(
     let host = fm.host_projects[idx].host;
     let path = fm.host_projects[idx].path.clone();
     let mut space_id = fm.host_projects[idx].db_space_id.clone();
-    if space_id.is_none() && host == HostKind::ThisPc && Path::new(&path).is_dir() {
+    let valid_dir = match host {
+        HostKind::ThisPc => Path::new(&path).is_dir(),
+        HostKind::Wsl => arcpi_contract::wsl_target_for_path(&path).is_some(),
+    };
+    if space_id.is_none() && valid_dir {
         match ensure_space_and_profile(core, &path, trimmed) {
             Ok((created, _)) => {
                 space_id = Some(created.clone());

@@ -189,6 +189,78 @@ fn rsplit_multi_space(s: &str) -> Option<(&str, &str)> {
     }
 }
 
+/// 当项目位于 WSL 时，把可能来自 Windows Profile 的可执行文件路径/扩展名映射为 WSL 内 CLI 名称。
+/// - `C:\...\claude.exe` / `claude.cmd` / `claude.ps1` / 空 -> `"claude"`（按 `AgentKind` 默认名）
+/// - `/home/u/.local/bin/claude` / `"claude"` -> 原样保留。
+pub fn normalize_wsl_agent_executable(raw_exec: &str, default_name: &str) -> String {
+    let trimmed = raw_exec.trim();
+    if trimmed.is_empty() {
+        return default_name.to_owned();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let looks_windows_path = trimmed.contains('\\')
+        || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':')
+        || lower.ends_with(".exe")
+        || lower.ends_with(".cmd")
+        || lower.ends_with(".ps1")
+        || lower.ends_with(".bat");
+    if looks_windows_path {
+        let base = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
+        let stem = base
+            .strip_suffix(".exe")
+            .or_else(|| base.strip_suffix(".EXE"))
+            .or_else(|| base.strip_suffix(".cmd"))
+            .or_else(|| base.strip_suffix(".CMD"))
+            .or_else(|| base.strip_suffix(".ps1"))
+            .or_else(|| base.strip_suffix(".PS1"))
+            .or_else(|| base.strip_suffix(".bat"))
+            .or_else(|| base.strip_suffix(".BAT"))
+            .unwrap_or(base)
+            .trim();
+        if stem.is_empty() {
+            default_name.to_owned()
+        } else {
+            stem.to_owned()
+        }
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// 构造在 WSL 内通过常见 PATH（`~/.local/bin` / `~/.npm-global/bin` / `nvm` / `.profile`）
+/// 查找并 `exec` 目标 CLI 的参数列表（全部走位置参数 `"$1" "$@"`，无 shell 字符串拼接注入风险）。
+pub fn wsl_exec_agent_args(
+    distro: &str,
+    posix_cwd: Option<&str>,
+    executable: &str,
+    extra_args: &[String],
+) -> Vec<String> {
+    let shim = r#"
+export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.cargo/bin:$HOME/.local/share/pnpm:/usr/local/bin:$PATH"
+if [ -d "$HOME/.nvm/versions/node" ]; then
+  for d in "$HOME/.nvm/versions/node"/*/bin; do
+    [ -d "$d" ] && PATH="$d:$PATH"
+  done
+fi
+exe="$1"
+shift
+if ! command -v "$exe" >/dev/null 2>&1; then
+  [ -f "$HOME/.profile" ] && . "$HOME/.profile" >/dev/null 2>&1
+  [ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc" >/dev/null 2>&1
+fi
+command -v "$exe" >/dev/null 2>&1 || { echo "WSL 中未找到 $exe，请先在 WSL 发行版内安装" >&2; exit 127; }
+exec "$exe" "$@"
+"#;
+    let mut cmd = Vec::with_capacity(extra_args.len() + 5);
+    cmd.push("sh".to_owned());
+    cmd.push("-c".to_owned());
+    cmd.push(shim.to_owned());
+    cmd.push("arcpi-exec".to_owned());
+    cmd.push(executable.to_owned());
+    cmd.extend(extra_args.iter().cloned());
+    wsl_exec_args(distro, posix_cwd, &cmd)
+}
+
 /// 构造 `wsl.exe` 参数（使用 `--exec` 绕过默认登录 shell，避免二次展开 `$var`）。
 pub fn wsl_exec_args(distro: &str, posix_cwd: Option<&str>, command: &[String]) -> Vec<String> {
     let mut args = vec![
@@ -284,11 +356,8 @@ pub fn probe_wsl_executable_version(distro: &str, executable: &str) -> AppResult
         ));
     }
     let exe = resolve_wsl_executable();
-    let args = wsl_exec_args(
-        distro,
-        Some("~"),
-        &[exec_trimmed.to_owned(), "--version".to_owned()],
-    );
+    let normalized = normalize_wsl_agent_executable(exec_trimmed, exec_trimmed);
+    let args = wsl_exec_agent_args(distro, Some("~"), &normalized, &["--version".to_owned()]);
     let mut cmd = Command::new(&exe);
     cmd.args(&args)
         .env("WSL_UTF8", "1")
@@ -527,5 +596,45 @@ mod tests {
         assert!(listing.entries[0].is_git_repo);
         assert_eq!(listing.entries[1].name, "zed-notes");
         assert!(!listing.entries[1].is_git_repo);
+    }
+
+    #[test]
+    fn normalizes_windows_agent_paths_for_wsl() {
+        assert_eq!(
+            normalize_wsl_agent_executable(
+                r"C:\Users\dev\AppData\Roaming\npm\claude.cmd",
+                "claude"
+            ),
+            "claude"
+        );
+        assert_eq!(
+            normalize_wsl_agent_executable("claude.exe", "claude"),
+            "claude"
+        );
+        assert_eq!(
+            normalize_wsl_agent_executable("/home/dev/.local/bin/claude", "claude"),
+            "/home/dev/.local/bin/claude"
+        );
+        assert_eq!(normalize_wsl_agent_executable("", "codex"), "codex");
+    }
+
+    #[test]
+    fn builds_path_aware_wsl_agent_args() {
+        let args = wsl_exec_agent_args(
+            "Ubuntu-24.04",
+            Some("/home/dev/proj"),
+            "claude",
+            &["--print".to_owned()],
+        );
+        assert_eq!(args[0], "-d");
+        assert_eq!(args[1], "Ubuntu-24.04");
+        assert_eq!(args[2], "--cd");
+        assert_eq!(args[3], "/home/dev/proj");
+        assert_eq!(args[4], "--exec");
+        assert_eq!(args[5], "sh");
+        assert_eq!(args[6], "-c");
+        assert_eq!(args[8], "arcpi-exec");
+        assert_eq!(args[9], "claude");
+        assert_eq!(args[10], "--print");
     }
 }

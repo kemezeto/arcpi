@@ -79,7 +79,10 @@ impl ArcPiShell {
         let kind = agent_kind_from_label(&agent);
         let project_opt = self.fm.host_project_by_id(pid).cloned();
         let can_run_live = project_opt.as_ref().is_some_and(|p| {
-            p.host == HostKind::ThisPc && !p.archived && PathBuf::from(&p.path).is_dir()
+            !p.archived
+                && ((p.host == HostKind::ThisPc && PathBuf::from(&p.path).is_dir())
+                    || (p.host == HostKind::Wsl
+                        && arcpi_contract::wsl_target_for_path(&p.path).is_some()))
         });
 
         if can_run_live {

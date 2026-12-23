@@ -103,18 +103,22 @@ impl ProcessSession {
         let (raw_exec, args) = codec.build_spawn_args(start_cmd)?;
         let is_wsl = wsl_target.is_some();
         let (executable, mut command) = if let Some((distro, posix_cwd)) = wsl_target {
+            let default_bin = match kind {
+                AgentKind::Claude => "claude",
+                AgentKind::Codex => "codex",
+                AgentKind::Pi => "pi",
+            };
+            let wsl_bin = crate::wsl::normalize_wsl_agent_executable(&raw_exec, default_bin);
             let wsl_exe = crate::wsl::resolve_wsl_executable();
-            let mut exec_cmd = Vec::with_capacity(args.len() + 1);
-            exec_cmd.push(raw_exec.trim().to_owned());
-            exec_cmd.extend(args.iter().cloned());
-            let wsl_args = crate::wsl::wsl_exec_args(&distro, Some(&posix_cwd), &exec_cmd);
+            let wsl_args =
+                crate::wsl::wsl_exec_agent_args(&distro, Some(&posix_cwd), &wsl_bin, &args);
             let mut cmd = Command::new(&wsl_exe);
             cmd.args(&wsl_args)
                 .env("WSL_UTF8", "1")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            (format!("wsl:{distro}:{raw_exec}"), cmd)
+            (format!("wsl:{distro}:{wsl_bin}"), cmd)
         } else {
             let resolved = resolve_executable(&raw_exec);
             let mut cmd = Command::new(&resolved);

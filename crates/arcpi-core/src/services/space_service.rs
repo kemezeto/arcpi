@@ -39,7 +39,8 @@ impl AppCore {
         }
 
         let trimmed_dir = root_dir.trim();
-        if trimmed_dir.is_empty() || !Path::new(trimmed_dir).is_dir() {
+        let is_wsl_unc = arcpi_contract::wsl_target_for_path(trimmed_dir).is_some();
+        if trimmed_dir.is_empty() || (!is_wsl_unc && !Path::new(trimmed_dir).is_dir()) {
             return Err(AppError::new(AppErrorCode::SpaceDirNotFound, "目录不存在"));
         }
 
