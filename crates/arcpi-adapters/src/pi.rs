@@ -281,6 +281,13 @@ impl ProtocolCodec for PiAdapter {
                     AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
                 })?])
             }
+            AgentCommand::SetPermissionMode { .. }
+            | AgentCommand::SetEffort { .. }
+            | AgentCommand::SetFastMode { .. }
+            | AgentCommand::SetUltracode { .. } => Err(AppError::new(
+                AppErrorCode::AdapterProtocolError,
+                "Pi 暂不支持该会话配置项",
+            )),
             AgentCommand::StartSession { .. } | AgentCommand::StopSession { .. } => Ok(Vec::new()),
         }
     }
@@ -459,6 +466,9 @@ mod tests {
                 permission_mode: Default::default(),
                 extra_args: vec!["--dangerously-skip-permissions".to_owned()],
                 resume_external_id: None,
+                effort: None,
+                fast_mode: None,
+                ultracode: None,
             })
             .expect_err("dangerous args must be rejected");
         assert_eq!(err.code, AppErrorCode::AdapterProtocolError);

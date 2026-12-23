@@ -1,0 +1,8 @@
+{"type":"system","subtype":"init","session_id":"claude-fixture-session","model":"claude-sonnet-5-5","permissionMode":"manual","claude_code_version":"2.1.332"}
+{"type":"stream_event","event":{"delta":{"type":"thinking_delta","thinking":"先检查改动"}}}
+{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"我来修改文件"}}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Edit","input":{"file_path":"src/main.rs","old_string":"let a = 1;","new_string":"let a = 2;"}}]}}
+{"type":"control_request","request_id":"approval-fixture","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"src/main.rs"}}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok","is_error":false}]}}
+{"type":"system","subtype":"status","status":null,"permissionMode":"plan","session_id":"claude-fixture-session"}
+{"type":"result","usage":{"input_tokens":1200,"output_tokens":320,"cache_read_input_tokens":48000,"cache_creation_input_tokens":800},"modelUsage":{"claude-sonnet-5-5":{"contextWindow":200000,"inputTokens":1200,"outputTokens":320,"cacheReadInputTokens":48000,"cacheCreationInputTokens":800}}}

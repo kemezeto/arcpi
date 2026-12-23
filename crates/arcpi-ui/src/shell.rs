@@ -229,7 +229,8 @@ fn resolve_sidebar_drag(
 
 fn real_claude_model_arg(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "claude-opus-5.5" {
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") || trimmed == "claude-opus-5.5"
+    {
         return None;
     }
     Some(trimmed.to_owned())
@@ -820,6 +821,36 @@ impl ArcPiShell {
                 .or_else(|| persisted_snapshot.as_ref().and_then(|s| s.permission))
                 .or_else(|| profile.as_ref().map(|p| p.permission_mode))
                 .unwrap_or_else(|| commands::map_approval_to_permission(self.fm.new_chat.approval));
+            let effort = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .and_then(|thread| thread.launch_effort.clone())
+                .or_else(|| {
+                    persisted_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.effort.clone())
+                });
+            let fast_mode = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .and_then(|thread| thread.launch_fast_mode)
+                .or_else(|| {
+                    persisted_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.fast_mode)
+                });
+            let ultracode = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .and_then(|thread| thread.launch_ultracode)
+                .or_else(|| {
+                    persisted_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.ultracode)
+                });
             let extra_args = profile
                 .as_ref()
                 .map(|p| p.extra_args.clone())
@@ -832,6 +863,9 @@ impl ArcPiShell {
                 permission_mode,
                 extra_args,
                 resume_external_id: resume_id,
+                effort,
+                fast_mode,
+                ultracode,
             };
             let label = agent_display_label(kind);
             if let Err(err) = self.runtime.ensure_started(kind, &start_cmd) {

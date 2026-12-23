@@ -211,6 +211,9 @@ pub struct PersistedSessionLaunch {
     pub profile_id: Option<String>,
     pub model: Option<String>,
     pub permission: Option<String>,
+    pub effort: Option<String>,
+    pub fast_mode: Option<bool>,
+    pub ultracode: Option<bool>,
 }
 
 fn permission_str(mode: PermissionMode) -> &'static str {
@@ -339,6 +342,9 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
                             .map(|id| id.as_str().to_owned()),
                         model: snapshot.model.clone(),
                         permission: snapshot.permission.map(permission_str).map(str::to_owned),
+                        effort: snapshot.effort.clone(),
+                        fast_mode: snapshot.fast_mode,
+                        ultracode: snapshot.ultracode,
                     },
                 )
             })
@@ -545,6 +551,9 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
                 .permission
                 .as_deref()
                 .and_then(parse_permission_mode),
+            effort: persisted.effort.clone(),
+            fast_mode: persisted.fast_mode,
+            ultracode: persisted.ultracode,
         };
         fm.launch_snapshots.insert(key.clone(), snapshot);
         fm.apply_launch_snapshot_to_thread(key);
@@ -1298,6 +1307,9 @@ mod tests {
                 profile_id: Some(profile_id.clone()),
                 model: Some("gpt-5.3-codex".to_owned()),
                 permission: Some(PermissionMode::AcceptEdits),
+                effort: Some("high".to_owned()),
+                fast_mode: Some(true),
+                ultracode: Some(false),
             },
         );
         let ui = snapshot_ui_state(&fm, 300.0);
@@ -1311,9 +1323,14 @@ mod tests {
         assert_eq!(snapshot.profile_id.as_ref(), Some(&profile_id));
         assert_eq!(snapshot.model.as_deref(), Some("gpt-5.3-codex"));
         assert_eq!(snapshot.permission, Some(PermissionMode::AcceptEdits));
+        assert_eq!(snapshot.effort.as_deref(), Some("high"));
+        assert_eq!(snapshot.fast_mode, Some(true));
+        assert_eq!(snapshot.ultracode, Some(false));
         let thread = fm2.chat_threads.get(&key).expect("restored thread");
         assert_eq!(thread.launch_model.as_deref(), Some("gpt-5.3-codex"));
         assert_eq!(thread.launch_permission, Some(PermissionMode::AcceptEdits));
+        assert_eq!(thread.launch_effort.as_deref(), Some("high"));
+        assert_eq!(thread.launch_fast_mode, Some(true));
     }
 
     #[test]

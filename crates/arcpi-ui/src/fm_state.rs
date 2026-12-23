@@ -172,6 +172,30 @@ impl ApprovalMode {
             Self::Auto | Self::FullAccess => Self::AskBeforeEdit,
         }
     }
+
+    pub fn to_permission(self) -> PermissionMode {
+        match self {
+            Self::AskBeforeEdit => PermissionMode::Manual,
+            Self::AcceptEdits => PermissionMode::AcceptEdits,
+            Self::PlanOnly => PermissionMode::ReadOnly,
+            Self::Auto => PermissionMode::Auto,
+            Self::FullAccess => PermissionMode::FullAccess,
+        }
+    }
+
+    pub fn from_permission(mode: PermissionMode) -> Self {
+        match mode {
+            PermissionMode::Manual => Self::AskBeforeEdit,
+            PermissionMode::AcceptEdits => Self::AcceptEdits,
+            PermissionMode::ReadOnly => Self::PlanOnly,
+            PermissionMode::Auto => Self::Auto,
+            PermissionMode::FullAccess => Self::FullAccess,
+        }
+    }
+}
+
+pub fn permission_mode_label(mode: PermissionMode) -> &'static str {
+    ApprovalMode::from_permission(mode).label()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -194,6 +218,27 @@ impl EffortLevel {
             Self::High => "High",
             Self::Xhigh => "Xhigh",
             Self::Max => "Max",
+        }
+    }
+
+    pub fn cli_value(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    pub fn from_cli(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" => Some(Self::Xhigh),
+            "max" => Some(Self::Max),
+            _ => None,
         }
     }
 }
@@ -642,6 +687,15 @@ pub struct ChatThread {
     pub launch_profile_id: Option<ProfileId>,
     pub launch_model: Option<String>,
     pub launch_permission: Option<PermissionMode>,
+    pub launch_effort: Option<String>,
+    pub launch_fast_mode: Option<bool>,
+    pub launch_ultracode: Option<bool>,
+    /// Claude 会话实时配置（来自 initialize / control_response / system status）。
+    pub model_catalog: Vec<arcpi_contract::AgentModelInfo>,
+    pub config_model: Option<String>,
+    pub config_permission: Option<PermissionMode>,
+    pub fast_mode_state: Option<String>,
+    pub claude_code_version: Option<String>,
     pub telemetry: SessionTelemetry,
 }
 
@@ -650,6 +704,9 @@ pub struct SessionLaunchSnapshot {
     pub profile_id: Option<ProfileId>,
     pub model: Option<String>,
     pub permission: Option<PermissionMode>,
+    pub effort: Option<String>,
+    pub fast_mode: Option<bool>,
+    pub ultracode: Option<bool>,
 }
 
 impl ChatThread {
@@ -953,6 +1010,14 @@ impl ChatThread {
             launch_profile_id: None,
             launch_model: None,
             launch_permission: None,
+            launch_effort: None,
+            launch_fast_mode: None,
+            launch_ultracode: None,
+            model_catalog: Vec::new(),
+            config_model: None,
+            config_permission: None,
+            fast_mode_state: None,
+            claude_code_version: None,
             telemetry: SessionTelemetry::default(),
         }
     }
@@ -1000,6 +1065,14 @@ impl ChatThread {
             launch_profile_id: None,
             launch_model: None,
             launch_permission: None,
+            launch_effort: None,
+            launch_fast_mode: None,
+            launch_ultracode: None,
+            model_catalog: Vec::new(),
+            config_model: None,
+            config_permission: None,
+            fast_mode_state: None,
+            claude_code_version: None,
             telemetry: SessionTelemetry::default(),
         };
         thread.sync_nav_items();
@@ -1114,7 +1187,7 @@ impl Default for NewChatDraft {
             project_search_focused: false,
             approval: ApprovalMode::AskBeforeEdit,
             agent: "Claude".to_owned(),
-            model_name: "claude-opus-5.5".to_owned(),
+            model_name: "default".to_owned(),
             model_explicit: false,
             profile_id: None,
             effort: EffortLevel::Medium,
@@ -1126,15 +1199,22 @@ impl Default for NewChatDraft {
 
 impl NewChatDraft {
     pub fn model_button_label(&self) -> String {
-        format!("{} {}", self.model_name, self.effort.label())
+        if self.model_name == "default" {
+            format!("默认模型 {}", self.effort.label())
+        } else {
+            format!("{} {}", self.model_name, self.effort.label())
+        }
     }
 
     pub fn active_model_desc(&self) -> &'static str {
+        if self.model_name == "default" {
+            return "使用 CLI 默认模型";
+        }
         MODEL_PRESETS
             .iter()
             .find(|p| p.agent == self.agent && p.model_name == self.model_name)
             .map(|p| p.desc)
-            .unwrap_or("Custom model")
+            .unwrap_or("CLI 实时模型")
     }
 }
 
@@ -1820,6 +1900,8 @@ pub struct FmState {
     pub new_folder_counter: usize,
     /// 从 SQLite `agent_profiles` 恢复的真实 Agent 模板。
     pub profiles: Vec<AgentProfileRecord>,
+    /// 最近一次 Claude Code `initialize` 返回的模型目录（新会话模型选择器复用）。
+    pub claude_models: Vec<arcpi_contract::AgentModelInfo>,
     /// 按线程键保存的启动快照（Profile/模型/权限），随 ui_state 持久化。
     pub launch_snapshots: HashMap<String, SessionLaunchSnapshot>,
     /// 按线程键保存的真实会话计量（模型/速度/上下文），随 ui_state 持久化。

@@ -14,13 +14,7 @@ pub(crate) fn is_stream_only_event(event: &arcpi_contract::AgentEvent) -> bool {
 const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(32);
 
 pub(crate) fn map_approval_to_permission(mode: ApprovalMode) -> PermissionMode {
-    match mode {
-        ApprovalMode::AskBeforeEdit => PermissionMode::Manual,
-        ApprovalMode::AcceptEdits => PermissionMode::AcceptEdits,
-        ApprovalMode::PlanOnly => PermissionMode::ReadOnly,
-        ApprovalMode::Auto => PermissionMode::Auto,
-        ApprovalMode::FullAccess => PermissionMode::FullAccess,
-    }
+    mode.to_permission()
 }
 
 impl ArcPiShell {
@@ -218,6 +212,9 @@ impl ArcPiShell {
                     profile_id: Some(record.profile_id.clone()),
                     model: launch_model,
                     permission: Some(launch_permission),
+                    effort: Some(self.fm.new_chat.effort.label().to_ascii_lowercase()),
+                    fast_mode: Some(self.fm.new_chat.fast_mode),
+                    ultracode: Some(self.fm.new_chat.ultracode),
                 },
             );
             self.nav_open_spring.snap_to(0.0);
@@ -1108,7 +1105,7 @@ impl ArcPiShell {
         }
     }
 
-    /// 在活跃会话中切换模型：若子进程存活则实时下发 `set_model`，同时写入会话启动快照。
+    /// 在活跃会话中切换模型：若子进程存活则实时下发 `set_model`，并按新模型能力校正 effort。
     pub(crate) fn switch_active_chat_model(
         &mut self,
         tab_key: &str,
@@ -1121,41 +1118,299 @@ impl ArcPiShell {
             .get(tab_key)
             .cloned()
             .unwrap_or_default();
+        let catalog = self
+            .fm
+            .chat_threads
+            .get(tab_key)
+            .map(|thread| thread.model_catalog.clone())
+            .filter(|models| !models.is_empty())
+            .unwrap_or_else(|| self.fm.claude_models.clone());
+        let adjusted_effort =
+            adjusted_effort_for_model(&catalog, model_name, snap.effort.as_deref());
         snap.model = Some(model_name.to_owned());
+        if adjusted_effort != snap.effort {
+            snap.effort = adjusted_effort.clone();
+        }
         self.fm.set_session_launch_snapshot(tab_key, snap);
 
         let live_sid = self.live_sessions.get(tab_key).cloned();
         let mut live_sent = false;
+        let mut send_error: Option<String> = None;
         if let Some(sid) = live_sid {
             let cmd = AgentCommand::SetModel {
                 session_id: sid.clone(),
                 model: Some(model_name.to_owned()),
             };
-            if let Ok(()) = self.runtime.send_command(&sid, cmd) {
-                live_sent = true;
-                if let Some(thread) = self.fm.chat_threads.get_mut(tab_key) {
-                    thread.telemetry.live_model = Some(model_name.to_owned());
-                    self.fm
-                        .telemetry_snapshots
-                        .insert(tab_key.to_owned(), thread.telemetry.clone());
+            match self.runtime.send_command(&sid, cmd) {
+                Ok(()) => {
+                    live_sent = true;
+                    if let Some(effort) = adjusted_effort {
+                        let effort_cmd = AgentCommand::SetEffort {
+                            session_id: sid.clone(),
+                            effort: Some(effort),
+                        };
+                        if let Err(err) = self.runtime.send_command(&sid, effort_cmd) {
+                            send_error = Some(err.message);
+                        }
+                    }
                 }
+                Err(err) => send_error = Some(err.message),
             }
         }
+        if !live_sent {
+            if let Some(thread) = self.fm.chat_threads.get_mut(tab_key) {
+                thread.config_model = Some(model_name.to_owned());
+                thread.telemetry.live_model = Some(model_name.to_owned());
+                self.fm
+                    .telemetry_snapshots
+                    .insert(tab_key.to_owned(), thread.telemetry.clone());
+            }
+        }
+        let message = if let Some(err) = send_error {
+            format!("模型切换失败：{err}")
+        } else if live_sent {
+            format!("已向活跃会话下发模型切换：{model_name}")
+        } else {
+            format!("已将本会话模型设为 {model_name}（下次启动/新会话生效）")
+        };
         self.fm.toast = Some(ToastNotice {
-            message: if live_sent {
-                format!("已向活跃会话下发模型切换：{model_name}")
-            } else {
-                format!("已将本会话模型设为 {model_name}（下次启动/新会话生效）")
-            },
+            message,
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn switch_active_effort(
+        &mut self,
+        tab_key: &str,
+        effort: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut snap = self
+            .fm
+            .launch_snapshots
+            .get(tab_key)
+            .cloned()
+            .unwrap_or_default();
+        snap.effort = effort.clone();
+        self.fm.set_session_launch_snapshot(tab_key, snap);
+        let live_sid = self.live_sessions.get(tab_key).cloned();
+        let message = if let Some(sid) = live_sid {
+            let cmd = AgentCommand::SetEffort {
+                session_id: sid.clone(),
+                effort: effort.clone(),
+            };
+            match self.runtime.send_command(&sid, cmd) {
+                Ok(()) => format!("已切换 Effort：{}", effort.as_deref().unwrap_or("default")),
+                Err(err) => format!("Effort 切换失败：{}", err.message),
+            }
+        } else {
+            format!(
+                "Effort 已设为 {}（下次启动/新会话生效）",
+                effort.as_deref().unwrap_or("default")
+            )
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn switch_active_fast_mode(
+        &mut self,
+        tab_key: &str,
+        fast: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut snap = self
+            .fm
+            .launch_snapshots
+            .get(tab_key)
+            .cloned()
+            .unwrap_or_default();
+        snap.fast_mode = Some(fast);
+        self.fm.set_session_launch_snapshot(tab_key, snap);
+        let live_sid = self.live_sessions.get(tab_key).cloned();
+        let message = if let Some(sid) = live_sid {
+            let cmd = AgentCommand::SetFastMode {
+                session_id: sid.clone(),
+                fast,
+            };
+            match self.runtime.send_command(&sid, cmd) {
+                Ok(()) => format!("Fast mode 已{}", if fast { "开启" } else { "关闭" }),
+                Err(err) => format!("Fast mode 切换失败：{}", err.message),
+            }
+        } else {
+            format!(
+                "Fast mode 已{}（下次启动/新会话生效）",
+                if fast { "开启" } else { "关闭" }
+            )
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn switch_active_ultracode(
+        &mut self,
+        tab_key: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut snap = self
+            .fm
+            .launch_snapshots
+            .get(tab_key)
+            .cloned()
+            .unwrap_or_default();
+        snap.ultracode = Some(enabled);
+        self.fm.set_session_launch_snapshot(tab_key, snap);
+        let live_sid = self.live_sessions.get(tab_key).cloned();
+        let message = if let Some(sid) = live_sid {
+            let cmd = AgentCommand::SetUltracode {
+                session_id: sid.clone(),
+                enabled,
+            };
+            match self.runtime.send_command(&sid, cmd) {
+                Ok(()) => format!("Ultracode 已{}", if enabled { "开启" } else { "关闭" }),
+                Err(err) => format!("Ultracode 切换失败：{}", err.message),
+            }
+        } else {
+            format!(
+                "Ultracode 已{}（下次启动/新会话生效）",
+                if enabled { "开启" } else { "关闭" }
+            )
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn switch_active_permission_mode(
+        &mut self,
+        tab_key: &str,
+        mode: PermissionMode,
+        cx: &mut Context<Self>,
+    ) {
+        let mut snap = self
+            .fm
+            .launch_snapshots
+            .get(tab_key)
+            .cloned()
+            .unwrap_or_default();
+        snap.permission = Some(mode);
+        self.fm.set_session_launch_snapshot(tab_key, snap);
+        if let Some(thread) = self.fm.chat_threads.get_mut(tab_key) {
+            thread.config_permission = Some(mode);
+        }
+        let live_sid = self.live_sessions.get(tab_key).cloned();
+        let message = if let Some(sid) = live_sid {
+            let cmd = AgentCommand::SetPermissionMode {
+                session_id: sid.clone(),
+                mode,
+            };
+            match self.runtime.send_command(&sid, cmd) {
+                Ok(()) => format!(
+                    "已切换权限模式：{}",
+                    crate::fm_state::permission_mode_label(mode)
+                ),
+                Err(err) => format!("权限模式切换失败：{}", err.message),
+            }
+        } else {
+            format!(
+                "权限模式已设为 {}（下次启动/新会话生效）",
+                crate::fm_state::permission_mode_label(mode)
+            )
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
             can_undo: false,
         });
         cx.notify();
     }
 }
 
+fn adjusted_effort_for_model(
+    catalog: &[arcpi_contract::AgentModelInfo],
+    model: &str,
+    current: Option<&str>,
+) -> Option<String> {
+    let info = catalog.iter().find(|info| {
+        info.value.eq_ignore_ascii_case(model)
+            || info
+                .resolved_model
+                .as_deref()
+                .is_some_and(|resolved| resolved.eq_ignore_ascii_case(model))
+            || info.display_name.eq_ignore_ascii_case(model)
+    })?;
+    let levels: Vec<&str> = info
+        .supported_effort_levels
+        .iter()
+        .map(String::as_str)
+        .collect();
+    if levels.is_empty() {
+        return None;
+    }
+    let wanted = current.unwrap_or("medium");
+    if levels
+        .iter()
+        .any(|level| level.eq_ignore_ascii_case(wanted))
+    {
+        return Some(wanted.to_ascii_lowercase());
+    }
+    const ORDER: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+    let rank = ORDER
+        .iter()
+        .position(|level| level.eq_ignore_ascii_case(wanted))
+        .unwrap_or(1);
+    levels
+        .iter()
+        .rev()
+        .find(|level| {
+            ORDER
+                .iter()
+                .position(|candidate| candidate.eq_ignore_ascii_case(level))
+                .is_some_and(|candidate_rank| candidate_rank <= rank)
+        })
+        .or_else(|| levels.first())
+        .map(|level| (*level).to_ascii_lowercase())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adjusted_effort_for_model_clamps_to_supported_levels() {
+        let catalog = vec![arcpi_contract::AgentModelInfo {
+            value: "sonnet".to_owned(),
+            display_name: "Sonnet".to_owned(),
+            supports_effort: true,
+            supported_effort_levels: vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
+            ..Default::default()
+        }];
+        assert_eq!(
+            adjusted_effort_for_model(&catalog, "sonnet", Some("max")).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            adjusted_effort_for_model(&catalog, "sonnet", Some("low")).as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            adjusted_effort_for_model(&catalog, "sonnet", None).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(
+            adjusted_effort_for_model(&catalog, "unknown", Some("high")),
+            None
+        );
+    }
 
     #[test]
     fn stream_only_event_classification_keeps_structural_events_immediate() {

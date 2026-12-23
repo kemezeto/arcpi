@@ -56,7 +56,7 @@
 
 | 领域 | 能力概览 |
 | --- | --- |
-| **多 Agent 适配** | 支持 Claude Code、Codex、Pi 会话分发（按 `AgentKind` 与 `AgentProfile` 启动），复用 CLI 自身登录态 |
+| **多 Agent 适配** | 支持 Claude Code、Codex、Pi 会话分发（按 `AgentKind` 与 `AgentProfile` 启动），复用 CLI 自身登录态；Claude Code 通过 `initialize` 获取实时模型目录并支持模型/权限/Effort/Fast/Ultracode 实时切换 |
 | **本机 WSL2 项目** | 自动探测本机 WSL2 发行版、应用内 POSIX 目录浏览器、WSL 项目直连 Agent/终端、`/mnt/<盘符>` 保持 WSL 内执行、项目与重启恢复持久化 |
 | **对话与渲染** | 流式 Markdown、零依赖代码高亮、思考过程与工具调用卡片、大输出预览与复制、长回复折叠与历史分页加载 |
 | **分屏与导航** | 2~4 栏并排分屏、拖拽会话进主区、分屏广播、会话内查找、`Ctrl+K` / `Ctrl+Shift+P` 命令面板、`@` 路径补全 |

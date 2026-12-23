@@ -219,6 +219,13 @@ impl ProtocolCodec for CodexAdapter {
                 AppErrorCode::AdapterProtocolError,
                 "Codex 暂不支持在活跃会话中切换模型",
             )),
+            AgentCommand::SetPermissionMode { .. }
+            | AgentCommand::SetEffort { .. }
+            | AgentCommand::SetFastMode { .. }
+            | AgentCommand::SetUltracode { .. } => Err(AppError::new(
+                AppErrorCode::AdapterProtocolError,
+                "Codex 暂不支持该会话配置项",
+            )),
             AgentCommand::StopSession { .. } => Ok(Vec::new()),
         }
     }
@@ -465,6 +472,9 @@ mod tests {
                 permission_mode: Default::default(),
                 extra_args: Vec::new(),
                 resume_external_id: None,
+                effort: None,
+                fast_mode: None,
+                ultracode: None,
             })
             .expect("start frames");
         assert_eq!(start.len(), 2);
@@ -505,6 +515,9 @@ mod tests {
                 permission_mode: Default::default(),
                 extra_args: Vec::new(),
                 resume_external_id: None,
+                effort: None,
+                fast_mode: None,
+                ultracode: None,
             })
             .expect("start frames");
         let thread_req: Value = serde_json::from_str(&start[1]).expect("thread req");

@@ -8,8 +8,8 @@ pub mod wsl;
 pub use command::{AgentCommand, PermissionMode, StreamingBehavior};
 pub use error::{AppError, AppErrorCode, AppResult};
 pub use event::{
-    AgentEvent, AgentEventEnvelope, ApprovalKind, ApprovalOption, ModelUsageSnapshot,
-    RequestMetric, TranscriptTelemetry, TurnUsage,
+    AgentEvent, AgentEventEnvelope, AgentModelInfo, ApprovalKind, ApprovalOption,
+    ModelUsageSnapshot, RequestMetric, TranscriptTelemetry, TurnUsage,
 };
 pub use ids::{AgentKind, ApprovalId, MessageId, ProfileId, SessionId, SpaceId, ToolCallId};
 pub use status::{ApprovalDecision, PinState, SessionStatus, ToolCallStatus};

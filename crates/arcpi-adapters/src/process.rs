@@ -407,6 +407,9 @@ mod tests {
             permission_mode: arcpi_contract::PermissionMode::Manual,
             extra_args: Vec::new(),
             resume_external_id: None,
+            effort: None,
+            fast_mode: None,
+            ultracode: None,
         };
         let mut session = ProcessSession::spawn(session_id, Box::new(ExitCodeCodec), &start_cmd)
             .expect("spawn short-lived process");

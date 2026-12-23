@@ -50,6 +50,7 @@ impl FmState {
             wsl_distros_error: None,
             wsl_selected_distro: None,
             wsl_browser: crate::wsl_browser_ui::WslBrowserState::default(),
+            claude_models: Vec::new(),
             project_rank_seq: 400,
             tabs,
             active_tab_idx: 0,
@@ -887,6 +888,7 @@ impl FmState {
             .or_insert_with(|| ChatThread::live_for(""));
 
         let mut sync_tel: Option<crate::fm_state::SessionTelemetry> = None;
+        let mut cached_models: Option<Vec<arcpi_contract::AgentModelInfo>> = None;
         match event {
             AgentEvent::SessionStarted {
                 external_session_id,
@@ -1179,6 +1181,39 @@ impl FmState {
                 }
                 sync_tel = Some(thread.telemetry.clone());
             }
+            AgentEvent::SessionConfig {
+                models,
+                current_model,
+                permission_mode,
+                fast_mode_state,
+                claude_code_version,
+            } => {
+                if !models.is_empty() {
+                    thread.model_catalog = models.clone();
+                    cached_models = Some(models.clone());
+                }
+                if let Some(model) = current_model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    thread.config_model = Some(model.to_owned());
+                    thread.telemetry.live_model = Some(model.to_owned());
+                    sync_tel = Some(thread.telemetry.clone());
+                }
+                if let Some(mode) = permission_mode {
+                    thread.config_permission = Some(*mode);
+                    thread.launch_permission = Some(*mode);
+                }
+                thread.fast_mode_state = fast_mode_state.clone();
+                if let Some(version) = claude_code_version
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    thread.claude_code_version = Some(version.to_owned());
+                }
+            }
             AgentEvent::ProtocolWarning { reason, .. } => {
                 thread.last_error = Some(summarize_inline(reason));
                 if !matches!(thread.items.last(), Some(ChatMessageItem::Assistant { .. })) {
@@ -1233,6 +1268,9 @@ impl FmState {
         }
         if let Some(tel) = sync_tel {
             self.telemetry_snapshots.insert(key.to_owned(), tel);
+        }
+        if let Some(models) = cached_models {
+            self.claude_models = models;
         }
     }
 
@@ -1414,6 +1452,9 @@ impl FmState {
             thread.launch_profile_id = snapshot.profile_id.clone();
             thread.launch_model = snapshot.model.clone();
             thread.launch_permission = snapshot.permission;
+            thread.launch_effort = snapshot.effort.clone();
+            thread.launch_fast_mode = snapshot.fast_mode;
+            thread.launch_ultracode = snapshot.ultracode;
         }
         self.launch_snapshots.insert(key.to_owned(), snapshot);
     }
@@ -1426,6 +1467,9 @@ impl FmState {
             thread.launch_profile_id = snapshot.profile_id;
             thread.launch_model = snapshot.model;
             thread.launch_permission = snapshot.permission;
+            thread.launch_effort = snapshot.effort;
+            thread.launch_fast_mode = snapshot.fast_mode;
+            thread.launch_ultracode = snapshot.ultracode;
         }
     }
 

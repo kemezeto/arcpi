@@ -87,13 +87,10 @@ pub fn render_active_chat_page(
         thread.agent_label.as_str()
     };
     let agent_color = palette.agent_color(active_agent_label);
-    let active_model_label = thread
-        .telemetry
-        .live_model
-        .clone()
-        .or_else(|| thread.launch_model.clone())
-        .filter(|m| !m.trim().is_empty())
-        .unwrap_or_else(|| draft.model_button_label());
+    let default_model_label = draft.model_button_label();
+    let active_model_label = crate::chat_text::active_model_label(&thread, &default_model_label);
+    let active_approval_label =
+        crate::chat_text::active_approval_label(&thread, draft.approval.label());
 
     let (project_label, host_kind) = fm
         .active_thread_project_host(&tab_key)
@@ -1494,7 +1491,7 @@ pub fn render_active_chat_page(
                                                             14.0,
                                                             palette.text_subtle(),
                                                         ))
-                                                        .child(draft.approval.label()),
+                                                        .child(active_approval_label),
                                                 ),
                                         )
                                         .child(

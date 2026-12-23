@@ -386,10 +386,8 @@ fn new_chat_draft_defaults_manual_and_submits_into_session_tab() {
     assert_eq!(state.new_chat.approval, ApprovalMode::AskBeforeEdit);
     assert_eq!(state.new_chat.host, HostKind::ThisPc);
     assert_eq!(state.new_chat.project_id, None);
-    assert_eq!(
-        state.new_chat.model_button_label(),
-        "claude-opus-5.5 Medium"
-    );
+    assert_eq!(state.new_chat.model_name, "default");
+    assert_eq!(state.new_chat.model_button_label(), "默认模型 Medium");
     assert_eq!(
         state.new_chat.approval.next_safe(),
         ApprovalMode::AcceptEdits
@@ -627,6 +625,40 @@ fn active_chat_trace_toggle_and_reply_append_work() {
     state.toggle_right_panel_expand();
     assert!(state.right_panel.expanded);
     assert_eq!(state.right_panel.custom_width, None);
+}
+
+#[test]
+fn session_config_event_updates_model_catalog_permission_and_fast_state() {
+    let mut state = FmState::new();
+    let key = "cfg-test";
+    state.apply_agent_event(
+        key,
+        &AgentEvent::SessionConfig {
+            models: vec![arcpi_contract::AgentModelInfo {
+                value: "sonnet".to_owned(),
+                resolved_model: Some("claude-sonnet-5-5".to_owned()),
+                display_name: "Sonnet".to_owned(),
+                description: "Balanced".to_owned(),
+                supports_effort: true,
+                supported_effort_levels: vec!["low".to_owned(), "high".to_owned()],
+                supports_fast_mode: true,
+                supports_auto_mode: true,
+            }],
+            current_model: Some("sonnet".to_owned()),
+            permission_mode: Some(PermissionMode::ReadOnly),
+            fast_mode_state: Some("off".to_owned()),
+            claude_code_version: Some("2.1.332".to_owned()),
+        },
+    );
+    assert_eq!(state.claude_models.len(), 1);
+    let thread = state.chat_threads.get(key).expect("thread");
+    assert_eq!(thread.model_catalog.len(), 1);
+    assert_eq!(thread.config_model.as_deref(), Some("sonnet"));
+    assert_eq!(thread.telemetry.live_model.as_deref(), Some("sonnet"));
+    assert_eq!(thread.config_permission, Some(PermissionMode::ReadOnly));
+    assert_eq!(thread.launch_permission, Some(PermissionMode::ReadOnly));
+    assert_eq!(thread.fast_mode_state.as_deref(), Some("off"));
+    assert_eq!(thread.claude_code_version.as_deref(), Some("2.1.332"));
 }
 
 #[test]
