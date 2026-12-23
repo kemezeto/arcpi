@@ -131,6 +131,43 @@ fn palette_candidates_switch_between_places_and_commands() {
 }
 
 #[test]
+fn wsl_project_paths_canonicalize_host_and_duplicate_detection() {
+    assert_eq!(
+        HostKind::for_project_path(r"\\wsl.localhost\Ubuntu\home\u\proj"),
+        HostKind::Wsl
+    );
+    assert_eq!(HostKind::for_project_path(r"E:\proj"), HostKind::ThisPc);
+    assert!(crate::fm_mock::same_host_path(
+        r"\\wsl$\Ubuntu\home\u\proj",
+        r"\\wsl.localhost\Ubuntu\home\u\proj"
+    ));
+    assert!(!crate::fm_mock::same_host_path(
+        r"\\wsl.localhost\Ubuntu\home\u\Proj",
+        r"\\wsl.localhost\Ubuntu\home\u\proj"
+    ));
+
+    let mut state = FmState::new();
+    let first = state
+        .add_host_project(
+            HostKind::Wsl,
+            r"\\wsl.localhost\Ubuntu\home\u\proj".to_owned(),
+        )
+        .expect("add wsl project");
+    let dup = state
+        .add_host_project(HostKind::Wsl, r"\\wsl$\Ubuntu\home\u\proj".to_owned())
+        .expect("dedupe wsl project");
+    assert_eq!(first, dup);
+    assert_eq!(
+        state
+            .host_projects
+            .iter()
+            .filter(|p| p.path.contains("home\\u\\proj"))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn host_project_expand_toggle_works() {
     let mut state = FmState::new();
     let initial = state.visible_host_projects(HostKind::ThisPc);

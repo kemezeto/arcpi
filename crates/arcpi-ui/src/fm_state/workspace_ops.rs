@@ -502,7 +502,7 @@ impl FmState {
         let existing_id = self
             .host_projects
             .iter()
-            .find(|p| p.host == host && p.path.eq_ignore_ascii_case(trimmed))
+            .find(|p| p.host == host && same_host_path(&p.path, trimmed))
             .map(|p| p.id);
         if let Some(eid) = existing_id {
             if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == eid) {

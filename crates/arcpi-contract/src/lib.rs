@@ -14,8 +14,8 @@ pub use event::{
 pub use ids::{AgentKind, ApprovalId, MessageId, ProfileId, SessionId, SpaceId, ToolCallId};
 pub use status::{ApprovalDecision, PinState, SessionStatus, ToolCallStatus};
 pub use wsl::{
-    is_safe_wsl_distro_name, map_wsl_path_to_windows, normalize_wsl_project_input,
-    parse_wsl_unc_path, strip_windows_extended_prefix, wsl_posix_crumbs, wsl_posix_parent,
-    wsl_target_for_path, ParsedWslUncPath, WslDirEntry, WslDirListing, WslDistroInfo,
-    WslDistroState,
+    is_safe_wsl_distro_name, map_wsl_path_to_canonical_unc, map_wsl_path_to_windows,
+    normalize_wsl_agent_executable, normalize_wsl_project_input, parse_wsl_unc_path,
+    strip_windows_extended_prefix, wsl_posix_crumbs, wsl_posix_parent, wsl_target_for_path,
+    ParsedWslUncPath, WslDirEntry, WslDirListing, WslDistroInfo, WslDistroState,
 };

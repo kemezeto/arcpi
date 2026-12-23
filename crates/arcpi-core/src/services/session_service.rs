@@ -50,7 +50,8 @@ impl AppCore {
         cwd: &str,
     ) -> AppResult<SessionRecord> {
         let trimmed_cwd = cwd.trim();
-        if trimmed_cwd.is_empty() || !Path::new(trimmed_cwd).is_dir() {
+        let is_wsl_unc = arcpi_contract::wsl_target_for_path(trimmed_cwd).is_some();
+        if trimmed_cwd.is_empty() || (!is_wsl_unc && !Path::new(trimmed_cwd).is_dir()) {
             return Err(AppError::new(
                 AppErrorCode::SessionCwdNotFound,
                 "工作目录不存在",
@@ -326,6 +327,34 @@ mod tests {
         let restored = core.get_session(&s.id).expect("get").expect("exists");
         assert!(restored.archived_at.is_none());
         assert_eq!(restored.pin_state, PinState::Pinned);
+    }
+
+    #[test]
+    fn create_session_accepts_wsl_unc_cwd_and_persists_it() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let wsl_cwd = r"\\wsl.localhost\Ubuntu-24.04\home\dev\arcpi";
+        let space = core
+            .create_space("wsl-arcpi", wsl_cwd, "#6366f1", None)
+            .expect("wsl space");
+        let profile = core
+            .create_profile(
+                AgentKind::Claude,
+                "Claude",
+                "claude",
+                None,
+                PermissionMode::Manual,
+                vec![],
+            )
+            .expect("profile");
+        let session = core
+            .create_session(&space.id, &profile.id, "wsl-session", wsl_cwd)
+            .expect("create wsl session");
+        assert_eq!(session.cwd, wsl_cwd);
+        let reloaded = core
+            .get_session(&session.id)
+            .expect("get")
+            .expect("session persisted");
+        assert_eq!(reloaded.cwd, wsl_cwd);
     }
 
     #[test]

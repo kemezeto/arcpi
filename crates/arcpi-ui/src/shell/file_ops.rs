@@ -8,7 +8,9 @@ use std::path::PathBuf;
 impl ArcPiShell {
     pub(crate) fn open_path_in_right_terminal(&mut self, dir: String, cx: &mut Context<Self>) {
         self.fm.set_right_panel_mode(RightPanelMode::Terminal);
-        let target = if PathBuf::from(&dir).is_dir() {
+        let target = if PathBuf::from(&dir).is_dir()
+            || arcpi_contract::wsl_target_for_path(&dir).is_some()
+        {
             dir
         } else {
             PathBuf::from(&dir)
@@ -45,7 +47,7 @@ impl ArcPiShell {
 
     pub(crate) fn open_path_in_right_files(&mut self, path: String, cx: &mut Context<Self>) {
         let path_buf = PathBuf::from(&path);
-        let dir = if path_buf.is_dir() {
+        let dir = if path_buf.is_dir() || arcpi_contract::wsl_target_for_path(&path).is_some() {
             path
         } else {
             path_buf

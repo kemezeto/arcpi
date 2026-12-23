@@ -639,7 +639,7 @@ impl FmState {
         let (project_name, _) = key.rsplit_once('/')?;
         self.host_projects
             .iter()
-            .find(|p| p.host == HostKind::ThisPc && !p.archived && p.name == project_name)
+            .find(|p| !p.archived && p.name == project_name)
             .map(|p| p.path.clone())
     }
 
@@ -693,17 +693,23 @@ impl FmState {
     /// 当前活跃标签所属项目的 Space ID。
     pub fn active_space_id(&self) -> Option<SpaceId> {
         let tab = self.active_tab();
-        let project_name = if tab.is_chat_tab() {
-            tab.path.rsplit_once('/').map(|(name, _)| name)
+        let project_ref = if tab.is_chat_tab() {
+            self.active_thread_project_host(tab.chat_key())
+                .and_then(|(name, host)| {
+                    self.host_projects
+                        .iter()
+                        .find(|p| p.host == host && p.name == name)
+                })
+                .or_else(|| {
+                    tab.path
+                        .rsplit_once('/')
+                        .map(|(name, _)| name)
+                        .and_then(|name| self.host_projects.iter().find(|p| p.name == name))
+                })
         } else {
             None
         };
-        project_name
-            .and_then(|name| {
-                self.host_projects
-                    .iter()
-                    .find(|p| p.host == HostKind::ThisPc && p.name == name)
-            })
+        project_ref
             .or_else(|| {
                 self.new_chat
                     .project_id
@@ -738,15 +744,17 @@ impl FmState {
             + 1;
 
         for space in spaces {
-            let project_idx = self.host_projects.iter().position(|p| {
-                p.host == HostKind::ThisPc && same_host_path(&p.path, &space.root_dir)
-            });
+            let host = HostKind::for_project_path(&space.root_dir);
+            let project_idx = self
+                .host_projects
+                .iter()
+                .position(|p| p.host == host && same_host_path(&p.path, &space.root_dir));
             let project_idx = match project_idx {
                 Some(idx) => idx,
                 None => {
                     let project = HostProject {
                         id: next_project_id,
-                        host: HostKind::ThisPc,
+                        host,
                         name: space.name.chars().take(32).collect(),
                         path: space.root_dir.clone(),
                         updated_rank: self.project_rank_seq + 1,

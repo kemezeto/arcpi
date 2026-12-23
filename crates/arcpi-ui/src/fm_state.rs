@@ -1367,6 +1367,15 @@ pub enum HostKind {
 }
 
 impl HostKind {
+    /// 根据项目根路径推断宿主类型：本机 WSL UNC 路径归入 `Wsl`，其余归入 `ThisPc`。
+    pub fn for_project_path(path: &str) -> Self {
+        if arcpi_contract::wsl_target_for_path(path).is_some() {
+            Self::Wsl
+        } else {
+            Self::ThisPc
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::ThisPc => "此电脑",

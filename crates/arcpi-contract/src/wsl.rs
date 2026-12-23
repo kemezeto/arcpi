@@ -155,13 +155,7 @@ pub fn parse_wsl_unc_path(value: &str) -> Option<ParsedWslUncPath> {
     })
 }
 
-/// 将 WSL 内 POSIX 绝对路径映射为 Windows 路径：
-/// - `/mnt/<drive>/...` -> `<DRIVE>:\...`
-/// - 其余 `/...` -> `\\wsl.localhost\<distro>\...`
-pub fn map_wsl_path_to_windows(wsl_path: &str, distro: &str) -> Option<String> {
-    if !is_safe_wsl_distro_name(distro) {
-        return None;
-    }
+fn normalized_wsl_posix_segments(wsl_path: &str) -> Option<Vec<&str>> {
     if !wsl_path.starts_with('/')
         || wsl_path.starts_with("//")
         || wsl_path.contains('\0')
@@ -180,6 +174,17 @@ pub fn map_wsl_path_to_windows(wsl_path: &str, distro: &str) -> Option<String> {
         }
         segments.push(seg);
     }
+    Some(segments)
+}
+
+/// 将 WSL 内 POSIX 绝对路径映射为 Windows 路径：
+/// - `/mnt/<drive>/...` -> `<DRIVE>:\...`
+/// - 其余 `/...` -> `\\wsl.localhost\<distro>\...`
+pub fn map_wsl_path_to_windows(wsl_path: &str, distro: &str) -> Option<String> {
+    if !is_safe_wsl_distro_name(distro) {
+        return None;
+    }
+    let segments = normalized_wsl_posix_segments(wsl_path)?;
     if segments.first() == Some(&"mnt") && segments.len() >= 2 {
         let drive = segments[1];
         if drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic() {
@@ -199,9 +204,24 @@ pub fn map_wsl_path_to_windows(wsl_path: &str, distro: &str) -> Option<String> {
     }
 }
 
+/// 将 WSL 内 POSIX 绝对路径直接映射为规范 UNC 路径 `\\wsl.localhost\<distro>\...`。
+/// 与 `map_wsl_path_to_windows` 不同，`/mnt/<drive>/...` 仍保持在 WSL 发行版内访问，
+/// 供 WSL 项目路径持久化与 `wsl.exe -d <distro> --cd <posix>` 启动使用。
+pub fn map_wsl_path_to_canonical_unc(wsl_path: &str, distro: &str) -> Option<String> {
+    if !is_safe_wsl_distro_name(distro) {
+        return None;
+    }
+    let segments = normalized_wsl_posix_segments(wsl_path)?;
+    if segments.is_empty() {
+        Some(format!(r"\\wsl.localhost\{distro}\"))
+    } else {
+        Some(format!(r"\\wsl.localhost\{distro}\{}", segments.join("\\")))
+    }
+}
+
 /// 规范化用户在「添加 WSL 项目」弹窗中输入的路径：
 /// - 已是 `\\wsl.localhost\<d>\...` 或 `\\wsl$\<d>\...` -> 统一为 `\\wsl.localhost\<d>\...`
-/// - 以 `/` 开头的 POSIX 路径 -> 结合 `selected_distro` 映射为 Windows 路径
+/// - 以 `/` 开头的 POSIX 路径（含 `/mnt/<drive>/...`）-> 结合 `selected_distro` 映射为规范 WSL UNC 路径
 /// - 其余文本保持原样（向后兼容旧项目名/占位路径输入）。
 pub fn normalize_wsl_project_input(raw: &str, selected_distro: Option<&str>) -> String {
     let trimmed = raw.trim();
@@ -210,12 +230,50 @@ pub fn normalize_wsl_project_input(raw: &str, selected_distro: Option<&str>) -> 
     }
     if trimmed.starts_with('/') {
         if let Some(distro) = selected_distro.filter(|d| is_safe_wsl_distro_name(d)) {
-            if let Some(mapped) = map_wsl_path_to_windows(trimmed, distro) {
+            if let Some(mapped) = map_wsl_path_to_canonical_unc(trimmed, distro) {
                 return mapped;
             }
         }
     }
     trimmed.to_owned()
+}
+
+/// 当项目位于 WSL 时，把可能来自 Windows Profile 的可执行文件路径/扩展名映射为 WSL 内 CLI 名称。
+/// - `C:\...\claude.exe` / `claude.cmd` / `claude.ps1` / 空 -> `"claude"`（按 AgentKind 默认名）
+/// - `/home/u/.local/bin/claude` / `"claude"` -> 原样保留。
+pub fn normalize_wsl_agent_executable(raw_exec: &str, default_name: &str) -> String {
+    let trimmed = raw_exec.trim();
+    if trimmed.is_empty() {
+        return default_name.to_owned();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let looks_windows_path = trimmed.contains('\\')
+        || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':')
+        || lower.ends_with(".exe")
+        || lower.ends_with(".cmd")
+        || lower.ends_with(".ps1")
+        || lower.ends_with(".bat");
+    if looks_windows_path {
+        let base = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
+        let stem = base
+            .strip_suffix(".exe")
+            .or_else(|| base.strip_suffix(".EXE"))
+            .or_else(|| base.strip_suffix(".cmd"))
+            .or_else(|| base.strip_suffix(".CMD"))
+            .or_else(|| base.strip_suffix(".ps1"))
+            .or_else(|| base.strip_suffix(".PS1"))
+            .or_else(|| base.strip_suffix(".bat"))
+            .or_else(|| base.strip_suffix(".BAT"))
+            .unwrap_or(base)
+            .trim();
+        if stem.is_empty() {
+            default_name.to_owned()
+        } else {
+            stem.to_owned()
+        }
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 /// 从任意路径提取用于 `wsl.exe -d <distro> --cd <posix_cwd>` 的 `(distro, posix_cwd)`。
@@ -260,6 +318,63 @@ mod tests {
             Some(r"\\wsl.localhost\Ubuntu-24.04\home\dev\b")
         );
         assert!(map_wsl_path_to_windows("relative/path", "Ubuntu-24.04").is_none());
+    }
+
+    #[test]
+    fn maps_posix_paths_to_canonical_wsl_unc() {
+        assert_eq!(
+            map_wsl_path_to_canonical_unc("/home/dev/arcpi", "Ubuntu-24.04").as_deref(),
+            Some(r"\\wsl.localhost\Ubuntu-24.04\home\dev\arcpi")
+        );
+        assert_eq!(
+            map_wsl_path_to_canonical_unc("/mnt/e/bio_inf/arcpi", "Ubuntu-24.04").as_deref(),
+            Some(r"\\wsl.localhost\Ubuntu-24.04\mnt\e\bio_inf\arcpi")
+        );
+        assert_eq!(
+            map_wsl_path_to_canonical_unc("/", "Ubuntu-24.04").as_deref(),
+            Some(r"\\wsl.localhost\Ubuntu-24.04\")
+        );
+        assert!(map_wsl_path_to_canonical_unc("relative/path", "Ubuntu-24.04").is_none());
+        assert!(map_wsl_path_to_canonical_unc("/home/dev", "Ubuntu/24").is_none());
+    }
+
+    #[test]
+    fn normalizes_project_input_keeps_mnt_projects_inside_wsl() {
+        assert_eq!(
+            normalize_wsl_project_input("/home/dev/arcpi", Some("Ubuntu-24.04")),
+            r"\\wsl.localhost\Ubuntu-24.04\home\dev\arcpi"
+        );
+        let mnt = normalize_wsl_project_input("/mnt/e/bio_inf/arcpi", Some("Ubuntu-24.04"));
+        assert_eq!(mnt, r"\\wsl.localhost\Ubuntu-24.04\mnt\e\bio_inf\arcpi");
+        assert!(wsl_target_for_path(&mnt).is_some());
+        assert_eq!(
+            normalize_wsl_project_input(r"\\wsl$\Debian\root\app\", Some("Ubuntu-24.04")),
+            r"\\wsl.localhost\Debian\root\app"
+        );
+        assert_eq!(
+            normalize_wsl_project_input("/home/dev/arcpi", None),
+            "/home/dev/arcpi"
+        );
+    }
+
+    #[test]
+    fn normalizes_windows_agent_paths_for_wsl() {
+        assert_eq!(
+            normalize_wsl_agent_executable(
+                r"C:\Users\dev\AppData\Roaming\npm\claude.cmd",
+                "claude"
+            ),
+            "claude"
+        );
+        assert_eq!(
+            normalize_wsl_agent_executable("claude.exe", "claude"),
+            "claude"
+        );
+        assert_eq!(
+            normalize_wsl_agent_executable("/home/dev/.local/bin/claude", "claude"),
+            "/home/dev/.local/bin/claude"
+        );
+        assert_eq!(normalize_wsl_agent_executable("", "codex"), "codex");
     }
 
     #[test]

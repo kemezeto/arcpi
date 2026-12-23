@@ -447,3 +447,10 @@
   2. 代码签名证书由发布方提供，当前安装包未签名（存在 SmartScreen 提示）；
   3. 真实 GUI 流式帧率、三主题/DPI、托盘通知与安装包安装/卸载已提供手工清单与脚本，最终视觉确认需用户在桌面环境执行；
   4. 按 `specs/ai-collab.md` R8 未修改现有 CI 配置（当前 CI 覆盖 main push 与 PR），如需全分支/tag 发布流水线需用户明确授权。
+
+---
+
+## 16. 后续迭代：本机 WSL2 子系统（2026-12-23）
+
+- 依据 ADR-013 完成本机 WSL2 发行版探测（过滤内部发行版）、应用内 POSIX 目录浏览器、WSL 项目规范化 `\\wsl.localhost\<distro>\...` 持久化与重启恢复、Agent/终端经 `wsl.exe --exec` 直连、Profile 在 WSL 内检测、`/mnt/<drive>` 保持在 WSL 内执行。
+- 已知边界：WSL 终端为逐行 `sh`（非 ConPTY）；WSL 项目 Git 面板沿用 Windows 侧访问与系统 `git`，未实现发行版内独立 `git`；远程 SSH/WSL daemon 未接入。

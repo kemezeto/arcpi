@@ -977,6 +977,43 @@ mod tests {
     }
 
     #[test]
+    fn wsl_project_space_persists_and_restores_as_wsl_host() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let mut fm = FmState::new();
+        let wsl_root = r"\\wsl.localhost\Ubuntu-24.04\home\dev\arcpi";
+        let pid = add_project(&mut core, &mut fm, HostKind::Wsl, wsl_root.to_owned())
+            .expect("add wsl project");
+        let space = core
+            .find_space_by_root_dir(wsl_root)
+            .expect("find wsl space")
+            .expect("wsl space created");
+        let project = fm
+            .host_projects
+            .iter()
+            .find(|p| p.id == pid)
+            .expect("wsl project");
+        assert_eq!(project.host, HostKind::Wsl);
+        assert_eq!(project.db_space_id.as_ref(), Some(&space.id));
+
+        let session_id = create_persisted_session(&mut core, wsl_root, "WSL 持久化测试");
+        let mut fm2 = FmState::new();
+        fm2.restore_sessions_from_core(&core);
+        let restored = fm2
+            .host_projects
+            .iter()
+            .find(|p| p.db_space_id.as_ref() == Some(&space.id))
+            .expect("restored wsl project");
+        assert_eq!(restored.host, HostKind::Wsl);
+        assert_eq!(restored.path, wsl_root);
+        let (project_name, title, agent) = fm2
+            .find_project_session_by_db_id(&session_id)
+            .expect("wsl sidebar session");
+        fm2.open_session_tab_with_core(&project_name, &title, &agent, &session_id, &core)
+            .expect("open wsl session tab");
+        assert_eq!(fm2.active_space_id(), Some(space.id));
+    }
+
+    #[test]
     fn split_pane_layout_persists_and_restores() {
         let mut core = AppCore::open_in_memory().expect("open core");
         let cwd = cwd_string();

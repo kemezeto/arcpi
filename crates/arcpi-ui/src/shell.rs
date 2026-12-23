@@ -1187,8 +1187,24 @@ impl ArcPiShell {
             message: format!("正在检测 {}…", profile.name),
             can_undo: false,
         });
-        self.runtime
-            .probe_executable_async(profile_id.as_str(), &profile.executable);
+        let wsl_target = self
+            .fm
+            .active_project_path()
+            .and_then(|path| arcpi_contract::wsl_target_for_path(&path));
+        if let Some((distro, _)) = wsl_target {
+            let default_bin = match profile.kind {
+                AgentKind::Claude => "claude",
+                AgentKind::Codex => "codex",
+                AgentKind::Pi => "pi",
+            };
+            let executable =
+                arcpi_contract::normalize_wsl_agent_executable(&profile.executable, default_bin);
+            self.runtime
+                .probe_wsl_executable_async(profile_id.as_str(), &distro, &executable);
+        } else {
+            self.runtime
+                .probe_executable_async(profile_id.as_str(), &profile.executable);
+        }
         self.ensure_runtime_poller(cx);
         cx.notify();
     }
