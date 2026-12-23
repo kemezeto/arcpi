@@ -253,6 +253,196 @@ pub fn checkout_or_create_branch(dir: &Path, raw_name: &str, create: bool) -> Ap
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitWorktreeInfo {
+    pub path: String,
+    pub head: String,
+    pub branch: Option<String>,
+    pub detached: bool,
+}
+
+/// 解析 `git worktree list --porcelain` 输出。
+pub fn parse_worktree_porcelain(output: &str) -> Vec<GitWorktreeInfo> {
+    let mut items = Vec::new();
+    let mut cur_path: Option<String> = None;
+    let mut cur_head = String::new();
+    let mut cur_branch: Option<String> = None;
+    let mut cur_detached = false;
+
+    let flush = |items: &mut Vec<GitWorktreeInfo>,
+                 path: &mut Option<String>,
+                 head: &mut String,
+                 branch: &mut Option<String>,
+                 detached: &mut bool| {
+        if let Some(p) = path.take() {
+            items.push(GitWorktreeInfo {
+                path: p,
+                head: std::mem::take(head),
+                branch: branch.take(),
+                detached: *detached,
+            });
+            *detached = false;
+        }
+    };
+
+    for raw in output.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            flush(
+                &mut items,
+                &mut cur_path,
+                &mut cur_head,
+                &mut cur_branch,
+                &mut cur_detached,
+            );
+            continue;
+        }
+        if let Some(p) = line.strip_prefix("worktree ") {
+            flush(
+                &mut items,
+                &mut cur_path,
+                &mut cur_head,
+                &mut cur_branch,
+                &mut cur_detached,
+            );
+            cur_path = Some(p.trim().to_owned());
+        } else if let Some(h) = line.strip_prefix("HEAD ") {
+            cur_head = h.trim().to_owned();
+        } else if let Some(b) = line.strip_prefix("branch ") {
+            let trimmed = b.trim();
+            let short = trimmed
+                .strip_prefix("refs/heads/")
+                .unwrap_or(trimmed)
+                .to_owned();
+            cur_branch = Some(short);
+        } else if line == "detached" {
+            cur_detached = true;
+        }
+    }
+    flush(
+        &mut items,
+        &mut cur_path,
+        &mut cur_head,
+        &mut cur_branch,
+        &mut cur_detached,
+    );
+    items
+}
+
+/// 列出当前仓库关联的全部 Git Worktree。
+pub fn list_worktrees(repo_dir: &Path) -> AppResult<Vec<GitWorktreeInfo>> {
+    if !repo_dir.is_dir() {
+        return Err(AppError::new(
+            AppErrorCode::SessionCwdNotFound,
+            format!("项目目录不存在：{}", repo_dir.display()),
+        ));
+    }
+    let out = git_command(repo_dir)
+        .args(["worktree", "list", "--porcelain"])
+        .output()
+        .map_err(|e| {
+            AppError::new(
+                AppErrorCode::AdapterSpawnFailed,
+                format!("执行 git worktree list 失败：{e}"),
+            )
+        })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(AppError::new(
+            AppErrorCode::AdapterProtocolError,
+            if stderr.is_empty() {
+                "获取 worktree 列表失败".to_owned()
+            } else {
+                stderr
+            },
+        ));
+    }
+    Ok(parse_worktree_porcelain(&String::from_utf8_lossy(
+        &out.stdout,
+    )))
+}
+
+/// 在目标目录创建新分支的独立 Git Worktree（供并行会话隔离工作区）。
+pub fn create_worktree(repo_dir: &Path, raw_branch: &str, target_dir: &Path) -> AppResult<()> {
+    if !repo_dir.is_dir() {
+        return Err(AppError::new(
+            AppErrorCode::SessionCwdNotFound,
+            format!("项目目录不存在：{}", repo_dir.display()),
+        ));
+    }
+    if target_dir.exists() {
+        return Err(AppError::new(
+            AppErrorCode::SessionCwdNotFound,
+            format!("目标 worktree 目录已存在：{}", target_dir.display()),
+        ));
+    }
+    let branch = validate_branch_name(raw_branch)?;
+    if let Some(parent) = target_dir.parent() {
+        if !parent.exists() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                AppError::new(
+                    AppErrorCode::SessionCwdNotFound,
+                    format!("创建 worktree 父目录失败：{e}"),
+                )
+            })?;
+        }
+    }
+    let out = git_command(repo_dir)
+        .args(["worktree", "add", "-b", &branch])
+        .arg(target_dir)
+        .output()
+        .map_err(|e| {
+            AppError::new(
+                AppErrorCode::AdapterSpawnFailed,
+                format!("执行 git worktree add 失败：{e}"),
+            )
+        })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(AppError::new(
+            AppErrorCode::AdapterProtocolError,
+            if stderr.is_empty() {
+                format!("创建 worktree 分支 {branch} 失败")
+            } else {
+                stderr
+            },
+        ));
+    }
+    Ok(())
+}
+
+/// 安全移除 Git Worktree（不传递 `--force`，拒绝强删包含未提交改动的目录）。
+pub fn remove_worktree(repo_dir: &Path, target_dir: &Path) -> AppResult<()> {
+    if !repo_dir.is_dir() {
+        return Err(AppError::new(
+            AppErrorCode::SessionCwdNotFound,
+            format!("项目目录不存在：{}", repo_dir.display()),
+        ));
+    }
+    let out = git_command(repo_dir)
+        .args(["worktree", "remove"])
+        .arg(target_dir)
+        .output()
+        .map_err(|e| {
+            AppError::new(
+                AppErrorCode::AdapterSpawnFailed,
+                format!("执行 git worktree remove 失败：{e}"),
+            )
+        })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(AppError::new(
+            AppErrorCode::AdapterProtocolError,
+            if stderr.is_empty() {
+                "移除 worktree 失败（请确认目录无未提交改动）".to_owned()
+            } else {
+                stderr
+            },
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +560,56 @@ mod tests {
         assert_eq!(back.branch, "main");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_worktree_porcelain_extracts_entries() {
+        let sample = "worktree E:/repo\nHEAD abcdef1\nbranch refs/heads/main\n\nworktree E:/repo-wt\nHEAD 1234567\ndetached\n";
+        let list = parse_worktree_porcelain(sample);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].branch.as_deref(), Some("main"));
+        assert!(!list[0].detached);
+        assert!(list[1].detached);
+        assert!(list[1].branch.is_none());
+    }
+
+    #[test]
+    fn create_list_and_remove_worktree_in_temp_git_repo() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = make_temp_dir("wt-repo");
+        let wt_dir = make_temp_dir("wt-parent").join("session-1");
+        let run = |args: &[&str]| {
+            let status = git_command(&dir).args(args).status().unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.email", "test@arcpi.local"]);
+        run(&["config", "user.name", "ArcPi Test"]);
+        fs::write(dir.join("README.md"), "hello\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "init"]);
+
+        create_worktree(&dir, "feat/wt-session", &wt_dir).unwrap();
+        assert!(wt_dir.is_dir());
+        let list = list_worktrees(&dir).unwrap();
+        assert!(list
+            .iter()
+            .any(|w| w.branch.as_deref() == Some("feat/wt-session")));
+
+        // 有未提交改动时拒绝静默强删
+        let orig_bytes = fs::read(wt_dir.join("README.md")).unwrap();
+        fs::write(wt_dir.join("README.md"), "dirty\n").unwrap();
+        assert!(remove_worktree(&dir, &wt_dir).is_err());
+
+        fs::write(wt_dir.join("README.md"), orig_bytes).unwrap();
+        remove_worktree(&dir, &wt_dir).unwrap();
+        assert!(!wt_dir.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+        if let Some(parent) = wt_dir.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
     }
 }

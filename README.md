@@ -47,3 +47,6 @@ cargo run -p arcpi-app
 - 发布与签名：[docs/05-用户手册/发布与签名说明.md](./docs/05-用户手册/发布与签名说明.md)
 - 手工验收：[docs/03-详细设计/手工验收清单.md](./docs/03-详细设计/手工验收清单.md)
 - AI 规范与检查：[specs/](./specs/) · [checks/](./checks/)
+
+## 许可证
+本项目采用 **GNU Affero General Public License v3.0（`AGPL-3.0-only`）**，完整条款见 [LICENSE](./LICENSE)。

@@ -62,6 +62,8 @@ pub fn render_active_chat_page(
     let thread = fm.ensure_chat_thread(&tab_key);
     let render_limit = thread.render_limit.max(40);
     let expanded_long = thread.expanded_long_messages.clone();
+    let current_turn_plan = crate::plan_progress::extract_current_turn_plan(&thread.items);
+    let queued_prompts = thread.queued_prompts.clone();
     let draft = &fm.new_chat;
     let reply_value = &fm.chat_reply_input.value;
     let has_text = !reply_value.trim().is_empty();
@@ -228,6 +230,11 @@ pub fn render_active_chat_page(
                 .pb(px(52.0))
                 .flex()
                 .flex_col()
+                .when_some(current_turn_plan.as_ref(), |el, snap| {
+                    el.child(crate::plan_progress::render_plan_progress_bar(
+                        snap, &palette,
+                    ))
+                })
                 .when(hidden_display > 0, |el| {
                     let key_load = tab_key.clone();
                     el.child(
@@ -551,7 +558,8 @@ pub fn render_active_chat_page(
                                                 })
                                             }),
                                         )
-                                        .child(
+                                        .child({
+                                            let fork_tab = tab_key.clone();
                                             icon_button(
                                                 format!("asst-fork-{asst_mi}"),
                                                 LucideIcon::ArrowUpDown,
@@ -560,11 +568,20 @@ pub fn render_active_chat_page(
                                                 true,
                                                 &palette,
                                             )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                copy_toast(this, "分叉对话暂未接入");
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if this
+                                                    .fm
+                                                    .fork_chat_at_message(&fork_tab, asst_mi)
+                                                    .is_some()
+                                                {
+                                                    this.nav_open_spring.snap_to(0.0);
+                                                    copy_toast(this, "已从该回复分叉出新会话");
+                                                } else {
+                                                    copy_toast(this, "无法分叉当前回复");
+                                                }
                                                 cx.notify();
-                                            })),
-                                        )
+                                            }))
+                                        })
                                         .child(meta),
                                 )
                                 .into_any_element()
@@ -963,6 +980,15 @@ pub fn render_active_chat_page(
                         .flex_col()
                         .items_center()
                         .gap(px(S_8))
+                        // 流式期间待发送排队列表
+                        .when(!queued_prompts.is_empty(), |el| {
+                            el.child(crate::prompt_queue::render_prompt_queue_bar(
+                                &tab_key,
+                                &queued_prompts,
+                                &palette,
+                                cx,
+                            ))
+                        })
                         // 权限审批内联卡片（C4：仅由用户显式允许或拒绝，绝不自动放行）
                         .children(pending_approvals.into_iter().map(|req| {
                             let req_id_allow = req.external_request_id.clone();
@@ -979,7 +1005,11 @@ pub fn render_active_chat_page(
                                 .rounded(px(12.0))
                                 .bg(palette.card())
                                 .border_1()
-                                .border_color(palette.line_strong())
+                                .border_color(if req.safety_warning.is_some() {
+                                    palette.warning.alpha(0.55)
+                                } else {
+                                    palette.line_strong()
+                                })
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -1012,6 +1042,18 @@ pub fn render_active_chat_page(
                                                         )),
                                                 ),
                                         )
+                                        .when_some(req.safety_warning.clone(), |el, warn| {
+                                            el.child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(S_6))
+                                                    .text_size(px(FS_12))
+                                                    .text_color(palette.warning)
+                                                    .truncate()
+                                                    .child(format!("风险提示：{warn}")),
+                                            )
+                                        })
                                         .when(!req.details.is_empty(), |el| {
                                             let req_toggle = req.external_request_id.clone();
                                             let tab_toggle = tab_key.clone();
@@ -1475,6 +1517,30 @@ pub fn render_active_chat_page(
                                                             palette.text_subtle(),
                                                         )),
                                                 )
+                                                .when(is_streaming && has_text, |el| {
+                                                    el.child(
+                                                        div()
+                                                            .id("ac-enqueue-btn")
+                                                            .h(px(28.0))
+                                                            .px(px(S_12))
+                                                            .rounded(px(R_FULL))
+                                                            .bg(palette.wash_strong())
+                                                            .text_size(px(FS_12))
+                                                            .text_color(palette.text())
+                                                            .flex()
+                                                            .items_center()
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.opacity(0.86))
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.submit_active_chat_reply(
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child("排队"),
+                                                    )
+                                                })
                                                 .child({
                                                     let stop_tab = tab_key.clone();
                                                     div()

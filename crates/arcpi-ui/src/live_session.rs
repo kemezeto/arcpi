@@ -707,12 +707,17 @@ pub fn restore_thread_from_core(
     let pending_approvals = core
         .list_pending_approvals(session_id, 50)?
         .into_iter()
-        .map(|approval| PendingApproval {
-            external_request_id: approval.external_request_id,
-            kind_label: approval_kind_label(approval.kind).to_owned(),
-            summary: approval.summary,
-            details: summarize_inline(&approval.details_json),
-            expanded: false,
+        .map(|approval| {
+            let safety_warning =
+                crate::fm_state::approval_safety_warning(approval.kind, &approval.details_json);
+            PendingApproval {
+                external_request_id: approval.external_request_id,
+                kind_label: approval_kind_label(approval.kind).to_owned(),
+                summary: approval.summary,
+                details: summarize_inline(&approval.details_json),
+                safety_warning,
+                expanded: false,
+            }
         })
         .collect();
 
@@ -751,6 +756,7 @@ pub fn restore_thread_from_core(
         stream_started_at: None,
         external_session_id: session.external_session_id,
         pending_approvals,
+        queued_prompts: Vec::new(),
         last_error: session.last_error,
         db_session_id: Some(session_id.clone()),
         launch_profile_id: None,

@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// 纯流式文本/思考增量事件：允许按 `32ms` 合批刷新 UI，避免多栏并发流式抢帧。
+pub(crate) fn is_stream_only_event(event: &arcpi_contract::AgentEvent) -> bool {
+    matches!(
+        event,
+        arcpi_contract::AgentEvent::MessageDelta { .. }
+            | arcpi_contract::AgentEvent::ThinkingDelta { .. }
+    )
+}
+
+const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(32);
+
 impl ArcPiShell {
     pub(crate) fn handle_platform_events(
         &mut self,
@@ -167,6 +178,7 @@ impl ArcPiShell {
             return;
         };
         self.fm.start_live_user_turn(tab_key, prompt);
+        self.idle_compact.on_turn_started(tab_key);
         let proj_dir = self
             .core
             .get_session(&session_id)
@@ -197,6 +209,24 @@ impl ArcPiShell {
         let tab_key = self.fm.active_tab().chat_key().to_owned();
         let prompt = self.fm.chat_reply_input.value.trim().to_owned();
         if prompt.is_empty() {
+            return;
+        }
+        // 流式生成期间自动转为排队发送（不打断当前回合）
+        if !broadcast
+            && self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .is_some_and(|t| t.is_streaming)
+        {
+            if self.fm.enqueue_chat_prompt(&tab_key, &prompt) {
+                self.fm.chat_reply_input.clear();
+                self.fm.toast = Some(ToastNotice {
+                    message: "已加入排队，当前回合结束后自动发送".to_owned(),
+                    can_undo: false,
+                });
+                cx.notify();
+            }
             return;
         }
         if broadcast && self.fm.is_split_active() {
@@ -245,6 +275,8 @@ impl ArcPiShell {
         self.runtime_poll_active = true;
         cx.spawn(async move |this, cx| {
             let mut last_tick_notify = std::time::Instant::now();
+            let mut last_stream_notify = std::time::Instant::now();
+            let mut pending_stream_notify = false;
             loop {
                 // 流式生成期 16ms 批刷新（对齐 C10），空闲等待期降频至 120ms
                 let (delay_ms, any_streaming) = this
@@ -276,6 +308,10 @@ impl ArcPiShell {
                     .update(cx, |shell, cx| {
                         let events = shell.runtime.drain_events();
                         let had_events = !events.is_empty();
+                        let has_immediate_event =
+                            events.iter().any(|env| !is_stream_only_event(&env.event));
+                        let has_stream_event =
+                            events.iter().any(|env| is_stream_only_event(&env.event));
                         let active_key = shell.fm.active_tab().chat_key().to_owned();
                         let mut active_updated = false;
                         let now = std::time::Instant::now();
@@ -289,6 +325,10 @@ impl ArcPiShell {
                                 let exited = matches!(
                                     env.event,
                                     arcpi_contract::AgentEvent::ProcessExited { .. }
+                                );
+                                let turn_done = matches!(
+                                    env.event,
+                                    arcpi_contract::AgentEvent::TurnCompleted { .. }
                                 );
                                 if let Err(err) = shell.live_store.on_agent_event(
                                     &mut shell.core,
@@ -340,8 +380,35 @@ impl ArcPiShell {
                                     }
                                 }
                                 if exited {
+                                    shell.idle_compact.on_turn_started(&tab_key);
                                     shell.live_sessions.remove(&tab_key);
                                     shell.session_to_tab.remove(&env.session_id);
+                                }
+                                if turn_done && !exited {
+                                    if let Some(next_q) = shell.fm.pop_next_queued_prompt(&tab_key)
+                                    {
+                                        shell.submit_live_prompt_for_tab(
+                                            &tab_key,
+                                            &next_q.text,
+                                            cx,
+                                        );
+                                    } else {
+                                        let ctx_pct = shell
+                                            .fm
+                                            .chat_threads
+                                            .get(&tab_key)
+                                            .map(|t| t.context_pct)
+                                            .unwrap_or(0);
+                                        let plan = crate::idle_compact::plan_idle_compact(
+                                            crate::idle_compact::IdleCompactInput {
+                                                agent: arcpi_contract::AgentKind::Claude,
+                                                context_pct: ctx_pct,
+                                                cache_ttl_secs: 0,
+                                                last_request_elapsed_secs: 0,
+                                            },
+                                        );
+                                        shell.idle_compact.on_turn_completed(&tab_key, plan);
+                                    }
                                 }
                             }
                         }
@@ -448,10 +515,21 @@ impl ArcPiShell {
                         }
                         let tick_due = any_streaming
                             && last_tick_notify.elapsed() >= Duration::from_millis(100);
-                        if had_events || tick_due {
-                            last_tick_notify = std::time::Instant::now();
+                        if has_stream_event {
+                            pending_stream_notify = true;
+                        }
+                        let stream_flush_due = pending_stream_notify
+                            && last_stream_notify.elapsed() >= STREAM_FLUSH_INTERVAL;
+                        if has_immediate_event || stream_flush_due || tick_due {
+                            let now_notify = std::time::Instant::now();
+                            last_tick_notify = now_notify;
+                            if has_immediate_event || stream_flush_due {
+                                last_stream_notify = now_notify;
+                                pending_stream_notify = false;
+                            }
                             cx.notify();
                         }
+                        let _ = had_events;
                         // 轮询器常驻以消费托盘/通知点击等平台事件；无活动任务时已降频到 180ms。
                         let _ = (&shell.live_sessions, &shell.fm.probing_profile);
                         true
@@ -491,6 +569,62 @@ impl ArcPiShell {
             }
             PaletteTarget::Command("open_settings") => {
                 self.fm.open_settings_page();
+            }
+            PaletteTarget::Command("new_worktree_chat") => {
+                let Some(repo_str) = self.fm.active_project_path() else {
+                    self.fm.toast = Some(ToastNotice {
+                        message: "请先选择一个本机 Git 项目目录".to_owned(),
+                        can_undo: false,
+                    });
+                    cx.notify();
+                    return;
+                };
+                let repo_dir = PathBuf::from(&repo_str);
+                let Some(_info) = arcpi_core::detect_git_repo(&repo_dir) else {
+                    self.fm.toast = Some(ToastNotice {
+                        message: "当前项目不是 Git 仓库，无法创建 Worktree".to_owned(),
+                        can_undo: false,
+                    });
+                    cx.notify();
+                    return;
+                };
+                let repo_name = repo_dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "repo".to_owned());
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let branch = format!("wt/session-{stamp}");
+                let wt_name = format!("session-{stamp}");
+                let wt_dir = repo_dir
+                    .parent()
+                    .unwrap_or(&repo_dir)
+                    .join(format!("{repo_name}-worktrees"))
+                    .join(&wt_name);
+                match arcpi_core::create_worktree(&repo_dir, &branch, &wt_dir) {
+                    Ok(()) => {
+                        let wt_path = wt_dir.to_string_lossy().into_owned();
+                        let pid = self
+                            .fm
+                            .add_host_project(crate::fm_state::HostKind::ThisPc, wt_path);
+                        if let Some(pid) = pid {
+                            self.fm.open_new_chat_tab(Some(pid));
+                            self.nav_open_spring.snap_to(0.0);
+                        }
+                        self.fm.toast = Some(ToastNotice {
+                            message: format!("已创建独立 Worktree：{branch}"),
+                            can_undo: false,
+                        });
+                    }
+                    Err(err) => {
+                        self.fm.toast = Some(ToastNotice {
+                            message: format!("创建 Worktree 失败：{}", err.message),
+                            can_undo: false,
+                        });
+                    }
+                }
             }
             PaletteTarget::Command("open_terminal") => {
                 self.fm.set_right_panel_mode(RightPanelMode::Terminal);
@@ -562,5 +696,35 @@ impl ArcPiShell {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_only_event_classification_keeps_structural_events_immediate() {
+        use arcpi_contract::{AgentEvent, ApprovalKind};
+        assert!(is_stream_only_event(&AgentEvent::MessageDelta {
+            text: "hi".to_owned(),
+        }));
+        assert!(is_stream_only_event(&AgentEvent::ThinkingDelta {
+            text: "hmm".to_owned(),
+        }));
+        assert!(!is_stream_only_event(&AgentEvent::ApprovalRequested {
+            external_request_id: "r1".to_owned(),
+            kind: ApprovalKind::CommandExec,
+            summary: "cmd".to_owned(),
+            details_json: "{}".to_owned(),
+            options: vec![],
+        }));
+        assert!(!is_stream_only_event(&AgentEvent::TurnCompleted {
+            usage: None,
+        }));
+        assert!(!is_stream_only_event(&AgentEvent::ProcessExited {
+            exit_code: Some(0),
+            stderr_summary: None,
+        }));
     }
 }

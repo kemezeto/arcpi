@@ -41,6 +41,7 @@ pub fn category_icon(cat: SettingsCategory) -> LucideIcon {
 pub fn render_settings_page(
     fm: &FmState,
     theme: ArkeTheme,
+    glide: (f32, f32, f32),
     window: &Window,
     palette: FmPalette,
     cx: &mut Context<ArcPiShell>,
@@ -59,6 +60,9 @@ pub fn render_settings_page(
     let text_hi = palette.text();
     let show_nav_search = fm.settings.tab_strip_place == TabStripPlace::TitleBar;
     let search_active = fm.settings.search_focused;
+    let (glide_y, glide_h, glide_a) = glide;
+    let nav_search_offset = if show_nav_search { 40.0 } else { 8.0 };
+    let mut flat_nav_top = nav_search_offset;
     fm.settings.search.prepare_layout(13.0);
     let search_layout_paint = fm.settings.search.layout_cell();
 
@@ -81,6 +85,7 @@ pub fn render_settings_page(
                 .child(
                     div()
                         .id("settings-nav-scroll")
+                        .relative()
                         .w(px(208.0))
                         .h_full()
                         .flex_none()
@@ -91,6 +96,15 @@ pub fn render_settings_page(
                         .flex()
                         .flex_col()
                         .gap(px(S_2))
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if !*hovered {
+                                this.settings_glide.clear();
+                                cx.notify();
+                            }
+                        }))
+                        .child(crate::glide_fill::render_glide_fill_layer(
+                            glide_y, glide_h, glide_a, S_8, hover_bg,
+                        ))
                         .when(show_nav_search, |el| {
                             let search_empty = fm.settings.search.value.is_empty();
                             el.child(
@@ -234,6 +248,17 @@ pub fn render_settings_page(
                             )
                         })
                         .children(groups.into_iter().enumerate().map(|(gi, group)| {
+                            if gi > 0 {
+                                flat_nav_top += 11.0; // 分组线 1px + my(4)*2 + gap(2)
+                            }
+                            let group_rows: Vec<(SettingsCategory, f32)> = group
+                                .into_iter()
+                                .map(|cat| {
+                                    let top = flat_nav_top;
+                                    flat_nav_top += H_ROW_SIDE + S_2;
+                                    (cat, top)
+                                })
+                                .collect();
                             div()
                                 .flex()
                                 .flex_col()
@@ -248,13 +273,11 @@ pub fn render_settings_page(
                                             .bg(palette.line()),
                                     )
                                 })
-                                .children(group.into_iter().map(|cat| {
+                                .children(group_rows.into_iter().map(|(cat, row_top)| {
                                     let is_active = cat == active_cat;
+                                    let glide_key = format!("settings-cat-{}", cat.label());
                                     div()
-                                        .id(SharedString::from(format!(
-                                            "settings-cat-{}",
-                                            cat.label()
-                                        )))
+                                        .id(SharedString::from(glide_key.clone()))
                                         .role(gpui::Role::Button)
                                         .aria_label(cat.label())
                                         .aria_selected(is_active)
@@ -278,7 +301,19 @@ pub fn render_settings_page(
                                         })
                                         .cursor_pointer()
                                         .when(!is_active, |el| {
-                                            el.hover(move |s| s.bg(hover_bg).text_color(text_hi))
+                                            el.on_hover(cx.listener(
+                                                move |this, hovered: &bool, _, cx| {
+                                                    if *hovered {
+                                                        this.settings_glide.point_at(
+                                                            glide_key.clone(),
+                                                            row_top,
+                                                            H_ROW_SIDE,
+                                                        );
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            ))
+                                            .hover(move |s| s.text_color(text_hi))
                                         })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.fm.settings.active = cat;
@@ -788,7 +823,7 @@ fn render_category_body(
                                 div()
                                     .text_size(px(FS_13))
                                     .text_color(palette.text_subtle())
-                                    .child("版本 0.1.0 · Rust + GPUI · Windows x64 · MIT"),
+                                    .child("版本 0.1.0 · Rust + GPUI · Windows x64 · AGPL-3.0"),
                             ),
                     ),
             )

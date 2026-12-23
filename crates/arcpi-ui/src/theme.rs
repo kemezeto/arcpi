@@ -645,7 +645,7 @@ impl FmPalette {
         self.raw.overlay
     }
 
-    // --- Two-tone & Layered Amber Folder Colors (MIT-original approximation) ---
+    // --- Two-tone & Layered Amber Folder Colors (original approximation) ---
 
     pub fn folder_back(&self) -> Rgba {
         if self.is_dark {

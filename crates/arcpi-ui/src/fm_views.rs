@@ -9,7 +9,7 @@ use crate::theme::{
     LIST_INSET, ROW_WASH_INSET, R_12, R_4, R_8, R_ROW, S_12, S_16, S_2, S_20, S_24, S_4, S_6, S_8,
 };
 
-/// 双层立体暖黄文件夹图标（MIT 原创纯几何层叠：背板 + 内衬白纸（大图）+ 前翻盖 + 顶部高光沿）。
+/// 双层立体暖黄文件夹图标（原创纯几何层叠：背板 + 内衬白纸（大图）+ 前翻盖 + 顶部高光沿）。
 pub fn render_folder_icon(palette: &FmPalette, size_px: f32, dimmed: bool) -> impl IntoElement {
     let h = size_px * 0.84;
     let tab_w = size_px * 0.42;

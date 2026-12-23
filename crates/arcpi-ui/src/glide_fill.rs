@@ -1,0 +1,119 @@
+//! 共享滑动悬停高亮（Glide Fill）：列表/导航菜单共用一个弹簧跟随背景块，消除逐行闪烁。
+//!
+//! 仅使用 `motion::SpringValue` 与原生绝对定位块实现，零新增依赖。
+
+use gpui::{div, prelude::*, px, AnyElement, Rgba, Window};
+
+use crate::motion::{SpringSpec, SpringValue};
+use crate::theme::R_ROW;
+
+/// 单容器共享悬停滑块状态（保存目标行位置与弹簧动画进度）。
+#[derive(Debug, Clone)]
+pub struct GlideFillState {
+    y: SpringValue,
+    h: SpringValue,
+    opacity: SpringValue,
+    hovered_key: Option<String>,
+    initialized: bool,
+}
+
+impl Default for GlideFillState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GlideFillState {
+    pub fn new() -> Self {
+        Self {
+            y: SpringValue::new(0.0, SpringSpec::SNAPPY),
+            h: SpringValue::new(0.0, SpringSpec::SNAPPY),
+            opacity: SpringValue::new(0.0, SpringSpec::SNAPPY),
+            hovered_key: None,
+            initialized: false,
+        }
+    }
+
+    /// 指针移入某一行时更新滑块目标位置（首次显现时立即对齐避免从 `(0, 0)` 飞入）。
+    pub fn point_at(&mut self, key: impl Into<String>, top_px: f32, height_px: f32) {
+        let key = key.into();
+        let h = height_px.max(0.0);
+        if !self.initialized || self.opacity.value <= 0.02 {
+            self.y.snap_to(top_px);
+            self.h.snap_to(h);
+            self.initialized = true;
+        } else {
+            self.y.set_target(top_px);
+            self.h.set_target(h);
+        }
+        self.opacity.set_target(1.0);
+        self.hovered_key = Some(key);
+    }
+
+    /// 指针离开列表容器时平滑淡出。
+    pub fn clear(&mut self) {
+        self.opacity.set_target(0.0);
+        self.hovered_key = None;
+    }
+
+    pub fn hovered_key(&self) -> Option<&str> {
+        self.hovered_key.as_deref()
+    }
+
+    /// 推进三路弹簧并返回本帧渲染快照 `(top_px, height_px, opacity)`。
+    pub fn tick(&mut self, window: &mut Window) -> (f32, f32, f32) {
+        let y = self.y.tick(window);
+        let h = self.h.tick(window).max(0.0);
+        let a = self.opacity.tick(window).clamp(0.0, 1.0);
+        (y, h, a)
+    }
+
+    pub fn snapshot(&self) -> (f32, f32, f32) {
+        (
+            self.y.value,
+            self.h.value.max(0.0),
+            self.opacity.value.clamp(0.0, 1.0),
+        )
+    }
+}
+
+/// 渲染共享滑块背景层（置于相对定位列表容器的首个绝对定位子节点）。
+pub fn render_glide_fill_layer(
+    top_px: f32,
+    height_px: f32,
+    opacity: f32,
+    inset_x_px: f32,
+    color: Rgba,
+) -> AnyElement {
+    if opacity <= 0.01 || height_px <= 1.0 {
+        return div().into_any_element();
+    }
+    div()
+        .absolute()
+        .left(px(inset_x_px))
+        .right(px(inset_x_px))
+        .top(px(top_px))
+        .h(px(height_px))
+        .rounded(px(R_ROW))
+        .bg(color.alpha(color.a * opacity))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glide_fill_snaps_on_first_hover_and_tracks_key() {
+        let mut glide = GlideFillState::new();
+        assert!(glide.hovered_key().is_none());
+        glide.point_at("cat-general", 42.0, 32.0);
+        let (y, h, _) = glide.snapshot();
+        assert!((y - 42.0).abs() < 1e-3);
+        assert!((h - 32.0).abs() < 1e-3);
+        assert_eq!(glide.hovered_key(), Some("cat-general"));
+
+        glide.clear();
+        assert!(glide.hovered_key().is_none());
+    }
+}

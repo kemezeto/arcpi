@@ -297,6 +297,8 @@ pub struct ArcPiShell {
     pub(crate) sidebar_width: f32,
     pub(crate) sidebar_drag: Option<(f32, f32)>,
     pub(crate) composer_probes: ComposerProbes,
+    pub(crate) settings_glide: crate::glide_fill::GlideFillState,
+    pub(crate) idle_compact: crate::idle_compact::IdleCompactTracker,
     last_persisted_snapshot: String,
     /// 文本输入框右键菜单锚点（窗口坐标）。
     pub(crate) text_menu: Option<(f32, f32)>,
@@ -360,6 +362,8 @@ impl ArcPiShell {
             sidebar_width,
             sidebar_drag: None,
             composer_probes: ComposerProbes::default(),
+            settings_glide: crate::glide_fill::GlideFillState::new(),
+            idle_compact: crate::idle_compact::IdleCompactTracker::default(),
             last_persisted_snapshot,
             text_menu: None,
             close_hook_registered: false,
@@ -2337,8 +2341,9 @@ impl Render for ArcPiShell {
                                 },
                             )
                             .when(self.fm.settings_open, |el| {
+                                let glide = self.settings_glide.tick(window);
                                 el.child(render_settings_page(
-                                    &self.fm, self.theme, window, palette, cx,
+                                    &self.fm, self.theme, glide, window, palette, cx,
                                 ))
                             })
                             .when(!self.fm.settings_open && self.fm.is_split_active(), |el| {

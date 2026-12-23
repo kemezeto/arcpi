@@ -437,8 +437,47 @@ pub struct PendingApproval {
     pub kind_label: String,
     pub summary: String,
     pub details: String,
+    /// 命令安全判定告警文案（仅高危或无法确定解析的命令非空；不替代人工审批）。
+    pub safety_warning: Option<String>,
     /// 是否展开完整详情（默认折叠为单行摘要）。
     pub expanded: bool,
+}
+
+/// 从审批详情 JSON 中提取命令文本并做保守风险判定。
+pub(crate) fn approval_safety_warning(kind: ApprovalKind, details_json: &str) -> Option<String> {
+    if kind != ApprovalKind::CommandExec {
+        return None;
+    }
+    let cmd = serde_json::from_str::<serde_json::Value>(details_json)
+        .ok()
+        .and_then(|v| {
+            ["command", "cmd", "shell_command"]
+                .iter()
+                .find_map(|k| v.get(*k).and_then(|item| item.as_str()).map(str::to_owned))
+        })?;
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let flavor = if lower.contains("remove-item")
+        || lower.contains("stop-process")
+        || lower.contains("restart-computer")
+        || lower.contains("stop-computer")
+        || lower.contains("pwsh")
+        || lower.contains("powershell")
+        || lower.contains('\\')
+    {
+        arcpi_core::ShellFlavor::PowerShell
+    } else {
+        arcpi_core::ShellFlavor::Posix
+    };
+    let verdict = arcpi_core::inspect_command(trimmed, flavor);
+    if verdict.is_safe {
+        None
+    } else {
+        verdict.reason
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -475,6 +514,7 @@ pub struct ChatThread {
     pub stream_started_at: Option<Instant>,
     pub external_session_id: Option<String>,
     pub pending_approvals: Vec<PendingApproval>,
+    pub queued_prompts: Vec<crate::prompt_queue::QueuedPrompt>,
     pub last_error: Option<String>,
     /// 对应 SQLite `sessions.id`；`Some` 表示真实 Claude Code 会话（可落库与恢复）。
     pub db_session_id: Option<SessionId>,
@@ -786,6 +826,7 @@ impl ChatThread {
             stream_started_at: None,
             external_session_id: None,
             pending_approvals: Vec::new(),
+            queued_prompts: Vec::new(),
             last_error: None,
             db_session_id: None,
             launch_profile_id: None,
@@ -831,6 +872,7 @@ impl ChatThread {
             stream_started_at: Some(Instant::now()),
             external_session_id: None,
             pending_approvals: Vec::new(),
+            queued_prompts: Vec::new(),
             last_error: None,
             db_session_id: None,
             launch_profile_id: None,
@@ -1381,7 +1423,7 @@ impl SettingsCategory {
             Self::Usage => "用量 token 配额 统计",
             Self::Storage => "存储 sqlite 数据库 缓存",
             Self::Updates => "更新 版本 检查",
-            Self::About => "关于 arcpi 许可 mit",
+            Self::About => "关于 arcpi 许可 agpl-3.0 agpl",
         }
     }
 
@@ -2688,11 +2730,13 @@ impl FmState {
                         ApprovalKind::UserInput => "用户输入",
                     }
                     .to_owned();
+                    let safety_warning = approval_safety_warning(*kind, details_json);
                     thread.pending_approvals.push(PendingApproval {
                         external_request_id: external_request_id.clone(),
                         kind_label,
                         summary: summary.clone(),
                         details: summarize_inline(details_json),
+                        safety_warning,
                         expanded: false,
                     });
                 }
@@ -4156,6 +4200,7 @@ impl FmState {
             ("toggle_sidebar", "折叠 / 展开侧栏", "Ctrl+B"),
             ("open_settings", "打开设置", "偏好"),
             ("open_terminal", "打开右侧终端", "终端"),
+            ("new_worktree_chat", "在独立 Worktree 新建会话", "Git"),
             ("show_shortcuts", "快捷键帮助", "帮助"),
             ("toggle_reduce_motion", "切换减少动画", "动效"),
             ("theme_dark", "主题：深邃暗色 (Dark)", "主题"),
