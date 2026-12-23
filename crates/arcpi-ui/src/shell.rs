@@ -227,16 +227,6 @@ fn resolve_sidebar_drag(
     SidebarDragResult::Width(desired_w.clamp(SIDEBAR_MIN_W, max_w))
 }
 
-fn map_approval_to_permission(mode: ApprovalMode) -> PermissionMode {
-    match mode {
-        ApprovalMode::AskBeforeEdit => PermissionMode::Manual,
-        ApprovalMode::AcceptEdits => PermissionMode::AcceptEdits,
-        ApprovalMode::PlanOnly => PermissionMode::ReadOnly,
-        // 安全护栏：Auto / FullAccess 不静默越权，仍走 Manual 由宿主显式审批
-        ApprovalMode::Auto | ApprovalMode::FullAccess => PermissionMode::Manual,
-    }
-}
-
 fn real_claude_model_arg(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "claude-opus-5.5" {
@@ -309,7 +299,7 @@ pub struct ArcPiShell {
     pub(crate) outline_rail: crate::outline_rail::OutlineRailState,
     pub(crate) idle_compact: crate::idle_compact::IdleCompactTracker,
     pub(crate) session_find: crate::session_find::SessionFindState,
-    pub(crate) decision_selections: HashMap<String, usize>,
+    pub(crate) decision_selections: HashMap<String, HashMap<usize, usize>>,
     pub(crate) git_diff_view: Option<(String, String)>,
     pub(crate) git_worktrees: HashMap<String, Vec<arcpi_core::GitWorktreeInfo>>,
     last_persisted_snapshot: String,
@@ -829,7 +819,7 @@ impl ArcPiShell {
                 .and_then(|(_, _, permission)| *permission)
                 .or_else(|| persisted_snapshot.as_ref().and_then(|s| s.permission))
                 .or_else(|| profile.as_ref().map(|p| p.permission_mode))
-                .unwrap_or_else(|| map_approval_to_permission(self.fm.new_chat.approval));
+                .unwrap_or_else(|| commands::map_approval_to_permission(self.fm.new_chat.approval));
             let extra_args = profile
                 .as_ref()
                 .map(|p| p.extra_args.clone())
@@ -1166,46 +1156,6 @@ impl ArcPiShell {
                 )));
             }
         }
-        cx.notify();
-    }
-
-    pub(crate) fn probe_profile(&mut self, profile_id: ProfileId, cx: &mut Context<Self>) {
-        let Some(profile) = self
-            .fm
-            .profiles
-            .iter()
-            .find(|profile| profile.id == profile_id)
-            .cloned()
-        else {
-            return;
-        };
-        if self.fm.probing_profile.as_ref() == Some(&profile_id) {
-            return;
-        }
-        self.fm.probing_profile = Some(profile_id.clone());
-        self.fm.toast = Some(ToastNotice {
-            message: format!("正在检测 {}…", profile.name),
-            can_undo: false,
-        });
-        let wsl_target = self
-            .fm
-            .active_project_path()
-            .and_then(|path| arcpi_contract::wsl_target_for_path(&path));
-        if let Some((distro, _)) = wsl_target {
-            let default_bin = match profile.kind {
-                AgentKind::Claude => "claude",
-                AgentKind::Codex => "codex",
-                AgentKind::Pi => "pi",
-            };
-            let executable =
-                arcpi_contract::normalize_wsl_agent_executable(&profile.executable, default_bin);
-            self.runtime
-                .probe_wsl_executable_async(profile_id.as_str(), &distro, &executable);
-        } else {
-            self.runtime
-                .probe_executable_async(profile_id.as_str(), &profile.executable);
-        }
-        self.ensure_runtime_poller(cx);
         cx.notify();
     }
 
@@ -1959,6 +1909,31 @@ mod tests {
         assert_eq!(agent_kind_from_label("Pi"), AgentKind::Pi);
         assert_eq!(agent_executable_default(AgentKind::Codex), "codex");
         assert_eq!(agent_display_label(AgentKind::Pi), "Pi");
+    }
+
+    #[test]
+    fn approval_modes_map_to_native_permission_modes() {
+        assert_eq!(
+            commands::map_approval_to_permission(ApprovalMode::AskBeforeEdit),
+            PermissionMode::Manual
+        );
+        assert_eq!(
+            commands::map_approval_to_permission(ApprovalMode::AcceptEdits),
+            PermissionMode::AcceptEdits
+        );
+        assert_eq!(
+            commands::map_approval_to_permission(ApprovalMode::PlanOnly),
+            PermissionMode::ReadOnly
+        );
+        assert_eq!(
+            commands::map_approval_to_permission(ApprovalMode::Auto),
+            PermissionMode::Auto
+        );
+        assert_eq!(
+            commands::map_approval_to_permission(ApprovalMode::FullAccess),
+            PermissionMode::FullAccess
+        );
+        assert_eq!(PermissionMode::default(), PermissionMode::Manual);
     }
 
     #[test]

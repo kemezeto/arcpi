@@ -12,6 +12,8 @@ pub enum PermissionMode {
     Manual,
     AcceptEdits,
     ReadOnly,
+    Auto,
+    FullAccess,
 }
 
 impl PermissionMode {
@@ -20,6 +22,8 @@ impl PermissionMode {
             Self::Manual => "manual",
             Self::AcceptEdits => "accept_edits",
             Self::ReadOnly => "read_only",
+            Self::Auto => "auto",
+            Self::FullAccess => "full_access",
         }
     }
 }

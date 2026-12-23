@@ -13,7 +13,57 @@ pub(crate) fn is_stream_only_event(event: &arcpi_contract::AgentEvent) -> bool {
 
 const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(32);
 
+pub(crate) fn map_approval_to_permission(mode: ApprovalMode) -> PermissionMode {
+    match mode {
+        ApprovalMode::AskBeforeEdit => PermissionMode::Manual,
+        ApprovalMode::AcceptEdits => PermissionMode::AcceptEdits,
+        ApprovalMode::PlanOnly => PermissionMode::ReadOnly,
+        ApprovalMode::Auto => PermissionMode::Auto,
+        ApprovalMode::FullAccess => PermissionMode::FullAccess,
+    }
+}
+
 impl ArcPiShell {
+    pub(crate) fn probe_profile(&mut self, profile_id: ProfileId, cx: &mut Context<Self>) {
+        let Some(profile) = self
+            .fm
+            .profiles
+            .iter()
+            .find(|profile| profile.id == profile_id)
+            .cloned()
+        else {
+            return;
+        };
+        if self.fm.probing_profile.as_ref() == Some(&profile_id) {
+            return;
+        }
+        self.fm.probing_profile = Some(profile_id.clone());
+        self.fm.toast = Some(ToastNotice {
+            message: format!("正在检测 {}…", profile.name),
+            can_undo: false,
+        });
+        let wsl_target = self
+            .fm
+            .active_project_path()
+            .and_then(|path| arcpi_contract::wsl_target_for_path(&path));
+        if let Some((distro, _)) = wsl_target {
+            let default_bin = match profile.kind {
+                AgentKind::Claude => "claude",
+                AgentKind::Codex => "codex",
+                AgentKind::Pi => "pi",
+            };
+            let executable =
+                arcpi_contract::normalize_wsl_agent_executable(&profile.executable, default_bin);
+            self.runtime
+                .probe_wsl_executable_async(profile_id.as_str(), &distro, &executable);
+        } else {
+            self.runtime
+                .probe_executable_async(profile_id.as_str(), &profile.executable);
+        }
+        self.ensure_runtime_poller(cx);
+        cx.notify();
+    }
+
     pub(crate) fn handle_platform_events(
         &mut self,
         events: Vec<PlatformEvent>,
@@ -63,8 +113,9 @@ impl ArcPiShell {
         if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
             self.fm.overlay = None;
         }
-        let prompt = self.fm.new_chat.input.value.trim().to_owned();
-        if prompt.is_empty() {
+        let raw_prompt = self.fm.new_chat.input.value.trim().to_owned();
+        let has_attachments = !self.fm.composer_attachments.is_empty();
+        if raw_prompt.is_empty() && !has_attachments {
             return;
         }
         let Some(pid) = self.fm.new_chat.project_id else {
@@ -89,7 +140,14 @@ impl ArcPiShell {
             let Some(proj) = project_opt else {
                 return;
             };
-            let title: String = prompt.chars().take(24).collect();
+            let attachments = std::mem::take(&mut self.fm.composer_attachments);
+            let prompt =
+                crate::composer_extras::format_prompt_with_attachments(&raw_prompt, &attachments);
+            let title: String = if raw_prompt.is_empty() {
+                "附件会话".to_owned()
+            } else {
+                raw_prompt.chars().take(24).collect()
+            };
             let preferred_profile = self.fm.new_chat.profile_id.clone().filter(|id| {
                 self.core
                     .get_profile(id)
@@ -115,9 +173,14 @@ impl ArcPiShell {
                     return;
                 }
             };
+            let display_prompt = if raw_prompt.is_empty() {
+                "附件".to_owned()
+            } else {
+                raw_prompt.clone()
+            };
             let Some((_, _, tab_key)) =
                 self.fm
-                    .create_live_chat_session(pid, &agent, &prompt, record.id.clone())
+                    .create_live_chat_session(pid, &agent, &display_prompt, record.id.clone())
             else {
                 let _ = self.live_store.fail_session(
                     &mut self.core,
@@ -448,7 +511,8 @@ impl ArcPiShell {
                                             crate::idle_compact::IdleCompactInput {
                                                 agent: arcpi_contract::AgentKind::Claude,
                                                 context_pct: ctx_pct,
-                                                cache_ttl_secs: 0,
+                                                cache_ttl_secs:
+                                                    crate::idle_compact::DEFAULT_CLAUDE_CACHE_TTL_SECS,
                                                 last_request_elapsed_secs: 0,
                                             },
                                         );
@@ -606,6 +670,18 @@ impl ArcPiShell {
                         if !platform_events.is_empty() {
                             shell.handle_platform_events(platform_events, cx);
                         }
+                        // 空闲上下文自动压缩：仅在进程存活且非流式回合时发送一次 `/compact`。
+                        for key in shell.idle_compact.take_due(now) {
+                            let ready = shell.live_sessions.contains_key(&key)
+                                && shell
+                                    .fm
+                                    .chat_threads
+                                    .get(&key)
+                                    .is_some_and(|thread| !thread.is_streaming);
+                            if ready && shell.fm.active_thread_db_session(&key).is_some() {
+                                shell.submit_live_prompt_for_tab(&key, "/compact", cx);
+                            }
+                        }
                         let tick_due = any_streaming
                             && last_tick_notify.elapsed() >= Duration::from_millis(100);
                         if has_stream_event {
@@ -699,9 +775,8 @@ impl ArcPiShell {
                 match arcpi_core::create_worktree(&repo_dir, &branch, &wt_dir) {
                     Ok(()) => {
                         let wt_path = wt_dir.to_string_lossy().into_owned();
-                        let pid = self
-                            .fm
-                            .add_host_project(crate::fm_state::HostKind::ThisPc, wt_path);
+                        let host = crate::fm_state::HostKind::for_project_path(&wt_path);
+                        let pid = self.fm.add_host_project(host, wt_path);
                         if let Some(pid) = pid {
                             self.fm.open_new_chat_tab(Some(pid));
                             self.nav_open_spring.snap_to(0.0);
@@ -718,6 +793,11 @@ impl ArcPiShell {
                         });
                     }
                 }
+            }
+            PaletteTarget::Command("export_chat") => {
+                let tab_key = self.fm.active_tab().chat_key().to_owned();
+                self.export_chat_markdown_for_tab(&tab_key, cx);
+                return;
             }
             PaletteTarget::Command("open_terminal") => {
                 self.fm.set_right_panel_mode(RightPanelMode::Terminal);
@@ -846,6 +926,96 @@ impl ArcPiShell {
             }
         }
         cx.notify();
+    }
+
+    /// 从指定助手消息分叉：真实会话落库为可续聊的新会话，UI 保留完整执行过程副本。
+    pub(crate) fn fork_chat_at_message_persisted(
+        &mut self,
+        tab_key: &str,
+        asst_mi: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(thread) = self.fm.chat_threads.get(tab_key) else {
+            self.fm.toast = Some(ToastNotice {
+                message: "无法分叉当前回复".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return false;
+        };
+        let assistant_count = thread
+            .items
+            .iter()
+            .take(asst_mi.saturating_add(1))
+            .filter(|item| matches!(item, ChatMessageItem::Assistant { .. }))
+            .count();
+        let Some(source_db) = thread.db_session_id.clone() else {
+            let ok = self.fm.fork_chat_at_message(tab_key, asst_mi).is_some();
+            self.fm.toast = Some(ToastNotice {
+                message: if ok {
+                    "已从该回复分叉出新会话".to_owned()
+                } else {
+                    "无法分叉当前回复".to_owned()
+                },
+                can_undo: false,
+            });
+            cx.notify();
+            return ok;
+        };
+        if assistant_count == 0 {
+            self.fm.toast = Some(ToastNotice {
+                message: "所选位置没有可复制的助手回复".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return false;
+        }
+        let base_title = self
+            .fm
+            .tabs
+            .iter()
+            .find(|tab| tab.chat_key() == tab_key)
+            .and_then(|tab| tab.path.rsplit('/').next())
+            .unwrap_or("会话")
+            .to_owned();
+        let short_base: String = base_title.chars().take(18).collect();
+        let new_title = format!("{short_base} (分叉)");
+        let forked_session =
+            match self
+                .core
+                .fork_session_at_assistant(&source_db, &new_title, assistant_count)
+            {
+                Ok(session) => session,
+                Err(err) => {
+                    self.fm.toast = Some(ToastNotice {
+                        message: format!("分叉会话落库失败：{}", err.message),
+                        can_undo: false,
+                    });
+                    cx.notify();
+                    return false;
+                }
+            };
+        let Some(new_key) = self.fm.fork_chat_at_message(tab_key, asst_mi) else {
+            let _ = self.core.soft_delete_session(&forked_session.id);
+            self.fm.toast = Some(ToastNotice {
+                message: "无法分叉当前回复".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return false;
+        };
+        if let Some(forked) = self.fm.chat_threads.get_mut(&new_key) {
+            forked.db_session_id = Some(forked_session.id.clone());
+            forked.external_session_id = None;
+        }
+        // 同步侧栏中的新会话条目（与 SQLite 新会话一致）。
+        self.fm.restore_sessions_from_core(&self.core);
+        self.fm.toast = Some(ToastNotice {
+            message: "已从该回复分叉出新会话（可继续对话并持久化）".to_owned(),
+            can_undo: false,
+        });
+        cx.notify();
+        true
     }
 
     /// 将排队项以 `StreamingBehavior::Steer` 立即引导到当前活跃回合。

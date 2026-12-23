@@ -77,6 +77,8 @@ impl ArcPiShell {
                     PermissionMode::Manual => "手动审批",
                     PermissionMode::AcceptEdits => "自动接受编辑",
                     PermissionMode::ReadOnly => "只读",
+                    PermissionMode::Auto => "自动",
+                    PermissionMode::FullAccess => "完全访问",
                 };
                 let title = if state.profile_id.is_some() {
                     "编辑 Agent 模板"
@@ -143,7 +145,11 @@ impl ArcPiShell {
                                                 PermissionMode::AcceptEdits => {
                                                     PermissionMode::ReadOnly
                                                 }
-                                                PermissionMode::ReadOnly => PermissionMode::Manual,
+                                                PermissionMode::ReadOnly => PermissionMode::Auto,
+                                                PermissionMode::Auto => PermissionMode::FullAccess,
+                                                PermissionMode::FullAccess => {
+                                                    PermissionMode::Manual
+                                                }
                                             };
                                         }
                                         cx.notify();

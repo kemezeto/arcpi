@@ -12,6 +12,8 @@ pub const IDLE_COMPACT_MIN_PERCENT: u8 = 50;
 pub const IDLE_COMPACT_LEAD_MAX_SECS: u64 = 5 * 60;
 pub const IDLE_COMPACT_LEAD_SHARE: f32 = 0.2;
 pub const IDLE_COMPACT_MIN_LEFT_SECS: u64 = 10;
+/// Claude Code 默认 5 分钟 prompt cache TTL，用于空闲自动压缩调度。
+pub const DEFAULT_CLAUDE_CACHE_TTL_SECS: u64 = 5 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdleCompactInput {

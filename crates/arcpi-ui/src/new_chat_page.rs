@@ -1,4 +1,4 @@
-use gpui::{canvas, div, prelude::*, px, rgb, svg, Context, Window};
+use gpui::{canvas, div, prelude::*, px, rgb, svg, Context, SharedString, Window};
 
 use crate::components::{blinking_caret, icon, icon_button, IconButtonSize};
 use crate::fm_state::{ComposerProbes, FmOverlay, FmState, HostKind, ToastNotice};
@@ -23,8 +23,9 @@ pub fn render_new_chat_page(
     let draft = &fm.new_chat;
     let has_project = draft.project_id.is_some();
     let has_text = !draft.input.value.trim().is_empty();
+    let has_attachments = !fm.composer_attachments.is_empty();
     let input_focused = has_project && draft.focused;
-    let send_lit = has_project && has_text;
+    let send_lit = has_project && (has_text || has_attachments);
     fm.new_chat.input.prepare_layout(14.0);
     let input_layout_paint = fm.new_chat.input.layout_cell();
 
@@ -181,6 +182,59 @@ pub fn render_new_chat_page(
                                             .left_0()
                                             .size_full(),
                                         )
+                                        .when(!fm.composer_attachments.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .w_full()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .gap(px(S_6))
+                                                    .children(fm.composer_attachments.iter().map(|att| {
+                                                        let att_id = att.id;
+                                                        let att_icon = if att.is_image {
+                                                            LucideIcon::Palette
+                                                        } else {
+                                                            LucideIcon::FileText
+                                                        };
+                                                        div()
+                                                            .h(px(24.0))
+                                                            .px(px(S_8))
+                                                            .rounded(px(R_8))
+                                                            .bg(palette.wash())
+                                                            .border_1()
+                                                            .border_color(palette.line())
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(px(S_4))
+                                                            .text_size(px(FS_12))
+                                                            .text_color(palette.text())
+                                                            .child(icon(att_icon, 12.0, palette.text_muted()))
+                                                            .child(att.label.clone())
+                                                            .child(
+                                                                div()
+                                                                    .id(SharedString::from(format!(
+                                                                        "nc-att-rm-{att_id}"
+                                                                    )))
+                                                                    .cursor_pointer()
+                                                                    .text_color(palette.text_subtle())
+                                                                    .hover(|s| s.text_color(palette.danger))
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, _, cx| {
+                                                                            this.fm
+                                                                                .composer_attachments
+                                                                                .retain(|a| a.id != att_id);
+                                                                            cx.notify();
+                                                                        },
+                                                                    ))
+                                                                    .child(icon(
+                                                                        LucideIcon::X,
+                                                                        11.0,
+                                                                        palette.text_subtle(),
+                                                                    )),
+                                                            )
+                                                    })),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .id("nc-prompt-input")

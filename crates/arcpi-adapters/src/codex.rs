@@ -215,7 +215,11 @@ impl ProtocolCodec for CodexAdapter {
                     AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
                 })?])
             }
-            AgentCommand::SetModel { .. } | AgentCommand::StopSession { .. } => Ok(Vec::new()),
+            AgentCommand::SetModel { .. } => Err(AppError::new(
+                AppErrorCode::AdapterProtocolError,
+                "Codex 暂不支持在活跃会话中切换模型",
+            )),
+            AgentCommand::StopSession { .. } => Ok(Vec::new()),
         }
     }
 

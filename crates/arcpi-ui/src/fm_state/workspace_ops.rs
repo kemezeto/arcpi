@@ -1095,6 +1095,7 @@ impl FmState {
             ("open_settings", "打开设置", "偏好"),
             ("open_terminal", "打开右侧终端", "终端"),
             ("new_worktree_chat", "在独立 Worktree 新建会话", "Git"),
+            ("export_chat", "导出当前会话 Markdown", "导出"),
             ("show_shortcuts", "快捷键帮助", "帮助"),
             ("toggle_reduce_motion", "切换减少动画", "动效"),
             ("theme_dark", "主题：深邃暗色 (Dark)", "主题"),

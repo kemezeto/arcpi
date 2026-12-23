@@ -453,4 +453,4 @@
 ## 16. 后续迭代：本机 WSL2 子系统（2026-12-23）
 
 - 依据 ADR-013 完成本机 WSL2 发行版探测（过滤内部发行版）、应用内 POSIX 目录浏览器、WSL 项目规范化 `\\wsl.localhost\<distro>\...` 持久化与重启恢复、Agent/终端经 `wsl.exe --exec` 直连、Profile 在 WSL 内检测、`/mnt/<drive>` 保持在 WSL 内执行。
-- 已知边界：WSL 终端为逐行 `sh`（非 ConPTY）；WSL 项目 Git 面板沿用 Windows 侧访问与系统 `git`，未实现发行版内独立 `git`；远程 SSH/WSL daemon 未接入。
+- 已知边界：WSL 终端为逐行 `sh`（非 ConPTY）；WSL 项目 Git 面板已改为在发行版内通过 `wsl.exe --exec git` 执行（见 ADR-014）；远程 SSH/WSL daemon 未接入。

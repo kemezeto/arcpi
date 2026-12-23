@@ -22,5 +22,5 @@ ArcPi 的目标平台为 Windows x64。日常开发中大量项目位于本机 W
 
 - 用户可在侧栏「WSL」区块通过应用内目录浏览器选择发行版内目录并添加项目；项目会作为 Space 持久化，重启后仍保持在 WSL 分组并可续聊；Profile 检测、会话发送与右侧终端均在 WSL 发行版内运行对应 CLI / `sh`。
 - `/mnt/<drive>/...` 项目保留在 WSL 内执行，不会错误映射为 Windows 盘符路径。
-- Git 面板对 WSL 项目的访问依赖 Windows 侧对 `\\wsl.localhost\...` 的可访问性与系统 `git`，尚未实现 WSL 内独立 `git` 执行；远程 SSH/WSL daemon 不在本决策范围内。
+- Git 面板对 WSL 项目通过 `arcpi-core::git_service` 调用 `wsl.exe -d <distro> --cd <posix> --exec git` 在发行版内执行状态、Diff、分支与 Worktree 操作（参见 ADR-014）；远程 SSH/WSL daemon 不在本决策范围内。
 - 本机未安装 `wsl.exe` 或目标发行版内未安装 Agent CLI 时，界面给出明确错误提示，不影响本机项目使用。

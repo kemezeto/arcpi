@@ -37,6 +37,8 @@ fn close_overlay(this: &mut ArcPiShell) {
     this.fm.new_chat.project_search_focused = false;
 }
 
+type AttachMenuPick = Box<dyn Fn(&mut ArcPiShell, &mut Context<ArcPiShell>) + 'static>;
+
 /// 图 1：左下角「+」按钮附加菜单弹窗。
 pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShell>) -> AnyElement {
     let row = |id: &'static str,
@@ -44,7 +46,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
                label: &'static str,
                hint: Option<&'static str>,
                disabled: bool,
-               on_pick: Box<dyn Fn(&mut ArcPiShell) + 'static>| {
+               on_pick: AttachMenuPick| {
         div()
             .id(id)
             .h(px(32.0))
@@ -64,7 +66,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
                 el.cursor_pointer()
                     .hover(|s| s.bg(palette.wash()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        on_pick(this);
+                        on_pick(this, cx);
                         close_overlay(this);
                         cx.notify();
                     }))
@@ -102,11 +104,8 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             "添加文件或照片...",
             Some("Ctrl+U"),
             false,
-            Box::new(|this| {
-                this.fm.toast = Some(ToastNotice {
-                    message: "文件/照片选择暂未接入".to_owned(),
-                    can_undo: false,
-                });
+            Box::new(|this, cx| {
+                this.open_composer_attachment_picker(false, cx);
             }),
         ))
         .child(row(
@@ -115,11 +114,8 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             "添加文件夹...",
             None,
             false,
-            Box::new(|this| {
-                this.fm.toast = Some(ToastNotice {
-                    message: "目录上下文暂未接入".to_owned(),
-                    can_undo: false,
-                });
+            Box::new(|this, cx| {
+                this.open_composer_attachment_picker(true, cx);
             }),
         ))
         .child(row(
@@ -128,7 +124,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             "添加产物...",
             None,
             false,
-            Box::new(|this| {
+            Box::new(|this, _cx| {
                 this.fm.toast = Some(ToastNotice {
                     message: "产物引用暂未接入".to_owned(),
                     can_undo: false,
@@ -161,7 +157,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             "提及文件",
             Some("@"),
             false,
-            Box::new(|this| {
+            Box::new(|this, _cx| {
                 if this.fm.active_tab().agent.is_some() {
                     this.fm.chat_reply_input.append_text("@");
                     this.fm.chat_reply_focused = true;
@@ -177,7 +173,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             "命令",
             Some("/"),
             false,
-            Box::new(|this| {
+            Box::new(|this, _cx| {
                 if this.fm.active_tab().agent.is_some() {
                     this.fm.chat_reply_input.append_text("/");
                     this.fm.chat_reply_focused = true;

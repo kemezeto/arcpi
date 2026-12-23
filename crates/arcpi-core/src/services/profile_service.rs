@@ -16,6 +16,8 @@ fn parse_permission_mode(raw: &str) -> PermissionMode {
     match raw {
         "accept_edits" => PermissionMode::AcceptEdits,
         "read_only" => PermissionMode::ReadOnly,
+        "auto" => PermissionMode::Auto,
+        "full_access" => PermissionMode::FullAccess,
         _ => PermissionMode::Manual,
     }
 }

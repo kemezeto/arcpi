@@ -218,6 +218,8 @@ fn permission_str(mode: PermissionMode) -> &'static str {
         PermissionMode::Manual => "manual",
         PermissionMode::AcceptEdits => "accept_edits",
         PermissionMode::ReadOnly => "read_only",
+        PermissionMode::Auto => "auto",
+        PermissionMode::FullAccess => "full_access",
     }
 }
 
@@ -226,6 +228,8 @@ fn parse_permission_mode(raw: &str) -> Option<PermissionMode> {
         "manual" => Some(PermissionMode::Manual),
         "accept_edits" => Some(PermissionMode::AcceptEdits),
         "read_only" => Some(PermissionMode::ReadOnly),
+        "auto" => Some(PermissionMode::Auto),
+        "full_access" => Some(PermissionMode::FullAccess),
         _ => None,
     }
 }
@@ -586,10 +590,7 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
             // 未接入的占位标签不再恢复到界面（保持入口与内容一致）。
             if matches!(
                 mode,
-                RightPanelMode::Apps
-                    | RightPanelMode::Artifacts
-                    | RightPanelMode::SideChat
-                    | RightPanelMode::Requests
+                RightPanelMode::Apps | RightPanelMode::Artifacts | RightPanelMode::SideChat
             ) {
                 continue;
             }
@@ -1263,6 +1264,7 @@ mod tests {
         fm.right_panel.tabs = vec![
             RightPanelTab::new(1, RightPanelMode::Apps),
             RightPanelTab::new(2, RightPanelMode::Terminal),
+            RightPanelTab::new(3, RightPanelMode::Requests),
         ];
         fm.right_panel.active_tab_idx = 1;
         let ui = snapshot_ui_state(&fm, 300.0);
@@ -1273,6 +1275,7 @@ mod tests {
         let modes: Vec<RightPanelMode> = fm2.right_panel.tabs.iter().map(|t| t.mode).collect();
         assert!(!modes.contains(&RightPanelMode::Apps));
         assert!(modes.contains(&RightPanelMode::Terminal));
+        assert!(modes.contains(&RightPanelMode::Requests));
     }
 
     #[test]

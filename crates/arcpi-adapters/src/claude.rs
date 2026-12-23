@@ -16,6 +16,8 @@ pub struct ClaudeAdapter {
     tool_diffs: HashMap<String, Option<String>>,
     saw_stream_text_delta: bool,
     session_model: Option<String>,
+    /// 等待宿主审批的工具名与原始 input（用于 `AskUserQuestion` 回传 `updatedInput.answers`）。
+    pending_permission_inputs: HashMap<String, (String, Value)>,
     /// 上一次 `result.modelUsage` 累计快照，用于计算单轮增量。
     session_totals: Option<BTreeMap<String, ModelUsageSnapshot>>,
     /// `--resume` 前从本地 `.jsonl` `cost-state` 读取的基线快照（防止重开后 Token 双倍计数）。
@@ -39,6 +41,8 @@ impl ClaudeAdapter {
             PermissionMode::Manual => "manual",
             PermissionMode::AcceptEdits => "acceptEdits",
             PermissionMode::ReadOnly => "plan",
+            PermissionMode::Auto => "auto",
+            PermissionMode::FullAccess => "bypassPermissions",
         }
     }
 }
@@ -136,8 +140,28 @@ impl ProtocolCodec for ClaudeAdapter {
                     ApprovalDecision::Deny | ApprovalDecision::Cancelled => "deny",
                 };
                 let mut response = json!({ "behavior": behavior });
-                if let Some(msg) = feedback.as_deref().filter(|s| !s.trim().is_empty()) {
-                    response["message"] = Value::String(msg.to_owned());
+                let pending = self.pending_permission_inputs.remove(external_request_id);
+                let mut used_updated_input = false;
+                if behavior == "allow" {
+                    if let (Some((tool_name, input)), Some(feedback)) = (
+                        pending.as_ref(),
+                        feedback.as_deref().filter(|s| !s.trim().is_empty()),
+                    ) {
+                        if tool_name == "AskUserQuestion" || input.get("questions").is_some() {
+                            let answers = parse_question_answers(input, feedback);
+                            if !answers.is_empty() {
+                                let mut updated = input.clone();
+                                updated["answers"] = Value::Object(answers);
+                                response["updatedInput"] = updated;
+                                used_updated_input = true;
+                            }
+                        }
+                    }
+                }
+                if !used_updated_input {
+                    if let Some(msg) = feedback.as_deref().filter(|s| !s.trim().is_empty()) {
+                        response["message"] = Value::String(msg.to_owned());
+                    }
                 }
                 // Claude CLI 2.1 stream-json 控制协议：request_id 嵌在 response 对象内
                 let frame = json!({
@@ -340,6 +364,28 @@ impl ProtocolCodec for ClaudeAdapter {
     }
 }
 
+fn parse_question_answers(input: &Value, feedback: &str) -> serde_json::Map<String, Value> {
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(feedback) {
+        return map.into_iter().collect();
+    }
+    let mut answers = serde_json::Map::new();
+    if let Some(question) = input
+        .get("questions")
+        .and_then(Value::as_array)
+        .and_then(|questions| questions.first())
+        .and_then(|item| item.get("question"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        answers.insert(
+            question.to_owned(),
+            Value::String(feedback.trim().to_owned()),
+        );
+    }
+    answers
+}
+
 impl ClaudeAdapter {
     fn parse_assistant_message(&mut self, val: &Value) -> Vec<AgentEvent> {
         let Some(items) = val.pointer("/message/content").and_then(Value::as_array) else {
@@ -420,7 +466,7 @@ impl ClaudeAdapter {
         out
     }
 
-    fn parse_control_request(&self, val: &Value, raw: &str) -> Vec<AgentEvent> {
+    fn parse_control_request(&mut self, val: &Value, raw: &str) -> Vec<AgentEvent> {
         let Some(request_id) = val.get("request_id").and_then(Value::as_str) else {
             return vec![protocol_warning(raw, "control_request 缺少 request_id")];
         };
@@ -435,6 +481,8 @@ impl ClaudeAdapter {
             .and_then(Value::as_str)
             .unwrap_or("Tool");
         let input = req.get("input").cloned().unwrap_or_else(|| json!({}));
+        self.pending_permission_inputs
+            .insert(request_id.to_owned(), (tool_name.to_owned(), input.clone()));
         let kind = match tool_name {
             "Bash" => ApprovalKind::CommandExec,
             "Write" | "Edit" | "MultiEdit" => ApprovalKind::FileChange,
@@ -581,6 +629,53 @@ mod tests {
         let value: Value = serde_json::from_str(&deny[0]).expect("valid json");
         assert_eq!(value["response"]["response"]["behavior"], "deny");
         assert_eq!(value["response"]["response"]["message"], "不安全");
+    }
+
+    #[test]
+    fn claude_ask_user_question_answers_are_returned_as_updated_input() {
+        let mut adapter = ClaudeAdapter::new();
+        let events = adapter.parse_line(
+            r#"{"type":"control_request","request_id":"q-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"header":"方案","question":"布局？","options":[{"label":"单栏"},{"label":"分屏"}]}]}}}"#,
+        );
+        assert!(matches!(
+            &events[0],
+            AgentEvent::ApprovalRequested { external_request_id, .. } if external_request_id == "q-1"
+        ));
+        let frames = adapter
+            .encode_command(&AgentCommand::RespondApproval {
+                session_id: SessionId::from_raw("s1"),
+                external_request_id: "q-1".to_owned(),
+                decision: ApprovalDecision::AllowOnce,
+                feedback: Some("分屏".to_owned()),
+            })
+            .expect("encode question answer");
+        let value: Value = serde_json::from_str(&frames[0]).expect("valid json");
+        assert_eq!(value["response"]["response"]["behavior"], "allow");
+        assert_eq!(
+            value["response"]["response"]["updatedInput"]["answers"]["布局？"],
+            "分屏"
+        );
+
+        let _ = adapter.parse_line(
+            r#"{"type":"control_request","request_id":"q-2","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"A？","options":[]},{"question":"B？","options":[]}]}}}"#,
+        );
+        let frames = adapter
+            .encode_command(&AgentCommand::RespondApproval {
+                session_id: SessionId::from_raw("s1"),
+                external_request_id: "q-2".to_owned(),
+                decision: ApprovalDecision::AllowOnce,
+                feedback: Some(r#"{"A？":"x","B？":"y"}"#.to_owned()),
+            })
+            .expect("encode multi answers");
+        let value: Value = serde_json::from_str(&frames[0]).expect("valid json");
+        assert_eq!(
+            value["response"]["response"]["updatedInput"]["answers"]["A？"],
+            "x"
+        );
+        assert_eq!(
+            value["response"]["response"]["updatedInput"]["answers"]["B？"],
+            "y"
+        );
     }
 
     #[test]

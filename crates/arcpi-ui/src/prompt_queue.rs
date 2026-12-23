@@ -158,22 +158,22 @@ impl FmState {
         }
         let cloned_items = source.items[..=asst_item_idx].to_vec();
         let agent_label = source.agent_label.clone();
-        let active_tab = self.active_tab();
-        let agent_name = active_tab
+        let source_tab = self.tabs.iter().find(|tab| tab.chat_key() == source_key)?;
+        let agent_name = source_tab
             .agent
             .clone()
             .unwrap_or_else(|| agent_label.clone());
-        let project_name = active_tab
+        let project_name = source_tab
             .path
             .split('/')
             .next()
             .unwrap_or("ArcPi")
             .to_owned();
-        let base_title = active_tab
+        let base_title = source_tab
             .path
             .rsplit('/')
             .next()
-            .unwrap_or(&active_tab.path);
+            .unwrap_or(&source_tab.path);
         let short_base: String = base_title.chars().take(18).collect();
         let new_title = format!("{short_base} (分叉)");
 
