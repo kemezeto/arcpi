@@ -1673,6 +1673,7 @@ impl ArcPiShell {
                 .top_0()
                 .left_0()
                 .size_full()
+                .occlude()
                 .flex()
                 .flex_col()
                 .items_center()
@@ -1683,6 +1684,7 @@ impl ArcPiShell {
                 } else {
                     palette.veil()
                 })
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
