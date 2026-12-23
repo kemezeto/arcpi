@@ -94,6 +94,18 @@ impl Render for ArcPiShell {
             if max_y <= 0.0 {
                 self.chat_scroll_spring.snap_to(0.0);
                 self.chat_scroll_bottom_frames = self.chat_scroll_bottom_frames.saturating_sub(1);
+                if self.chat_snap_bottom_frames > 0 {
+                    // 尚未完成首次布局时请求下一帧继续瞬移到底部，避免等下次交互才跳
+                    self.chat_snap_bottom_frames -= 1;
+                    window.request_animation_frame();
+                }
+            } else if self.chat_snap_bottom_frames > 0 {
+                self.chat_snap_bottom_frames -= 1;
+                self.chat_scroll_spring.snap_to(-max_y);
+                self.chat_scroll.set_offset(point(px(0.0), px(-max_y)));
+                if self.chat_snap_bottom_frames > 0 {
+                    window.request_animation_frame();
+                }
             } else if self.chat_scroll_bottom_frames > 0 {
                 self.chat_scroll_bottom_frames -= 1;
                 if !self.chat_scroll_spring.is_animating() {
