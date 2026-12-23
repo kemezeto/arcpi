@@ -643,9 +643,30 @@ fn clamp_effort_to_info(
         .unwrap_or(current)
 }
 
+/// 模型弹窗随可用窗口尺寸自适应：固定部分约 240px（头部/参数/底栏），其余高度留给模型列表滚动。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ModelMenuMetrics {
+    pub width: f32,
+    pub max_list_height: f32,
+    pub height: f32,
+}
+
+pub(crate) fn model_menu_metrics(viewport_width: f32, available_height: f32) -> ModelMenuMetrics {
+    const FIXED_CHROME: f32 = 240.0;
+    let width = 520.0_f32.min((viewport_width - 20.0).max(320.0));
+    let usable_height = available_height.max(200.0);
+    let max_list_height = (usable_height - FIXED_CHROME).clamp(40.0, 286.0);
+    ModelMenuMetrics {
+        width,
+        max_list_height,
+        height: FIXED_CHROME + max_list_height,
+    }
+}
+
 pub(crate) fn render_model_menu(
     fm: &FmState,
     palette: &FmPalette,
+    metrics: ModelMenuMetrics,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
     let in_active_chat = fm.active_tab().kind == crate::fm_state::TabKind::Workspace
@@ -1181,7 +1202,7 @@ pub(crate) fn render_model_menu(
 
     model_switcher_card(
         ModelSwitcherLayout {
-            width: 520.0,
+            width: metrics.width,
             header: ModelSwitcherHeader {
                 title: SharedString::from(active_agent_title),
                 accent: active_accent,
@@ -1194,7 +1215,7 @@ pub(crate) fn render_model_menu(
             rows,
             controls,
             footer,
-            max_list_height: 286.0,
+            max_list_height: metrics.max_list_height,
         },
         palette,
     )

@@ -300,6 +300,43 @@ impl AppCore {
         Ok(())
     }
 
+    /// 在现有会话上切换 Agent 类型：保留已落盘消息与同一会话 ID，清空旧 Agent 的外部会话 ID，
+    /// 使下一次发送由新 Agent 以继承的对话上下文开启新线程。
+    pub fn switch_session_agent(
+        &mut self,
+        session_id: &SessionId,
+        agent_kind: AgentKind,
+        profile_id: Option<&ProfileId>,
+    ) -> AppResult<()> {
+        let now = now_unix_ms();
+        let updated = if let Some(profile_id) = profile_id {
+            self.conn.execute(
+                "UPDATE sessions SET agent_kind = ?1, profile_id = ?2, external_session_id = NULL, last_error = NULL, updated_at = ?3
+                 WHERE id = ?4 AND deleted_at IS NULL",
+                params![
+                    agent_kind.as_str(),
+                    profile_id.as_str(),
+                    now,
+                    session_id.as_str()
+                ],
+            )
+        } else {
+            self.conn.execute(
+                "UPDATE sessions SET agent_kind = ?1, external_session_id = NULL, last_error = NULL, updated_at = ?2
+                 WHERE id = ?3 AND deleted_at IS NULL",
+                params![agent_kind.as_str(), now, session_id.as_str()],
+            )
+        }
+        .map_err(|e| db_err("切换会话 Agent 失败", e))?;
+        if updated == 0 {
+            return Err(AppError::new(
+                AppErrorCode::SessionStatusInvalid,
+                "会话不存在或已删除",
+            ));
+        }
+        Ok(())
+    }
+
     /// 软删除会话（保留行以支持撤销恢复）。
     pub fn soft_delete_session(&mut self, session_id: &SessionId) -> AppResult<()> {
         self.conn
@@ -435,6 +472,60 @@ mod tests {
             .expect("get")
             .expect("session persisted");
         assert_eq!(reloaded.cwd, wsl_cwd);
+    }
+
+    #[test]
+    fn switch_session_agent_preserves_messages_and_clears_external_id() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = std::env::current_dir()
+            .expect("cwd")
+            .to_string_lossy()
+            .into_owned();
+        let space = core
+            .create_space("arcpi", &cwd, "#6366f1", None)
+            .expect("space");
+        let claude = core
+            .create_profile(
+                AgentKind::Claude,
+                "Claude",
+                "claude",
+                None,
+                PermissionMode::Manual,
+                vec![],
+            )
+            .expect("claude profile");
+        let codex = core
+            .create_profile(
+                AgentKind::Codex,
+                "Codex",
+                "codex",
+                None,
+                PermissionMode::Manual,
+                vec![],
+            )
+            .expect("codex profile");
+        let session = core
+            .create_session(&space.id, &claude.id, "继承对话", &cwd)
+            .expect("session");
+        core.append_user_message(&session.id, "u1", "第一轮")
+            .expect("append user");
+        core.set_session_external_id(&session.id, "claude-ext-id")
+            .expect("set external id");
+
+        core.switch_session_agent(&session.id, AgentKind::Codex, Some(&codex.id))
+            .expect("switch agent");
+        let reloaded = core
+            .get_session(&session.id)
+            .expect("get")
+            .expect("session exists");
+        assert_eq!(reloaded.agent_kind, AgentKind::Codex);
+        assert_eq!(reloaded.profile_id, codex.id);
+        assert!(reloaded.external_session_id.is_none());
+        let messages = core
+            .list_messages_page(&session.id, None, 20)
+            .expect("messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "第一轮");
     }
 
     #[test]

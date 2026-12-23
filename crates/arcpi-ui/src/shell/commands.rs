@@ -1105,43 +1105,130 @@ impl ArcPiShell {
         }
     }
 
-    /// 模型弹窗左侧 Agent 栏：当前会话已绑定 Agent，切换 Agent 时新建对应 Agent 的对话草稿，
-    /// 保留原会话标签并让模型弹窗继续显示新 Agent 的实时模型列表。
+    /// 模型弹窗左侧 Agent 栏：在现有会话内直接切换 Agent，保留同一会话与全部历史消息；
+    /// 停止旧 Agent 进程、清除旧外部会话 ID，并在下一次发送时为继承对话注入交接上下文。
     pub(crate) fn switch_agent_from_picker(&mut self, agent_key: &str, cx: &mut Context<Self>) {
         let in_active_chat = self.fm.active_tab().kind == crate::fm_state::TabKind::Workspace
             && self.fm.active_tab().agent.is_some();
         if !in_active_chat {
             return;
         }
-        let project_id = self.fm.active_project_path().and_then(|path| {
-            self.fm
-                .host_projects
-                .iter()
-                .find(|project| !project.archived && project.path == path)
-                .map(|project| project.id)
-        });
-        let overlay = self.fm.overlay.clone();
-        let menu_anchor = self.fm.menu_anchor;
-        self.fm.open_new_chat_tab(project_id);
-        self.fm.new_chat.agent = agent_key.to_owned();
-        self.fm.new_chat.model_explicit = false;
-        self.fm.new_chat.profile_id = None;
-        let cached = match agent_key {
-            "Codex" => &self.fm.codex_models,
-            "Pi" => &self.fm.pi_models,
-            _ => &self.fm.claude_models,
+        let tab_key = self.fm.active_tab().chat_key().to_owned();
+        let Some(thread) = self.fm.chat_threads.get(&tab_key) else {
+            return;
         };
-        self.fm.new_chat.model_name = cached
+        let old_label = thread.agent_label.clone();
+        let lower = old_label.to_ascii_lowercase();
+        let same_agent = match agent_key {
+            "Claude" => lower.contains("claude"),
+            "Codex" => lower.contains("codex"),
+            "Pi" => lower.contains("pi"),
+            _ => lower == agent_key.to_ascii_lowercase(),
+        };
+        if same_agent {
+            return;
+        }
+        if thread.is_streaming {
+            self.fm.toast = Some(ToastNotice {
+                message: "当前回复仍在生成，请等待完成后再切换 Agent".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        }
+        let Some(session_id) = self.fm.active_thread_db_session(&tab_key) else {
+            self.fm.toast = Some(ToastNotice {
+                message: "缺少本地会话记录，无法切换 Agent".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        };
+        let kind = match agent_key {
+            "Codex" => AgentKind::Codex,
+            "Pi" => AgentKind::Pi,
+            _ => AgentKind::Claude,
+        };
+        let target_profile = self
+            .fm
+            .profiles
             .iter()
-            .find(|model| model.value.eq_ignore_ascii_case("default"))
-            .or_else(|| cached.first())
-            .map(|model| model.value.clone())
-            .unwrap_or_else(|| "default".to_owned());
-        self.fm.new_chat.focused = false;
-        self.fm.overlay = overlay;
-        self.fm.menu_anchor = menu_anchor;
+            .find(|profile| profile.kind == kind)
+            .map(|profile| profile.id.clone());
+        if let Err(err) = self
+            .core
+            .switch_session_agent(&session_id, kind, target_profile.as_ref())
+        {
+            self.fm.toast = Some(ToastNotice {
+                message: format!("切换 Agent 失败：{}", err.message),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        }
+        if let Some(old_session_id) = self.live_sessions.remove(&tab_key) {
+            self.runtime.stop_session(&old_session_id);
+            self.session_to_tab.remove(&old_session_id);
+        }
+        let mut synced_telemetry = None;
+        if let Some(thread) = self.fm.chat_threads.get_mut(&tab_key) {
+            thread.set_agent_label(agent_key);
+            thread.is_live = false;
+            thread.is_streaming = false;
+            thread.live_phase = crate::fm_state::LivePhase::Idle;
+            thread.live_status_hint.clear();
+            thread.stream_started_at = None;
+            thread.external_session_id = None;
+            thread.pending_approvals.clear();
+            thread.last_error = None;
+            thread.model_catalog.clear();
+            thread.config_model = None;
+            thread.config_permission = None;
+            thread.fast_mode_state = None;
+            thread.claude_code_version = None;
+            thread.telemetry.live_model = None;
+            synced_telemetry = Some(thread.telemetry.clone());
+        }
+        if let Some(telemetry) = synced_telemetry {
+            self.fm
+                .telemetry_snapshots
+                .insert(tab_key.clone(), telemetry);
+        }
+        self.fm.set_session_launch_snapshot(
+            &tab_key,
+            crate::fm_state::SessionLaunchSnapshot {
+                profile_id: None,
+                model: None,
+                permission: Some(PermissionMode::Manual),
+                effort: None,
+                fast_mode: Some(false),
+                ultracode: Some(false),
+            },
+        );
+        let active_idx = self
+            .fm
+            .active_tab_idx
+            .min(self.fm.tabs.len().saturating_sub(1));
+        if let Some(tab) = self.fm.tabs.get_mut(active_idx) {
+            tab.agent = Some(agent_key.to_owned());
+        }
+        for project in &mut self.fm.host_projects {
+            for session in &mut project.sessions {
+                if session.db_session_id.as_ref() == Some(&session_id) {
+                    session.agent = match kind {
+                        AgentKind::Claude => "Claude Code",
+                        AgentKind::Codex => "Codex",
+                        AgentKind::Pi => "Pi",
+                    }
+                    .to_owned();
+                }
+            }
+        }
+        self.fm
+            .pending_agent_handoff
+            .insert(tab_key, old_label.clone());
         self.fm.toast = Some(ToastNotice {
-            message: format!("已新建 {agent_key} 对话，请选择模型"),
+            message: format!("已将会话切换到 {agent_key}，保留现有对话并继承上下文"),
             can_undo: false,
         });
         cx.notify();
@@ -1383,6 +1470,250 @@ impl ArcPiShell {
             can_undo: false,
         });
         cx.notify();
+    }
+    pub(crate) fn dispatch_live_agent_message(
+        &mut self,
+        tab_key: String,
+        project_dir: PathBuf,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session_id) = self.fm.active_thread_db_session(&tab_key) else {
+            self.fm
+                .record_live_error(&tab_key, "缺少本地会话记录，无法发送".to_owned());
+            return;
+        };
+
+        let handoff_from = self.fm.pending_agent_handoff.get(&tab_key).cloned();
+        let thread_has_external_id = self
+            .fm
+            .chat_threads
+            .get(&tab_key)
+            .and_then(|thread| thread.external_session_id.as_deref())
+            .is_some_and(|id| !id.trim().is_empty());
+        let session_has_external_id = self
+            .core
+            .get_session(&session_id)
+            .ok()
+            .flatten()
+            .is_some_and(|session| session.external_session_id.is_some());
+        let handoff_prompt = if self.live_sessions.contains_key(&tab_key)
+            || thread_has_external_id
+            || session_has_external_id
+        {
+            None
+        } else {
+            let history: Vec<(String, String)> = self
+                .core
+                .list_messages_page(&session_id, None, 40)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|message| message.role == "user" || message.role == "assistant")
+                .map(|message| (message.role, message.content))
+                .collect();
+            let to_agent = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .map(|thread| thread.agent_label.clone())
+                .unwrap_or_default();
+            let from_agent = handoff_from.as_deref().unwrap_or("先前 Agent");
+            crate::chat_text::build_handoff_prompt(from_agent, &to_agent, &history, &prompt)
+        };
+
+        // 先落库用户消息并推进状态机（client_msg_id 用 UUIDv7，避免重启后计数冲突）
+        let client_msg_id = MessageId::new_v7().to_string();
+        if let Err(err) =
+            self.live_store
+                .prepare_turn(&mut self.core, &session_id, &client_msg_id, &prompt)
+        {
+            self.fm
+                .record_live_error(&tab_key, format!("写入会话消息失败：{}", err.message));
+            return;
+        }
+
+        if !self.live_sessions.contains_key(&tab_key) {
+            let session_record = self.core.get_session(&session_id).ok().flatten();
+            let kind = session_record
+                .as_ref()
+                .map(|session| session.agent_kind)
+                .unwrap_or_else(|| {
+                    agent_kind_from_label(self.fm.active_tab().agent.as_deref().unwrap_or("Claude"))
+                });
+            let launch = self.fm.chat_threads.get(&tab_key).map(|thread| {
+                (
+                    thread.launch_profile_id.clone(),
+                    thread.launch_model.clone(),
+                    thread.launch_permission,
+                )
+            });
+            let persisted_snapshot = self.fm.launch_snapshots.get(&tab_key).cloned();
+            let launch_profile_id = launch
+                .as_ref()
+                .and_then(|(id, _, _)| id.clone())
+                .or_else(|| {
+                    persisted_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.profile_id.clone())
+                })
+                .or_else(|| {
+                    session_record
+                        .as_ref()
+                        .map(|session| session.profile_id.clone())
+                });
+            let profile = launch_profile_id
+                .as_ref()
+                .and_then(|id| self.core.get_profile(id).ok().flatten())
+                .filter(|profile| profile.kind == kind);
+            let resume_id = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .and_then(|t| t.external_session_id.clone())
+                .or_else(|| {
+                    session_record
+                        .as_ref()
+                        .and_then(|session| session.external_session_id.clone())
+                });
+            let executable = profile
+                .as_ref()
+                .map(|p| p.executable.trim().to_owned())
+                .filter(|executable| !executable.is_empty())
+                .unwrap_or_else(|| agent_executable_default(kind).to_owned());
+            let snapshot_model = launch
+                .as_ref()
+                .and_then(|(_, model, _)| model.clone())
+                .or_else(|| {
+                    persisted_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.model.clone())
+                });
+            let model = snapshot_model
+                .filter(|model| !model.trim().is_empty())
+                .or_else(|| {
+                    profile
+                        .as_ref()
+                        .and_then(|p| p.default_model.clone())
+                        .filter(|model| !model.trim().is_empty())
+                })
+                .or_else(|| {
+                    if self.fm.new_chat.model_explicit {
+                        match kind {
+                            AgentKind::Claude => {
+                                real_claude_model_arg(&self.fm.new_chat.model_name)
+                            }
+                            _ => {
+                                let trimmed = self.fm.new_chat.model_name.trim();
+                                (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("default"))
+                                    .then(|| trimmed.to_owned())
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                });
+            let permission_mode = launch
+                .as_ref()
+                .and_then(|(_, _, permission)| *permission)
+                .or_else(|| persisted_snapshot.as_ref().and_then(|s| s.permission))
+                .or_else(|| profile.as_ref().map(|p| p.permission_mode))
+                .unwrap_or_else(|| commands::map_approval_to_permission(self.fm.new_chat.approval));
+            let effort = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .and_then(|thread| thread.launch_effort.clone())
+                .or_else(|| {
+                    persisted_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.effort.clone())
+                });
+            let fast_mode = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .and_then(|thread| thread.launch_fast_mode)
+                .or_else(|| {
+                    persisted_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.fast_mode)
+                });
+            let ultracode = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .and_then(|thread| thread.launch_ultracode)
+                .or_else(|| {
+                    persisted_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.ultracode)
+                });
+            let extra_args = profile
+                .as_ref()
+                .map(|p| p.extra_args.clone())
+                .unwrap_or_default();
+            let start_cmd = AgentCommand::StartSession {
+                session_id: session_id.clone(),
+                cwd: project_dir,
+                executable,
+                model,
+                permission_mode,
+                extra_args,
+                resume_external_id: resume_id,
+                effort,
+                fast_mode,
+                ultracode,
+            };
+            let label = agent_display_label(kind);
+            if let Err(err) = self.runtime.ensure_started(kind, &start_cmd) {
+                let message = format!("启动 {label} 失败：{}", err.message);
+                self.fm.record_live_error(&tab_key, message.clone());
+                if let Err(persist_err) =
+                    self.live_store
+                        .fail_session(&mut self.core, &session_id, &message)
+                {
+                    tracing::warn!(
+                        error = %persist_err.message,
+                        "persist agent start failure failed"
+                    );
+                }
+                return;
+            }
+            self.live_sessions
+                .insert(tab_key.clone(), session_id.clone());
+            self.session_to_tab
+                .insert(session_id.clone(), tab_key.clone());
+        }
+
+        let had_handoff = handoff_prompt.is_some();
+        let outgoing_text = handoff_prompt.unwrap_or_else(|| prompt.clone());
+        let msg_cmd = AgentCommand::SendUserMessage {
+            session_id: session_id.clone(),
+            client_msg_id,
+            text: outgoing_text,
+            streaming_behavior: None,
+        };
+        if let Err(err) = self.runtime.send_command(&session_id, msg_cmd) {
+            let message = format!("发送消息给 Agent 失败：{}", err.message);
+            self.fm.record_live_error(&tab_key, message.clone());
+            self.runtime.stop_session(&session_id);
+            self.live_sessions.remove(&tab_key);
+            self.session_to_tab.remove(&session_id);
+            if let Err(persist_err) =
+                self.live_store
+                    .fail_session(&mut self.core, &session_id, &message)
+            {
+                tracing::warn!(
+                    error = %persist_err.message,
+                    "persist claude send failure failed"
+                );
+            }
+            return;
+        }
+        if had_handoff {
+            self.fm.pending_agent_handoff.remove(&tab_key);
+        }
+        self.ensure_runtime_poller(cx);
     }
 }
 

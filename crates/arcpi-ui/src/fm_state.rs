@@ -1910,6 +1910,8 @@ pub struct FmState {
     pub launch_snapshots: HashMap<String, SessionLaunchSnapshot>,
     /// 按线程键保存的真实会话计量（模型/速度/上下文），随 ui_state 持久化。
     pub telemetry_snapshots: HashMap<String, SessionTelemetry>,
+    /// 会话内切换 Agent 后待继承的上一 Agent 显示名（线程键 -> 来源 Agent），下一次发送时注入交接上下文。
+    pub pending_agent_handoff: HashMap<String, String>,
 }
 
 #[derive(Clone)]

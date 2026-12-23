@@ -92,6 +92,57 @@ pub fn active_approval_label(thread: &ChatThread, fallback: &str) -> String {
         .to_owned()
 }
 
+/// 组装会话内切换 Agent 后的首条消息：把继承的历史对话作为上下文前缀交给新 Agent，
+/// 用户界面仍只显示用户输入的本轮原文。
+pub fn build_handoff_prompt(
+    from_agent: &str,
+    to_agent: &str,
+    history: &[(String, String)],
+    prompt: &str,
+) -> Option<String> {
+    const PER_MESSAGE_LIMIT: usize = 4000;
+    const TOTAL_LIMIT: usize = 12000;
+    let mut transcript = String::new();
+    for (role, content) in history {
+        let content = content.trim();
+        if content.is_empty() {
+            continue;
+        }
+        let role_label = if role.eq_ignore_ascii_case("user") {
+            "用户"
+        } else if role.eq_ignore_ascii_case("assistant") {
+            "助手"
+        } else {
+            continue;
+        };
+        let mut snippet: String = content.chars().take(PER_MESSAGE_LIMIT).collect();
+        if content.chars().count() > PER_MESSAGE_LIMIT {
+            snippet.push('…');
+        }
+        transcript.push_str(role_label);
+        transcript.push('：');
+        transcript.push_str(&snippet);
+        transcript.push_str("\n\n");
+    }
+    if transcript.trim().is_empty() {
+        return None;
+    }
+    if transcript.chars().count() > TOTAL_LIMIT {
+        let tail: String = transcript
+            .chars()
+            .rev()
+            .take(TOTAL_LIMIT)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        transcript = tail;
+    }
+    Some(format!(
+        "[对话交接] 本会话已从 {from_agent} 切换到 {to_agent}。以下是继承的历史对话，请将其作为上下文继续，不要复述历史，直接回应用户的最新消息。\n\n{transcript}[当前用户消息]\n{prompt}"
+    ))
+}
+
 /// 按字符边界截断长回复的多段内容，超出部分以省略号结尾。
 pub fn truncate_parts_for_display(
     parts: &[(bool, String)],
@@ -158,5 +209,22 @@ mod tests {
             active_model_label(&thread, "fallback"),
             "Default (recommended)"
         );
+    }
+
+    #[test]
+    fn handoff_prompt_includes_history_and_latest_message() {
+        let history = vec![
+            ("user".to_owned(), "帮我检查构建".to_owned()),
+            ("assistant".to_owned(), "构建已通过".to_owned()),
+            ("tool".to_owned(), "ignored".to_owned()),
+        ];
+        let prompt = build_handoff_prompt("Claude Code", "Codex", &history, "继续修复测试")
+            .expect("handoff prompt");
+        assert!(prompt.contains("从 Claude Code 切换到 Codex"));
+        assert!(prompt.contains("用户：帮我检查构建"));
+        assert!(prompt.contains("助手：构建已通过"));
+        assert!(!prompt.contains("ignored"));
+        assert!(prompt.ends_with("[当前用户消息]\n继续修复测试"));
+        assert!(build_handoff_prompt("Claude Code", "Codex", &[], "hi").is_none());
     }
 }

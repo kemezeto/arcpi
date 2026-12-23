@@ -2,21 +2,21 @@ use std::process::Command;
 
 use arcpi_contract::{AppError, AppErrorCode, AppResult};
 
-use crate::process::resolve_executable;
+use crate::process::resolve_command;
 
 /// 安全检测 Agent 可执行文件版本（AC-02-1 / AC-02-2），数组传参无 shell 拼接。
 pub fn probe_executable_version(executable: &str) -> AppResult<String> {
-    let exec = resolve_executable(executable);
-    if exec.is_empty() {
+    if executable.trim().is_empty() {
         return Err(AppError::new(
             AppErrorCode::ProfileExecNotFound,
             "未找到可执行文件：路径为空",
         ));
     }
+    let (exec, args) = resolve_command(executable, &["--version".to_owned()]);
 
     let mut command = Command::new(&exec);
     command
-        .args(["--version"])
+        .args(&args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());

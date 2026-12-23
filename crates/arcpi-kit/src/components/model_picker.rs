@@ -375,6 +375,7 @@ pub fn model_switcher_card(layout: ModelSwitcherLayout, palette: &FmPalette) -> 
         .shadow(palette.elev_menu())
         .flex()
         .overflow_hidden()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         // 左侧 Agent 图标轨道
         .child(
             div()
@@ -479,7 +480,7 @@ pub fn model_switcher_card(layout: ModelSwitcherLayout, palette: &FmPalette) -> 
                     div()
                         .px(px(S_6))
                         .py(px(S_6))
-                        .min_h(px(112.0))
+                        .min_h(px(layout.max_list_height.min(112.0)))
                         .max_h(px(layout.max_list_height))
                         .id("nc-model-list")
                         .overflow_y_scroll()
