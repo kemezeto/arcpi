@@ -347,7 +347,10 @@ impl ArcPiShell {
             session_to_tab: HashMap::new(),
             runtime_poll_active: false,
             focus_handle,
-            theme: ArkeTheme::from_mode(mode),
+            theme: match mode {
+                ThemeMode::Dark => ArkeTheme::Dark,
+                ThemeMode::Light => ArkeTheme::Light,
+            },
             fm,
             chat_scroll: ScrollHandle::new(),
             chat_scroll_spring: SpringValue::new(0.0, SpringSpec::SCROLL),
@@ -672,7 +675,11 @@ impl ArcPiShell {
 
     fn set_arke_theme(&mut self, next: ArkeTheme, cx: &mut Context<Self>) {
         self.theme = next;
-        let _ = self.core.set_theme(next.to_mode());
+        let mode = match next {
+            ArkeTheme::Light => ThemeMode::Light,
+            ArkeTheme::Dark | ArkeTheme::Gray => ThemeMode::Dark,
+        };
+        let _ = self.core.set_theme(mode);
         cx.notify();
     }
 

@@ -189,11 +189,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "arcpi-kit"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+]
+
+[[package]]
 name = "arcpi-ui"
 version = "0.1.0"
 dependencies = [
  "arcpi-contract",
  "arcpi-core",
+ "arcpi-kit",
  "gpui",
  "serde",
  "serde_json",

@@ -1,6 +1,13 @@
-use arcpi_core::ThemeMode;
 use gpui::{point, px, rgb, rgba, BoxShadow, FontFeatures, FontWeight, Hsla, Rgba, Styled};
 use std::sync::{Arc, OnceLock};
+
+/// 组件库内置的明暗极性枚举（与业务层持久化模型解耦）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KitThemeMode {
+    Light,
+    #[default]
+    Dark,
+}
 
 // --- Arke Typography (from arke-ui-src/theme.rs) ---
 
@@ -158,17 +165,17 @@ impl ArkeTheme {
         }
     }
 
-    pub fn from_mode(mode: ThemeMode) -> Self {
+    pub fn from_mode(mode: KitThemeMode) -> Self {
         match mode {
-            ThemeMode::Dark => Self::Dark,
-            ThemeMode::Light => Self::Light,
+            KitThemeMode::Dark => Self::Dark,
+            KitThemeMode::Light => Self::Light,
         }
     }
 
-    pub fn to_mode(self) -> ThemeMode {
+    pub fn to_mode(self) -> KitThemeMode {
         match self {
-            Self::Light => ThemeMode::Light,
-            Self::Dark | Self::Gray => ThemeMode::Dark,
+            Self::Light => KitThemeMode::Light,
+            Self::Dark | Self::Gray => KitThemeMode::Dark,
         }
     }
 
@@ -272,7 +279,7 @@ pub struct FmPalette {
 }
 
 impl FmPalette {
-    pub fn for_theme(mode: ThemeMode) -> Self {
+    pub fn for_theme(mode: KitThemeMode) -> Self {
         Self::for_arke_theme(ArkeTheme::from_mode(mode))
     }
 

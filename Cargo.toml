@@ -4,6 +4,7 @@ members = [
   "crates/arcpi-contract",
   "crates/arcpi-core",
   "crates/arcpi-adapters",
+  "crates/arcpi-kit",
   "crates/arcpi-ui",
   "crates/arcpi-app",
 ]
@@ -17,6 +18,7 @@ license = "AGPL-3.0-only"
 arcpi-contract = { path = "crates/arcpi-contract" }
 arcpi-core = { path = "crates/arcpi-core" }
 arcpi-adapters = { path = "crates/arcpi-adapters" }
+arcpi-kit = { path = "crates/arcpi-kit" }
 arcpi-ui = { path = "crates/arcpi-ui" }
 
 serde = { version = "1.0", features = ["derive"] }

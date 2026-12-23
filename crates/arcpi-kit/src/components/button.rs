@@ -1,0 +1,248 @@
+//! 基础按钮、图标按钮与图标着色辅助。
+
+use super::*;
+
+/// 渲染指定尺寸与颜色的按需 Lucide 矢量图标（`stroke-width="1.5"`）。
+pub fn icon(glyph: LucideIcon, size_px: f32, color: Rgba) -> impl IntoElement {
+    lucide(glyph).size(px(size_px)).text_color(color)
+}
+
+/// Arke 按钮变体（对齐 `arke-ui-src/components/button.rs`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonVariant {
+    Primary,
+    #[default]
+    Standard,
+    Subtle,
+    Quiet,
+    QuietDanger,
+    Danger,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonSize {
+    #[default]
+    Small,
+    Regular,
+}
+
+/// 图标按钮的无障碍语义标签（避免仅图标按钮对读屏不可理解）。
+pub fn icon_aria_label(glyph: LucideIcon) -> &'static str {
+    match glyph {
+        LucideIcon::Archive => "归档",
+        LucideIcon::ArrowUp => "向上",
+        LucideIcon::ArrowUpDown => "排序或 Git",
+        LucideIcon::Bell => "通知",
+        LucideIcon::Bot => "Agent",
+        LucideIcon::Brain => "记忆",
+        LucideIcon::ChartColumn => "统计",
+        LucideIcon::ChevronDown => "展开",
+        LucideIcon::ChevronRight => "下一级",
+        LucideIcon::ChevronUp => "收起",
+        LucideIcon::ClipboardPaste => "剪贴板",
+        LucideIcon::Columns2 => "双栏",
+        LucideIcon::Columns3 => "多栏",
+        LucideIcon::Cpu => "智能体",
+        LucideIcon::Ellipsis => "更多",
+        LucideIcon::FileText => "文件",
+        LucideIcon::Folder => "文件夹",
+        LucideIcon::FolderCode => "项目",
+        LucideIcon::FolderPlus => "新建文件夹",
+        LucideIcon::Globe => "网页",
+        LucideIcon::GripVertical => "拖动排序",
+        LucideIcon::HardDrive => "磁盘",
+        LucideIcon::House => "主页",
+        LucideIcon::Info => "信息",
+        LucideIcon::KeyRound => "密钥",
+        LucideIcon::Keyboard => "键盘",
+        LucideIcon::Laptop => "本机",
+        LucideIcon::LayoutGrid => "网格",
+        LucideIcon::LayoutList => "平铺",
+        LucideIcon::List => "列表",
+        LucideIcon::MessageSquare => "消息",
+        LucideIcon::Minus => "最小化",
+        LucideIcon::Moon => "深色主题",
+        LucideIcon::Palette => "外观",
+        LucideIcon::PanelLeft => "侧栏",
+        LucideIcon::PanelRight => "右侧面板",
+        LucideIcon::Pencil => "编辑",
+        LucideIcon::Pin => "置顶",
+        LucideIcon::Plus => "新增",
+        LucideIcon::Radio => "远程",
+        LucideIcon::RefreshCw => "刷新",
+        LucideIcon::Search => "搜索",
+        LucideIcon::Settings => "设置",
+        LucideIcon::Shield => "权限",
+        LucideIcon::Square => "最大化",
+        LucideIcon::SquareCheck => "已选择",
+        LucideIcon::Star => "收藏",
+        LucideIcon::Sun => "浅色主题",
+        LucideIcon::Terminal => "终端",
+        LucideIcon::TextAlignJustify => "紧凑列表",
+        LucideIcon::Trash => "删除",
+        LucideIcon::Undo2 => "撤销",
+        LucideIcon::User => "账号",
+        LucideIcon::Wrench => "工具",
+        LucideIcon::X => "关闭",
+    }
+}
+
+/// Arke 文本按钮（可选前置 Lucide 图标）。
+pub fn button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    lead: Option<LucideIcon>,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    palette: &FmPalette,
+) -> Stateful<Div> {
+    let (h, fs, icon_sz, radius, pad_x) = match (variant, size) {
+        (ButtonVariant::Subtle, _) => (H_CTL_XS, FS_12, ICON_SM, R_4, S_6),
+        (_, ButtonSize::Small) => (H_CTL_SM, FS_12, ICON, R_8, S_8),
+        (_, ButtonSize::Regular) => (H_CTL, FS_14, ICON, R_8, S_12),
+    };
+
+    let (bg, fg, border_c, hover_bg, hover_fg) = match variant {
+        ButtonVariant::Primary => (
+            palette.signal(),
+            palette.on_accent,
+            palette.signal(),
+            palette.signal(),
+            palette.on_accent,
+        ),
+        ButtonVariant::Danger => (
+            palette.danger,
+            palette.on_accent,
+            palette.danger,
+            palette.danger,
+            palette.on_accent,
+        ),
+        ButtonVariant::Standard => (
+            palette.card(),
+            palette.text(),
+            palette.line_strong(),
+            palette.wash_strong(),
+            palette.text(),
+        ),
+        ButtonVariant::Subtle => (
+            palette.clear().into(),
+            palette.text_muted(),
+            palette.clear().into(),
+            palette.wash_strong(),
+            palette.text(),
+        ),
+        ButtonVariant::Quiet => (
+            palette.clear().into(),
+            palette.text_muted(),
+            palette.clear().into(),
+            palette.wash(),
+            palette.text(),
+        ),
+        ButtonVariant::QuietDanger => (
+            palette.clear().into(),
+            palette.text_muted(),
+            palette.clear().into(),
+            palette.danger_wash(false),
+            palette.danger,
+        ),
+    };
+
+    let active_bg = match variant {
+        ButtonVariant::Primary => palette.signal(),
+        ButtonVariant::Danger => palette.danger,
+        ButtonVariant::QuietDanger => palette.danger_wash(true),
+        _ => palette.wash_strong(),
+    };
+
+    let label: SharedString = label.into();
+    let aria = label.clone();
+    div()
+        .id(id.into())
+        .role(gpui::Role::Button)
+        .aria_label(aria)
+        .h(px(h))
+        .px(px(pad_x))
+        .rounded(px(radius))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(S_6))
+        .bg(bg)
+        .border_1()
+        .border_color(border_c)
+        .text_size(px(fs))
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .active(move |s| s.bg(active_bg))
+        .when_some(lead, |el, glyph| el.child(icon(glyph, icon_sz, fg)))
+        .child(label)
+}
+
+/// Arke 纯图标按钮尺寸（对齐 `arke-ui-src/components/icon_button.rs`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IconButtonSize {
+    Small,
+    Compact,
+    Medium,
+    #[default]
+    Large,
+}
+
+impl IconButtonSize {
+    pub fn metrics(self) -> (f32, f32, f32) {
+        match self {
+            Self::Small => (S_20, R_4, ICON_SM),
+            Self::Compact => (H_CTL_XS, R_4, ICON),
+            Self::Medium => (H_CTL_SM, R_8, ICON),
+            Self::Large => (H_CTL, R_8, ICON),
+        }
+    }
+}
+
+/// Arke 纯图标按钮（悬停使用 wash / wash_strong，选中态保留底色并点亮图标）。
+pub fn icon_button(
+    id: impl Into<SharedString>,
+    glyph: LucideIcon,
+    size: IconButtonSize,
+    selected: bool,
+    quiet: bool,
+    palette: &FmPalette,
+) -> Stateful<Div> {
+    let (side, radius, icon_sz) = size.metrics();
+    let fg = if selected {
+        palette.text()
+    } else {
+        palette.text_muted()
+    };
+    let hover_bg = if quiet {
+        palette.wash()
+    } else {
+        palette.wash_strong()
+    };
+    let active_bg = palette.wash_strong();
+    let text_hi = palette.text();
+
+    div()
+        .id(id.into())
+        .role(gpui::Role::Button)
+        .aria_label(icon_aria_label(glyph))
+        .aria_selected(selected)
+        .size(px(side))
+        .rounded(px(radius))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .bg(if selected {
+            palette.wash_strong()
+        } else {
+            palette.clear().into()
+        })
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg).text_color(text_hi))
+        .active(move |s| s.bg(active_bg))
+        .child(icon(glyph, icon_sz, fg))
+}

@@ -5,8 +5,15 @@ use std::rc::Rc;
 use gpui::{canvas, div, point, prelude::*, px, Context, Font, SharedString, TextRun, Window};
 
 use crate::components::blinking_caret;
-use crate::shell::ArcPiShell;
 use crate::theme::{FmPalette, FS_14, H_CTL, R_8, S_12};
+
+/// `TextFieldState::render_box*` 所需的宿主视图最小回调接口（解耦具体业务 Shell）。
+pub trait TextFieldHost: 'static {
+    fn clear_text_menu(&mut self);
+    fn focus_text_field(&mut self, focus_idx: usize);
+    fn active_text_field_mut(&mut self) -> Option<&mut TextFieldState>;
+    fn open_text_menu(&mut self, x: f32, y: f32);
+}
 
 /// 将 UTF-16 偏移（Windows IME / TSF 坐标系）安全换算为 UTF-8 字节偏移。
 pub fn utf16_to_utf8_offset(text: &str, utf16_offset: usize) -> usize {
@@ -42,17 +49,17 @@ pub fn utf16_range_to_utf8(text: &str, range_utf16: Range<usize>) -> Range<usize
 
 /// 文本输入区域布局信息（窗口逻辑像素，由渲染时 canvas 回填）。
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct FieldLayout {
-    pub(crate) left: f32,
-    pub(crate) top: f32,
-    pub(crate) width: f32,
-    pub(crate) height: f32,
-    pub(crate) font_size: f32,
-    pub(crate) line_height: f32,
-    pub(crate) scroll_x: f32,
+pub struct FieldLayout {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+    pub font_size: f32,
+    pub line_height: f32,
+    pub scroll_x: f32,
 }
 
-pub(crate) fn line_height_for(font_size: f32) -> f32 {
+pub fn line_height_for(font_size: f32) -> f32 {
     (font_size * 1.45).round()
 }
 
@@ -73,7 +80,7 @@ fn sanitize_text(raw: &str, multiline: bool) -> String {
     }
 }
 
-pub(crate) fn clamp_boundary(text: &str, idx: usize) -> usize {
+pub fn clamp_boundary(text: &str, idx: usize) -> usize {
     let mut i = idx.min(text.len());
     while i > 0 && !text.is_char_boundary(i) {
         i -= 1;
@@ -559,7 +566,7 @@ pub struct TextFieldState {
     pub dragging: bool,
     pub multiline: bool,
     pub max_chars: Option<usize>,
-    pub(crate) layout: Rc<Cell<Option<FieldLayout>>>,
+    pub layout: Rc<Cell<Option<FieldLayout>>>,
     ime_caret: Rc<Cell<Option<[f32; 4]>>>,
     undo_stack: Vec<TextSnapshot>,
     redo_stack: Vec<TextSnapshot>,
@@ -727,7 +734,7 @@ impl TextFieldState {
         }
     }
 
-    pub(crate) fn selection_bytes(&self) -> Range<usize> {
+    pub fn selection_bytes(&self) -> Range<usize> {
         let start = clamp_boundary(&self.value, self.anchor.min(self.cursor));
         let end = clamp_boundary(&self.value, self.anchor.max(self.cursor));
         start..end
@@ -954,12 +961,12 @@ impl TextFieldState {
         }
     }
 
-    pub(crate) fn logical_line_start(&self, byte: usize) -> usize {
+    pub fn logical_line_start(&self, byte: usize) -> usize {
         let byte = clamp_boundary(&self.value, byte);
         self.value[..byte].rfind('\n').map(|i| i + 1).unwrap_or(0)
     }
 
-    pub(crate) fn logical_line_end(&self, byte: usize) -> usize {
+    pub fn logical_line_end(&self, byte: usize) -> usize {
         let byte = clamp_boundary(&self.value, byte);
         self.value[byte..]
             .find('\n')
@@ -1252,11 +1259,11 @@ impl TextFieldState {
         }
     }
 
-    pub(crate) fn layout_cell(&self) -> Rc<Cell<Option<FieldLayout>>> {
+    pub fn layout_cell(&self) -> Rc<Cell<Option<FieldLayout>>> {
         Rc::clone(&self.layout)
     }
 
-    pub(crate) fn prepare_layout(&self, font_size: f32) {
+    pub fn prepare_layout(&self, font_size: f32) {
         let line_height = line_height_for(font_size);
         let mut info = self.layout.get().unwrap_or_default();
         info.font_size = font_size;
@@ -1267,7 +1274,7 @@ impl TextFieldState {
         self.layout.set(Some(info));
     }
 
-    pub(crate) fn byte_at_point(&self, window: &Window, x: f32, y: f32) -> Option<usize> {
+    pub fn byte_at_point(&self, window: &Window, x: f32, y: f32) -> Option<usize> {
         let info = self.layout.get()?;
         if info.width <= 1.0 || self.value.is_empty() {
             return Some(0);
@@ -1312,35 +1319,35 @@ impl TextFieldState {
         Some(self.value.len())
     }
 
-    pub(crate) fn ime_bounds(&self) -> Option<[f32; 4]> {
+    pub fn ime_bounds(&self) -> Option<[f32; 4]> {
         self.ime_caret.get()
     }
 
-    pub(crate) fn render_bounds(&self) -> Option<[f32; 4]> {
+    pub fn render_bounds(&self) -> Option<[f32; 4]> {
         self.layout
             .get()
             .filter(|l| l.width > 1.0)
             .map(|l| [l.left, l.top, l.width, l.height])
     }
 
-    pub fn render_box(
+    pub fn render_box<V: TextFieldHost>(
         &self,
         palette: &FmPalette,
         focused: bool,
         window: &Window,
-        cx: &mut Context<ArcPiShell>,
+        cx: &mut Context<V>,
     ) -> impl IntoElement {
         self.render_box_with_id("tf-input-box", None, palette, focused, window, cx)
     }
 
-    pub fn render_box_with_id(
+    pub fn render_box_with_id<V: TextFieldHost>(
         &self,
         id: impl Into<gpui::ElementId>,
         focus_idx: Option<usize>,
         palette: &FmPalette,
         focused: bool,
         window: &Window,
-        cx: &mut Context<ArcPiShell>,
+        cx: &mut Context<V>,
     ) -> impl IntoElement {
         self.prepare_layout(14.0);
         let layout_cell = self.layout_cell();
@@ -1402,10 +1409,10 @@ impl TextFieldState {
             )
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
-                    this.text_menu = None;
+                cx.listener(move |this: &mut V, ev: &gpui::MouseDownEvent, window, cx| {
+                    this.clear_text_menu();
                     if let Some(idx) = focus_idx {
-                        this.focus_profile_field(idx);
+                        this.focus_text_field(idx);
                     }
                     if let Some(field) = this.active_text_field_mut() {
                         let byte = field
@@ -1429,11 +1436,11 @@ impl TextFieldState {
             )
             .on_mouse_down(
                 gpui::MouseButton::Right,
-                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(move |this: &mut V, ev: &gpui::MouseDownEvent, _, cx| {
                     if let Some(idx) = focus_idx {
-                        this.focus_profile_field(idx);
+                        this.focus_text_field(idx);
                     }
-                    this.text_menu = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                    this.open_text_menu(f32::from(ev.position.x), f32::from(ev.position.y));
                     cx.notify();
                 }),
             )

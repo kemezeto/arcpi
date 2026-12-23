@@ -2,6 +2,24 @@
 
 use super::*;
 
+impl crate::input::TextFieldHost for ArcPiShell {
+    fn clear_text_menu(&mut self) {
+        self.text_menu = None;
+    }
+
+    fn focus_text_field(&mut self, focus_idx: usize) {
+        self.focus_profile_field(focus_idx);
+    }
+
+    fn active_text_field_mut(&mut self) -> Option<&mut TextFieldState> {
+        ArcPiShell::active_text_field_mut(self)
+    }
+
+    fn open_text_menu(&mut self, x: f32, y: f32) {
+        self.text_menu = Some((x, y));
+    }
+}
+
 impl EntityInputHandler for ArcPiShell {
     fn text_for_range(
         &mut self,
