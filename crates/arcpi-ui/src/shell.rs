@@ -332,8 +332,8 @@ impl ArcPiShell {
         let mode = core.get_theme().unwrap_or(ThemeMode::Dark);
         let mut fm = FmState::new();
         fm.restore_sessions_from_core(&core);
-        fm.open_new_chat_tab(None);
         let restored_ui = ui_store::restore_ui_state(&core, &mut fm);
+        ui_store::finalize_startup_tabs(&mut fm);
         let sidebar_width = restored_ui
             .sidebar_width
             .unwrap_or(SIDEBAR_W)

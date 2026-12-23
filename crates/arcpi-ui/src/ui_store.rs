@@ -369,6 +369,43 @@ pub struct RestoredUi {
     pub sidebar_width: Option<f32>,
 }
 
+/// 启动时清理占位标签（对齐 Kettu 方案）：
+/// - 若已恢复到真实会话标签，移除默认 `D:\` 与多余 `新对话`，保留原焦点会话；
+/// - 若未恢复到任何会话，移除默认 `D:\`，仅保留一个干净的 `新对话` 页。
+pub fn finalize_startup_tabs(fm: &mut FmState) {
+    let is_dummy_d = |tab: &crate::fm_state::PaneTab| {
+        tab.id == 1 && tab.kind == TabKind::Workspace && tab.path == "D:\\" && tab.agent.is_none()
+    };
+    let has_session = fm
+        .tabs
+        .iter()
+        .any(|tab| tab.kind == TabKind::Workspace && tab.agent.is_some());
+    let active_id = fm.active_tab().id;
+    if has_session {
+        fm.tabs
+            .retain(|tab| !is_dummy_d(tab) && tab.kind != TabKind::NewChat);
+    } else {
+        fm.tabs.retain(|tab| !is_dummy_d(tab));
+        if fm.tabs.is_empty() {
+            let id = fm.next_id;
+            fm.next_id += 1;
+            fm.tabs.push(crate::fm_state::PaneTab::new_chat(id));
+            fm.active_tab_idx = 0;
+            fm.last_chat_tab_id = Some(id);
+            fm.clear_split();
+            fm.focused_secondary = false;
+            fm.settings_open = false;
+            return;
+        }
+    }
+    fm.active_tab_idx = fm
+        .tabs
+        .iter()
+        .position(|tab| tab.id == active_id)
+        .unwrap_or(0);
+    fm.prune_split_panes();
+}
+
 /// 启动时恢复设置页偏好、侧栏分组状态与上次打开的会话标签。
 pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
     let loaded = load_persisted(core);
@@ -1121,5 +1158,24 @@ mod tests {
         let thread = fm2.chat_threads.get(&key).expect("restored thread");
         assert_eq!(thread.launch_model.as_deref(), Some("gpt-5.3-codex"));
         assert_eq!(thread.launch_permission, Some(PermissionMode::AcceptEdits));
+    }
+
+    #[test]
+    fn finalize_startup_tabs_drops_dummy_d_and_extra_new_chat() {
+        // 无历史会话时，去掉默认 D:\，只保留单个新对话
+        let mut empty = FmState::new();
+        finalize_startup_tabs(&mut empty);
+        assert_eq!(empty.tabs.len(), 1);
+        assert_eq!(empty.tabs[0].kind, TabKind::NewChat);
+
+        // 有恢复的真实会话时，同时去掉 D:\ 和多余新对话，保留会话焦点
+        let mut restored = FmState::new();
+        restored.open_new_chat_tab(None);
+        restored.open_session_tab("arcpi", "分析本项目", "Claude");
+        let expected_id = restored.active_tab().id;
+        finalize_startup_tabs(&mut restored);
+        assert_eq!(restored.tabs.len(), 1);
+        assert_eq!(restored.active_tab().id, expected_id);
+        assert_eq!(restored.active_tab().agent.as_deref(), Some("Claude"));
     }
 }

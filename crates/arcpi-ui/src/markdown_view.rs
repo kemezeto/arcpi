@@ -104,12 +104,40 @@ pub fn parse_inline_spans(raw: &str) -> (String, Vec<InlineRun>) {
                 let inner = &raw[i + 2..i + 2 + rel_end];
                 if !inner.is_empty() {
                     let start = out.len();
-                    out.push_str(inner);
-                    let end = out.len();
-                    runs.push(InlineRun {
-                        range: start..end,
-                        kind: InlineKind::Bold,
-                    });
+                    if inner.contains('`') {
+                        let (sub_plain, sub_runs) = parse_inline_spans(inner);
+                        let sub_end = start + sub_plain.len();
+                        out.push_str(&sub_plain);
+                        let mut cursor = start;
+                        for run in sub_runs {
+                            let rs = start + run.range.start;
+                            let re = start + run.range.end;
+                            if rs > cursor {
+                                runs.push(InlineRun {
+                                    range: cursor..rs,
+                                    kind: InlineKind::Bold,
+                                });
+                            }
+                            runs.push(InlineRun {
+                                range: rs..re,
+                                kind: run.kind,
+                            });
+                            cursor = re;
+                        }
+                        if cursor < sub_end {
+                            runs.push(InlineRun {
+                                range: cursor..sub_end,
+                                kind: InlineKind::Bold,
+                            });
+                        }
+                    } else {
+                        out.push_str(inner);
+                        let end = out.len();
+                        runs.push(InlineRun {
+                            range: start..end,
+                            kind: InlineKind::Bold,
+                        });
+                    }
                     i = i + 2 + rel_end + 2;
                     continue;
                 }
@@ -1169,6 +1197,23 @@ mod tests {
         let (partial, p_runs) = parse_inline_spans("正在输出 `src/lib");
         assert_eq!(partial, "正在输出 `src/lib");
         assert!(p_runs.is_empty());
+
+        // 加粗内部嵌套行内代码：剥离反引号且区间严格不重叠
+        let (nested_plain, nested_runs) = parse_inline_spans("**Network (`arch.py`)**");
+        assert_eq!(nested_plain, "Network (arch.py)");
+        assert!(!nested_plain.contains('`'));
+        assert_eq!(nested_runs.len(), 3);
+        let mut np = 0;
+        for run in &nested_runs {
+            assert!(run.range.start >= np);
+            assert!(nested_plain.is_char_boundary(run.range.start));
+            assert!(nested_plain.is_char_boundary(run.range.end));
+            np = run.range.end;
+        }
+        assert_eq!(nested_runs[0].kind, InlineKind::Bold);
+        assert_eq!(nested_runs[1].kind, InlineKind::Code);
+        assert_eq!(&nested_plain[nested_runs[1].range.clone()], "arch.py");
+        assert_eq!(nested_runs[2].kind, InlineKind::Bold);
     }
 
     #[test]
