@@ -1,4 +1,4 @@
-//! `arcpi-kit` 通用 UI 组件（按职责拆分为 `button`、`control`、`surface`、`feedback`）。
+//! `arcpi-kit` 通用 UI 组件（按职责拆分为 `button`、`control`、`surface`、`feedback`、`model_picker`、`telemetry_popovers`）。
 
 use gpui::{
     canvas, div, point, prelude::*, px, Animation, AnimationExt as _, Div, PathBuilder, Rgba,
@@ -18,7 +18,9 @@ use crate::theme::{
 mod button;
 mod control;
 mod feedback;
+mod model_picker;
 mod surface;
+mod telemetry_popovers;
 
 pub use button::{
     button, icon, icon_aria_label, icon_button, ButtonSize, ButtonVariant, IconButtonSize,
@@ -29,7 +31,15 @@ pub use feedback::{
     animated_shimmer_bar, animated_typing_cursor, blinking_caret, check_mark,
     circular_progress_ring, ring_arc_endpoint,
 };
+pub use model_picker::{
+    model_option_row, model_picker_card, model_picker_notice_footer, model_rating_meter,
+    popover_badge, ModelPickerLayout, ModelRowSpec,
+};
 pub use surface::{card, dialog_surface, menu_row, menu_surface, side_rule};
+pub use telemetry_popovers::{
+    context_popover_card, normalized_avg_ratio, speed_popover_card, ContextPopoverProps,
+    ContextSegment, SpeedPopoverProps,
+};
 
 #[cfg(test)]
 mod tests {
@@ -63,5 +73,13 @@ mod tests {
         for glyph in LucideIcon::ALL {
             assert!(!icon_aria_label(*glyph).trim().is_empty());
         }
+    }
+
+    #[test]
+    fn normalized_avg_ratio_handles_empty_and_normal_samples() {
+        assert_eq!(normalized_avg_ratio(&[]), 0.0);
+        let ratio = normalized_avg_ratio(&[2, 2, 1, 2, 2, 1, 8, 1, 1, 1, 1, 1]);
+        assert!(ratio > 0.2 && ratio < 0.3);
+        assert!(normalized_avg_ratio(&[10, 10]) > 0.9);
     }
 }

@@ -89,6 +89,7 @@ impl FmState {
             new_folder_counter: 1,
             profiles: Vec::new(),
             launch_snapshots: HashMap::new(),
+            telemetry_snapshots: HashMap::new(),
         };
         // 默认选中 D:\ 的首条以演示预览面板
         if let Some(first) = state.visible_entries_for("D:\\").first() {
@@ -827,6 +828,7 @@ impl FmState {
             }
         }
         self.apply_launch_snapshot_to_thread(&target);
+        self.apply_telemetry_snapshot_to_thread(&target);
         Ok(())
     }
 
@@ -867,6 +869,7 @@ impl FmState {
             .entry(key.to_owned())
             .or_insert_with(|| ChatThread::live_for(""));
 
+        let mut sync_tel: Option<crate::fm_state::SessionTelemetry> = None;
         match event {
             AgentEvent::SessionStarted {
                 external_session_id,
@@ -875,6 +878,7 @@ impl FmState {
                 thread.external_session_id = Some(external_session_id.clone());
                 if let Some(m) = model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     thread.telemetry.live_model = Some(m.to_owned());
+                    sync_tel = Some(thread.telemetry.clone());
                 }
                 thread.is_live = true;
                 thread.is_streaming = true;
@@ -1138,6 +1142,7 @@ impl FmState {
                 if let Some(ChatMessageItem::Assistant { meta: m, .. }) = thread.items.last_mut() {
                     *m = meta;
                 }
+                sync_tel = Some(thread.telemetry.clone());
             }
             AgentEvent::ProtocolWarning { reason, .. } => {
                 thread.last_error = Some(summarize_inline(reason));
@@ -1190,6 +1195,9 @@ impl FmState {
                     });
                 }
             }
+        }
+        if let Some(tel) = sync_tel {
+            self.telemetry_snapshots.insert(key.to_owned(), tel);
         }
     }
 
@@ -1383,6 +1391,15 @@ impl FmState {
             thread.launch_profile_id = snapshot.profile_id;
             thread.launch_model = snapshot.model;
             thread.launch_permission = snapshot.permission;
+        }
+    }
+
+    pub fn apply_telemetry_snapshot_to_thread(&mut self, key: &str) {
+        let Some(tel) = self.telemetry_snapshots.get(key).cloned() else {
+            return;
+        };
+        if let Some(thread) = self.chat_threads.get_mut(key) {
+            tel.apply_to_thread(thread);
         }
     }
 

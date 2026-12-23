@@ -211,6 +211,30 @@ fn parse_permission_mode(raw: &str) -> Option<PermissionMode> {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
+pub struct PersistedSessionTelemetry {
+    pub live_model: Option<String>,
+    pub context_window: Option<u64>,
+    pub last_input_tokens: u64,
+    pub last_output_tokens: u64,
+    pub last_cache_read: u64,
+    pub last_cache_creation: u64,
+    pub total_input_tokens: u64,
+    pub total_output_tokens: u64,
+    pub total_cache_read: u64,
+    pub total_cache_creation: u64,
+    pub speed_readings: Vec<(u64, u64)>,
+    pub turn_speed_tokens: u64,
+    pub turn_speed_ms: u64,
+    pub turn_speed_requests: u32,
+    pub session_speed_tokens: u64,
+    pub session_speed_ms: u64,
+    pub session_speed_requests: u32,
+    pub last_request_ms: u64,
+    pub last_first_token_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct PersistedUiState {
     pub settings: PersistedSettings,
     pub sidebar_width: Option<f32>,
@@ -224,6 +248,7 @@ pub struct PersistedUiState {
     pub maximized_pane_tab: Option<String>,
     pub project_prefs: HashMap<String, ProjectUiPrefs>,
     pub session_launch: HashMap<String, PersistedSessionLaunch>,
+    pub session_telemetry: HashMap<String, PersistedSessionTelemetry>,
 }
 
 pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
@@ -287,6 +312,36 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
                             .map(|id| id.as_str().to_owned()),
                         model: snapshot.model.clone(),
                         permission: snapshot.permission.map(permission_str).map(str::to_owned),
+                    },
+                )
+            })
+            .collect(),
+        session_telemetry: fm
+            .telemetry_snapshots
+            .iter()
+            .map(|(key, t)| {
+                (
+                    key.clone(),
+                    PersistedSessionTelemetry {
+                        live_model: t.live_model.clone(),
+                        context_window: t.context_window,
+                        last_input_tokens: t.last_input_tokens,
+                        last_output_tokens: t.last_output_tokens,
+                        last_cache_read: t.last_cache_read,
+                        last_cache_creation: t.last_cache_creation,
+                        total_input_tokens: t.total_input_tokens,
+                        total_output_tokens: t.total_output_tokens,
+                        total_cache_read: t.total_cache_read,
+                        total_cache_creation: t.total_cache_creation,
+                        speed_readings: t.speed_readings.clone(),
+                        turn_speed_tokens: t.turn_speed_tokens,
+                        turn_speed_ms: t.turn_speed_ms,
+                        turn_speed_requests: t.turn_speed_requests,
+                        session_speed_tokens: t.session_speed_tokens,
+                        session_speed_ms: t.session_speed_ms,
+                        session_speed_requests: t.session_speed_requests,
+                        last_request_ms: t.last_request_ms,
+                        last_first_token_ms: t.last_first_token_ms,
                     },
                 )
             })
@@ -464,6 +519,33 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
         };
         fm.launch_snapshots.insert(key.clone(), snapshot);
         fm.apply_launch_snapshot_to_thread(key);
+    }
+
+    for (key, p) in &loaded.ui.session_telemetry {
+        let tel = crate::fm_state::SessionTelemetry {
+            live_model: p.live_model.clone(),
+            context_window: p.context_window,
+            last_input_tokens: p.last_input_tokens,
+            last_output_tokens: p.last_output_tokens,
+            last_cache_read: p.last_cache_read,
+            last_cache_creation: p.last_cache_creation,
+            total_input_tokens: p.total_input_tokens,
+            total_output_tokens: p.total_output_tokens,
+            total_cache_read: p.total_cache_read,
+            total_cache_creation: p.total_cache_creation,
+            speed_readings: p.speed_readings.clone(),
+            turn_speed_tokens: p.turn_speed_tokens,
+            turn_speed_ms: p.turn_speed_ms,
+            turn_speed_requests: p.turn_speed_requests,
+            session_speed_tokens: p.session_speed_tokens,
+            session_speed_ms: p.session_speed_ms,
+            session_speed_requests: p.session_speed_requests,
+            last_request_ms: p.last_request_ms,
+            last_first_token_ms: p.last_first_token_ms,
+            first_token_at: None,
+        };
+        fm.telemetry_snapshots.insert(key.clone(), tel);
+        fm.apply_telemetry_snapshot_to_thread(key);
     }
 
     // 右侧拓展栏标签在激活会话恢复之后再重建，确保 Files 标签能从当前项目目录读取内容
@@ -1177,5 +1259,52 @@ mod tests {
         assert_eq!(restored.tabs.len(), 1);
         assert_eq!(restored.active_tab().id, expected_id);
         assert_eq!(restored.active_tab().agent.as_deref(), Some("Claude"));
+    }
+
+    #[test]
+    fn session_telemetry_persists_and_restores_across_restart() {
+        let mut core = AppCore::open_in_memory().expect("core");
+        let mut fm = FmState::new();
+        let key = "sess-tel-1".to_owned();
+        fm.telemetry_snapshots.insert(
+            key.clone(),
+            crate::fm_state::SessionTelemetry {
+                live_model: Some("claude-opus-5.5".to_owned()),
+                context_window: Some(1_000_000),
+                last_input_tokens: 1_000,
+                last_output_tokens: 314,
+                last_cache_read: 138_000,
+                last_cache_creation: 2_000,
+                total_input_tokens: 1_000,
+                total_output_tokens: 314,
+                total_cache_read: 138_000,
+                total_cache_creation: 2_000,
+                speed_readings: vec![(314, 18_300)],
+                turn_speed_tokens: 314,
+                turn_speed_ms: 18_300,
+                turn_speed_requests: 1,
+                session_speed_tokens: 314,
+                session_speed_ms: 18_300,
+                session_speed_requests: 1,
+                last_request_ms: 18_300,
+                last_first_token_ms: Some(14_900),
+                first_token_at: None,
+            },
+        );
+        let ui = snapshot_ui_state(&fm, 260.0);
+        let layout = build_layout_record(&fm, 260.0);
+        persist_ui_state(&mut core, &ui, &layout).expect("save ui");
+
+        let mut fm2 = FmState::new();
+        let _ = fm2
+            .chat_threads
+            .entry(key.clone())
+            .or_insert_with(|| crate::fm_state::ChatThread::live_for("hi"));
+        let _ = restore_ui_state(&core, &mut fm2);
+        let t = fm2.ensure_chat_thread(&key);
+        assert_eq!(t.telemetry.live_model.as_deref(), Some("claude-opus-5.5"));
+        assert_eq!(t.context_pct, 14);
+        assert_eq!(t.tok_per_sec, 17);
+        assert_eq!(t.telemetry.speed_readings.len(), 1);
     }
 }

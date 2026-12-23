@@ -1,7 +1,10 @@
 use gpui::{canvas, div, prelude::*, px, rgb, svg, AnyElement, Context, SharedString, Window};
 
 use crate::components::blinking_caret;
-use crate::components::{check_mark, icon, keycap, menu_row, menu_surface, switch};
+use crate::components::{
+    icon, keycap, menu_row, menu_surface, model_option_row, model_picker_card,
+    model_picker_notice_footer, switch, ModelPickerLayout, ModelRowSpec,
+};
 use crate::fm_state::{
     ApprovalMode, EffortLevel, FmState, HostKind, SettingsCategory, ToastNotice, AGENT_TABS,
     MODEL_PRESETS,
@@ -11,8 +14,8 @@ use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::render_field_text_content;
 use crate::shell::ArcPiShell;
 use crate::theme::{
-    FmPalette, UiFont as _, FS_11, FS_12, FS_13, FW_STRONG, R_12, R_8, R_FULL, SEGMENT_RADIUS,
-    S_12, S_2, S_4, S_6, S_8,
+    FmPalette, UiFont as _, FS_11, FS_12, FS_13, FW_STRONG, R_8, R_FULL, SEGMENT_RADIUS, S_12, S_2,
+    S_4, S_6, S_8,
 };
 
 fn agent_brand_color(agent: &str, palette: &FmPalette) -> gpui::Rgba {
@@ -26,30 +29,6 @@ fn agent_brand_color(agent: &str, palette: &FmPalette) -> gpui::Rgba {
     } else {
         palette.text_muted()
     }
-}
-
-fn rating_meter(
-    level: u8,
-    active: bool,
-    accent: gpui::Rgba,
-    palette: &FmPalette,
-) -> impl IntoElement {
-    let fill = if active { accent } else { palette.text_muted() };
-    let track = palette.line_strong();
-    div()
-        .w(px(42.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(2.5))
-        .children((0..5u8).map(|i| {
-            div()
-                .w(px(6.0))
-                .h(px(4.0))
-                .rounded(px(2.0))
-                .bg(if i < level { fill } else { track })
-        }))
 }
 
 fn close_overlay(this: &mut ArcPiShell) {
@@ -439,7 +418,7 @@ pub(crate) fn render_profile_menu(
     menu.into_any_element()
 }
 
-/// 图 3：右下角双栏 Agent 与模型切换弹窗（左侧 Agent 图标轨 + 右侧模型评分 / Effort / Fast / Ultracode）。
+/// 双栏 Agent 与模型切换弹窗（基于 `arcpi-kit` 的 `model_picker_card` 封装）。
 pub(crate) fn render_model_menu(
     fm: &FmState,
     palette: &FmPalette,
@@ -448,22 +427,25 @@ pub(crate) fn render_model_menu(
     let in_active_chat = fm.active_tab().kind == crate::fm_state::TabKind::Workspace
         && fm.active_tab().agent.is_some();
     let active_tab_key = fm.active_tab().chat_key().to_owned();
-    let (active_agent, active_model) = if in_active_chat {
+    let (active_agent, active_model, live_model) = if in_active_chat {
         let thread = fm.ensure_chat_thread(&active_tab_key);
         let agent_key = match thread.agent_label.to_ascii_lowercase().as_str() {
             s if s.contains("codex") => "Codex".to_owned(),
             s if s.contains("pi") => "Pi".to_owned(),
             _ => "Claude".to_owned(),
         };
-        let model = thread
-            .telemetry
-            .live_model
+        let live = thread.telemetry.live_model.clone();
+        let selected = live
             .clone()
             .or(thread.launch_model)
             .unwrap_or_else(|| fm.new_chat.model_name.clone());
-        (agent_key, model)
+        (agent_key, selected, live)
     } else {
-        (fm.new_chat.agent.clone(), fm.new_chat.model_name.clone())
+        (
+            fm.new_chat.agent.clone(),
+            fm.new_chat.model_name.clone(),
+            None,
+        )
     };
     let active_effort = fm.new_chat.effort;
     let active_agent_title = AGENT_TABS
@@ -479,466 +461,352 @@ pub(crate) fn render_model_menu(
         .filter(|m| m.agent == active_agent)
         .collect();
 
-    div()
-        .w(px(452.0))
-        .rounded(px(R_12))
-        .bg(palette.overlay())
-        .border_1()
-        .border_color(palette.line())
-        .shadow(palette.elev_menu())
-        .flex()
-        // 左侧 Agent 图标轨
-        .child(
+    let rail_tabs: Vec<AnyElement> = AGENT_TABS
+        .into_iter()
+        .map(|(agent_key, _)| {
+            let is_active = active_agent == agent_key;
+            let color = agent_brand_color(agent_key, palette);
             div()
-                .w(px(50.0))
-                .flex_none()
-                .py(px(S_8))
-                .border_r_1()
-                .border_color(palette.line())
+                .relative()
+                .w_full()
                 .flex()
-                .flex_col()
                 .items_center()
-                .justify_between()
+                .justify_center()
+                .when(is_active, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .w(px(2.5))
+                            .h(px(18.0))
+                            .rounded_r(px(R_FULL))
+                            .bg(color),
+                    )
+                })
                 .child(
                     div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(S_6))
-                        .children(AGENT_TABS.into_iter().map(|(agent_key, _)| {
-                            let is_active = active_agent == agent_key;
-                            let color = agent_brand_color(agent_key, palette);
-                            div()
-                                .relative()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .when(is_active, |el| {
-                                    el.child(
-                                        div()
-                                            .absolute()
-                                            .left_0()
-                                            .w(px(2.5))
-                                            .h(px(18.0))
-                                            .rounded_r(px(R_FULL))
-                                            .bg(color),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("nc-agent-tab-{agent_key}")))
-                                        .size(px(34.0))
-                                        .rounded(px(R_8))
-                                        .bg(if is_active {
-                                            palette.wash_strong()
-                                        } else {
-                                            palette.clear().into()
-                                        })
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .when(!is_active, |el| el.hover(|s| s.bg(palette.wash())))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.fm.new_chat.agent = agent_key.to_owned();
-                                            this.fm.new_chat.model_explicit = false;
-                                            this.fm.new_chat.profile_id = None;
-                                            if let Some(first) =
-                                                MODEL_PRESETS.iter().find(|p| p.agent == agent_key)
-                                            {
-                                                this.fm.new_chat.model_name =
-                                                    first.model_name.to_owned();
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            svg()
-                                                .path(agent_icon_path(agent_key))
-                                                .size(px(16.0))
-                                                .text_color(color),
-                                        ),
-                                )
-                        })),
-                )
-                .child(
-                    div()
-                        .id("nc-agent-settings")
-                        .size(px(32.0))
+                        .id(SharedString::from(format!("nc-agent-tab-{agent_key}")))
+                        .size(px(34.0))
                         .rounded(px(R_8))
+                        .bg(if is_active {
+                            palette.wash_strong()
+                        } else {
+                            palette.clear().into()
+                        })
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .hover(|s| s.bg(palette.wash()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            close_overlay(this);
-                            this.fm.settings.active = SettingsCategory::Agents;
-                            this.fm.open_settings_page();
-                            cx.notify();
-                        }))
-                        .child(icon(LucideIcon::Settings, 15.0, palette.text_subtle())),
-                ),
-        )
-        // 右侧主面板
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                // 表头：Agent 名 + 速度 / 质量 / 成本（与下方评分条严格 14px 右边距对齐）
-                .child(
-                    div()
-                        .px(px(14.0))
-                        .pt(px(10.0))
-                        .pb(px(S_6))
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                        .when(!is_active, |el| el.hover(|s| s.bg(palette.wash())))
+                        .when(!in_active_chat, |el| {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.fm.new_chat.agent = agent_key.to_owned();
+                                this.fm.new_chat.model_explicit = false;
+                                this.fm.new_chat.profile_id = None;
+                                if let Some(first) =
+                                    MODEL_PRESETS.iter().find(|p| p.agent == agent_key)
+                                {
+                                    this.fm.new_chat.model_name = first.model_name.to_owned();
+                                }
+                                cx.notify();
+                            }))
+                        })
                         .child(
-                            div()
-                                .text_size(px(FS_13))
-                                .font_weight(FW_STRONG)
-                                .text_color(palette.text())
-                                .child(active_agent_title),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .gap(px(S_8))
-                                .text_size(px(FS_12))
-                                .text_color(palette.text_subtle())
-                                .child(div().w(px(42.0)).flex().justify_center().child("速度"))
-                                .child(div().w(px(42.0)).flex().justify_center().child("质量"))
-                                .child(div().w(px(42.0)).flex().justify_center().child("成本")),
-                        ),
-                )
-                // 模型列表（固定最小高度防止切换 Agent 时弹窗垂直跳动）
-                .child(
-                    div()
-                        .px(px(S_6))
-                        .pb(px(S_8))
-                        .min_h(px(164.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(S_2))
-                        .children(models.into_iter().map(|preset| {
-                            let selected = preset.model_name == active_model;
-                            div()
-                                .id(SharedString::from(format!(
-                                    "nc-model-opt-{}",
-                                    preset.model_name
-                                )))
-                                .px(px(S_8))
-                                .py(px(8.0))
-                                .rounded(px(R_8))
-                                .bg(if selected {
-                                    palette.wash_strong()
+                            svg()
+                                .path(agent_icon_path(agent_key))
+                                .size(px(16.0))
+                                .text_color(if in_active_chat && !is_active {
+                                    palette.text_disabled()
                                 } else {
-                                    palette.clear().into()
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(S_8))
-                                .cursor_pointer()
-                                .when(!selected, |el| el.hover(|s| s.bg(palette.wash())))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let is_chat = this.fm.active_tab().kind
-                                        == crate::fm_state::TabKind::Workspace
-                                        && this.fm.active_tab().agent.is_some();
-                                    if is_chat {
-                                        let key = this.fm.active_tab().chat_key().to_owned();
-                                        let mut snap = this
-                                            .fm
-                                            .launch_snapshots
-                                            .get(&key)
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        snap.model = Some(preset.model_name.to_owned());
-                                        this.fm.set_session_launch_snapshot(&key, snap);
-                                        this.fm.toast = Some(ToastNotice {
-                                            message: format!(
-                                                "已将本会话模型设为 {}（下次启动/新会话生效）",
-                                                preset.model_name
-                                            ),
-                                            can_undo: false,
-                                        });
-                                    } else {
-                                        if this.fm.new_chat.agent != preset.agent {
-                                            this.fm.new_chat.profile_id = None;
-                                        }
-                                        this.fm.new_chat.agent = preset.agent.to_owned();
-                                        this.fm.new_chat.model_name = preset.model_name.to_owned();
-                                        this.fm.new_chat.model_explicit = true;
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(S_8))
-                                        .child(
-                                            svg()
-                                                .path(agent_icon_path(preset.agent))
-                                                .size(px(16.0))
-                                                .flex_none()
-                                                .text_color(active_accent),
-                                        )
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(1.0))
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(S_4))
-                                                        .text_size(px(FS_13))
-                                                        .font_weight(FW_STRONG)
-                                                        .text_color(palette.text())
-                                                        .child(
-                                                            div()
-                                                                .truncate()
-                                                                .child(preset.model_name),
-                                                        )
-                                                        .when(selected, |el| {
-                                                            el.child(check_mark(
-                                                                12.0,
-                                                                active_accent,
-                                                            ))
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(FS_12))
-                                                        .text_color(palette.text_subtle())
-                                                        .truncate()
-                                                        .child(preset.desc),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_none()
-                                        .items_center()
-                                        .gap(px(S_8))
-                                        .child(rating_meter(
-                                            preset.speed,
-                                            selected,
-                                            active_accent,
-                                            palette,
-                                        ))
-                                        .child(rating_meter(
-                                            preset.quality,
-                                            selected,
-                                            active_accent,
-                                            palette,
-                                        ))
-                                        .child(rating_meter(
-                                            preset.cost,
-                                            selected,
-                                            active_accent,
-                                            palette,
-                                        )),
-                                )
-                        })),
-                )
-                // 分割线
-                .child(div().h(px(1.0)).w_full().bg(palette.line()))
-                // Effort 分段选择（对齐 Arke segmented 浮起阴影）
-                .child(
-                    div()
-                        .px(px(14.0))
-                        .pt(px(10.0))
-                        .pb(px(S_8))
-                        .flex()
-                        .flex_col()
-                        .gap(px(S_6))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(FS_12))
-                                        .font_weight(FW_STRONG)
-                                        .text_color(palette.text_muted())
-                                        .child("Effort"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(FS_12))
-                                        .text_color(palette.text_subtle())
-                                        .child(active_effort.label()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .p(px(S_2))
-                                .rounded(px(R_8))
-                                .bg(palette.segment_track())
-                                .flex()
-                                .items_center()
-                                .gap(px(S_2))
-                                .children(EffortLevel::ALL.into_iter().map(|lvl| {
-                                    let on = lvl == active_effort;
-                                    let mut item = div()
-                                        .id(SharedString::from(format!(
-                                            "nc-effort-{}",
-                                            lvl.label()
-                                        )))
-                                        .flex_1()
-                                        .h(px(26.0))
-                                        .rounded(px(SEGMENT_RADIUS))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(px(FS_12))
-                                        .font_weight(if on {
-                                            FW_STRONG
-                                        } else {
-                                            gpui::FontWeight::NORMAL
-                                        })
-                                        .text_color(if on {
-                                            palette.text()
-                                        } else {
-                                            palette.text_muted()
-                                        })
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.fm.new_chat.effort = lvl;
-                                            cx.notify();
-                                        }))
-                                        .child(lvl.label());
-                                    if on {
-                                        item = item
-                                            .bg(palette.segment_thumb())
-                                            .shadow(palette.elev_thumb());
-                                    } else {
-                                        item = item.hover(|s| {
-                                            s.bg(palette.wash()).text_color(palette.text())
-                                        });
-                                    }
-                                    item
-                                })),
+                                    color
+                                }),
                         ),
                 )
-                // Fast mode / Ultracode 开关行
-                .child(
-                    div()
-                        .px(px(14.0))
-                        .pb(px(10.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(S_12))
-                        .child(
-                            div()
-                                .flex_1()
-                                .px(px(S_6))
-                                .py(px(4.0))
-                                .rounded(px(R_8))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(S_6))
-                                .hover(|s| s.bg(palette.wash()))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(S_6))
-                                        .text_size(px(FS_12))
-                                        .text_color(palette.text())
-                                        .child(icon(LucideIcon::Cpu, 13.0, palette.text_subtle()))
-                                        .child("Fast mode"),
-                                )
-                                .child(
-                                    switch("nc-fast-mode", fm.new_chat.fast_mode, palette)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.fm.new_chat.fast_mode =
-                                                !this.fm.new_chat.fast_mode;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .px(px(S_6))
-                                .py(px(4.0))
-                                .rounded(px(R_8))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(S_6))
-                                .hover(|s| s.bg(palette.wash()))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(S_6))
-                                        .text_size(px(FS_12))
-                                        .text_color(palette.text())
-                                        .child(icon(LucideIcon::Radio, 13.0, palette.text_subtle()))
-                                        .child("Ultracode"),
-                                )
-                                .child(
-                                    switch("nc-ultracode", fm.new_chat.ultracode, palette)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.fm.new_chat.ultracode =
-                                                !this.fm.new_chat.ultracode;
-                                            cx.notify();
-                                        })),
-                                ),
+                .into_any_element()
+        })
+        .collect();
+
+    let settings_btn = div()
+        .id("nc-agent-settings")
+        .size(px(32.0))
+        .rounded(px(R_8))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|s| s.bg(palette.wash()))
+        .on_click(cx.listener(|this, _, _, cx| {
+            close_overlay(this);
+            this.fm.settings.active = SettingsCategory::Agents;
+            this.fm.open_settings_page();
+            cx.notify();
+        }))
+        .child(icon(LucideIcon::Settings, 15.0, palette.text_subtle()))
+        .into_any_element();
+
+    let rows: Vec<AnyElement> = models
+        .into_iter()
+        .map(|preset| {
+            let selected = preset.model_name == active_model;
+            let is_running = in_active_chat
+                && live_model
+                    .as_deref()
+                    .is_some_and(|lm| lm.eq_ignore_ascii_case(preset.model_name));
+            model_option_row(
+                ModelRowSpec {
+                    id: SharedString::from(format!("nc-model-opt-{}", preset.model_name)),
+                    name: SharedString::from(preset.model_name),
+                    desc: SharedString::from(preset.desc),
+                    icon_path: agent_icon_path(preset.agent),
+                    accent: active_accent,
+                    selected,
+                    running_badge: is_running,
+                    speed: preset.speed,
+                    quality: preset.quality,
+                    cost: preset.cost,
+                },
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let is_chat = this.fm.active_tab().kind == crate::fm_state::TabKind::Workspace
+                    && this.fm.active_tab().agent.is_some();
+                if is_chat {
+                    let key = this.fm.active_tab().chat_key().to_owned();
+                    let mut snap = this
+                        .fm
+                        .launch_snapshots
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_default();
+                    snap.model = Some(preset.model_name.to_owned());
+                    this.fm.set_session_launch_snapshot(&key, snap);
+                    this.fm.toast = Some(ToastNotice {
+                        message: format!(
+                            "已将本会话模型设为 {}（下次启动/新会话生效）",
+                            preset.model_name
                         ),
-                )
-                // 底部提示行
-                .child(
-                    div()
-                        .border_t_1()
-                        .border_color(palette.line())
-                        .px(px(14.0))
-                        .py(px(8.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(S_8))
-                        .child(
-                            div()
-                                .ui_font()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(FS_12))
-                                .text_color(palette.text_subtle())
-                                .truncate()
-                                .child(fm.new_chat.active_model_desc()),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .gap(px(S_4))
-                                .child(keycap("↑↓", palette))
-                                .child(keycap("↵", palette)),
-                        ),
-                ),
+                        can_undo: false,
+                    });
+                } else {
+                    if this.fm.new_chat.agent != preset.agent {
+                        this.fm.new_chat.profile_id = None;
+                    }
+                    this.fm.new_chat.agent = preset.agent.to_owned();
+                    this.fm.new_chat.model_name = preset.model_name.to_owned();
+                    this.fm.new_chat.model_explicit = true;
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+        })
+        .collect();
+
+    let footer: AnyElement = if in_active_chat {
+        model_picker_notice_footer(
+            live_model.as_deref(),
+            "活跃会话切换模型将在下次启动或新会话生效",
+            palette,
         )
-        .into_any_element()
+    } else {
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(14.0))
+                    .pt(px(10.0))
+                    .pb(px(S_8))
+                    .flex()
+                    .flex_col()
+                    .gap(px(S_6))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(FS_12))
+                                    .font_weight(FW_STRONG)
+                                    .text_color(palette.text_muted())
+                                    .child("Effort"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FS_12))
+                                    .text_color(palette.text_subtle())
+                                    .child(active_effort.label()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .p(px(S_2))
+                            .rounded(px(R_8))
+                            .bg(palette.segment_track())
+                            .flex()
+                            .items_center()
+                            .gap(px(S_2))
+                            .children(EffortLevel::ALL.into_iter().map(|lvl| {
+                                let on = lvl == active_effort;
+                                let mut item = div()
+                                    .id(SharedString::from(format!("nc-effort-{}", lvl.label())))
+                                    .flex_1()
+                                    .h(px(26.0))
+                                    .rounded(px(SEGMENT_RADIUS))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(FS_12))
+                                    .font_weight(if on {
+                                        FW_STRONG
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .text_color(if on {
+                                        palette.text()
+                                    } else {
+                                        palette.text_muted()
+                                    })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.fm.new_chat.effort = lvl;
+                                        cx.notify();
+                                    }))
+                                    .child(lvl.label());
+                                if on {
+                                    item = item
+                                        .bg(palette.segment_thumb())
+                                        .shadow(palette.elev_thumb());
+                                } else {
+                                    item = item
+                                        .hover(|s| s.bg(palette.wash()).text_color(palette.text()));
+                                }
+                                item
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(14.0))
+                    .pb(px(10.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(S_12))
+                    .child(
+                        div()
+                            .flex_1()
+                            .px(px(S_6))
+                            .py(px(4.0))
+                            .rounded(px(R_8))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(S_6))
+                            .hover(|s| s.bg(palette.wash()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(S_6))
+                                    .text_size(px(FS_12))
+                                    .text_color(palette.text())
+                                    .child(icon(LucideIcon::Cpu, 13.0, palette.text_subtle()))
+                                    .child("Fast mode"),
+                            )
+                            .child(
+                                switch("nc-fast-mode", fm.new_chat.fast_mode, palette).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.fm.new_chat.fast_mode = !this.fm.new_chat.fast_mode;
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .px(px(S_6))
+                            .py(px(4.0))
+                            .rounded(px(R_8))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(S_6))
+                            .hover(|s| s.bg(palette.wash()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(S_6))
+                                    .text_size(px(FS_12))
+                                    .text_color(palette.text())
+                                    .child(icon(LucideIcon::Radio, 13.0, palette.text_subtle()))
+                                    .child("Ultracode"),
+                            )
+                            .child(
+                                switch("nc-ultracode", fm.new_chat.ultracode, palette).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.fm.new_chat.ultracode = !this.fm.new_chat.ultracode;
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(palette.line())
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .bg(palette.surface())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(S_8))
+                    .child(
+                        div()
+                            .ui_font()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_subtle())
+                            .truncate()
+                            .child(fm.new_chat.active_model_desc()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(S_4))
+                            .child(keycap("↑↓", palette))
+                            .child(keycap("↵", palette)),
+                    ),
+            )
+            .into_any_element()
+    };
+
+    let mode_badge = if in_active_chat {
+        Some((SharedString::from("下次启动生效"), palette.text_subtle()))
+    } else {
+        Some((SharedString::from("新会话默认"), active_accent))
+    };
+
+    model_picker_card(
+        ModelPickerLayout {
+            width: 456.0,
+            agent_title: SharedString::from(active_agent_title),
+            mode_badge,
+            rail_tabs,
+            settings_btn,
+            rows,
+            footer,
+        },
+        palette,
+    )
 }
 
 /// 图 4：左下角「本机 / WSL」按钮弹窗（含 CPU / 内存 Mock 占位列）。

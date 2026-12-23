@@ -508,6 +508,45 @@ pub struct SessionTelemetry {
     pub first_token_at: Option<Instant>,
 }
 
+impl SessionTelemetry {
+    /// 将累计统计重新同步到 `ChatThread` 的展示字段（恢复持久化后复用）。
+    pub fn apply_to_thread(&self, thread: &mut ChatThread) {
+        thread.telemetry = self.clone();
+        thread.telemetry.first_token_at = None;
+        if self.turn_speed_requests > 0 && self.turn_speed_ms > 0 {
+            let rate = (self.turn_speed_tokens as f64 * 1000.0) / self.turn_speed_ms as f64;
+            thread.tok_per_sec = rate.round() as u32;
+        } else if self.session_speed_requests > 0 && self.session_speed_ms > 0 {
+            let rate = (self.session_speed_tokens as f64 * 1000.0) / self.session_speed_ms as f64;
+            thread.tok_per_sec = rate.round() as u32;
+        }
+        if !self.speed_readings.is_empty() {
+            let rates: Vec<f64> = self
+                .speed_readings
+                .iter()
+                .map(|(t, ms)| (*t as f64 * 1000.0) / (*ms as f64).max(1.0))
+                .collect();
+            let max_r = rates.iter().copied().fold(1.0_f64, f64::max);
+            thread.speed_bars = rates
+                .into_iter()
+                .map(|r| ((r / max_r) * 9.0).round().clamp(1.0, 9.0) as u8)
+                .collect();
+        }
+        let used_ctx = self
+            .last_input_tokens
+            .saturating_add(self.last_cache_read)
+            .saturating_add(self.last_cache_creation);
+        if let Some(win) = self.context_window.filter(|w| *w > 0) {
+            thread.context_pct = ((used_ctx.saturating_mul(100)) / win).min(100) as u8;
+            thread.context_used_label = format!(
+                "{} / {}",
+                format_compact_tokens(used_ctx),
+                format_compact_tokens(win)
+            );
+        }
+    }
+}
+
 /// 以紧凑中文单位格式化 token 计数（如 `19.9万`、`100万`、`1234`）。
 pub fn format_compact_tokens(n: u64) -> String {
     if n >= 100_000_000 {
@@ -1757,6 +1796,8 @@ pub struct FmState {
     pub profiles: Vec<AgentProfileRecord>,
     /// 按线程键保存的启动快照（Profile/模型/权限），随 ui_state 持久化。
     pub launch_snapshots: HashMap<String, SessionLaunchSnapshot>,
+    /// 按线程键保存的真实会话计量（模型/速度/上下文），随 ui_state 持久化。
+    pub telemetry_snapshots: HashMap<String, SessionTelemetry>,
 }
 
 #[derive(Clone)]
