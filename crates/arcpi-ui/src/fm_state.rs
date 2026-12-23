@@ -482,6 +482,48 @@ pub(crate) fn approval_safety_warning(kind: ApprovalKind, details_json: &str) ->
     }
 }
 
+/// 会话实时计量（对齐 Kettu `OutputSpeed` 与 `modelUsage.contextWindow` 口径；无真值时不伪造）。
+#[derive(Debug, Clone, Default)]
+pub struct SessionTelemetry {
+    pub live_model: Option<String>,
+    pub context_window: Option<u64>,
+    pub last_input_tokens: u64,
+    pub last_output_tokens: u64,
+    pub last_cache_read: u64,
+    pub last_cache_creation: u64,
+    pub total_input_tokens: u64,
+    pub total_output_tokens: u64,
+    pub total_cache_read: u64,
+    pub total_cache_creation: u64,
+    /// 最近最多 12 次有效采样 `(output_tokens, elapsed_ms)`（仅保留 `tokens >= 50 && ms >= 500`）。
+    pub speed_readings: Vec<(u64, u64)>,
+    pub turn_speed_tokens: u64,
+    pub turn_speed_ms: u64,
+    pub turn_speed_requests: u32,
+    pub session_speed_tokens: u64,
+    pub session_speed_ms: u64,
+    pub session_speed_requests: u32,
+    pub last_request_ms: u64,
+    pub last_first_token_ms: Option<u64>,
+    pub first_token_at: Option<Instant>,
+}
+
+/// 以紧凑中文单位格式化 token 计数（如 `19.9万`、`100万`、`1234`）。
+pub fn format_compact_tokens(n: u64) -> String {
+    if n >= 100_000_000 {
+        format!("{:.2}亿", n as f64 / 100_000_000.0)
+    } else if n >= 10_000 {
+        let v = n as f64 / 10_000.0;
+        if (v - v.round()).abs() < 0.05 {
+            format!("{:.0}万", v.round())
+        } else {
+            format!("{v:.1}万")
+        }
+    } else {
+        n.to_string()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ChatThread {
     /// 会话所属 Agent 的展示名（Claude Code / Codex / Pi），用于进程与事件文案。
@@ -524,6 +566,7 @@ pub struct ChatThread {
     pub launch_profile_id: Option<ProfileId>,
     pub launch_model: Option<String>,
     pub launch_permission: Option<PermissionMode>,
+    pub telemetry: SessionTelemetry,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -834,6 +877,7 @@ impl ChatThread {
             launch_profile_id: None,
             launch_model: None,
             launch_permission: None,
+            telemetry: SessionTelemetry::default(),
         }
     }
 
@@ -880,6 +924,7 @@ impl ChatThread {
             launch_profile_id: None,
             launch_model: None,
             launch_permission: None,
+            telemetry: SessionTelemetry::default(),
         };
         thread.sync_nav_items();
         thread

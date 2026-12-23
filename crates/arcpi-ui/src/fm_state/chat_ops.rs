@@ -633,6 +633,25 @@ impl FmState {
             .map(|p| p.path.clone())
     }
 
+    /// 根据对话线程键解析所属项目名称与宿主类型（支持真实会话 `SessionId` 键与 Mock `项目名/标题` 键）。
+    pub fn active_thread_project_host(&self, key: &str) -> Option<(String, HostKind)> {
+        for project in &self.host_projects {
+            if project.sessions.iter().any(|session| {
+                session
+                    .db_session_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == key)
+            }) {
+                return Some((project.name.clone(), project.host));
+            }
+        }
+        let (project_name, _) = key.rsplit_once('/')?;
+        self.host_projects
+            .iter()
+            .find(|p| !p.archived && p.name == project_name)
+            .map(|p| (p.name.clone(), p.host))
+    }
+
     /// 按 SQLite 会话 ID 查找侧栏中的（项目名、标题、Agent 展示名）。
     pub fn find_project_session_by_db_id(
         &self,
@@ -831,6 +850,10 @@ impl FmState {
         thread.live_phase = LivePhase::Processing;
         thread.live_status_hint = "正在思考与分析指令…".to_owned();
         thread.stream_started_at = Some(Instant::now());
+        thread.telemetry.turn_speed_tokens = 0;
+        thread.telemetry.turn_speed_ms = 0;
+        thread.telemetry.turn_speed_requests = 0;
+        thread.telemetry.first_token_at = None;
         thread.last_error = None;
         thread.sync_nav_items();
     }
@@ -847,9 +870,12 @@ impl FmState {
         match event {
             AgentEvent::SessionStarted {
                 external_session_id,
-                ..
+                model,
             } => {
                 thread.external_session_id = Some(external_session_id.clone());
+                if let Some(m) = model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    thread.telemetry.live_model = Some(m.to_owned());
+                }
                 thread.is_live = true;
                 thread.is_streaming = true;
                 if thread.live_phase != LivePhase::Replying {
@@ -859,6 +885,10 @@ impl FmState {
             }
             AgentEvent::ThinkingDelta { text } => {
                 thread.is_streaming = true;
+                thread
+                    .telemetry
+                    .first_token_at
+                    .get_or_insert_with(Instant::now);
                 if thread.live_phase != LivePhase::Replying {
                     thread.live_phase = LivePhase::Processing;
                     thread.live_status_hint = "正在深度思考…".to_owned();
@@ -891,6 +921,10 @@ impl FmState {
             }
             AgentEvent::MessageDelta { text } => {
                 thread.is_streaming = true;
+                thread
+                    .telemetry
+                    .first_token_at
+                    .get_or_insert_with(Instant::now);
                 thread.live_phase = LivePhase::Replying;
                 thread.live_status_hint = "正在流式输出回复…".to_owned();
                 if let Some(ChatMessageItem::Assistant { parts, .. }) = thread.items.last_mut() {
@@ -1019,16 +1053,84 @@ impl FmState {
                 }
             }
             AgentEvent::TurnCompleted { usage } => {
+                let now = Instant::now();
+                let elapsed_ms = thread
+                    .stream_started_at
+                    .map(|start| now.saturating_duration_since(start).as_millis() as u64)
+                    .unwrap_or(0);
+                let first_token_ms =
+                    match (thread.stream_started_at, thread.telemetry.first_token_at) {
+                        (Some(start), Some(first)) if first >= start => {
+                            Some(first.saturating_duration_since(start).as_millis() as u64)
+                        }
+                        _ => None,
+                    };
                 thread.is_streaming = false;
                 thread.live_phase = LivePhase::Idle;
                 thread.live_status_hint.clear();
                 thread.stream_started_at = None;
+                thread.telemetry.first_token_at = None;
+                thread.telemetry.last_request_ms = elapsed_ms;
+                thread.telemetry.last_first_token_ms = first_token_ms;
                 let meta = match usage {
                     Some(u) => {
                         let inp = u.input_tokens.unwrap_or(0);
                         let out = u.output_tokens.unwrap_or(0);
-                        let total = inp + out;
-                        thread.context_used_label = format!("本轮 {total} token");
+                        let cache_r = u.cache_read_tokens.unwrap_or(0);
+                        let cache_w = u.cache_creation_tokens.unwrap_or(0);
+                        let tel = &mut thread.telemetry;
+                        tel.last_input_tokens = inp;
+                        tel.last_output_tokens = out;
+                        tel.last_cache_read = cache_r;
+                        tel.last_cache_creation = cache_w;
+                        tel.total_input_tokens = tel.total_input_tokens.saturating_add(inp);
+                        tel.total_output_tokens = tel.total_output_tokens.saturating_add(out);
+                        tel.total_cache_read = tel.total_cache_read.saturating_add(cache_r);
+                        tel.total_cache_creation = tel.total_cache_creation.saturating_add(cache_w);
+                        if let Some(win) = u.context_window.filter(|w| *w > 0) {
+                            tel.context_window = Some(win);
+                        }
+                        // 对齐 Kettu `SPEED_BASIS = 'overall'`：仅采样 >= 50 tokens 且 >= 500ms 的请求
+                        if out >= 50 && elapsed_ms >= 500 {
+                            tel.speed_readings.push((out, elapsed_ms));
+                            if tel.speed_readings.len() > 12 {
+                                let drop_n = tel.speed_readings.len() - 12;
+                                tel.speed_readings.drain(0..drop_n);
+                            }
+                            tel.turn_speed_tokens = tel.turn_speed_tokens.saturating_add(out);
+                            tel.turn_speed_ms = tel.turn_speed_ms.saturating_add(elapsed_ms);
+                            tel.turn_speed_requests = tel.turn_speed_requests.saturating_add(1);
+                            tel.session_speed_tokens = tel.session_speed_tokens.saturating_add(out);
+                            tel.session_speed_ms = tel.session_speed_ms.saturating_add(elapsed_ms);
+                            tel.session_speed_requests =
+                                tel.session_speed_requests.saturating_add(1);
+                            let rate =
+                                (tel.turn_speed_tokens as f64 * 1000.0) / tel.turn_speed_ms as f64;
+                            thread.tok_per_sec = rate.round() as u32;
+                            let rates: Vec<f64> = tel
+                                .speed_readings
+                                .iter()
+                                .map(|(t, ms)| (*t as f64 * 1000.0) / (*ms as f64).max(1.0))
+                                .collect();
+                            let max_r = rates.iter().copied().fold(1.0_f64, f64::max);
+                            thread.speed_bars = rates
+                                .into_iter()
+                                .map(|r| ((r / max_r) * 9.0).round().clamp(1.0, 9.0) as u8)
+                                .collect();
+                        }
+                        let used_ctx = inp.saturating_add(cache_r).saturating_add(cache_w);
+                        if let Some(win) = tel.context_window {
+                            thread.context_pct =
+                                ((used_ctx.saturating_mul(100)) / win).min(100) as u8;
+                            thread.context_used_label = format!(
+                                "{} / {}",
+                                format_compact_tokens(used_ctx),
+                                format_compact_tokens(win)
+                            );
+                        } else {
+                            let total = used_ctx.saturating_add(out);
+                            thread.context_used_label = format!("本轮 {total} token");
+                        }
                         format!("刚刚 · 输入 {inp} / 输出 {out} token")
                     }
                     None => "刚刚 · 已完成".to_owned(),

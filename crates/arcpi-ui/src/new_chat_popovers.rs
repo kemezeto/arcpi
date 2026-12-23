@@ -445,8 +445,26 @@ pub(crate) fn render_model_menu(
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let active_agent = fm.new_chat.agent.clone();
-    let active_model = fm.new_chat.model_name.clone();
+    let in_active_chat = fm.active_tab().kind == crate::fm_state::TabKind::Workspace
+        && fm.active_tab().agent.is_some();
+    let active_tab_key = fm.active_tab().chat_key().to_owned();
+    let (active_agent, active_model) = if in_active_chat {
+        let thread = fm.ensure_chat_thread(&active_tab_key);
+        let agent_key = match thread.agent_label.to_ascii_lowercase().as_str() {
+            s if s.contains("codex") => "Codex".to_owned(),
+            s if s.contains("pi") => "Pi".to_owned(),
+            _ => "Claude".to_owned(),
+        };
+        let model = thread
+            .telemetry
+            .live_model
+            .clone()
+            .or(thread.launch_model)
+            .unwrap_or_else(|| fm.new_chat.model_name.clone());
+        (agent_key, model)
+    } else {
+        (fm.new_chat.agent.clone(), fm.new_chat.model_name.clone())
+    };
     let active_effort = fm.new_chat.effort;
     let active_agent_title = AGENT_TABS
         .iter()
@@ -630,12 +648,34 @@ pub(crate) fn render_model_menu(
                                 .cursor_pointer()
                                 .when(!selected, |el| el.hover(|s| s.bg(palette.wash())))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.fm.new_chat.agent != preset.agent {
-                                        this.fm.new_chat.profile_id = None;
+                                    let is_chat = this.fm.active_tab().kind
+                                        == crate::fm_state::TabKind::Workspace
+                                        && this.fm.active_tab().agent.is_some();
+                                    if is_chat {
+                                        let key = this.fm.active_tab().chat_key().to_owned();
+                                        let mut snap = this
+                                            .fm
+                                            .launch_snapshots
+                                            .get(&key)
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        snap.model = Some(preset.model_name.to_owned());
+                                        this.fm.set_session_launch_snapshot(&key, snap);
+                                        this.fm.toast = Some(ToastNotice {
+                                            message: format!(
+                                                "已将本会话模型设为 {}（下次启动/新会话生效）",
+                                                preset.model_name
+                                            ),
+                                            can_undo: false,
+                                        });
+                                    } else {
+                                        if this.fm.new_chat.agent != preset.agent {
+                                            this.fm.new_chat.profile_id = None;
+                                        }
+                                        this.fm.new_chat.agent = preset.agent.to_owned();
+                                        this.fm.new_chat.model_name = preset.model_name.to_owned();
+                                        this.fm.new_chat.model_explicit = true;
                                     }
-                                    this.fm.new_chat.agent = preset.agent.to_owned();
-                                    this.fm.new_chat.model_name = preset.model_name.to_owned();
-                                    this.fm.new_chat.model_explicit = true;
                                     cx.notify();
                                 }))
                                 .child(

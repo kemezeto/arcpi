@@ -763,6 +763,7 @@ pub fn restore_thread_from_core(
         launch_profile_id: None,
         launch_model: None,
         launch_permission: None,
+        telemetry: crate::fm_state::SessionTelemetry::default(),
     };
     thread.sync_nav_items();
     Ok(thread)
@@ -1046,6 +1047,7 @@ mod tests {
                     usage: Some(TurnUsage {
                         input_tokens: Some(10),
                         output_tokens: Some(20),
+                        ..TurnUsage::default()
                     }),
                 },
                 later,

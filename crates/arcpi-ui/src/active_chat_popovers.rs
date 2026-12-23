@@ -25,14 +25,6 @@ pub(crate) fn speed_avg_ratio(bars: &[u8]) -> f32 {
     (avg / max_val).clamp(0.05, 0.95)
 }
 
-/// 按总占比 `pct` 切分上下文 5 段比例（总和严格等于 `pct.clamp(0.0, 100.0)`）。
-pub(crate) fn context_segment_shares(pct: u8) -> [f32; 5] {
-    let total = (pct as f32).clamp(0.0, 100.0);
-    // 系统与指令 / 工具定义 / 对话历史 / 文件上下文 / 输出预留
-    let weights = [0.68, 0.07, 0.07, 0.11, 0.07];
-    weights.map(|w| total * w)
-}
-
 fn close_chat_popover(this: &mut ArcPiShell) {
     this.fm.overlay = None;
     this.fm.menu_anchor = None;
@@ -384,7 +376,45 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
     let chart_h: f32 = 52.0;
     let max_bar = thread.speed_bars.iter().copied().max().unwrap_or(1).max(1) as f32;
     let avg_ratio = speed_avg_ratio(&thread.speed_bars);
-    let gen_bar_w = (276.0_f32 * (0.1 / 3.7)).max(6.0);
+    let tel = &thread.telemetry;
+    let total_sec = tel.last_request_ms as f32 / 1000.0;
+    let wait_sec = tel.last_first_token_ms.map(|ms| ms as f32 / 1000.0);
+    let gen_sec = wait_sec
+        .map(|w| (total_sec - w).max(0.0))
+        .unwrap_or(total_sec);
+    let gen_bar_w = if total_sec > 0.01 {
+        (276.0_f32 * (gen_sec / total_sec)).clamp(6.0, 270.0)
+    } else {
+        6.0
+    };
+    let turn_basis_label = if tel.turn_speed_requests > 0 {
+        format!(
+            "本轮 {} 次请求 · {} tokens",
+            tel.turn_speed_requests, tel.turn_speed_tokens
+        )
+    } else {
+        "暂无满足 ≥50 tokens 且 ≥0.5 秒的有效采样".to_owned()
+    };
+    let last_req_label = if tel.last_request_ms > 0 {
+        format!("{} tokens · {:.1} 秒", tel.last_output_tokens, total_sec)
+    } else {
+        "暂无记录".to_owned()
+    };
+    let wait_label = wait_sec
+        .map(|w| format!("{w:.1} 秒"))
+        .unwrap_or_else(|| "—".to_owned());
+    let gen_label = if tel.last_request_ms > 0 {
+        format!("{gen_sec:.1} 秒")
+    } else {
+        "—".to_owned()
+    };
+    let session_avg_label = if tel.session_speed_requests > 0 && tel.session_speed_ms > 0 {
+        let rate = ((tel.session_speed_tokens as f64 * 1000.0) / tel.session_speed_ms as f64)
+            .round() as u32;
+        format!("{rate} tok/s · {} 次请求", tel.session_speed_requests)
+    } else {
+        "—".to_owned()
+    };
 
     div()
         .w(px(308.0))
@@ -452,7 +482,7 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
                         .ui_font()
                         .text_size(px(FS_13))
                         .text_color(palette.text_muted())
-                        .child("本轮 2 次请求 · 169 tokens"),
+                        .child(turn_basis_label),
                 ),
         )
         // 12 柱状速度图 + 动态虚线均速参考线
@@ -562,7 +592,7 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
                             div()
                                 .ui_font()
                                 .text_color(palette.text_subtle())
-                                .child("65 tokens · 3.7 秒"),
+                                .child(last_req_label),
                         ),
                 )
                 .child(
@@ -595,7 +625,7 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
                                         .ui_font()
                                         .font_weight(FW_STRONG)
                                         .text_color(palette.text())
-                                        .child("3.6 秒"),
+                                        .child(wait_label),
                                 ),
                         )
                         .child(
@@ -610,7 +640,7 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
                                         .ui_font()
                                         .font_weight(FW_STRONG)
                                         .text_color(palette.text())
-                                        .child("0.1 秒"),
+                                        .child(gen_label),
                                 ),
                         ),
                 ),
@@ -629,7 +659,7 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
                         .ui_font()
                         .font_weight(FW_STRONG)
                         .text_color(palette.text())
-                        .child("188 tok/s · 90 次请求"),
+                        .child(session_avg_label),
                 ),
         )
         .into_any_element()
@@ -643,7 +673,18 @@ pub(crate) fn render_context_menu(
 ) -> AnyElement {
     let tab_key = fm.active_tab().chat_key().to_owned();
     let thread = fm.ensure_chat_thread(&tab_key);
-    let agent = &fm.new_chat.agent;
+    let tel = &thread.telemetry;
+    let agent = if thread.agent_label.trim().is_empty() {
+        fm.new_chat.agent.as_str()
+    } else {
+        thread.agent_label.as_str()
+    };
+    let model_badge_label = tel
+        .live_model
+        .clone()
+        .or_else(|| thread.launch_model.clone())
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| fm.new_chat.model_button_label());
     let agent_color = palette.agent_color(agent);
     let ring_color = if thread.context_pct >= 90 {
         palette.danger
@@ -654,17 +695,75 @@ pub(crate) fn render_context_menu(
     };
     let blue = rgb(0x6c96be);
     let purple = rgb(0x9577bd);
-    let yellow = rgb(0xcab364);
     let teal = rgb(0x5fa89b);
     let coral = rgb(0xc97b63);
-    let seg_shares = context_segment_shares(thread.context_pct);
+    let last_ctx_input = tel
+        .last_input_tokens
+        .saturating_add(tel.last_cache_read)
+        .saturating_add(tel.last_cache_creation);
+    let sess_ctx_input = tel
+        .total_input_tokens
+        .saturating_add(tel.total_cache_read)
+        .saturating_add(tel.total_cache_creation);
+    let sess_total = sess_ctx_input.saturating_add(tel.total_output_tokens);
+    let last_total = last_ctx_input.saturating_add(tel.last_output_tokens);
+    let win_f = tel.context_window.unwrap_or(0).max(1) as f32;
+    let share_pct = |v: u64| -> f32 {
+        if tel.context_window.is_some() {
+            ((v as f32 / win_f) * 100.0).min(100.0)
+        } else {
+            0.0
+        }
+    };
+    let fmt_tok = crate::fm_state::format_compact_tokens;
     let seg_meta = [
-        ("系统与指令", blue, seg_shares[0], "13.5万"),
-        ("工具定义", purple, seg_shares[1], "1.4万"),
-        ("对话历史", yellow, seg_shares[2], "1.4万"),
-        ("文件上下文", teal, seg_shares[3], "2.2万"),
-        ("输出预留", coral, seg_shares[4], "1.4万"),
+        (
+            "新增输入",
+            blue,
+            share_pct(tel.last_input_tokens),
+            fmt_tok(tel.last_input_tokens),
+        ),
+        (
+            "缓存读取",
+            teal,
+            share_pct(tel.last_cache_read),
+            fmt_tok(tel.last_cache_read),
+        ),
+        (
+            "缓存写入",
+            purple,
+            share_pct(tel.last_cache_creation),
+            fmt_tok(tel.last_cache_creation),
+        ),
+        (
+            "本轮输出",
+            coral,
+            share_pct(tel.last_output_tokens),
+            fmt_tok(tel.last_output_tokens),
+        ),
     ];
+    let sess_cache_hit = if sess_ctx_input > 0 && tel.total_cache_read > 0 {
+        format!(
+            "缓存命中 {}%",
+            ((tel.total_cache_read.saturating_mul(100)) / sess_ctx_input).min(100)
+        )
+    } else {
+        "缓存命中 —".to_owned()
+    };
+    let last_cache_hit = if last_ctx_input > 0 && tel.last_cache_read > 0 {
+        format!(
+            "缓存命中 {}%",
+            ((tel.last_cache_read.saturating_mul(100)) / last_ctx_input).min(100)
+        )
+    } else {
+        "缓存命中 —".to_owned()
+    };
+    let sess_head_label = format!("{} tokens", fmt_tok(sess_total));
+    let last_head_label = format!("{} tokens", fmt_tok(last_total));
+    let sess_in_label = format!("输入 {}", fmt_tok(sess_ctx_input));
+    let sess_out_label = format!("输出 {}", fmt_tok(tel.total_output_tokens));
+    let last_in_label = format!("输入 {}", fmt_tok(last_ctx_input));
+    let last_out_label = format!("输出 {}", fmt_tok(tel.last_output_tokens));
     let inner_bar_w: f32 = 320.0;
     let key_detail = tab_key.clone();
     let detail_open = thread.context_detail_open;
@@ -718,12 +817,7 @@ pub(crate) fn render_context_menu(
                                         .flex_none()
                                         .text_color(agent_color),
                                 )
-                                .child(
-                                    div()
-                                        .max_w(px(192.0))
-                                        .truncate()
-                                        .child(fm.new_chat.model_button_label()),
-                                ),
+                                .child(div().max_w(px(192.0)).truncate().child(model_badge_label)),
                         ),
                 )
                 // 与真实 context_pct 严格等比的多段进度条（内宽 320px）
@@ -852,7 +946,7 @@ pub(crate) fn render_context_menu(
                                                     .flex()
                                                     .justify_end()
                                                     .text_color(palette.text())
-                                                    .child(*tok),
+                                                    .child(tok.clone()),
                                             ),
                                     )
                             })),
@@ -893,7 +987,7 @@ pub(crate) fn render_context_menu(
                                         .ui_font()
                                         .text_size(px(FS_12))
                                         .text_color(palette.text_muted())
-                                        .child("16.3亿 tokens · ≈ US$131.17"),
+                                        .child(sess_head_label),
                                 ),
                         )
                         .child(
@@ -903,9 +997,9 @@ pub(crate) fn render_context_menu(
                                 .items_center()
                                 .text_size(px(FS_12))
                                 .text_color(palette.text_subtle())
-                                .child(div().flex_1().child("输入 16.3亿"))
-                                .child(div().flex_1().flex().justify_center().child("输出 221.9万"))
-                                .child(div().flex_1().flex().justify_end().child("缓存命中 99%")),
+                                .child(div().flex_1().child(sess_in_label))
+                                .child(div().flex_1().flex().justify_center().child(sess_out_label))
+                                .child(div().flex_1().flex().justify_end().child(sess_cache_hit)),
                         ),
                 )
                 .child(
@@ -930,7 +1024,7 @@ pub(crate) fn render_context_menu(
                                         .ui_font()
                                         .text_size(px(FS_12))
                                         .text_color(palette.text_muted())
-                                        .child("20.6万 tokens"),
+                                        .child(last_head_label),
                                 ),
                         )
                         .child(
@@ -940,9 +1034,9 @@ pub(crate) fn render_context_menu(
                                 .items_center()
                                 .text_size(px(FS_12))
                                 .text_color(palette.text_subtle())
-                                .child(div().flex_1().child("输入 20.6万"))
-                                .child(div().flex_1().flex().justify_center().child("输出 65"))
-                                .child(div().flex_1().flex().justify_end().child("缓存命中 —")),
+                                .child(div().flex_1().child(last_in_label))
+                                .child(div().flex_1().flex().justify_center().child(last_out_label))
+                                .child(div().flex_1().flex().justify_end().child(last_cache_hit)),
                         ),
                 ),
         )
@@ -985,6 +1079,12 @@ pub(crate) fn render_context_menu(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn context_segment_shares(pct: u8) -> [f32; 5] {
+        let total = (pct as f32).clamp(0.0, 100.0);
+        let weights = [0.68, 0.07, 0.07, 0.11, 0.07];
+        weights.map(|w| total * w)
+    }
 
     #[test]
     fn speed_avg_and_context_segments_are_proportional() {

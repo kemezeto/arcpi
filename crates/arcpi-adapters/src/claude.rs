@@ -10,10 +10,11 @@ use crate::common::{extract_inline_diff, parse_json_line, protocol_warning};
 use crate::ProtocolCodec;
 
 /// Claude Code `stream-json` 双向协议编解码器。
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ClaudeAdapter {
     tool_diffs: HashMap<String, Option<String>>,
     saw_stream_text_delta: bool,
+    session_model: Option<String>,
 }
 
 impl ClaudeAdapter {
@@ -187,6 +188,9 @@ impl ProtocolCodec for ClaudeAdapter {
                     return Vec::new();
                 }
                 let model = val.get("model").and_then(Value::as_str).map(str::to_owned);
+                if model.is_some() {
+                    self.session_model = model.clone();
+                }
                 vec![AgentEvent::SessionStarted {
                     external_session_id: session_id,
                     model,
@@ -231,9 +235,52 @@ impl ProtocolCodec for ClaudeAdapter {
                     }
                 }
                 self.saw_stream_text_delta = false;
+                let context_window = val
+                    .get("modelUsage")
+                    .and_then(Value::as_object)
+                    .and_then(|mu| {
+                        let preferred = self
+                            .session_model
+                            .as_deref()
+                            .and_then(|m| mu.get(m))
+                            .and_then(|v| v.get("contextWindow"))
+                            .and_then(Value::as_u64)
+                            .filter(|w| *w > 0);
+                        preferred.or_else(|| {
+                            mu.values()
+                                .filter_map(|v| {
+                                    let win = v.get("contextWindow").and_then(Value::as_u64)?;
+                                    if win == 0 {
+                                        return None;
+                                    }
+                                    let inp =
+                                        v.get("inputTokens").and_then(Value::as_u64).unwrap_or(0)
+                                            + v.get("cacheReadInputTokens")
+                                                .and_then(Value::as_u64)
+                                                .unwrap_or(0)
+                                            + v.get("cacheCreationInputTokens")
+                                                .and_then(Value::as_u64)
+                                                .unwrap_or(0);
+                                    Some((inp, win))
+                                })
+                                .max_by_key(|(inp, _)| *inp)
+                                .map(|(_, win)| win)
+                        })
+                    })
+                    .or_else(|| {
+                        self.session_model
+                            .as_deref()
+                            .filter(|m| m.trim().to_ascii_lowercase().ends_with("[1m]"))
+                            .map(|_| 1_000_000)
+                    });
                 let usage = val.get("usage").map(|u| TurnUsage {
                     input_tokens: u.get("input_tokens").and_then(Value::as_u64),
                     output_tokens: u.get("output_tokens").and_then(Value::as_u64),
+                    cache_read_tokens: u.get("cache_read_input_tokens").and_then(Value::as_u64),
+                    cache_creation_tokens: u
+                        .get("cache_creation_input_tokens")
+                        .and_then(Value::as_u64),
+                    context_window,
                 });
                 out.push(AgentEvent::TurnCompleted { usage });
                 out
@@ -448,7 +495,8 @@ mod tests {
             AgentEvent::TurnCompleted {
                 usage: Some(TurnUsage {
                     input_tokens: Some(10),
-                    output_tokens: Some(20)
+                    output_tokens: Some(20),
+                    ..
                 })
             }
         ));
@@ -544,5 +592,28 @@ mod tests {
             AgentEvent::ProtocolWarning { reason, .. } if reason == "Not logged in"
         ));
         assert!(matches!(&err_evs[1], AgentEvent::TurnCompleted { .. }));
+    }
+
+    #[test]
+    fn claude_result_extracts_cache_tokens_and_context_window() {
+        let mut adapter = ClaudeAdapter::new();
+        let _ = adapter.parse_line(
+            r#"{"type":"system","subtype":"init","session_id":"ext-cw","model":"claude-sonnet-4-5"}"#,
+        );
+        let evs = adapter.parse_line(
+            r#"{"type":"result","usage":{"input_tokens":1200,"output_tokens":320,"cache_read_input_tokens":48000,"cache_creation_input_tokens":800},"modelUsage":{"claude-sonnet-4-5":{"contextWindow":200000,"inputTokens":1200}}}"#,
+        );
+        assert!(matches!(
+            evs.as_slice(),
+            [AgentEvent::TurnCompleted {
+                usage: Some(TurnUsage {
+                    input_tokens: Some(1200),
+                    output_tokens: Some(320),
+                    cache_read_tokens: Some(48000),
+                    cache_creation_tokens: Some(800),
+                    context_window: Some(200000),
+                })
+            }]
+        ));
     }
 }

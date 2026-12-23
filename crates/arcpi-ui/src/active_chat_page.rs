@@ -79,22 +79,51 @@ pub fn render_active_chat_page(
     fm.chat_reply_input.prepare_layout(15.0);
     let reply_layout_paint = fm.chat_reply_input.layout_cell();
 
-    let agent_color = palette.agent_color(&draft.agent);
+    let active_agent_label = if thread.agent_label.trim().is_empty() {
+        draft.agent.as_str()
+    } else {
+        thread.agent_label.as_str()
+    };
+    let agent_color = palette.agent_color(active_agent_label);
+    let active_model_label = thread
+        .telemetry
+        .live_model
+        .clone()
+        .or_else(|| thread.launch_model.clone())
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| draft.model_button_label());
 
-    let project_label = draft
-        .project_id
-        .and_then(|pid| fm.host_project_by_id(pid))
-        .map(|p| p.name.clone())
-        .unwrap_or_else(|| "arcpi".to_owned());
+    let (project_label, host_kind) = fm
+        .active_thread_project_host(&tab_key)
+        .or_else(|| {
+            tab_key
+                .rsplit_once('/')
+                .map(|(proj, _)| (proj.to_owned(), HostKind::ThisPc))
+        })
+        .or_else(|| {
+            fm.project_path_for_chat_key(&tab_key).map(|p| {
+                let name = p
+                    .rsplit(['\\', '/'])
+                    .find(|s| !s.is_empty())
+                    .unwrap_or(&p)
+                    .to_owned();
+                (name, HostKind::ThisPc)
+            })
+        })
+        .unwrap_or_else(|| ("未关联项目".to_owned(), draft.host));
 
-    let host_label = match draft.host {
+    let host_label = match host_kind {
         HostKind::ThisPc => "本机",
         HostKind::Wsl => "WSL",
     };
-    let host_icon = match draft.host {
+    let host_icon = match host_kind {
         HostKind::ThisPc => LucideIcon::Laptop,
         HostKind::Wsl => LucideIcon::Terminal,
     };
+    let show_speed_btn =
+        !thread.telemetry.speed_readings.is_empty() || (!thread.is_live && thread.tok_per_sec > 0);
+    let show_context_btn =
+        thread.telemetry.context_window.is_some() || (!thread.is_live && thread.context_pct > 0);
 
     // 将连续的 (Trace, Assistant) 合并为同一显示块：执行过程 → 输出正文 → 文件改动 → 悬浮操作/元信息条
     enum DisplayItem {
@@ -1521,12 +1550,14 @@ pub fn render_active_chat_page(
                                                         ))
                                                         .child(
                                                             svg()
-                                                                .path(agent_icon_path(&draft.agent))
+                                                                .path(agent_icon_path(
+                                                                    active_agent_label,
+                                                                ))
                                                                 .size(px(14.0))
                                                                 .flex_none()
                                                                 .text_color(agent_color),
                                                         )
-                                                        .child(draft.model_button_label())
+                                                        .child(active_model_label)
                                                         .child(icon(
                                                             LucideIcon::ChevronDown,
                                                             12.0,
@@ -1709,13 +1740,14 @@ pub fn render_active_chat_page(
                                             )
                                         }),
                                 )
-                                // 右侧：速度按钮（图 9）+ 上下文按钮（图 10）
+                                // 右侧：仅在有真实采样/窗口数据时显示速度与上下文（对齐 Kettu 口径，不显示假 0）
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
                                         .gap(px(S_8))
-                                        .child(
+                                        .when(show_speed_btn, |el| {
+                                            el.child(
                                             div()
                                                 .id("ac-speed-btn")
                                                 .h(px(26.0))
@@ -1764,7 +1796,9 @@ pub fn render_active_chat_page(
                                                         .child(format!("{} tok/s", thread.tok_per_sec)),
                                                 ),
                                         )
-                                        .child({
+                                        })
+                                        .when(show_context_btn, |el| {
+                                            el.child({
                                             let ctx_open = matches!(
                                                 fm.overlay,
                                                 Some(FmOverlay::ChatContextMenu)
@@ -1835,6 +1869,7 @@ pub fn render_active_chat_page(
                                                         .ui_font()
                                                         .child(format!("{}%", thread.context_pct)),
                                                 )
+                                        })
                                         }),
                                 ),
                         ),

@@ -686,6 +686,7 @@ fn live_claude_events_stream_and_clear_approvals_on_exit() {
             usage: Some(TurnUsage {
                 input_tokens: Some(12),
                 output_tokens: Some(34),
+                ..TurnUsage::default()
             }),
         },
     );
@@ -1114,4 +1115,92 @@ fn palette_candidates_filter_500_sessions_within_budget() {
         elapsed.as_millis() < 1500,
         "palette filtering 500 sessions took {elapsed:?}"
     );
+}
+
+#[test]
+fn telemetry_computes_real_context_pct_model_and_filters_short_speed_samples() {
+    use arcpi_contract::TurnUsage;
+    let mut state = FmState::new();
+    let db_id = SessionId::new_v7();
+    state.host_projects.push(HostProject {
+        id: 777,
+        host: HostKind::Wsl,
+        name: "NN_VIZ".to_owned(),
+        path: r"\\wsl$\Ubuntu\home\u\NN_VIZ".to_owned(),
+        updated_rank: 1,
+        pinned_local: false,
+        pinned_global: false,
+        archived: false,
+        expanded: true,
+        session_sort: SessionSortMode::RecentActive,
+        show_archived_sessions: false,
+        db_space_id: None,
+        sessions: vec![ProjectSession {
+            id: 778,
+            title: "查看目录".to_owned(),
+            agent: "Claude Code".to_owned(),
+            created_rank: 1,
+            active_rank: 1,
+            pinned: false,
+            archived: false,
+            db_session_id: Some(db_id.clone()),
+        }],
+    });
+    let key = db_id.as_str().to_owned();
+    assert_eq!(
+        state.active_thread_project_host(&key),
+        Some(("NN_VIZ".to_owned(), HostKind::Wsl))
+    );
+
+    state.start_live_user_turn(&key, "hello");
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::SessionStarted {
+            external_session_id: "ext-1".to_owned(),
+            model: Some("claude-sonnet-4-5".to_owned()),
+        },
+    );
+    // 低于 50 token 的短请求不计入 tok/s 采样
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::TurnCompleted {
+            usage: Some(TurnUsage {
+                input_tokens: Some(1_000),
+                output_tokens: Some(20),
+                cache_read_tokens: Some(38_000),
+                cache_creation_tokens: Some(1_000),
+                context_window: Some(200_000),
+            }),
+        },
+    );
+    let t1 = state.ensure_chat_thread(&key);
+    assert_eq!(
+        t1.telemetry.live_model.as_deref(),
+        Some("claude-sonnet-4-5")
+    );
+    assert_eq!(t1.context_pct, 20);
+    assert_eq!(t1.context_used_label, "4万 / 20万");
+    assert!(t1.telemetry.speed_readings.is_empty());
+
+    // 有效耗时 >= 500ms 且 output >= 50 时进入采样
+    state.start_live_user_turn(&key, "write code");
+    if let Some(t) = state.chat_threads.get_mut(&key) {
+        t.stream_started_at = Some(Instant::now() - std::time::Duration::from_millis(2000));
+    }
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::TurnCompleted {
+            usage: Some(TurnUsage {
+                input_tokens: Some(2_000),
+                output_tokens: Some(100),
+                cache_read_tokens: Some(48_000),
+                cache_creation_tokens: Some(0),
+                context_window: Some(200_000),
+            }),
+        },
+    );
+    let t2 = state.ensure_chat_thread(&key);
+    assert_eq!(t2.context_pct, 25);
+    assert_eq!(t2.telemetry.speed_readings.len(), 1);
+    assert!(t2.tok_per_sec > 0);
 }
