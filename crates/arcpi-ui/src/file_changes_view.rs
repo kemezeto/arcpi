@@ -128,16 +128,8 @@ fn render_diff_drawer(
     file_t: f32,
     palette: &FmPalette,
 ) -> impl IntoElement {
-    let del_bg = if palette.is_dark {
-        rgba(0xef44441a)
-    } else {
-        rgba(0xfee2e2b0)
-    };
-    let add_bg = if palette.is_dark {
-        rgba(0x22c55e1a)
-    } else {
-        rgba(0xdcfce7b0)
-    };
+    let del_bg = palette.diff_remove_bg();
+    let add_bg = palette.diff_add_bg();
     let add_num = if palette.is_dark {
         rgb(0x4ade80)
     } else {
@@ -361,7 +353,7 @@ pub fn render_file_changes_card(
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.fm.toggle_revert_change_set(&key_revert, msg_idx);
                                     this.fm.toast = Some(ToastNotice {
-                                        message: "Mock：已切换文件更改撤销状态".to_owned(),
+                                        message: "已切换撤销状态（当前仅更新界面标记）".to_owned(),
                                         can_undo: false,
                                     });
                                     cx.notify();
@@ -408,9 +400,8 @@ pub fn render_file_changes_card(
                                 .hover(|s| s.bg(palette.signal()).text_color(palette.on_accent))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.fm.toast = Some(ToastNotice {
-                                        message:
-                                            "Mock：提交并创建 PR 流程将在接入真实 Git 操作后开放"
-                                                .to_owned(),
+                                        message: "提交并创建 PR 流程将在接入真实 Git 操作后开放"
+                                            .to_owned(),
                                         can_undo: false,
                                     });
                                     cx.notify();

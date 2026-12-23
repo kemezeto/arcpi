@@ -1,5 +1,6 @@
 pub mod git_service;
 pub mod layout_service;
+pub mod maintenance_service;
 pub mod message_service;
 pub mod profile_service;
 pub mod session_service;

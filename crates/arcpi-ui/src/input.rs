@@ -1330,6 +1330,18 @@ impl TextFieldState {
         window: &Window,
         cx: &mut Context<ArcPiShell>,
     ) -> impl IntoElement {
+        self.render_box_with_id("tf-input-box", None, palette, focused, window, cx)
+    }
+
+    pub fn render_box_with_id(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        focus_idx: Option<usize>,
+        palette: &FmPalette,
+        focused: bool,
+        window: &Window,
+        cx: &mut Context<ArcPiShell>,
+    ) -> impl IntoElement {
         self.prepare_layout(14.0);
         let layout_cell = self.layout_cell();
         let is_empty = self.value.is_empty();
@@ -1344,7 +1356,7 @@ impl TextFieldState {
         };
 
         div()
-            .id("tf-input-box")
+            .id(id)
             .role(gpui::Role::TextInput)
             .aria_label("文本输入")
             .relative()
@@ -1392,6 +1404,9 @@ impl TextFieldState {
                 gpui::MouseButton::Left,
                 cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
                     this.text_menu = None;
+                    if let Some(idx) = focus_idx {
+                        this.focus_profile_field(idx);
+                    }
                     if let Some(field) = this.active_text_field_mut() {
                         let byte = field
                             .byte_at_point(
@@ -1414,7 +1429,10 @@ impl TextFieldState {
             )
             .on_mouse_down(
                 gpui::MouseButton::Right,
-                cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    if let Some(idx) = focus_idx {
+                        this.focus_profile_field(idx);
+                    }
                     this.text_menu = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
                     cx.notify();
                 }),

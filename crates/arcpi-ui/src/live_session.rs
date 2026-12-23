@@ -29,29 +29,54 @@ struct AssistantDraft {
     last_flush: Instant,
 }
 
-/// 复用或创建 Space 与默认 Claude Profile（供会话启动与侧栏项目添加共用）。
-pub fn ensure_space_and_profile(
+/// 按 Agent 类型返回默认模板名称与可执行文件。
+pub fn agent_default_profile(kind: AgentKind) -> (&'static str, &'static str) {
+    match kind {
+        AgentKind::Claude => ("Claude Code", "claude"),
+        AgentKind::Codex => ("Codex", "codex"),
+        AgentKind::Pi => ("Pi", "pi"),
+    }
+}
+
+/// 复用或创建 Space 与指定类型 Agent Profile（供会话启动与侧栏项目添加共用）。
+pub fn ensure_space_and_profile_for(
     core: &mut AppCore,
+    kind: AgentKind,
     cwd: &str,
     project_name: &str,
 ) -> AppResult<(SpaceId, ProfileId)> {
-    let profile_id = match core
-        .list_profiles(50)?
-        .into_iter()
-        .find(|p| p.kind == AgentKind::Claude)
-    {
-        Some(profile) => profile.id,
-        None => {
-            core.create_profile(
-                AgentKind::Claude,
-                "Claude Code",
-                "claude",
-                None,
-                PermissionMode::Manual,
-                Vec::new(),
-            )?
-            .id
-        }
+    ensure_space_and_profile_with(core, kind, None, cwd, project_name)
+}
+
+/// 复用或创建 Space 与指定 Profile；显式 `preferred_profile` 必须存在且类型匹配，否则按类型回退。
+pub fn ensure_space_and_profile_with(
+    core: &mut AppCore,
+    kind: AgentKind,
+    preferred_profile: Option<&ProfileId>,
+    cwd: &str,
+    project_name: &str,
+) -> AppResult<(SpaceId, ProfileId)> {
+    let explicit = preferred_profile
+        .and_then(|id| core.get_profile(id).ok().flatten())
+        .filter(|profile| profile.kind == kind)
+        .map(|profile| profile.id);
+    let profile_id = match explicit {
+        Some(id) => id,
+        None => match core.list_profiles(50)?.into_iter().find(|p| p.kind == kind) {
+            Some(profile) => profile.id,
+            None => {
+                let (name, executable) = agent_default_profile(kind);
+                core.create_profile(
+                    kind,
+                    name,
+                    executable,
+                    None,
+                    PermissionMode::Manual,
+                    Vec::new(),
+                )?
+                .id
+            }
+        },
     };
 
     let space_id = match core.find_space_by_root_dir(cwd)? {
@@ -66,6 +91,15 @@ pub fn ensure_space_and_profile(
         }
     };
     Ok((space_id, profile_id))
+}
+
+/// 复用或创建 Space 与默认 Claude Profile（供会话启动与侧栏项目添加共用）。
+pub fn ensure_space_and_profile(
+    core: &mut AppCore,
+    cwd: &str,
+    project_name: &str,
+) -> AppResult<(SpaceId, ProfileId)> {
+    ensure_space_and_profile_for(core, AgentKind::Claude, cwd, project_name)
 }
 
 /// Claude Code 真实会话的 Core 持久化编排器（UI 层唯一落库入口）。
@@ -91,6 +125,32 @@ impl ClaudeLiveStore {
         ensure_space_and_profile(core, cwd, project_name)
     }
 
+    /// 创建指定 Agent 类型的真实会话记录（初始状态 Idle）。
+    pub fn create_agent_session(
+        &mut self,
+        core: &mut AppCore,
+        kind: AgentKind,
+        cwd: &str,
+        project_name: &str,
+        title: &str,
+    ) -> AppResult<SessionRecord> {
+        self.create_agent_session_with_profile(core, kind, None, cwd, project_name, title)
+    }
+
+    pub fn create_agent_session_with_profile(
+        &mut self,
+        core: &mut AppCore,
+        kind: AgentKind,
+        preferred_profile: Option<&ProfileId>,
+        cwd: &str,
+        project_name: &str,
+        title: &str,
+    ) -> AppResult<SessionRecord> {
+        let (space_id, profile_id) =
+            ensure_space_and_profile_with(core, kind, preferred_profile, cwd, project_name)?;
+        core.create_session(&space_id, &profile_id, title, cwd)
+    }
+
     /// 创建真实 Claude 会话记录（初始状态 Idle）。
     pub fn create_claude_session(
         &mut self,
@@ -99,8 +159,7 @@ impl ClaudeLiveStore {
         project_name: &str,
         title: &str,
     ) -> AppResult<SessionRecord> {
-        let (space_id, profile_id) = self.ensure_space_and_profile(core, cwd, project_name)?;
-        core.create_session(&space_id, &profile_id, title, cwd)
+        self.create_agent_session(core, AgentKind::Claude, cwd, project_name, title)
     }
 
     /// 发送前持久化用户消息并驱动会话状态机。
@@ -248,13 +307,18 @@ impl ClaudeLiveStore {
                         session.status,
                         SessionStatus::Running | SessionStatus::WaitingApproval
                     );
+                    let agent_label = match session.agent_kind {
+                        AgentKind::Claude => "Claude Code",
+                        AgentKind::Codex => "Codex",
+                        AgentKind::Pi => "Pi",
+                    };
                     if session.status != SessionStatus::Error && (mid_turn || has_error) {
                         let message = if !raw_err.is_empty() {
                             raw_err.chars().take(300).collect::<String>()
                         } else if let Some(code) = exit_code.filter(|c| *c != 0) {
-                            format!("Claude 进程异常退出（退出码：{code}）")
+                            format!("{agent_label} 进程异常退出（退出码：{code}）")
                         } else {
-                            "Claude 进程在运行中意外退出".to_owned()
+                            format!("{agent_label} 进程在运行中意外退出")
                         };
                         core.transition_session(
                             session_id,
@@ -480,6 +544,17 @@ fn step_from_tool_call(call: ToolCallRecord, next_id: &mut u64) -> TraceStep {
     } else if call.status == ToolCallStatus::Running {
         step.extra_lines_note = Some("上次未完成".to_owned());
     }
+    if !call.output_text.trim().is_empty() {
+        let truncated = call.output_text.len() > 50 * 1024;
+        step.output_text = Some(call.output_text.clone());
+        step.output_truncated = truncated;
+        if truncated && step.extra_lines_note.is_none() {
+            step.extra_lines_note = Some(format!(
+                "输出较长（{} 字节），仅展示预览，可复制完整输出",
+                call.output_text.len()
+            ));
+        }
+    }
     if let Some(diff) = call.inline_diff.as_deref().filter(|d| !d.trim().is_empty()) {
         for line in diff.lines().take(24) {
             let line_kind = if line.starts_with('+') {
@@ -637,10 +712,17 @@ pub fn restore_thread_from_core(
             kind_label: approval_kind_label(approval.kind).to_owned(),
             summary: approval.summary,
             details: summarize_inline(&approval.details_json),
+            expanded: false,
         })
         .collect();
 
+    let agent_label = match session.agent_kind {
+        AgentKind::Claude => "Claude Code",
+        AgentKind::Codex => "Codex",
+        AgentKind::Pi => "Pi",
+    };
     let mut thread = ChatThread {
+        agent_label: agent_label.to_owned(),
         items,
         tok_per_sec: 0,
         context_pct: 0,
@@ -650,15 +732,19 @@ pub fn restore_thread_from_core(
         nav_active_idx: 0,
         nav_hover_tick: None,
         nav_items: Vec::new(),
+        render_limit: 80,
+        expanded_long_messages: std::collections::HashSet::new(),
         git_repo_path: None,
         git_branch: None,
         git_ahead: 0,
+        git_behind: 0,
+        git_changes: Vec::new(),
         git_branches: Vec::new(),
         git_probed: false,
         git_search: TextFieldState::new("查找或新建分支"),
         git_search_focused: false,
         context_detail_open: false,
-        is_live: session.agent_kind == AgentKind::Claude,
+        is_live: true,
         is_streaming: false,
         live_phase: LivePhase::Idle,
         live_status_hint: String::new(),
@@ -667,6 +753,9 @@ pub fn restore_thread_from_core(
         pending_approvals,
         last_error: session.last_error,
         db_session_id: Some(session_id.clone()),
+        launch_profile_id: None,
+        launch_model: None,
+        launch_permission: None,
     };
     thread.sync_nav_items();
     Ok(thread)
@@ -689,6 +778,35 @@ mod tests {
         store
             .create_claude_session(core, &cwd, "arcpi", "主链路测试")
             .expect("create claude session")
+    }
+
+    #[test]
+    fn create_agent_session_uses_kind_specific_profile() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = std::env::current_dir()
+            .expect("cwd")
+            .to_string_lossy()
+            .into_owned();
+        let mut store = ClaudeLiveStore::new();
+        let codex_session = store
+            .create_agent_session(&mut core, AgentKind::Codex, &cwd, "arcpi", "Codex 会话")
+            .expect("create codex session");
+        assert_eq!(codex_session.agent_kind, AgentKind::Codex);
+        let codex_profile = core
+            .get_profile(&codex_session.profile_id)
+            .expect("profile")
+            .expect("exists");
+        assert_eq!(codex_profile.kind, AgentKind::Codex);
+
+        let pi_session = store
+            .create_agent_session(&mut core, AgentKind::Pi, &cwd, "arcpi", "Pi 会话")
+            .expect("create pi session");
+        assert_eq!(pi_session.agent_kind, AgentKind::Pi);
+        let pi_profile = core
+            .get_profile(&pi_session.profile_id)
+            .expect("profile")
+            .expect("exists");
+        assert_eq!(pi_profile.kind, AgentKind::Pi);
     }
 
     #[test]
@@ -1360,5 +1478,50 @@ mod tests {
             .expect("assistant");
         assert_eq!(msg.status, "interrupted");
         assert_eq!(msg.content, "before crash");
+    }
+
+    #[test]
+    fn create_agent_session_with_profile_uses_selected_profile() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = cwd_string();
+        let first = core
+            .create_profile(
+                AgentKind::Claude,
+                "默认模板",
+                "claude",
+                Some("model-a".to_owned()),
+                PermissionMode::Manual,
+                Vec::new(),
+            )
+            .expect("profile");
+        let second = core
+            .create_profile(
+                AgentKind::Claude,
+                "自定义模板",
+                "claude-custom",
+                Some("model-b".to_owned()),
+                PermissionMode::AcceptEdits,
+                vec!["--extra".to_owned()],
+            )
+            .expect("profile");
+        let mut store = ClaudeLiveStore::new();
+        let session = store
+            .create_agent_session_with_profile(
+                &mut core,
+                AgentKind::Claude,
+                Some(&second.id),
+                &cwd,
+                "arcpi",
+                "指定模板测试",
+            )
+            .expect("create session");
+        assert_eq!(session.profile_id, second.id);
+        assert_ne!(session.profile_id, first.id);
+        let saved = core
+            .get_profile(&session.profile_id)
+            .expect("get profile")
+            .expect("profile exists");
+        assert_eq!(saved.default_model.as_deref(), Some("model-b"));
+        assert_eq!(saved.permission_mode, PermissionMode::AcceptEdits);
     }
 }

@@ -644,22 +644,11 @@ pub(crate) fn render_context_menu(
     let tab_key = fm.active_tab().chat_key().to_owned();
     let thread = fm.ensure_chat_thread(&tab_key);
     let agent = &fm.new_chat.agent;
-    let lower = agent.to_lowercase();
-    let agent_color = if lower.contains("claude") {
-        rgb(0xd97757)
-    } else if lower.contains("pi") {
-        rgb(0xa78bfa)
-    } else {
-        rgb(0x60a5fa)
-    };
+    let agent_color = palette.agent_color(agent);
     let ring_color = if thread.context_pct >= 90 {
         palette.danger
     } else if thread.context_pct >= 70 {
-        if palette.is_dark {
-            rgb(0xf59e0b)
-        } else {
-            rgb(0xd97706)
-        }
+        palette.warning
     } else {
         palette.signal()
     };

@@ -18,6 +18,7 @@ pub mod right_panel;
 pub mod runtime;
 pub mod settings_page;
 pub mod shell;
+pub mod terminal_text;
 pub mod theme;
 pub mod trace_util;
 pub mod trace_view;
@@ -27,7 +28,9 @@ pub use icons::{
     agent_icon_path, list_agent_assets, list_lucide_assets, load_agent_asset, load_lucide_asset,
     lucide, LucideIcon,
 };
-pub use runtime::{NoopRuntime, SessionRuntime};
+pub use runtime::{
+    NoopRuntime, PlatformEvent, PlatformSettings, SessionRuntime, SystemNotification,
+};
 pub use shell::{default_key_bindings, ArcPiShell};
 
 pub const UI_MODULE_READY: bool = true;

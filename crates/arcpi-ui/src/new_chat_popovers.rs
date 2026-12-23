@@ -1,7 +1,7 @@
 use gpui::{canvas, div, prelude::*, px, rgb, svg, AnyElement, Context, SharedString, Window};
 
 use crate::components::blinking_caret;
-use crate::components::{check_mark, icon, keycap, menu_surface, switch};
+use crate::components::{check_mark, icon, keycap, menu_row, menu_surface, switch};
 use crate::fm_state::{
     ApprovalMode, EffortLevel, FmState, HostKind, SettingsCategory, ToastNotice, AGENT_TABS,
     MODEL_PRESETS,
@@ -125,7 +125,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             false,
             Box::new(|this| {
                 this.fm.toast = Some(ToastNotice {
-                    message: "Mock：已打开文件/照片选择".to_owned(),
+                    message: "文件/照片选择暂未接入".to_owned(),
                     can_undo: false,
                 });
             }),
@@ -138,7 +138,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             false,
             Box::new(|this| {
                 this.fm.toast = Some(ToastNotice {
-                    message: "Mock：已添加目录上下文".to_owned(),
+                    message: "目录上下文暂未接入".to_owned(),
                     can_undo: false,
                 });
             }),
@@ -151,7 +151,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             false,
             Box::new(|this| {
                 this.fm.toast = Some(ToastNotice {
-                    message: "Mock：已添加产物引用".to_owned(),
+                    message: "产物引用暂未接入".to_owned(),
                     can_undo: false,
                 });
             }),
@@ -345,6 +345,100 @@ pub(crate) fn render_approval_menu(
         .into_any_element()
 }
 
+/// Agent 模板选择弹窗：列出当前 Agent 类型已配置的 Profile 与“自动”选项。
+pub(crate) fn render_profile_menu(
+    fm: &FmState,
+    palette: &FmPalette,
+    cx: &mut Context<ArcPiShell>,
+) -> AnyElement {
+    use arcpi_contract::AgentKind;
+    let active_agent = fm.new_chat.agent.clone();
+    let lower = active_agent.to_ascii_lowercase();
+    let kind = if lower.contains("codex") {
+        AgentKind::Codex
+    } else if lower.contains("pi") {
+        AgentKind::Pi
+    } else {
+        AgentKind::Claude
+    };
+    let profiles: Vec<_> = fm
+        .profiles
+        .iter()
+        .filter(|profile| profile.kind == kind)
+        .cloned()
+        .collect();
+    let selected_id = fm.new_chat.profile_id.clone();
+
+    let mut menu = menu_surface(316.0, palette)
+        .child(
+            div()
+                .px(px(S_8))
+                .py(px(S_4))
+                .text_size(px(FS_12))
+                .text_color(palette.text_subtle())
+                .child("Agent 模板"),
+        )
+        .child(
+            menu_row(
+                "nc-profile-auto",
+                "自动（按 Agent 类型选择）",
+                Some(LucideIcon::Cpu),
+                selected_id.is_none(),
+                None,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.fm.new_chat.profile_id = None;
+                this.fm.overlay = None;
+                this.fm.menu_anchor = None;
+                cx.notify();
+            })),
+        );
+    for profile in profiles {
+        let id = profile.id.clone();
+        let is_selected = selected_id.as_ref() == Some(&id);
+        let default_model = profile.default_model.clone();
+        let hint = profile
+            .default_model
+            .clone()
+            .unwrap_or_else(|| profile.executable.clone());
+        let row = menu_row(
+            format!("nc-profile-{}", profile.name),
+            format!("{} · {}", profile.name, profile.permission_mode.as_str()),
+            Some(LucideIcon::Bot),
+            is_selected,
+            None,
+            palette,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.fm.new_chat.profile_id = Some(id.clone());
+            if !this.fm.new_chat.model_explicit {
+                if let Some(model) = default_model.clone() {
+                    this.fm.new_chat.model_name = model;
+                } else if let Some(first) = MODEL_PRESETS
+                    .iter()
+                    .find(|preset| preset.agent == this.fm.new_chat.agent)
+                {
+                    this.fm.new_chat.model_name = first.model_name.to_owned();
+                }
+            }
+            this.fm.overlay = None;
+            this.fm.menu_anchor = None;
+            cx.notify();
+        }));
+        menu = menu.child(row).child(
+            div()
+                .px(px(S_8))
+                .pb(px(S_4))
+                .text_size(px(FS_11))
+                .text_color(palette.text_subtle())
+                .truncate()
+                .child(hint),
+        );
+    }
+    menu.into_any_element()
+}
+
 /// 图 3：右下角双栏 Agent 与模型切换弹窗（左侧 Agent 图标轨 + 右侧模型评分 / Effort / Fast / Ultracode）。
 pub(crate) fn render_model_menu(
     fm: &FmState,
@@ -431,6 +525,8 @@ pub(crate) fn render_model_menu(
                                         .when(!is_active, |el| el.hover(|s| s.bg(palette.wash())))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.fm.new_chat.agent = agent_key.to_owned();
+                                            this.fm.new_chat.model_explicit = false;
+                                            this.fm.new_chat.profile_id = None;
                                             if let Some(first) =
                                                 MODEL_PRESETS.iter().find(|p| p.agent == agent_key)
                                             {
@@ -534,8 +630,12 @@ pub(crate) fn render_model_menu(
                                 .cursor_pointer()
                                 .when(!selected, |el| el.hover(|s| s.bg(palette.wash())))
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.fm.new_chat.agent != preset.agent {
+                                        this.fm.new_chat.profile_id = None;
+                                    }
                                     this.fm.new_chat.agent = preset.agent.to_owned();
                                     this.fm.new_chat.model_name = preset.model_name.to_owned();
+                                    this.fm.new_chat.model_explicit = true;
                                     cx.notify();
                                 }))
                                 .child(

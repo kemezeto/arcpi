@@ -2,8 +2,8 @@ use gpui::{canvas, div, img, prelude::*, px, AnyElement, Context, SharedString, 
 
 use crate::components::blinking_caret;
 use crate::components::{
-    button, card, icon, icon_button, keycap, segment_item, segmented_track, switch, ButtonSize,
-    ButtonVariant, IconButtonSize,
+    button, card, icon, icon_button, keycap, segment_item, segmented_track, switch,
+    switch_disabled, ButtonSize, ButtonVariant, IconButtonSize,
 };
 use crate::fm_state::{FmState, SettingsCategory, TabStripPlace};
 use crate::icons::LucideIcon;
@@ -255,6 +255,9 @@ pub fn render_settings_page(
                                             "settings-cat-{}",
                                             cat.label()
                                         )))
+                                        .role(gpui::Role::Button)
+                                        .aria_label(cat.label())
+                                        .aria_selected(is_active)
                                         .h(px(H_ROW_SIDE))
                                         .px(px(S_8))
                                         .rounded(px(R_ROW))
@@ -425,7 +428,7 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::Cpu,
                         "登录 Windows 时启动",
-                        Some("在后台待命，不打开窗口"),
+                        Some("写入当前用户开机启动项；可通过右侧开关随时移除"),
                         fm.settings.launch_on_startup,
                         palette,
                         switch("st-startup", fm.settings.launch_on_startup, palette).on_click(
@@ -452,7 +455,7 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::Shield,
                         "关闭窗口后继续在后台运行",
-                        Some("关闭后，仍可在托盘快速唤起 ArcPi 工作台"),
+                        Some("关闭按钮/Alt+F4 时最小化到后台，并可从托盘菜单退出"),
                         !fm.settings.keep_running_in_bg,
                         palette,
                         switch("st-bg", fm.settings.keep_running_in_bg, palette).on_click(
@@ -492,7 +495,7 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::Undo2,
                         "全部重置为默认值",
-                        Some("恢复本页与各模块的默认 Mock 偏好"),
+                        Some("恢复本页与各模块的默认偏好"),
                         false,
                         palette,
                         button(
@@ -568,6 +571,19 @@ fn render_category_body(
                                 cx.notify();
                             },
                         )),
+                    ),
+                    setting_row(
+                        LucideIcon::RefreshCw,
+                        "减少动画",
+                        Some("关闭面板弹簧、淡入与脉冲动画，适合低配设备或远程桌面"),
+                        fm.settings.reduce_motion,
+                        palette,
+                        switch("st-reduce-motion", fm.settings.reduce_motion, palette).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.fm.settings.reduce_motion = !this.fm.settings.reduce_motion;
+                                cx.notify();
+                            }),
+                        ),
                     ),
                 ],
                 palette,
@@ -675,7 +691,7 @@ fn render_category_body(
                 setting_row(
                     LucideIcon::Bell,
                     "审批请求提醒",
-                    Some("Agent 等待人工确认工具调用时发送桌面通知"),
+                    Some("后台会话等待人工确认工具调用时发送系统通知与应用内提示"),
                     false,
                     palette,
                     switch("st-notify-apr", fm.settings.notify_on_approval, palette).on_click(
@@ -689,7 +705,7 @@ fn render_category_body(
                 setting_row(
                     LucideIcon::Bell,
                     "任务完成提醒",
-                    Some("后台窗口执行完成时提示"),
+                    Some("后台会话完成回复时发送系统通知与应用内提示"),
                     false,
                     palette,
                     switch("st-notify-done", fm.settings.notify_on_complete, palette).on_click(
@@ -712,6 +728,9 @@ fn render_category_body(
                 shortcut_row("命令面板（直接搜索命令）", "Ctrl+Shift+P", palette),
                 shortcut_row("折叠 / 展开左侧导航栏", "Ctrl+B", palette),
                 shortcut_row("显示 / 隐藏隐藏项", "Ctrl+H", palette),
+                shortcut_row("聚焦分屏第 1~4 栏", "Ctrl+1~4", palette),
+                shortcut_row("分屏广播到全部会话", "Ctrl+Enter", palette),
+                shortcut_row("刷新当前文件工作区", "F5", palette),
                 shortcut_row("撤销上一操作", "Ctrl+Z", palette),
                 shortcut_row("快速预览选中项", "Space", palette),
                 shortcut_row("关闭浮层 / 退出输入", "Esc", palette),
@@ -796,31 +815,37 @@ fn render_category_body(
                 palette,
             ))
             .into_any_element(),
-        SettingsCategory::Browser => info_module_card(
-            "浏览器集成",
-            vec![(
+        SettingsCategory::Browser => settings_group_card(
+            Some("浏览器集成"),
+            vec![setting_row(
                 LucideIcon::Globe,
                 "使用系统默认浏览器打开链接",
-                "对话中的外部链接交由系统浏览器处理",
-                keycap("默认开启", palette).into_any_element(),
+                Some("右侧网页标签通过系统浏览器打开 http/https 链接；关闭后禁止外部打开"),
+                false,
+                palette,
+                switch(
+                    "st-browser-external",
+                    fm.settings.browser_open_external,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.fm.settings.browser_open_external =
+                        !this.fm.settings.browser_open_external;
+                    cx.notify();
+                })),
             )],
             palette,
-        ),
+        )
+        .into_any_element(),
         SettingsCategory::Remote => settings_group_card(
             Some("主机与子系统"),
             vec![setting_row(
                 LucideIcon::Radio,
-                "自动探测 WSL2 发行版",
-                Some("启动时扫描本机 WSL2 并挂载至侧栏 WSL 节点"),
+                "自动探测 WSL2 发行版（未接入）",
+                Some("WSL 发行版探测尚未实现；当前仅支持手动输入 WSL 路径，开关暂不可用"),
                 false,
                 palette,
-                switch("st-wsl-auto", fm.settings.remote_wsl_auto_detect, palette).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.fm.settings.remote_wsl_auto_detect =
-                            !this.fm.settings.remote_wsl_auto_detect;
-                        cx.notify();
-                    }),
-                ),
+                switch_disabled("st-wsl-auto", fm.settings.remote_wsl_auto_detect, palette),
             )],
             palette,
         )
@@ -853,7 +878,7 @@ fn render_category_body(
                 ],
                 palette,
             ))
-            .child(profiles_card(fm, palette))
+            .child(profiles_card(fm, palette, cx))
             .into_any_element(),
         SettingsCategory::ModelApi => info_module_card(
             "模型与 API 配置",
@@ -869,20 +894,15 @@ fn render_category_body(
             Some("上下文与记忆"),
             vec![setting_row(
                 LucideIcon::Brain,
-                "跨会话项目记忆",
-                Some("按项目维度保留会话摘要与偏好（Mock 开关）"),
+                "跨会话项目记忆（未接入）",
+                Some("跨会话记忆尚未实现；当前会话上下文由各 Agent CLI 自身管理，开关暂不可用"),
                 false,
                 palette,
-                switch(
+                switch_disabled(
                     "st-mem",
                     fm.settings.remember_memory_across_sessions,
                     palette,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.fm.settings.remember_memory_across_sessions =
-                        !this.fm.settings.remember_memory_across_sessions;
-                    cx.notify();
-                })),
+                ),
             )],
             palette,
         )
@@ -897,16 +917,50 @@ fn render_category_body(
             )],
             palette,
         ),
-        SettingsCategory::DevTools => info_module_card(
-            "开发与诊断",
-            vec![(
-                LucideIcon::Wrench,
-                "结构化 JSON 日志",
-                "默认输出至 tracing-subscriber（可通过 RUST_LOG 调整）",
-                keycap("info", palette).into_any_element(),
-            )],
-            palette,
-        ),
+        SettingsCategory::DevTools => div()
+            .flex()
+            .flex_col()
+            .gap(px(S_20))
+            .child(settings_group_card(
+                Some("终端"),
+                vec![setting_row(
+                    LucideIcon::Terminal,
+                    "右侧终端 Shell",
+                    Some("逐行命令模式（不启用 ConPTY）；切换后对下一次启动的终端生效"),
+                    fm.settings.terminal_shell != "cmd",
+                    palette,
+                    segmented_track(palette).children(
+                        [("cmd", "cmd"), ("powershell", "PowerShell")].map(|(value, label)| {
+                            let selected = fm.settings.terminal_shell == value;
+                            segment_item(
+                                format!("st-term-shell-{value}"),
+                                None,
+                                Some(label),
+                                selected,
+                                palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.fm.settings.terminal_shell = value.to_owned();
+                                    cx.notify();
+                                },
+                            ))
+                        }),
+                    ),
+                )],
+                palette,
+            ))
+            .child(info_module_card(
+                "诊断",
+                vec![(
+                    LucideIcon::Wrench,
+                    "结构化 JSON 日志",
+                    "写入 %LOCALAPPDATA%\\ArcPi\\logs\\arcpi.log（5MB 轮转，可通过 RUST_LOG 调整）",
+                    keycap("JSON", palette).into_any_element(),
+                )],
+                palette,
+            ))
+            .into_any_element(),
         SettingsCategory::Account => info_module_card(
             "本地账号",
             vec![(
@@ -922,36 +976,82 @@ fn render_category_body(
             vec![(
                 LucideIcon::ChartColumn,
                 "Token 与会话统计",
-                "后续接入真实 Agent 流后在此汇总各模型消耗",
-                keycap("Mock", palette).into_any_element(),
+                "尚未接入真实用量统计",
+                keycap("未接入", palette).into_any_element(),
             )],
             palette,
         ),
-        SettingsCategory::Storage => info_module_card(
-            "本地存储",
-            vec![(
-                LucideIcon::HardDrive,
-                "数据库路径",
-                "%LOCALAPPDATA%\\ArcPi\\data\\arcpi.db",
-                keycap("SQLite", palette).into_any_element(),
-            )],
+        SettingsCategory::Storage => settings_group_card(
+            Some("本地存储"),
+            vec![
+                setting_row(
+                    LucideIcon::HardDrive,
+                    "数据库路径",
+                    Some("%LOCALAPPDATA%\\ArcPi\\data\\arcpi.db · SQLite WAL"),
+                    false,
+                    palette,
+                    keycap("SQLite", palette),
+                ),
+                setting_row(
+                    LucideIcon::RefreshCw,
+                    "立即备份数据库",
+                    Some("使用 VACUUM INTO 生成一致性快照到 %LOCALAPPDATA%\\ArcPi\\backups"),
+                    false,
+                    palette,
+                    button(
+                        "st-db-backup",
+                        "立即备份",
+                        None,
+                        ButtonVariant::Standard,
+                        ButtonSize::Small,
+                        palette,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.backup_database_now(cx);
+                    })),
+                ),
+                setting_row(
+                    LucideIcon::Shield,
+                    "检查数据库完整性",
+                    Some("执行 PRAGMA integrity_check 并回收 WAL 空间"),
+                    false,
+                    palette,
+                    button(
+                        "st-db-integrity",
+                        "完整性检查",
+                        None,
+                        ButtonVariant::Standard,
+                        ButtonSize::Small,
+                        palette,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.check_database_integrity_now(cx);
+                    })),
+                ),
+            ],
             palette,
-        ),
+        )
+        .into_any_element(),
         SettingsCategory::Updates => settings_group_card(
             Some("版本更新"),
-            vec![setting_row(
-                LucideIcon::RefreshCw,
-                "自动检查更新",
-                Some("当前版本 v0.1.0"),
-                false,
-                palette,
-                switch("st-upd-auto", fm.settings.auto_check_updates, palette).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.fm.settings.auto_check_updates = !this.fm.settings.auto_check_updates;
-                        cx.notify();
-                    }),
+            vec![
+                setting_row(
+                    LucideIcon::RefreshCw,
+                    "自动检查更新（未接入）",
+                    Some("当前版本 v0.1.0；暂不联网检查更新，后续版本随发布渠道接入"),
+                    false,
+                    palette,
+                    switch_disabled("st-upd-auto", fm.settings.auto_check_updates, palette),
                 ),
-            )],
+                setting_row(
+                    LucideIcon::Info,
+                    "手动更新状态",
+                    Some("当前为本地手动发布模式：重新运行安装包即可覆盖升级"),
+                    false,
+                    palette,
+                    keycap("v0.1.0", palette),
+                ),
+            ],
             palette,
         )
         .into_any_element(),
@@ -975,13 +1075,10 @@ fn info_module_card(
     .into_any_element()
 }
 
-/// 展示自 SQLite `agent_profiles` 恢复的真实 Agent 模板（名称 / 可执行文件 / 版本）。
-fn profiles_card(fm: &FmState, palette: &FmPalette) -> AnyElement {
+/// 展示并管理自 SQLite `agent_profiles` 恢复的真实 Agent 模板（新增 / 编辑 / 检测 / 删除）。
+fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>) -> AnyElement {
     use arcpi_contract::AgentKind;
 
-    if fm.profiles.is_empty() {
-        return div().into_any_element();
-    }
     let rows: Vec<AnyElement> = fm
         .profiles
         .iter()
@@ -1000,6 +1097,10 @@ fn profiles_card(fm: &FmState, palette: &FmPalette) -> AnyElement {
                 profile.executable,
                 profile.permission_mode.as_str()
             );
+            let probe_id = profile.id.clone();
+            let probing = fm.probing_profile.as_ref() == Some(&profile.id);
+            let edit_for_click = profile.clone();
+            let delete_id = profile.id.clone();
             div()
                 .relative()
                 .w_full()
@@ -1035,11 +1136,87 @@ fn profiles_card(fm: &FmState, palette: &FmPalette) -> AnyElement {
                                 ),
                         ),
                 )
-                .child(keycap("已加载", palette))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(S_6))
+                        .child(
+                            button(
+                                format!("profile-probe-{}", profile.id.as_str()),
+                                if probing { "检测中…" } else { "检测" },
+                                None,
+                                ButtonVariant::Standard,
+                                ButtonSize::Small,
+                                palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.probe_profile(probe_id.clone(), cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            button(
+                                format!("profile-edit-{}", profile.id.as_str()),
+                                "编辑",
+                                None,
+                                ButtonVariant::Standard,
+                                ButtonSize::Small,
+                                palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.fm.open_profile_editor(Some(&edit_for_click));
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            button(
+                                format!("profile-del-{}", profile.id.as_str()),
+                                "删除",
+                                None,
+                                ButtonVariant::QuietDanger,
+                                ButtonSize::Small,
+                                palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.delete_profile_persisted(delete_id.clone(), cx);
+                                },
+                            )),
+                        ),
+                )
                 .into_any_element()
         })
         .collect();
-    settings_group_card(Some("已配置的 Agent 模板"), rows, palette).into_any_element()
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(S_8))
+        .child(
+            div().flex().justify_end().child(
+                button(
+                    "profile-add",
+                    "新增模板",
+                    Some(LucideIcon::Plus),
+                    ButtonVariant::Standard,
+                    ButtonSize::Small,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.fm.open_profile_editor(None);
+                    cx.notify();
+                })),
+            ),
+        )
+        .child(settings_group_card(
+            Some("已配置的 Agent 模板"),
+            rows,
+            palette,
+        ))
+        .into_any_element()
 }
 
 fn shortcut_row(label: &'static str, key: &'static str, palette: &FmPalette) -> AnyElement {

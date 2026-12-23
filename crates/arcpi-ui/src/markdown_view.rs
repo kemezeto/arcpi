@@ -7,7 +7,10 @@
 //! - 支持嵌套列表、Markdown 表格、带语言标头与真实「复制」按钮及横向滚动的代码块；
 //! - `【本次遵守】`/`【证据】`/`【待确认】` 降噪为细分割线后的紧凑无框脚注区，不抢正文视觉。
 
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::sync::{Mutex, OnceLock};
 
 use gpui::{
     div, prelude::*, px, rgb, AnyElement, ClipboardItem, Context, FontStyle, FontWeight,
@@ -362,16 +365,334 @@ pub fn parse_markdown_blocks(parts: &[(bool, String)]) -> Vec<MdBlock> {
     blocks
 }
 
+fn code_keyword_table(lang: &str) -> &'static [&'static str] {
+    match lang {
+        "rust" | "rs" => &[
+            "fn", "let", "mut", "pub", "struct", "enum", "impl", "trait", "use", "mod", "crate",
+            "self", "Self", "super", "match", "if", "else", "for", "while", "loop", "return",
+            "break", "continue", "const", "static", "async", "await", "move", "where", "type",
+            "ref", "as", "in", "dyn", "unsafe", "extern", "true", "false", "Some", "None", "Ok",
+            "Err",
+        ],
+        "js" | "javascript" | "ts" | "typescript" | "tsx" | "jsx" => &[
+            "const",
+            "let",
+            "var",
+            "function",
+            "return",
+            "if",
+            "else",
+            "for",
+            "while",
+            "switch",
+            "case",
+            "break",
+            "continue",
+            "import",
+            "export",
+            "from",
+            "default",
+            "class",
+            "extends",
+            "new",
+            "this",
+            "async",
+            "await",
+            "try",
+            "catch",
+            "finally",
+            "throw",
+            "typeof",
+            "instanceof",
+            "in",
+            "of",
+            "null",
+            "undefined",
+            "true",
+            "false",
+            "interface",
+            "type",
+            "enum",
+            "implements",
+            "public",
+            "private",
+            "readonly",
+        ],
+        "python" | "py" => &[
+            "def", "class", "import", "from", "as", "return", "if", "elif", "else", "for", "while",
+            "in", "not", "and", "or", "is", "None", "True", "False", "try", "except", "finally",
+            "raise", "with", "lambda", "yield", "pass", "break", "continue", "global", "nonlocal",
+            "async", "await", "match", "case",
+        ],
+        "json" => &["true", "false", "null"],
+        "bash" | "sh" | "shell" | "zsh" => &[
+            "if", "then", "else", "elif", "fi", "for", "in", "do", "done", "case", "esac", "while",
+            "until", "function", "return", "export", "local", "readonly", "echo", "cd", "pwd",
+            "exit", "source", "alias", "unset", "set",
+        ],
+        "sql" => &[
+            "select", "SELECT", "from", "FROM", "where", "WHERE", "insert", "INSERT", "update",
+            "UPDATE", "delete", "DELETE", "create", "CREATE", "table", "TABLE", "alter", "ALTER",
+            "drop", "DROP", "join", "JOIN", "on", "ON", "group", "GROUP", "by", "BY", "order",
+            "ORDER", "having", "HAVING", "limit", "LIMIT", "into", "INTO", "values", "VALUES",
+            "null", "NULL", "and", "AND", "or", "OR", "not", "NOT",
+        ],
+        "go" => &[
+            "func",
+            "package",
+            "import",
+            "var",
+            "const",
+            "type",
+            "struct",
+            "interface",
+            "if",
+            "else",
+            "for",
+            "range",
+            "return",
+            "go",
+            "defer",
+            "chan",
+            "map",
+            "select",
+            "case",
+            "switch",
+            "default",
+            "nil",
+            "true",
+            "false",
+        ],
+        "c" | "cpp" | "c++" | "java" | "cs" | "csharp" => &[
+            "int",
+            "void",
+            "char",
+            "bool",
+            "double",
+            "float",
+            "long",
+            "short",
+            "unsigned",
+            "struct",
+            "class",
+            "public",
+            "private",
+            "protected",
+            "static",
+            "const",
+            "return",
+            "if",
+            "else",
+            "for",
+            "while",
+            "switch",
+            "case",
+            "break",
+            "continue",
+            "new",
+            "delete",
+            "namespace",
+            "using",
+            "template",
+            "typename",
+            "auto",
+            "true",
+            "false",
+            "null",
+        ],
+        _ => &[
+            "if", "else", "for", "while", "return", "function", "fn", "let", "const", "def",
+            "class", "import", "export", "true", "false", "null", "None",
+        ],
+    }
+}
+
+fn code_highlight_style(kind: u8, palette: &FmPalette) -> HighlightStyle {
+    let color = match kind {
+        0 => palette.syntax_keyword(),
+        1 => palette.syntax_string(),
+        2 => palette.syntax_comment(),
+        _ => palette.syntax_number(),
+    };
+    HighlightStyle {
+        color: Some(color.into()),
+        font_style: if kind == 2 {
+            Some(FontStyle::Italic)
+        } else {
+            None
+        },
+        ..Default::default()
+    }
+}
+
+type HighlightKinds = Vec<(Range<usize>, u8)>;
+type HighlightCache = Mutex<HashMap<u64, HighlightKinds>>;
+
+fn highlight_cache() -> &'static HighlightCache {
+    static CACHE: OnceLock<HighlightCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn hash_highlight_input(lang: &str, code: &str) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    lang.hash(&mut hasher);
+    code.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn compute_code_highlight_kinds(lang: &str, code: &str) -> Vec<(Range<usize>, u8)> {
+    let lower = lang.trim().to_ascii_lowercase();
+    let keywords = code_keyword_table(&lower);
+    let hash_comment = matches!(
+        lower.as_str(),
+        "python" | "py" | "bash" | "sh" | "shell" | "zsh" | "yaml" | "yml" | "toml" | "ruby"
+    );
+    let slash_comment = !matches!(
+        lower.as_str(),
+        "python" | "py" | "bash" | "sh" | "shell" | "zsh" | "yaml" | "yml" | "toml" | "ruby"
+    );
+    let bytes = code.as_bytes();
+    let mut spans: Vec<(Range<usize>, u8)> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            i += 1;
+            continue;
+        }
+        if slash_comment && b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let start = i;
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            spans.push((start..i, 2));
+            continue;
+        }
+        if slash_comment && b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            spans.push((start..i, 2));
+            continue;
+        }
+        if hash_comment && b == b'#' {
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            spans.push((start..i, 2));
+            continue;
+        }
+        if matches!(b, b'"' | b'\'' | b'`') {
+            let quote = b;
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                let cur = bytes[i];
+                if cur == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if cur == quote {
+                    i += 1;
+                    break;
+                }
+                if cur == b'\n' && quote != b'`' {
+                    break;
+                }
+                if cur < 0x80 {
+                    i += 1;
+                } else {
+                    let ch = code[i..].chars().next().unwrap_or(' ');
+                    i += ch.len_utf8();
+                }
+            }
+            spans.push((start..i, 1));
+            continue;
+        }
+        if b.is_ascii_digit() {
+            let start = i;
+            i += 1;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric()
+                    || bytes[i] == b'.'
+                    || bytes[i] == b'_'
+                    || bytes[i] == b'x')
+            {
+                i += 1;
+            }
+            spans.push((start..i, 3));
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &code[start..i];
+            if keywords.contains(&word) {
+                spans.push((start..i, 0));
+            }
+            continue;
+        }
+        if b < 0x80 {
+            i += 1;
+        } else {
+            let ch = code[i..].chars().next().unwrap_or(' ');
+            i += ch.len_utf8();
+        }
+    }
+    spans
+}
+
+fn cached_code_highlight_kinds(lang: &str, code: &str) -> Vec<(Range<usize>, u8)> {
+    let key = hash_highlight_input(lang, code);
+    if let Ok(cache) = highlight_cache().lock() {
+        if let Some(found) = cache.get(&key) {
+            return found.clone();
+        }
+    }
+    let spans = compute_code_highlight_kinds(lang, code);
+    if let Ok(mut cache) = highlight_cache().lock() {
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(key, spans.clone());
+    }
+    spans
+}
+
+/// 零依赖轻量代码高亮：识别注释、字符串、数字与常见语言关键字，返回有序不重叠字节区间。
+pub(crate) fn code_highlight_spans(
+    lang: &str,
+    code: &str,
+    palette: &FmPalette,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    cached_code_highlight_kinds(lang, code)
+        .into_iter()
+        .map(|(range, kind)| (range, code_highlight_style(kind, palette)))
+        .collect()
+}
+
+fn code_styled_text(code: &str, lang: &str, palette: &FmPalette) -> StyledText {
+    let spans = code_highlight_spans(lang, code, palette);
+    if spans.is_empty() {
+        StyledText::new(code.to_owned())
+    } else {
+        StyledText::new(code.to_owned()).with_highlights(spans)
+    }
+}
+
 fn build_styled_text(raw: &str, palette: &FmPalette) -> StyledText {
     let (plain, runs) = parse_inline_spans(raw);
     if runs.is_empty() {
         return StyledText::new(plain);
     }
-    let code_fg = if palette.is_dark {
-        rgb(0x93c5fd)
-    } else {
-        rgb(0x1d4ed8)
-    };
+    let code_fg = palette.inline_code();
     let highlights = runs.into_iter().map(|run| {
         let style = match run.kind {
             InlineKind::Bold => HighlightStyle {
@@ -423,6 +744,75 @@ fn footer_tag_color(tag: &str, palette: &FmPalette) -> gpui::Rgba {
     }
 }
 
+/// 关闭“流式 Markdown 排版”时的纯文本降级渲染。
+pub fn render_assistant_plain(
+    id_prefix: String,
+    parts: &[(bool, String)],
+    show_reply_dot: bool,
+    palette: &FmPalette,
+    cx: &mut Context<ArcPiShell>,
+) -> AnyElement {
+    let _ = cx;
+    let text = parts
+        .iter()
+        .map(|(is_code, text)| {
+            if *is_code {
+                format!("```\n{text}\n```")
+            } else {
+                text.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut root = div()
+        .w_full()
+        .min_w_0()
+        .text_size(px(FS_14))
+        .line_height(px(22.5))
+        .text_color(palette.text().alpha(0.88))
+        .child(text);
+    if show_reply_dot {
+        root = root.child(animated_typing_cursor(
+            SharedString::from(format!("{id_prefix}-plain-dot")),
+            16.0,
+            palette.text().alpha(0.6),
+        ));
+    }
+    root.into_any_element()
+}
+
+fn markdown_cache() -> &'static Mutex<HashMap<u64, Vec<MdBlock>>> {
+    static CACHE: OnceLock<Mutex<HashMap<u64, Vec<MdBlock>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn hash_markdown_parts(parts: &[(bool, String)]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    parts.len().hash(&mut hasher);
+    for (is_code, text) in parts {
+        is_code.hash(&mut hasher);
+        text.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn cached_markdown_blocks(parts: &[(bool, String)]) -> Vec<MdBlock> {
+    let key = hash_markdown_parts(parts);
+    if let Ok(cache) = markdown_cache().lock() {
+        if let Some(found) = cache.get(&key) {
+            return found.clone();
+        }
+    }
+    let blocks = parse_markdown_blocks(parts);
+    if let Ok(mut cache) = markdown_cache().lock() {
+        if cache.len() >= 400 {
+            cache.clear();
+        }
+        cache.insert(key, blocks.clone());
+    }
+    blocks
+}
+
 /// 方案 A（Codex 桌面端风）：克制字号、柔化正文、组内紧组间松、真实表格、可复制代码块与安静脚注。
 pub fn render_assistant_markdown(
     id_prefix: String,
@@ -431,7 +821,7 @@ pub fn render_assistant_markdown(
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let blocks = parse_markdown_blocks(parts);
+    let blocks = cached_markdown_blocks(parts);
     let body_fg = palette.text().alpha(0.88);
     let heading_fg = palette.text();
     let total_blocks = blocks.len();
@@ -589,7 +979,7 @@ pub fn render_assistant_markdown(
                                             .mono_font()
                                             .text_size(px(FS_12))
                                             .text_color(palette.text_subtle())
-                                            .child(lang_label),
+                                            .child(lang_label.clone()),
                                     )
                                     .child(
                                         div()
@@ -629,7 +1019,7 @@ pub fn render_assistant_markdown(
                                     .text_size(px(FS_13))
                                     .line_height(px(20.0))
                                     .text_color(palette.text())
-                                    .child(code),
+                                    .child(code_styled_text(&code, &lang_label, palette)),
                             ),
                     )
                     .into_any_element()
@@ -757,6 +1147,7 @@ pub fn render_assistant_markdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::ArkeTheme;
 
     #[test]
     fn inline_parser_handles_bold_code_italic_and_cjk_safely() {
@@ -835,5 +1226,36 @@ mod tests {
             }
             other => panic!("expected FooterNotes, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn zero_dependency_code_highlight_spans_are_valid_and_non_overlapping() {
+        let palette = FmPalette::for_arke_theme(ArkeTheme::Dark);
+        let code = "fn main() {
+    let s = \"hi\"; // note
+    let n = 42;
+}";
+        let spans = code_highlight_spans("rust", code, &palette);
+        assert!(!spans.is_empty());
+        for pair in spans.windows(2) {
+            assert!(pair[0].0.end <= pair[1].0.start, "spans must not overlap");
+        }
+        for (range, _) in &spans {
+            assert!(
+                code.get(range.clone()).is_some(),
+                "span must align to utf-8"
+            );
+        }
+        let slices: Vec<&str> = spans
+            .iter()
+            .map(|(range, _)| &code[range.clone()])
+            .collect();
+        assert!(slices.contains(&"fn"));
+        assert!(slices.contains(&"let"));
+        assert!(slices
+            .iter()
+            .any(|s| s.starts_with('"') && s.ends_with('"')));
+        assert!(slices.iter().any(|s| s.starts_with("//")));
+        assert!(slices.contains(&"42"));
     }
 }

@@ -15,13 +15,17 @@ pub fn probe_executable_version(executable: &str) -> AppResult<String> {
     }
 
     let mut command = Command::new(&exec);
-    command.args(["--version"]);
+    command
+        .args(["--version"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
         command.creation_flags(0x0800_0000);
     }
-    let output = command.output().map_err(|err| {
+    let mut child = command.spawn().map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             AppError::new(
                 AppErrorCode::ProfileExecNotFound,
@@ -34,9 +38,45 @@ pub fn probe_executable_version(executable: &str) -> AppResult<String> {
             )
         }
     })?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() >= std::time::Duration::from_secs(3) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(AppError::new(
+                    AppErrorCode::AdapterSpawnFailed,
+                    format!("检测可执行文件超时（3s）: {exec}"),
+                ));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(err) => {
+                let _ = child.kill();
+                return Err(AppError::new(
+                    AppErrorCode::AdapterSpawnFailed,
+                    format!("检测可执行文件失败: {err}"),
+                ));
+            }
+        }
+    };
+    use std::io::Read as _;
+    let mut stdout_buf = Vec::new();
+    let mut stderr_buf = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_end(&mut stdout_buf);
+    }
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_end(&mut stderr_buf);
+    }
+    if !status.success() && stdout_buf.is_empty() && stderr_buf.is_empty() {
+        return Err(AppError::new(
+            AppErrorCode::AdapterSpawnFailed,
+            format!("检测可执行文件失败（退出码：{status:?}）: {exec}"),
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&stdout_buf).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&stderr_buf).trim().to_owned();
     let text = if !stdout.is_empty() { stdout } else { stderr };
     let first_line = text.lines().next().unwrap_or("unknown").trim().to_owned();
     Ok(first_line)

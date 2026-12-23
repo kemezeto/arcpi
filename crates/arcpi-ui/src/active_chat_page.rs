@@ -1,11 +1,12 @@
 use gpui::{
     canvas, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, svg, Animation,
-    AnimationExt as _, Context, ScrollHandle, SharedString, Window,
+    AnimationExt as _, ClipboardItem, Context, ScrollHandle, SharedString, Window,
 };
 use std::time::Duration;
 
 use crate::components::{
-    animated_arc_spinner, blinking_caret, circular_progress_ring, icon, icon_button, IconButtonSize,
+    animated_arc_spinner, blinking_caret, button, circular_progress_ring, icon, icon_button,
+    ButtonSize, ButtonVariant, IconButtonSize,
 };
 use crate::file_changes_view::{render_file_changes_card, ChangeAnimState};
 use crate::fm_state::{
@@ -15,7 +16,7 @@ use crate::fm_state::{
 use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::render_field_text_content;
-use crate::markdown_view::render_assistant_markdown;
+use crate::markdown_view::{render_assistant_markdown, render_assistant_plain};
 use crate::motion::{fade_in, fisheye_weight, MENU};
 use crate::right_panel::render_chat_corner_actions;
 use crate::shell::ArcPiShell;
@@ -41,8 +42,11 @@ fn copy_toast(this: &mut ArcPiShell, msg: &'static str) {
 }
 
 /// 正在使用中的对话界面（大字号可读排版 + 零依赖弹簧磁吸鱼眼导航条 + 真实 ScrollHandle 跳转 + 图 2~10 完整细节）。
+#[allow(clippy::too_many_arguments)]
 pub fn render_active_chat_page(
     fm: &FmState,
+    tab_key: &str,
+    pane_focused: bool,
     chat_scroll: &ScrollHandle,
     probes: ComposerProbes,
     anim: ChatAnimFrame<'_>,
@@ -54,24 +58,19 @@ pub fn render_active_chat_page(
     let nav_open_t = anim.nav_open_t;
     let changes_anim = anim.changes;
     let trace_anim = anim.traces;
-    let tab_key = fm.active_tab().chat_key().to_owned();
+    let tab_key = tab_key.to_owned();
     let thread = fm.ensure_chat_thread(&tab_key);
+    let render_limit = thread.render_limit.max(40);
+    let expanded_long = thread.expanded_long_messages.clone();
     let draft = &fm.new_chat;
     let reply_value = &fm.chat_reply_input.value;
     let has_text = !reply_value.trim().is_empty();
-    let input_focused = fm.chat_reply_focused;
+    let input_focused = fm.chat_reply_focused && pane_focused;
     let send_lit = has_text;
     fm.chat_reply_input.prepare_layout(15.0);
     let reply_layout_paint = fm.chat_reply_input.layout_cell();
 
-    let lower_agent = draft.agent.to_lowercase();
-    let agent_color = if lower_agent.contains("claude") {
-        rgb(0xd97757)
-    } else if lower_agent.contains("pi") {
-        rgb(0xa78bfa)
-    } else {
-        rgb(0x60a5fa)
-    };
+    let agent_color = palette.agent_color(&draft.agent);
 
     let project_label = draft
         .project_id
@@ -168,7 +167,12 @@ pub fn render_active_chat_page(
     let nav_hover = thread.nav_hover_tick;
     let nav_items = thread.nav_items.clone();
     let nav_item_count = nav_items.len();
-    let last_msg_idx = display_items.len().saturating_sub(1);
+    let total_display = display_items.len();
+    let visible_limit = render_limit.min(total_display).max(1);
+    let render_start = total_display.saturating_sub(visible_limit);
+    let hidden_display = render_start;
+    let last_msg_idx = total_display.saturating_sub(1);
+    let last_rendered_idx = total_display.saturating_sub(render_start).saturating_sub(1);
     let git_branch_opt = thread.git_branch.clone();
     let git_ahead = thread.git_ahead;
     let is_streaming = thread.is_streaming;
@@ -207,11 +211,13 @@ pub fn render_active_chat_page(
         // 中央滚动消息流（每条消息直接挂在 track_scroll 下，确保 scroll_to_item 精准跳转）
         .child(
             div()
-                .id("active-chat-scroll")
+                .id(SharedString::from(format!("active-chat-scroll-{tab_key}")))
                 .track_scroll(chat_scroll)
-                .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, window, cx| {
-                    this.on_chat_scroll(ev, window, cx);
-                }))
+                .when(pane_focused, |el| {
+                    el.on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, window, cx| {
+                        this.on_chat_scroll(ev, window, cx);
+                    }))
+                })
                 .flex_1()
                 .min_h_0()
                 .w_full()
@@ -222,7 +228,36 @@ pub fn render_active_chat_page(
                 .pb(px(52.0))
                 .flex()
                 .flex_col()
-                .children(display_items.into_iter().enumerate().map(|(disp_idx, block)| {
+                .when(hidden_display > 0, |el| {
+                    let key_load = tab_key.clone();
+                    el.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .pb(px(S_12))
+                            .child(
+                                button(
+                                    "chat-load-earlier",
+                                    format!("显示更早的 {hidden_display} 条消息"),
+                                    None,
+                                    ButtonVariant::Subtle,
+                                    ButtonSize::Small,
+                                    &palette,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.fm.grow_chat_render_limit(&key_load, 80);
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                })
+                .children(
+                    display_items
+                        .into_iter()
+                        .enumerate()
+                        .filter(move |(idx, _)| *idx >= render_start)
+                        .map(|(disp_idx, block)| {
                     let inner = match block {
                         // 图 6：用户气泡悬浮显示来源、时间、编辑与复制图标
                         DisplayItem::User {
@@ -232,6 +267,7 @@ pub fn render_active_chat_page(
                             timestamp,
                         } => {
                             let grp: SharedString = format!("user-msg-{mi}").into();
+                            let forward_text_base = text.clone();
                             div()
                                 .w_full()
                                 .group(grp.clone())
@@ -269,11 +305,15 @@ pub fn render_active_chat_page(
                                                 true,
                                                 &palette,
                                             )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.fm.chat_reply_focused = true;
-                                                copy_toast(this, "Mock：编辑历史输入占位");
-                                                cx.notify();
-                                            })),
+                                            .on_click({
+                                                let edit_text = forward_text_base.clone();
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.fm.chat_reply_input.set_value(edit_text.clone());
+                                                    this.fm.chat_reply_focused = true;
+                                                    this.fm.new_chat.focused = false;
+                                                    cx.notify();
+                                                })
+                                            }),
                                         )
                                         .child(
                                             icon_button(
@@ -284,10 +324,38 @@ pub fn render_active_chat_page(
                                                 true,
                                                 &palette,
                                             )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                copy_toast(this, "Mock：已复制用户输入");
-                                                cx.notify();
-                                            })),
+                                            .on_click({
+                                                let copy_text = forward_text_base.clone();
+                                                cx.listener(move |this, _, _, cx| {
+                                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                                        copy_text.clone(),
+                                                    ));
+                                                    copy_toast(this, "已复制用户输入");
+                                                    cx.notify();
+                                                })
+                                            }),
+                                        )
+                                        .child(
+                                            icon_button(
+                                                format!("usr-forward-{mi}"),
+                                                LucideIcon::MessageSquare,
+                                                IconButtonSize::Compact,
+                                                false,
+                                                true,
+                                                &palette,
+                                            )
+                                            .on_click({
+                                                let forward_text = forward_text_base.clone();
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.fm.overlay = Some(
+                                                        crate::fm_state::FmOverlay::ForwardToSessionMenu {
+                                                            text: forward_text.clone(),
+                                                        },
+                                                    );
+                                                    this.fm.menu_anchor = None;
+                                                    cx.notify();
+                                                })
+                                            }),
                                         ),
                                 )
                                 .into_any_element()
@@ -335,8 +403,36 @@ pub fn render_active_chat_page(
                                 render_trace_group(tab_key.clone(), group, t_anim, &palette, cx)
                             });
                             let is_last_turn = disp_idx == last_msg_idx;
-                            let show_reply_dot =
-                                is_last_turn && is_streaming && live_phase == LivePhase::Replying;
+                            let show_reply_dot = pane_focused
+                                && is_last_turn
+                                && is_streaming
+                                && live_phase == LivePhase::Replying;
+                            let total_chars: usize =
+                                parts.iter().map(|(_, text)| text.chars().count()).sum();
+                            let long_collapsed =
+                                total_chars > 12_000 && !expanded_long.contains(&asst_mi);
+                            let render_parts = if long_collapsed {
+                                truncate_parts_for_display(&parts, 6000)
+                            } else {
+                                parts.clone()
+                            };
+                            let assistant_body = if fm.settings.stream_markdown {
+                                render_assistant_markdown(
+                                    format!("md-{asst_mi}"),
+                                    &render_parts,
+                                    show_reply_dot,
+                                    &palette,
+                                    cx,
+                                )
+                            } else {
+                                render_assistant_plain(
+                                    format!("md-{asst_mi}"),
+                                    &render_parts,
+                                    show_reply_dot,
+                                    &palette,
+                                    cx,
+                                )
+                            };
                             div()
                                 .w_full()
                                 .group(grp.clone())
@@ -344,13 +440,37 @@ pub fn render_active_chat_page(
                                 .flex_col()
                                 .gap(px(S_12))
                                 .when_some(trace_elem, |el, te| el.child(te))
-                                .child(render_assistant_markdown(
-                                    format!("md-{asst_mi}"),
-                                    &parts,
-                                    show_reply_dot,
-                                    &palette,
-                                    cx,
-                                ))
+                                .child(assistant_body)
+                                .when(long_collapsed, |el| {
+                                    let key_long = tab_key.clone();
+                                    el.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(S_8))
+                                            .child(
+                                                button(
+                                                    format!("expand-long-{asst_mi}"),
+                                                    format!("展开完整回复（共 {total_chars} 字符）"),
+                                                    None,
+                                                    ButtonVariant::Subtle,
+                                                    ButtonSize::Small,
+                                                    &palette,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.fm
+                                                        .toggle_long_message(&key_long, asst_mi);
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(FS_12))
+                                                    .text_color(palette.text_subtle())
+                                                    .child("长回复默认折叠显示前 6000 字符"),
+                                            ),
+                                    )
+                                })
                                 .when_some(
                                     changes.as_ref().filter(|s| !s.files.is_empty()),
                                     |el, set| {
@@ -390,10 +510,46 @@ pub fn render_active_chat_page(
                                                 true,
                                                 &palette,
                                             )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                copy_toast(this, "Mock：已复制输出内容");
-                                                cx.notify();
-                                            })),
+                                            .on_click({
+                                                let copy_text = parts
+                                                    .iter()
+                                                    .map(|(_, text)| text.as_str())
+                                                    .collect::<Vec<_>>()
+                                                    .join("\n");
+                                                cx.listener(move |this, _, _, cx| {
+                                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                                        copy_text.clone(),
+                                                    ));
+                                                    copy_toast(this, "已复制输出内容");
+                                                    cx.notify();
+                                                })
+                                            }),
+                                        )
+                                        .child(
+                                            icon_button(
+                                                format!("asst-forward-{asst_mi}"),
+                                                LucideIcon::MessageSquare,
+                                                IconButtonSize::Compact,
+                                                false,
+                                                true,
+                                                &palette,
+                                            )
+                                            .on_click({
+                                                let forward_text = parts
+                                                    .iter()
+                                                    .map(|(_, text)| text.as_str())
+                                                    .collect::<Vec<_>>()
+                                                    .join("\n");
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.fm.overlay = Some(
+                                                        crate::fm_state::FmOverlay::ForwardToSessionMenu {
+                                                            text: forward_text.clone(),
+                                                        },
+                                                    );
+                                                    this.fm.menu_anchor = None;
+                                                    cx.notify();
+                                                })
+                                            }),
                                         )
                                         .child(
                                             icon_button(
@@ -405,7 +561,7 @@ pub fn render_active_chat_page(
                                                 &palette,
                                             )
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                copy_toast(this, "Mock：分叉对话占位");
+                                                copy_toast(this, "分叉对话暂未接入");
                                                 cx.notify();
                                             })),
                                         )
@@ -632,8 +788,9 @@ pub fn render_active_chat_page(
                                     }
                                 }))
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.fm.expand_chat_render_all(&key_clk);
                                     this.fm.select_chat_nav_item(&key_clk, mapped_turn);
-                                    this.chat_scroll.scroll_to_item(jump_idx);
+                                    this.scroll_tab_to_item(&key_clk, jump_idx);
                                     cx.notify();
                                 }))
                                 .child(
@@ -692,8 +849,9 @@ pub fn render_active_chat_page(
                                         .cursor_pointer()
                                         .when(!highlighted, |r| r.hover(|s| s.bg(palette.wash())))
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.fm.expand_chat_render_all(&pick_key);
                                             this.fm.select_chat_nav_item(&pick_key, idx);
-                                            this.chat_scroll.scroll_to_item(jump_idx);
+                                            this.scroll_tab_to_item(&pick_key, jump_idx);
                                             cx.notify();
                                         }))
                                         .child(
@@ -721,8 +879,24 @@ pub fn render_active_chat_page(
                     el.child(card)
                 }),
         )
+        // 非聚焦分屏栏保留底部操作提示（输入草稿按会话线程键独立保存）
+        .when(!pane_focused, |el| {
+            el.child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .px(px(S_16))
+                    .py(px(S_8))
+                    .border_t_1()
+                    .border_color(palette.line())
+                    .bg(palette.surface())
+                    .text_size(px(FS_12))
+                    .text_color(palette.text_subtle())
+                    .child("点击此栏聚焦后可输入；草稿按会话独立保存"),
+            )
+        })
         // 底部一体式「回复...」托盘区（顶部叠加 Codex 风格三段柔化渐隐遮罩，消除正文与输入框之间的硬切边界）
-        .child({
+        .when(pane_focused, |el| el.child({
             let surf = palette.surface();
             let stop_0 = surf.alpha(0.0);
             let stop_1 = surf.alpha(0.28);
@@ -839,13 +1013,46 @@ pub fn render_active_chat_page(
                                                 ),
                                         )
                                         .when(!req.details.is_empty(), |el| {
+                                            let req_toggle = req.external_request_id.clone();
+                                            let tab_toggle = tab_key.clone();
                                             el.child(
                                                 div()
-                                                    .mono_font()
-                                                    .text_size(px(FS_12))
-                                                    .text_color(palette.text_subtle())
-                                                    .truncate()
-                                                    .child(req.details),
+                                                    .id(SharedString::from(format!(
+                                                        "ac-approval-details-{}",
+                                                        req.external_request_id
+                                                    )))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(S_6))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.fm.toggle_pending_approval_details(
+                                                            &tab_toggle,
+                                                            &req_toggle,
+                                                        );
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .mono_font()
+                                                            .text_size(px(FS_12))
+                                                            .text_color(palette.text_subtle())
+                                                            .when(!req.expanded, |d| d.truncate())
+                                                            .child(req.details),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_none()
+                                                            .text_size(px(FS_12))
+                                                            .text_color(palette.text_subtle())
+                                                            .child(if req.expanded {
+                                                                "收起"
+                                                            } else {
+                                                                "详情"
+                                                            }),
+                                                    ),
                                             )
                                         }),
                                 )
@@ -916,7 +1123,7 @@ pub fn render_active_chat_page(
                                 .rounded(px(16.0))
                                 .bg(palette.segment_track())
                                 .border_1()
-                                .border_color(if fm.chat_reply_focused {
+                                .border_color(if input_focused {
                                     palette.line_strong()
                                 } else {
                                     palette.line()
@@ -1591,7 +1798,8 @@ pub fn render_active_chat_page(
                                                 }
                                                 this.chat_scroll_spring.set_target(-max_y);
                                             } else {
-                                                this.chat_scroll.scroll_to_item(last_msg_idx);
+                                                this.chat_scroll
+                                                    .scroll_to_item(last_rendered_idx);
                                             }
                                             cx.notify();
                                         }))
@@ -1604,5 +1812,43 @@ pub fn render_active_chat_page(
                             },
                         ),
                 )
-        })
+        }))
+}
+
+fn truncate_parts_for_display(parts: &[(bool, String)], max_chars: usize) -> Vec<(bool, String)> {
+    let mut remaining = max_chars;
+    let mut out = Vec::new();
+    for (is_code, text) in parts {
+        if remaining == 0 {
+            break;
+        }
+        let count = text.chars().count();
+        if count <= remaining {
+            out.push((*is_code, text.clone()));
+            remaining -= count;
+        } else {
+            let clipped: String = text.chars().take(remaining).collect();
+            out.push((*is_code, format!("{clipped}\n…")));
+            remaining = 0;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_message_truncation_keeps_char_boundaries_and_marks_ellipsis() {
+        let parts = vec![
+            (false, "中文内容".repeat(5)),
+            (true, "fn main() { println!(\"hi\"); }".to_owned()),
+        ];
+        let clipped = truncate_parts_for_display(&parts, 12);
+        let joined: String = clipped.iter().map(|(_, t)| t.as_str()).collect();
+        assert!(joined.chars().count() <= 15);
+        assert!(joined.ends_with('…'));
+        assert!(clipped.iter().all(|(_, text)| text.is_char_boundary(0)));
+    }
 }

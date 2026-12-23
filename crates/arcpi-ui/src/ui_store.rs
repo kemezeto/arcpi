@@ -1,13 +1,15 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use arcpi_contract::{AppError, AppErrorCode, AppResult, PinState, SessionId};
+use arcpi_contract::{
+    AppError, AppErrorCode, AppResult, PermissionMode, PinState, ProfileId, SessionId,
+};
 use arcpi_core::{AppCore, LayoutStateRecord};
 use serde::{Deserialize, Serialize};
 
 use crate::fm_state::{
-    FmState, HostKind, RightPanelMode, RightPanelTab, SessionSortMode, SettingsState, TabKind,
-    TabStripPlace, UndoAction,
+    FmState, HostKind, RightPanelMode, RightPanelTab, SessionLaunchSnapshot, SessionSortMode,
+    SettingsState, TabKind, TabStripPlace, UndoAction,
 };
 use crate::live_session::ensure_space_and_profile;
 
@@ -29,6 +31,8 @@ pub struct PersistedSettings {
     pub remote_wsl_auto_detect: bool,
     pub remember_memory_across_sessions: bool,
     pub auto_check_updates: bool,
+    pub reduce_motion: bool,
+    pub terminal_shell: String,
 }
 
 impl Default for PersistedSettings {
@@ -85,6 +89,8 @@ pub fn snapshot_settings(settings: &SettingsState) -> PersistedSettings {
         remote_wsl_auto_detect: settings.remote_wsl_auto_detect,
         remember_memory_across_sessions: settings.remember_memory_across_sessions,
         auto_check_updates: settings.auto_check_updates,
+        reduce_motion: settings.reduce_motion,
+        terminal_shell: settings.terminal_shell.clone(),
     }
 }
 
@@ -103,6 +109,12 @@ pub fn apply_settings(settings: &mut SettingsState, persisted: &PersistedSetting
     settings.remote_wsl_auto_detect = persisted.remote_wsl_auto_detect;
     settings.remember_memory_across_sessions = persisted.remember_memory_across_sessions;
     settings.auto_check_updates = persisted.auto_check_updates;
+    settings.reduce_motion = persisted.reduce_motion;
+    settings.terminal_shell = if persisted.terminal_shell == "powershell" {
+        "powershell".to_owned()
+    } else {
+        "cmd".to_owned()
+    };
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -172,6 +184,31 @@ fn parse_right_panel_mode(raw: &str) -> Option<RightPanelMode> {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PersistedSessionLaunch {
+    pub profile_id: Option<String>,
+    pub model: Option<String>,
+    pub permission: Option<String>,
+}
+
+fn permission_str(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Manual => "manual",
+        PermissionMode::AcceptEdits => "accept_edits",
+        PermissionMode::ReadOnly => "read_only",
+    }
+}
+
+fn parse_permission_mode(raw: &str) -> Option<PermissionMode> {
+    match raw {
+        "manual" => Some(PermissionMode::Manual),
+        "accept_edits" => Some(PermissionMode::AcceptEdits),
+        "read_only" => Some(PermissionMode::ReadOnly),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PersistedUiState {
@@ -182,7 +219,11 @@ pub struct PersistedUiState {
     pub right_panel_width: Option<f32>,
     pub right_panel_tabs: Vec<PersistedRightPanelTab>,
     pub right_panel_active_tab: usize,
+    pub tiled_pane_tabs: Vec<String>,
+    pub pane_ratios: Vec<f32>,
+    pub maximized_pane_tab: Option<String>,
     pub project_prefs: HashMap<String, ProjectUiPrefs>,
+    pub session_launch: HashMap<String, PersistedSessionLaunch>,
 }
 
 pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
@@ -215,14 +256,56 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
             })
             .collect(),
         right_panel_active_tab: fm.right_panel.active_tab_idx,
+        tiled_pane_tabs: fm
+            .tiled_panes
+            .iter()
+            .filter_map(|id| {
+                fm.tabs
+                    .iter()
+                    .find(|tab| tab.id == *id)
+                    .map(|tab| tab.chat_key().to_owned())
+            })
+            .collect(),
+        pane_ratios: fm.pane_ratios.clone(),
+        maximized_pane_tab: fm.maximized_pane.and_then(|id| {
+            fm.tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .map(|tab| tab.chat_key().to_owned())
+        }),
         project_prefs,
+        session_launch: fm
+            .launch_snapshots
+            .iter()
+            .map(|(key, snapshot)| {
+                (
+                    key.clone(),
+                    PersistedSessionLaunch {
+                        profile_id: snapshot
+                            .profile_id
+                            .as_ref()
+                            .map(|id| id.as_str().to_owned()),
+                        model: snapshot.model.clone(),
+                        permission: snapshot.permission.map(permission_str).map(str::to_owned),
+                    },
+                )
+            })
+            .collect(),
     }
 }
 
 /// 构建 `layout_state` 记录：panes 保存最多 4 个已打开的真实会话标签。
 pub fn build_layout_record(fm: &FmState, sidebar_width: f32) -> LayoutStateRecord {
     let mut panes: Vec<SessionId> = Vec::new();
-    for tab in &fm.tabs {
+    let ordered_tabs: Vec<&crate::fm_state::PaneTab> = if fm.is_split_active() {
+        fm.tiled_panes
+            .iter()
+            .filter_map(|id| fm.tabs.iter().find(|tab| tab.id == *id))
+            .collect()
+    } else {
+        fm.tabs.iter().collect()
+    };
+    for tab in ordered_tabs {
         if let Some(session_id) = fm.tab_db_session_id(tab) {
             if panes.len() >= 4 {
                 break;
@@ -236,11 +319,15 @@ pub fn build_layout_record(fm: &FmState, sidebar_width: f32) -> LayoutStateRecor
         .tabs
         .get(fm.active_tab_idx)
         .and_then(|tab| fm.tab_db_session_id(tab));
+    let mut split_ratios = vec![sidebar_width];
+    if fm.is_split_active() {
+        split_ratios.extend(fm.pane_ratios.iter().copied());
+    }
     LayoutStateRecord {
         active_space_id: fm.active_space_id(),
         sidebar_collapsed: fm.sidebar_collapsed,
         panes,
-        split_ratios: vec![sidebar_width],
+        split_ratios,
         maximized_pane_id: active_session,
         updated_at: 0,
     }
@@ -329,6 +416,19 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
         }
     }
 
+    for (key, persisted) in &loaded.ui.session_launch {
+        let snapshot = SessionLaunchSnapshot {
+            profile_id: persisted.profile_id.as_deref().map(ProfileId::from_raw),
+            model: persisted.model.clone(),
+            permission: persisted
+                .permission
+                .as_deref()
+                .and_then(parse_permission_mode),
+        };
+        fm.launch_snapshots.insert(key.clone(), snapshot);
+        fm.apply_launch_snapshot_to_thread(key);
+    }
+
     // 右侧拓展栏标签在激活会话恢复之后再重建，确保 Files 标签能从当前项目目录读取内容
     if !loaded.ui.right_panel_tabs.is_empty() {
         let mut tabs = Vec::new();
@@ -336,6 +436,16 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
             let Some(mode) = parse_right_panel_mode(&persisted.mode) else {
                 continue;
             };
+            // 未接入的占位标签不再恢复到界面（保持入口与内容一致）。
+            if matches!(
+                mode,
+                RightPanelMode::Apps
+                    | RightPanelMode::Artifacts
+                    | RightPanelMode::SideChat
+                    | RightPanelMode::Requests
+            ) {
+                continue;
+            }
             let mut tab = RightPanelTab::new(tabs.len() as u64 + 1, mode);
             tab.browse_path = persisted.browse_path.clone();
             tabs.push(tab);
@@ -355,6 +465,44 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
                 }
             }
             fm.right_panel.active_tab_idx = active;
+        }
+    }
+
+    // 恢复左右分屏标签与比例（必须在会话标签恢复后按线程键匹配）
+    if loaded.ui.tiled_pane_tabs.len() >= 2 {
+        let mut ids: Vec<u64> = Vec::new();
+        for key in &loaded.ui.tiled_pane_tabs {
+            if let Some(tab) = fm
+                .tabs
+                .iter()
+                .find(|tab| tab.chat_key() == key.as_str() || &tab.path == key)
+            {
+                if !ids.contains(&tab.id) {
+                    ids.push(tab.id);
+                }
+            }
+        }
+        if ids.len() >= 2 {
+            fm.tiled_panes = ids;
+            fm.pane_ratios = loaded.ui.pane_ratios.clone();
+            fm.normalize_pane_ratios();
+            fm.maximized_pane = loaded
+                .ui
+                .maximized_pane_tab
+                .as_deref()
+                .and_then(|key| {
+                    fm.tabs
+                        .iter()
+                        .find(|tab| tab.chat_key() == key || tab.path == key)
+                        .map(|tab| tab.id)
+                })
+                .filter(|id| fm.tiled_panes.contains(id));
+            let active_id = fm.active_tab().id;
+            if fm.tiled_panes.contains(&active_id) {
+                fm.focus_pane_tab(active_id);
+            } else if let Some(first) = fm.tiled_panes.first().copied() {
+                fm.focus_pane_tab(first);
+            }
         }
     }
 
@@ -567,9 +715,7 @@ pub fn apply_undo(core: &mut AppCore, fm: &FmState, action: &UndoAction) {
                 }
             }
         }
-        UndoAction::RestoreArchivedProject { .. }
-        | UndoAction::RestoreCreated { .. }
-        | UndoAction::RestoreDeleted { .. } => {}
+        UndoAction::RestoreArchivedProject { .. } => {}
     }
 }
 
@@ -623,6 +769,7 @@ mod tests {
             .expect("open session tab");
 
         fm.settings.stream_markdown = false;
+        fm.settings.reduce_motion = true;
         fm.settings.tab_strip_place = TabStripPlace::OwnRow;
         fm.dual_pane_enabled = true;
         fm.sidebar_collapsed = true;
@@ -650,6 +797,7 @@ mod tests {
         let restored = restore_ui_state(&core, &mut fm2);
         assert_eq!(restored.sidebar_width, Some(321.0));
         assert!(!fm2.settings.stream_markdown);
+        assert!(fm2.settings.reduce_motion);
         assert_eq!(fm2.settings.tab_strip_place, TabStripPlace::OwnRow);
         assert!(fm2.dual_pane_enabled);
         assert!(fm2.sidebar_collapsed);
@@ -673,6 +821,73 @@ mod tests {
         assert!(fm2.tabs.iter().any(|tab| {
             tab.kind == TabKind::Workspace && tab.path == format!("{project_name}/{title}")
         }));
+    }
+
+    #[test]
+    fn split_pane_layout_persists_and_restores() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = cwd_string();
+        let mut fm = FmState::new();
+        add_project(&mut core, &mut fm, HostKind::ThisPc, cwd.clone()).expect("add project");
+        let first = create_persisted_session(&mut core, &cwd, "分屏一");
+        let second = create_persisted_session(&mut core, &cwd, "分屏二");
+        fm.restore_sessions_from_core(&core);
+        for session_id in [&first, &second] {
+            let (project_name, title, agent) = fm
+                .find_project_session_by_db_id(session_id)
+                .expect("sidebar session");
+            fm.open_session_tab_with_core(&project_name, &title, &agent, session_id, &core)
+                .expect("open tab");
+        }
+        let first_tab = fm
+            .tabs
+            .iter()
+            .find(|tab| tab.chat_key() == first.as_str())
+            .expect("first tab")
+            .id;
+        let second_tab = fm
+            .tabs
+            .iter()
+            .find(|tab| tab.chat_key() == second.as_str())
+            .expect("second tab")
+            .id;
+        fm.start_split_with(first_tab, second_tab);
+        fm.pane_ratios = vec![0.3, 0.7];
+        fm.toggle_maximized_pane(first_tab);
+        let ui = snapshot_ui_state(&fm, 300.0);
+        let layout = build_layout_record(&fm, 300.0);
+        assert_eq!(layout.panes, vec![first.clone(), second.clone()]);
+        assert!(layout.split_ratios.len() >= 3);
+        persist_ui_state(&mut core, &ui, &layout).expect("persist");
+
+        let mut fm2 = FmState::new();
+        fm2.restore_sessions_from_core(&core);
+        restore_ui_state(&core, &mut fm2);
+        assert_eq!(fm2.tiled_panes.len(), 2);
+        let keys: Vec<String> = fm2
+            .tiled_panes
+            .iter()
+            .filter_map(|id| fm2.tabs.iter().find(|tab| tab.id == *id))
+            .map(|tab| tab.chat_key().to_owned())
+            .collect();
+        assert_eq!(
+            keys,
+            vec![first.as_str().to_owned(), second.as_str().to_owned()]
+        );
+        assert!((fm2.pane_ratios[0] - 0.3).abs() < 0.001);
+        assert!((fm2.pane_ratios[1] - 0.7).abs() < 0.001);
+        assert_eq!(
+            fm2.maximized_pane,
+            Some(
+                *fm2.tiled_panes
+                    .iter()
+                    .find(|id| fm2
+                        .tabs
+                        .iter()
+                        .any(|tab| tab.id == **id && tab.chat_key() == first.as_str()))
+                    .expect("first restored pane")
+            )
+        );
     }
 
     #[test]
@@ -829,5 +1044,82 @@ mod tests {
             .filter(|tab| tab.kind == TabKind::Workspace && tab.agent.is_some())
             .count();
         assert_eq!(session_tabs, 2);
+    }
+
+    #[test]
+    fn terminal_shell_setting_roundtrips_and_normalizes_unknown_values() {
+        let mut settings = SettingsState::default();
+        let persisted = PersistedSettings {
+            terminal_shell: "powershell".to_owned(),
+            ..Default::default()
+        };
+        apply_settings(&mut settings, &persisted);
+        assert_eq!(settings.terminal_shell, "powershell");
+        assert_eq!(snapshot_settings(&settings).terminal_shell, "powershell");
+
+        let bad = PersistedSettings {
+            terminal_shell: "cmd.exe & calc".to_owned(),
+            ..Default::default()
+        };
+        apply_settings(&mut settings, &bad);
+        assert_eq!(settings.terminal_shell, "cmd");
+    }
+
+    #[test]
+    fn hidden_placeholder_right_panel_tabs_are_not_restored() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let mut fm = FmState::new();
+        fm.right_panel.open = true;
+        fm.right_panel.tabs = vec![
+            RightPanelTab::new(1, RightPanelMode::Apps),
+            RightPanelTab::new(2, RightPanelMode::Terminal),
+        ];
+        fm.right_panel.active_tab_idx = 1;
+        let ui = snapshot_ui_state(&fm, 300.0);
+        let layout = build_layout_record(&fm, 300.0);
+        persist_ui_state(&mut core, &ui, &layout).expect("persist");
+        let mut fm2 = FmState::new();
+        restore_ui_state(&core, &mut fm2);
+        let modes: Vec<RightPanelMode> = fm2.right_panel.tabs.iter().map(|t| t.mode).collect();
+        assert!(!modes.contains(&RightPanelMode::Apps));
+        assert!(modes.contains(&RightPanelMode::Terminal));
+    }
+
+    #[test]
+    fn session_launch_snapshot_persists_and_applies_to_restored_thread() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = cwd_string();
+        let session_id = create_persisted_session(&mut core, &cwd, "快照会话");
+        let mut fm = FmState::new();
+        fm.restore_sessions_from_core(&core);
+        let (project_name, title, agent) = fm
+            .find_project_session_by_db_id(&session_id)
+            .expect("sidebar session");
+        fm.open_session_tab_with_core(&project_name, &title, &agent, &session_id, &core)
+            .expect("open session");
+        let key = session_id.as_str().to_owned();
+        let profile_id = ProfileId::from_raw("profile-snapshot-1");
+        fm.set_session_launch_snapshot(
+            &key,
+            SessionLaunchSnapshot {
+                profile_id: Some(profile_id.clone()),
+                model: Some("gpt-5.3-codex".to_owned()),
+                permission: Some(PermissionMode::AcceptEdits),
+            },
+        );
+        let ui = snapshot_ui_state(&fm, 300.0);
+        let layout = build_layout_record(&fm, 300.0);
+        persist_ui_state(&mut core, &ui, &layout).expect("persist");
+
+        let mut fm2 = FmState::new();
+        fm2.restore_sessions_from_core(&core);
+        restore_ui_state(&core, &mut fm2);
+        let snapshot = fm2.launch_snapshots.get(&key).expect("snapshot restored");
+        assert_eq!(snapshot.profile_id.as_ref(), Some(&profile_id));
+        assert_eq!(snapshot.model.as_deref(), Some("gpt-5.3-codex"));
+        assert_eq!(snapshot.permission, Some(PermissionMode::AcceptEdits));
+        let thread = fm2.chat_threads.get(&key).expect("restored thread");
+        assert_eq!(thread.launch_model.as_deref(), Some("gpt-5.3-codex"));
+        assert_eq!(thread.launch_permission, Some(PermissionMode::AcceptEdits));
     }
 }

@@ -1,11 +1,127 @@
 use arcpi_contract::{AgentCommand, AgentEventEnvelope, AgentKind, AppResult, SessionId};
 
+/// 需要由平台层真实应用的偏好集合（启动项、托盘、后台与通知）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PlatformSettings {
+    pub launch_on_startup: bool,
+    pub show_tray_icon: bool,
+    pub keep_running_in_bg: bool,
+    pub notify_on_approval: bool,
+    pub notify_on_complete: bool,
+}
+
+/// 系统原生通知请求（不包含任何凭据或环境变量）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemNotification {
+    pub title: String,
+    pub body: String,
+    pub session_key: String,
+}
+
+/// 平台层回传给 UI 的事件（托盘菜单/通知点击/退出）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlatformEvent {
+    ShowMainWindow,
+    ShowSettings,
+    OpenSession(String),
+    QuitRequested,
+    Error(String),
+}
+
 /// UI 层与进程适配层之间的边界接口（保持 arcpi-ui 不依赖 arcpi-adapters，见 specs/project.md P3）。
 pub trait SessionRuntime: Send {
     fn ensure_started(&mut self, kind: AgentKind, start_cmd: &AgentCommand) -> AppResult<()>;
     fn send_command(&mut self, session_id: &SessionId, cmd: AgentCommand) -> AppResult<()>;
     fn drain_events(&mut self) -> Vec<AgentEventEnvelope>;
     fn stop_session(&mut self, session_id: &SessionId);
+    /// 后台/适配器层检测可执行文件版本，UI 层不直接 spawn 子进程（P3）。
+    fn probe_executable(&mut self, executable: &str) -> AppResult<String> {
+        let _ = executable;
+        Err(arcpi_contract::AppError::new(
+            arcpi_contract::AppErrorCode::AdapterProtocolError,
+            "当前运行时不支持可执行文件检测",
+        ))
+    }
+
+    /// 异步检测可执行文件版本（后台线程执行，避免阻塞 UI）。
+    fn probe_executable_async(&mut self, request_id: &str, executable: &str) {
+        let _ = (request_id, executable);
+    }
+
+    fn take_probe_results(&mut self) -> Vec<(String, AppResult<String>)> {
+        Vec::new()
+    }
+
+    /// 右侧拓展栏终端：启动、写入、读取与停止均通过运行时代理子进程（P3）。
+    fn terminal_start(&mut self, terminal_id: &str, cwd: Option<&str>) -> AppResult<()> {
+        let _ = (terminal_id, cwd);
+        Err(arcpi_contract::AppError::new(
+            arcpi_contract::AppErrorCode::AdapterProtocolError,
+            "当前运行时不支持终端",
+        ))
+    }
+
+    /// 按用户设置的 shell（cmd / powershell）启动终端；默认退化为 `terminal_start`。
+    fn terminal_start_with_shell(
+        &mut self,
+        terminal_id: &str,
+        cwd: Option<&str>,
+        shell: &str,
+    ) -> AppResult<()> {
+        let _ = shell;
+        self.terminal_start(terminal_id, cwd)
+    }
+
+    fn terminal_send_line(&mut self, terminal_id: &str, line: &str) -> AppResult<()> {
+        let _ = (terminal_id, line);
+        Err(arcpi_contract::AppError::new(
+            arcpi_contract::AppErrorCode::AdapterProtocolError,
+            "当前运行时不支持终端",
+        ))
+    }
+
+    fn terminal_drain(&mut self, terminal_id: &str) -> String {
+        let _ = terminal_id;
+        String::new()
+    }
+
+    fn terminal_stop(&mut self, terminal_id: &str) {
+        let _ = terminal_id;
+    }
+
+    fn terminal_is_running(&mut self, terminal_id: &str) -> bool {
+        let _ = terminal_id;
+        false
+    }
+
+    fn terminal_exit_code(&mut self, terminal_id: &str) -> Option<i32> {
+        let _ = terminal_id;
+        None
+    }
+
+    /// 把设置页中的平台相关偏好同步到宿主（启动项/托盘/后台常驻）。
+    fn sync_platform_settings(&mut self, settings: &PlatformSettings) {
+        let _ = settings;
+    }
+
+    /// 发送系统原生通知（失败时静默降级，不阻塞 UI）。
+    fn show_system_notification(&mut self, notification: &SystemNotification) {
+        let _ = notification;
+    }
+
+    /// 获取平台事件（托盘菜单、通知点击等），由 UI 轮询消费。
+    fn take_platform_events(&mut self) -> Vec<PlatformEvent> {
+        Vec::new()
+    }
+
+    /// 通过系统默认浏览器打开外部链接（仅允许 http/https）。
+    fn open_external_url(&mut self, url: &str) -> AppResult<()> {
+        let _ = url;
+        Err(arcpi_contract::AppError::new(
+            arcpi_contract::AppErrorCode::AdapterProtocolError,
+            "当前运行时不支持打开外部链接",
+        ))
+    }
 }
 
 /// 测试/离线占位运行时。
@@ -26,4 +142,22 @@ impl SessionRuntime for NoopRuntime {
     }
 
     fn stop_session(&mut self, _session_id: &SessionId) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noop_runtime_platform_hooks_degrade_gracefully() {
+        let mut runtime = NoopRuntime;
+        runtime.sync_platform_settings(&PlatformSettings::default());
+        runtime.show_system_notification(&SystemNotification {
+            title: "t".to_owned(),
+            body: "b".to_owned(),
+            session_key: "k".to_owned(),
+        });
+        assert!(runtime.take_platform_events().is_empty());
+        assert!(runtime.open_external_url("https://example.com").is_err());
+    }
 }

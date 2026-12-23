@@ -6,8 +6,7 @@ use crate::fm_state::{FmState, FolderPrefs, MockEntry, SortDir, SortField, ViewM
 use crate::icons::LucideIcon;
 use crate::theme::{
     FmPalette, FS_12, FS_13, FS_14, FS_15, FS_24, FW_STRONG, H_HEADER, H_ROW, H_ROW_COMPACT,
-    LIST_INSET, ROW_WASH_INSET, R_12, R_4, R_8, R_FULL, R_ROW, S_12, S_16, S_2, S_20, S_24, S_4,
-    S_6, S_8,
+    LIST_INSET, ROW_WASH_INSET, R_12, R_4, R_8, R_ROW, S_12, S_16, S_2, S_20, S_24, S_4, S_6, S_8,
 };
 
 /// 双层立体暖黄文件夹图标（MIT 原创纯几何层叠：背板 + 内衬白纸（大图）+ 前翻盖 + 顶部高光沿）。
@@ -179,6 +178,7 @@ pub fn render_details_view(
     palette: &FmPalette,
     on_select: impl Fn(String, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
     on_open: impl Fn(MockEntry, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
+    on_context: impl Fn(MockEntry, f32, f32, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
     on_sort: impl Fn(SortField, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
 ) -> impl IntoElement {
     let sort_icon = |field: SortField| -> Option<LucideIcon> {
@@ -308,8 +308,10 @@ pub fn render_details_view(
                     let is_sel = selected_name == Some(entry.name.as_str());
                     let sel_name = entry.name.clone();
                     let open_entry = entry.clone();
+                    let ctx_entry = entry.clone();
                     let on_sel = on_select.clone();
                     let on_op = on_open.clone();
+                    let on_ctx = on_context.clone();
                     let hover_bg = palette.wash();
                     let text_color = if entry.hidden {
                         palette.text_subtle()
@@ -329,6 +331,16 @@ pub fn render_details_view(
                             } else {
                                 on_sel(sel_name.clone(), w, cx);
                             }
+                        })
+                        .on_mouse_down(gpui::MouseButton::Right, move |ev, w, cx| {
+                            cx.stop_propagation();
+                            on_ctx(
+                                ctx_entry.clone(),
+                                f32::from(ev.position.x),
+                                f32::from(ev.position.y),
+                                w,
+                                cx,
+                            );
                         })
                         .child(
                             div()
@@ -408,6 +420,7 @@ pub fn render_alt_view(
     palette: &FmPalette,
     on_select: impl Fn(String, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
     on_open: impl Fn(MockEntry, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
+    on_context: impl Fn(MockEntry, f32, f32, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
 ) -> impl IntoElement {
     let icon_size = match view {
         ViewMode::Grid => 48.0,
@@ -429,8 +442,10 @@ pub fn render_alt_view(
                 let is_sel = selected_name == Some(entry.name.as_str());
                 let sel_name = entry.name.clone();
                 let open_entry = entry.clone();
+                let ctx_entry = entry.clone();
                 let on_sel = on_select.clone();
                 let on_op = on_open.clone();
+                let on_ctx = on_context.clone();
                 let hover_bg = palette.wash();
                 let tile_w = if view == ViewMode::Grid { 116.0 } else { 232.0 };
 
@@ -459,6 +474,16 @@ pub fn render_alt_view(
                         } else {
                             on_sel(sel_name.clone(), w, cx);
                         }
+                    })
+                    .on_mouse_down(gpui::MouseButton::Right, move |ev, w, cx| {
+                        cx.stop_propagation();
+                        on_ctx(
+                            ctx_entry.clone(),
+                            f32::from(ev.position.x),
+                            f32::from(ev.position.y),
+                            w,
+                            cx,
+                        );
                     })
                     .child(render_entry_icon(entry, palette, icon_size))
                     .child(
@@ -519,8 +544,10 @@ pub fn render_alt_view(
                     let is_sel = selected_name == Some(entry.name.as_str());
                     let sel_name = entry.name.clone();
                     let open_entry = entry.clone();
+                    let ctx_entry = entry.clone();
                     let on_sel = on_select.clone();
                     let on_op = on_open.clone();
+                    let on_ctx = on_context.clone();
                     let hover_bg = palette.wash();
                     div()
                         .id(SharedString::from(format!("{id_prefix}-cmp-{i}")))
@@ -547,6 +574,16 @@ pub fn render_alt_view(
                             } else {
                                 on_sel(sel_name.clone(), w, cx);
                             }
+                        })
+                        .on_mouse_down(gpui::MouseButton::Right, move |ev, w, cx| {
+                            cx.stop_propagation();
+                            on_ctx(
+                                ctx_entry.clone(),
+                                f32::from(ev.position.x),
+                                f32::from(ev.position.y),
+                                w,
+                                cx,
+                            );
                         })
                         .child(render_entry_icon(entry, palette, 15.0))
                         .child(
@@ -626,19 +663,20 @@ pub fn render_alt_view(
         .into_any_element()
 }
 
-/// Arke 主页仪表盘视图（对齐 `arke-app-src/home.rs`：大标题 + 常用项目卡片 + 驱动器容量条 + Bot 与 WSL 入口）。
+/// Arke 主页仪表盘视图（真实项目卡片 + 本机磁盘入口 + Agent 状态）。
 pub fn render_home_view(
     id_prefix: &str,
+    projects: &[(String, String)],
     palette: &FmPalette,
     on_navigate: impl Fn(String, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
 ) -> impl IntoElement {
-    let projects = [
-        ("项目1", "src · README.md", palette.fav_desktop),
-        ("项目2", "crates · workspace", palette.fav_downloads),
-        ("项目3", "docs · specs", palette.fav_docs),
-        ("项目4", "scripts · checks", palette.fav_pictures),
-        ("项目5", "tests · fixtures", palette.fav_music),
-        ("项目6", "assets · icons", palette.fav_videos),
+    let fav_colors = [
+        palette.fav_desktop,
+        palette.fav_downloads,
+        palette.fav_docs,
+        palette.fav_pictures,
+        palette.fav_music,
+        palette.fav_videos,
     ];
 
     let bots = [
@@ -677,65 +715,72 @@ pub fn render_home_view(
                         .child("Arke 风格工作台首页 · 快速进入常用项目、驱动器与 Agent 节点"),
                 ),
         )
-        // 常用项目卡片组
+        // 真实项目卡片组（来自当前工作区项目列表）
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(S_8))
-                .child(section_heading("常用", palette))
-                .child(
-                    div().flex().flex_wrap().gap(px(S_8)).children(
-                        projects
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, (name, meta, color))| {
-                                let nav = on_navigate.clone();
-                                let target = name.to_owned();
-                                card(palette)
-                                    .id(SharedString::from(format!("{id_prefix}-home-proj-{i}")))
-                                    .w(px(196.0))
-                                    .p(px(S_12))
+                .child(section_heading("项目", palette))
+                .when(projects.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_size(px(FS_13))
+                            .text_color(palette.text_subtle())
+                            .child(
+                                "还没有项目：在左侧“此电脑”中添加本地项目目录后，会显示在这里。",
+                            ),
+                    )
+                })
+                .child(div().flex().flex_wrap().gap(px(S_8)).children(
+                    projects.iter().enumerate().map(|(i, (name, path))| {
+                        let nav = on_navigate.clone();
+                        let target = path.clone();
+                        let color = fav_colors[i % fav_colors.len()];
+                        card(palette)
+                            .id(SharedString::from(format!("{id_prefix}-home-proj-{i}")))
+                            .w(px(240.0))
+                            .p(px(S_12))
+                            .flex()
+                            .items_center()
+                            .gap(px(S_12))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(move |_, w, cx| nav(target.clone(), w, cx))
+                            .child(
+                                div()
+                                    .size(px(36.0))
+                                    .rounded(px(R_8))
+                                    .bg(palette.wash())
                                     .flex()
+                                    .flex_none()
                                     .items_center()
-                                    .gap(px(S_12))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(hover_bg))
-                                    .on_click(move |_, w, cx| nav(target.clone(), w, cx))
+                                    .justify_center()
+                                    .child(icon(LucideIcon::FolderCode, 18.0, color)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(S_2))
+                                    .overflow_hidden()
                                     .child(
                                         div()
-                                            .size(px(36.0))
-                                            .rounded(px(R_8))
-                                            .bg(palette.wash())
-                                            .flex()
-                                            .flex_none()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(icon(LucideIcon::FolderCode, 18.0, color)),
+                                            .text_size(px(FS_14))
+                                            .text_color(palette.text())
+                                            .truncate()
+                                            .child(name.clone()),
                                     )
                                     .child(
                                         div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(S_2))
-                                            .overflow_hidden()
-                                            .child(
-                                                div()
-                                                    .text_size(px(FS_14))
-                                                    .text_color(palette.text())
-                                                    .child(name),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(FS_12))
-                                                    .text_color(palette.text_subtle())
-                                                    .truncate()
-                                                    .child(meta),
-                                            ),
-                                    )
-                            }),
-                    ),
-                ),
+                                            .text_size(px(FS_12))
+                                            .text_color(palette.text_subtle())
+                                            .truncate()
+                                            .child(path.clone()),
+                                    ),
+                            )
+                    }),
+                )),
         )
         // 设备与驱动器
         .child(
@@ -747,51 +792,32 @@ pub fn render_home_view(
                 .child(div().flex().flex_wrap().gap(px(S_8)).child({
                     let nav = on_navigate.clone();
                     card(palette)
-                        .id(SharedString::from(format!("{id_prefix}-home-disk-d")))
+                        .id(SharedString::from(format!("{id_prefix}-home-this-pc")))
                         .w(px(280.0))
                         .p(px(S_12))
                         .flex()
-                        .flex_col()
-                        .gap(px(S_8))
+                        .items_center()
+                        .gap(px(S_12))
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
-                        .on_click(move |_, w, cx| nav("D:\\".to_owned(), w, cx))
+                        .on_click(move |_, w, cx| nav("此电脑".to_owned(), w, cx))
+                        .child(icon(LucideIcon::HardDrive, 20.0, palette.text_muted()))
                         .child(
                             div()
                                 .flex()
-                                .items_center()
-                                .gap(px(S_12))
-                                .child(icon(LucideIcon::HardDrive, 20.0, palette.text_muted()))
+                                .flex_col()
+                                .gap(px(S_2))
                                 .child(
                                     div()
-                                        .flex()
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .text_size(px(FS_14))
-                                                .text_color(palette.text())
-                                                .child("数据磁盘 (D:)"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(FS_12))
-                                                .text_color(palette.text_subtle())
-                                                .child("32 GB 可用，共 512 GB"),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .h(px(4.0))
-                                .w_full()
-                                .rounded(px(R_FULL))
-                                .bg(palette.wash_strong())
+                                        .text_size(px(FS_14))
+                                        .text_color(palette.text())
+                                        .child("此电脑"),
+                                )
                                 .child(
                                     div()
-                                        .h_full()
-                                        .w(px(188.0))
-                                        .rounded(px(R_FULL))
-                                        .bg(palette.signal()),
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text_subtle())
+                                        .child("浏览本机磁盘与本地目录"),
                                 ),
                         )
                 })),

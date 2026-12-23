@@ -201,6 +201,16 @@ impl ProcessSession {
         while let Ok(ev) = self.events_rx.try_recv() {
             out.push(ev);
         }
+        let pending_frames = self
+            .codec
+            .lock()
+            .map(|mut codec| codec.take_pending_frames())
+            .unwrap_or_default();
+        for frame in pending_frames {
+            if let Err(err) = self.write_frame(&frame) {
+                tracing::warn!(error = %err.message, "flush pending adapter frame failed");
+            }
+        }
         if !self.exit_emitted && self.stdout_closed.load(Ordering::SeqCst) {
             match self.child.try_wait() {
                 Ok(Some(status)) => {

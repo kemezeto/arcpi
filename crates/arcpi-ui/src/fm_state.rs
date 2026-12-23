@@ -1,16 +1,19 @@
-use std::cell::Cell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Instant;
 
-use arcpi_contract::{AgentEvent, AgentKind, ApprovalKind, PinState, SessionId, SpaceId};
+use arcpi_contract::{
+    AgentEvent, AgentKind, ApprovalKind, PermissionMode, PinState, ProfileId, SessionId, SpaceId,
+};
 use arcpi_core::{AgentProfileRecord, AppCore};
 
 pub use crate::fm_files::{
-    format_file_size, read_local_dir, AuxiliaryPanel, GroupMode, LocalDirEntry, MockEntry,
-    RightPanelMode, RightPanelState, RightPanelTab, SortDir, SortField, ViewMode,
+    format_file_size, read_local_dir, read_text_preview, AuxiliaryPanel, GroupMode, LocalDirEntry,
+    MockEntry, RightPanelMode, RightPanelState, RightPanelTab, SortDir, SortField, ViewMode,
 };
-use crate::fm_mock::{build_mock_entries, default_host_projects, same_host_path};
+use crate::fm_files::{real_entries_for_path, recursive_search_entries};
+use crate::fm_mock::{default_host_projects, same_host_path};
 use crate::input::TextFieldState;
 pub use crate::trace_util::format_elapsed;
 pub(crate) use crate::trace_util::{
@@ -304,6 +307,10 @@ pub struct TraceStep {
     pub command_text: Option<String>,
     pub lines: Vec<(Option<usize>, String, DiffLineKind)>,
     pub extra_lines_note: Option<String>,
+    /// 工具调用/命令的完整输出（用于复制完整输出，避免只保留预览行）。
+    pub output_text: Option<String>,
+    /// 输出是否超过 50KB 预览阈值。
+    pub output_truncated: bool,
     pub additions: usize,
     pub deletions: usize,
 }
@@ -331,6 +338,8 @@ impl TraceStep {
             command_text: None,
             lines: Vec::new(),
             extra_lines_note: None,
+            output_text: None,
+            output_truncated: false,
             additions: 0,
             deletions: 0,
         }
@@ -428,10 +437,14 @@ pub struct PendingApproval {
     pub kind_label: String,
     pub summary: String,
     pub details: String,
+    /// 是否展开完整详情（默认折叠为单行摘要）。
+    pub expanded: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct ChatThread {
+    /// 会话所属 Agent 的展示名（Claude Code / Codex / Pi），用于进程与事件文案。
+    pub agent_label: String,
     pub items: Vec<ChatMessageItem>,
     pub tok_per_sec: u32,
     pub context_pct: u8,
@@ -441,9 +454,15 @@ pub struct ChatThread {
     pub nav_active_idx: usize,
     pub nav_hover_tick: Option<usize>,
     pub nav_items: Vec<NavCheckpoint>,
+    /// 长会话分页渲染窗口（保留最近 N 条显示项）。
+    pub render_limit: usize,
+    /// 已手动展开的超长助手消息索引集合（按 items 索引）。
+    pub expanded_long_messages: HashSet<usize>,
     pub git_repo_path: Option<String>,
     pub git_branch: Option<String>,
     pub git_ahead: usize,
+    pub git_behind: usize,
+    pub git_changes: Vec<arcpi_core::GitChangeEntry>,
     pub git_branches: Vec<(String, String)>,
     pub git_probed: bool,
     pub git_search: TextFieldState,
@@ -459,6 +478,17 @@ pub struct ChatThread {
     pub last_error: Option<String>,
     /// 对应 SQLite `sessions.id`；`Some` 表示真实 Claude Code 会话（可落库与恢复）。
     pub db_session_id: Option<SessionId>,
+    /// 会话启动快照：Profile / 模型 / 权限模式（恢复时保持一致）。
+    pub launch_profile_id: Option<ProfileId>,
+    pub launch_model: Option<String>,
+    pub launch_permission: Option<PermissionMode>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionLaunchSnapshot {
+    pub profile_id: Option<ProfileId>,
+    pub model: Option<String>,
+    pub permission: Option<PermissionMode>,
 }
 
 impl ChatThread {
@@ -605,6 +635,7 @@ impl ChatThread {
         );
 
         Self {
+            agent_label: "Claude Code".to_owned(),
             items: vec![
                 ChatMessageItem::User {
                     text: user_text,
@@ -736,9 +767,13 @@ impl ChatThread {
                 date: "刚刚".to_owned(),
                 item_idx: 0,
             }],
+            render_limit: 80,
+            expanded_long_messages: HashSet::new(),
             git_repo_path: None,
             git_branch: None,
             git_ahead: 0,
+            git_behind: 0,
+            git_changes: Vec::new(),
             git_branches: Vec::new(),
             git_probed: false,
             git_search: TextFieldState::new("查找或新建分支"),
@@ -753,6 +788,9 @@ impl ChatThread {
             pending_approvals: Vec::new(),
             last_error: None,
             db_session_id: None,
+            launch_profile_id: None,
+            launch_model: None,
+            launch_permission: None,
         }
     }
 
@@ -760,6 +798,7 @@ impl ChatThread {
     pub fn live_for(prompt: &str) -> Self {
         let user_text = prompt.trim().to_owned();
         let mut thread = Self {
+            agent_label: "Claude Code".to_owned(),
             items: vec![ChatMessageItem::User {
                 text: user_text,
                 source: "本机".to_owned(),
@@ -773,9 +812,13 @@ impl ChatThread {
             nav_active_idx: 0,
             nav_hover_tick: None,
             nav_items: Vec::new(),
+            render_limit: 80,
+            expanded_long_messages: HashSet::new(),
             git_repo_path: None,
             git_branch: None,
             git_ahead: 0,
+            git_behind: 0,
+            git_changes: Vec::new(),
             git_branches: Vec::new(),
             git_probed: false,
             git_search: TextFieldState::new("查找或新建分支"),
@@ -790,9 +833,36 @@ impl ChatThread {
             pending_approvals: Vec::new(),
             last_error: None,
             db_session_id: None,
+            launch_profile_id: None,
+            launch_model: None,
+            launch_permission: None,
         };
         thread.sync_nav_items();
         thread
+    }
+
+    pub fn set_agent_label(&mut self, agent: &str) {
+        let trimmed = agent.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.agent_label = match trimmed.to_ascii_lowercase().as_str() {
+            "claude" | "claude code" => "Claude Code".to_owned(),
+            "codex" => "Codex".to_owned(),
+            "pi" => "Pi".to_owned(),
+            _ => trimmed.to_owned(),
+        };
+    }
+
+    pub fn agent_cli_executable(&self) -> &'static str {
+        let lower = self.agent_label.to_ascii_lowercase();
+        if lower.contains("codex") {
+            "codex"
+        } else if lower.contains("pi") {
+            "pi"
+        } else {
+            "claude"
+        }
     }
 
     /// 根据真实消息流同步生成可点击跳转的导航节点列表。
@@ -828,6 +898,8 @@ impl ChatThread {
                 self.git_repo_path = Some(dir.to_owned());
                 self.git_branch = Some(repo.branch);
                 self.git_ahead = repo.ahead;
+                self.git_behind = repo.behind;
+                self.git_changes = repo.changes;
                 self.git_branches = repo
                     .branches
                     .into_iter()
@@ -838,6 +910,8 @@ impl ChatThread {
                 self.git_repo_path = None;
                 self.git_branch = None;
                 self.git_ahead = 0;
+                self.git_behind = 0;
+                self.git_changes.clear();
                 self.git_branches.clear();
             }
         }
@@ -855,6 +929,10 @@ pub struct NewChatDraft {
     pub approval: ApprovalMode,
     pub agent: String,
     pub model_name: String,
+    /// 用户是否在模型菜单中显式选择了模型（优先级：本次选择 > Profile 默认 > 内置默认）。
+    pub model_explicit: bool,
+    /// 新建会话指定的 Agent Profile（None 表示按 Agent 类型自动选择）。
+    pub profile_id: Option<ProfileId>,
     pub effort: EffortLevel,
     pub fast_mode: bool,
     pub ultracode: bool,
@@ -872,6 +950,8 @@ impl Default for NewChatDraft {
             approval: ApprovalMode::AskBeforeEdit,
             agent: "Claude".to_owned(),
             model_name: "claude-opus-5.5".to_owned(),
+            model_explicit: false,
+            profile_id: None,
             effort: EffortLevel::Medium,
             fast_mode: false,
             ultracode: false,
@@ -1070,13 +1150,6 @@ pub fn parent_of(path: &str) -> Option<String> {
 
 #[derive(Debug, Clone)]
 pub enum UndoAction {
-    RestoreCreated {
-        parent_path: String,
-        name: String,
-    },
-    RestoreDeleted {
-        entry: MockEntry,
-    },
     RestoreArchivedProject {
         project_id: u64,
     },
@@ -1111,6 +1184,8 @@ pub struct ToastNotice {
 pub enum PaletteTarget {
     Navigate(String),
     Command(&'static str),
+    OpenSession { project_id: u64, session_id: u64 },
+    NewChatInProject { project_id: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1332,6 +1407,9 @@ pub struct SettingsState {
     pub remote_wsl_auto_detect: bool,
     pub remember_memory_across_sessions: bool,
     pub auto_check_updates: bool,
+    pub reduce_motion: bool,
+    /// 右侧终端使用的 shell：`cmd` 或 `powershell`。
+    pub terminal_shell: String,
 }
 
 impl Default for SettingsState {
@@ -1352,6 +1430,8 @@ impl Default for SettingsState {
             remote_wsl_auto_detect: true,
             remember_memory_across_sessions: true,
             auto_check_updates: true,
+            reduce_motion: false,
+            terminal_shell: "cmd".to_owned(),
         }
     }
 }
@@ -1395,6 +1475,7 @@ impl SettingsState {
 
     pub fn appearance_modified_count(&self) -> usize {
         usize::from(self.tab_strip_place != TabStripPlace::default())
+            + usize::from(self.reduce_motion)
     }
 
     pub fn reset_category(&mut self, cat: SettingsCategory) {
@@ -1407,6 +1488,7 @@ impl SettingsState {
             }
             SettingsCategory::Appearance => {
                 self.tab_strip_place = def.tab_strip_place;
+                self.reduce_motion = def.reduce_motion;
             }
             SettingsCategory::Chat => {
                 self.stream_markdown = def.stream_markdown;
@@ -1422,9 +1504,16 @@ impl SettingsState {
                 self.remember_memory_across_sessions = def.remember_memory_across_sessions;
             }
             SettingsCategory::Updates => self.auto_check_updates = def.auto_check_updates,
+            SettingsCategory::DevTools => self.terminal_shell = def.terminal_shell,
             _ => {}
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MentionTarget {
+    NewChat,
+    Chat,
 }
 
 #[derive(Debug, Clone)]
@@ -1436,6 +1525,7 @@ pub enum FmOverlay {
     NewChatAttachMenu,
     NewChatApprovalMenu,
     NewChatModelMenu,
+    NewChatProfileMenu,
     NewChatHostMenu,
     NewChatProjectMenu,
     ChatGitMenu,
@@ -1472,10 +1562,54 @@ pub enum FmOverlay {
     },
     QuickPreview {
         entry: MockEntry,
+        preview: Option<String>,
+    },
+    FileEntryMenu {
+        entry: MockEntry,
+        x: f32,
+        y: f32,
     },
     NewFolderModal {
         input: TextFieldState,
     },
+    ConfirmSessionAction {
+        project_id: u64,
+        session_id: u64,
+        action: SessionConfirmAction,
+    },
+    ProfileEditorModal(Box<ProfileEditorState>),
+    PathMentionMenu {
+        target: MentionTarget,
+        query: String,
+        entries: Vec<String>,
+        selected: usize,
+        start_byte: usize,
+    },
+    ForwardToSessionMenu {
+        text: String,
+    },
+    ShortcutsHelp,
+}
+
+/// Agent 模板编辑弹窗状态。
+#[derive(Debug, Clone)]
+pub struct ProfileEditorState {
+    pub profile_id: Option<ProfileId>,
+    pub kind: AgentKind,
+    pub name: TextFieldState,
+    pub executable: TextFieldState,
+    pub model: TextFieldState,
+    pub extra_args: TextFieldState,
+    pub permission_mode: PermissionMode,
+    pub focus: usize,
+    pub error: Option<String>,
+}
+
+/// 运行中会话需要二次确认的归档/删除操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionConfirmAction {
+    Archive,
+    Delete,
 }
 
 /// 仿文件管理器 Mock 状态机（独立于 arcpi-core，方便后期替换为 Agent 会话数据源）。
@@ -1490,6 +1624,12 @@ pub struct FmState {
     pub tabs: Vec<PaneTab>,
     pub active_tab_idx: usize,
     pub last_chat_tab_id: Option<u64>,
+    /// 左右并排显示的标签 id（从左到右）；长度 ≥ 2 时进入分屏模式。
+    pub tiled_panes: Vec<u64>,
+    /// 与 `tiled_panes` 等长的宽度权重。
+    pub pane_ratios: Vec<f32>,
+    /// 当前最大化（专注）的标签 id；仅分屏模式下有效。
+    pub maximized_pane: Option<u64>,
     pub dual_pane_enabled: bool,
     pub secondary_path: String,
     pub secondary_selected: Option<String>,
@@ -1499,10 +1639,12 @@ pub struct FmState {
     pub show_hidden: bool,
     pub search_query: TextFieldState,
     pub search_focused: bool,
+    /// 主工作区可编辑地址栏。
+    pub path_input: TextFieldState,
+    pub path_input_focused: bool,
     pub search_include_subfolders: bool,
     pub search_folders_only: bool,
     pub folder_prefs: HashMap<String, FolderPrefs>,
-    pub entries: Vec<MockEntry>,
     pub undo_stack: Vec<UndoAction>,
     pub operations: Vec<OperationLog>,
     pub toast: Option<ToastNotice>,
@@ -1514,10 +1656,27 @@ pub struct FmState {
     pub chat_threads: HashMap<String, ChatThread>,
     pub chat_reply_input: TextFieldState,
     pub chat_reply_focused: bool,
+    /// 右侧拓展栏终端输入框是否持有焦点。
+    pub right_terminal_focused: bool,
+    /// 正在异步检测的 Agent 模板。
+    pub probing_profile: Option<ProfileId>,
+    /// 分屏/会话切换时按会话线程键保存的输入草稿。
+    pub chat_drafts: HashMap<String, TextFieldState>,
+    dir_cache: Rc<RefCell<HashMap<String, CachedDir>>>,
     pub new_folder_counter: usize,
     /// 从 SQLite `agent_profiles` 恢复的真实 Agent 模板。
     pub profiles: Vec<AgentProfileRecord>,
+    /// 按线程键保存的启动快照（Profile/模型/权限），随 ui_state 持久化。
+    pub launch_snapshots: HashMap<String, SessionLaunchSnapshot>,
 }
+
+#[derive(Clone)]
+struct CachedDir {
+    entries: Vec<MockEntry>,
+    loaded_at: Instant,
+}
+
+const DIR_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Default for FmState {
     fn default() -> Self {
@@ -1561,13 +1720,20 @@ impl FmState {
                     expanded: false,
                 },
             ],
-            host_projects: default_host_projects(),
+            host_projects: if cfg!(test) {
+                default_host_projects()
+            } else {
+                Vec::new()
+            },
             this_pc_sort: ProjectSortMode::Manual,
             wsl_sort: ProjectSortMode::Manual,
             project_rank_seq: 400,
             tabs,
             active_tab_idx: 0,
             last_chat_tab_id: None,
+            tiled_panes: Vec::new(),
+            pane_ratios: Vec::new(),
+            maximized_pane: None,
             dual_pane_enabled: false,
             secondary_path: "项目1".to_owned(),
             secondary_selected: None,
@@ -1577,10 +1743,11 @@ impl FmState {
             show_hidden: false,
             search_query: TextFieldState::new(""),
             search_focused: false,
+            path_input: TextFieldState::new("输入本地目录路径，如 D:\\projects"),
+            path_input_focused: false,
             search_include_subfolders: false,
             search_folders_only: false,
             folder_prefs: prefs,
-            entries: build_mock_entries(),
             undo_stack: Vec::new(),
             operations: vec![OperationLog {
                 id: 1,
@@ -1597,8 +1764,13 @@ impl FmState {
             chat_threads: HashMap::new(),
             chat_reply_input: TextFieldState::new_multiline("回复..."),
             chat_reply_focused: false,
+            right_terminal_focused: false,
+            probing_profile: None,
+            chat_drafts: HashMap::new(),
+            dir_cache: Rc::new(RefCell::new(HashMap::new())),
             new_folder_counter: 1,
             profiles: Vec::new(),
+            launch_snapshots: HashMap::new(),
         };
         // 默认选中 D:\ 的首条以演示预览面板
         if let Some(first) = state.visible_entries_for("D:\\").first() {
@@ -1652,7 +1824,9 @@ impl FmState {
             .or_else(|| self.tabs.iter().rposition(PaneTab::is_chat_tab));
 
         if let Some(idx) = target_idx {
+            let old_key = self.active_tab().chat_key().to_owned();
             self.active_tab_idx = idx;
+            self.switch_chat_draft(Some(&old_key), idx);
             self.focused_secondary = false;
             self.overlay = None;
             self.menu_anchor = None;
@@ -1663,16 +1837,247 @@ impl FmState {
         }
     }
 
+    pub fn tab_index_by_id(&self, tab_id: u64) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == tab_id)
+    }
+
+    pub fn is_split_active(&self) -> bool {
+        self.tiled_panes.len() >= 2
+    }
+
+    pub fn clear_split(&mut self) {
+        self.tiled_panes.clear();
+        self.pane_ratios.clear();
+        self.maximized_pane = None;
+    }
+
+    pub fn normalize_pane_ratios(&mut self) {
+        while self.pane_ratios.len() < self.tiled_panes.len() {
+            self.pane_ratios.push(1.0);
+        }
+        self.pane_ratios.truncate(self.tiled_panes.len());
+        for weight in &mut self.pane_ratios {
+            if !weight.is_finite() || *weight <= 0.0 {
+                *weight = 1.0;
+            }
+        }
+        let sum: f32 = self.pane_ratios.iter().sum();
+        if sum > 0.0 {
+            for weight in &mut self.pane_ratios {
+                *weight /= sum;
+            }
+        }
+    }
+
+    /// 清理已不存在标签的分屏槽位；不足 2 栏时退出分屏。
+    pub fn prune_split_panes(&mut self) {
+        let old_panes = self.tiled_panes.clone();
+        let old_ratios = self.pane_ratios.clone();
+        let mut panes = Vec::new();
+        let mut ratios = Vec::new();
+        for (idx, tab_id) in old_panes.iter().enumerate() {
+            if self.tabs.iter().any(|tab| tab.id == *tab_id) {
+                panes.push(*tab_id);
+                ratios.push(old_ratios.get(idx).copied().unwrap_or(1.0));
+            }
+        }
+        if panes.len() < 2 {
+            self.clear_split();
+            return;
+        }
+        self.tiled_panes = panes;
+        self.pane_ratios = ratios;
+        self.normalize_pane_ratios();
+        if let Some(max_id) = self.maximized_pane {
+            if !self.tiled_panes.contains(&max_id) {
+                self.maximized_pane = None;
+            }
+        }
+    }
+
+    fn switch_chat_draft(&mut self, old_key: Option<&str>, new_tab_idx: usize) {
+        let new_key = self
+            .tabs
+            .get(new_tab_idx)
+            .map(|tab| tab.chat_key().to_owned())
+            .unwrap_or_default();
+        let new_is_chat = self
+            .tabs
+            .get(new_tab_idx)
+            .is_some_and(|tab| tab.kind == TabKind::Workspace && tab.agent.is_some());
+        let same_key = old_key == Some(new_key.as_str());
+        if let Some(old_key) = old_key {
+            if !same_key {
+                let draft = std::mem::replace(
+                    &mut self.chat_reply_input,
+                    TextFieldState::new_multiline("回复..."),
+                );
+                self.chat_drafts.insert(old_key.to_owned(), draft);
+            }
+        }
+        if new_is_chat {
+            if !same_key {
+                self.chat_reply_input = self
+                    .chat_drafts
+                    .remove(&new_key)
+                    .unwrap_or_else(|| TextFieldState::new_multiline("回复..."));
+            }
+        } else if !same_key {
+            self.chat_reply_input = TextFieldState::new_multiline("回复...");
+        }
+    }
+
+    pub fn focus_pane_tab(&mut self, tab_id: u64) {
+        if let Some(idx) = self.tab_index_by_id(tab_id) {
+            let old_key = self.active_tab().chat_key().to_owned();
+            self.active_tab_idx = idx;
+            self.switch_chat_draft(Some(&old_key), idx);
+            self.focused_secondary = false;
+            self.sync_settings_flag();
+        }
+    }
+
+    /// Ctrl+1..4 聚焦分屏第 `slot` 栏（0-based）；未分屏时返回 false。
+    pub fn focus_pane_slot(&mut self, slot: usize) -> bool {
+        if !self.is_split_active() {
+            return false;
+        }
+        let Some(tab_id) = self.tiled_panes.get(slot).copied() else {
+            return false;
+        };
+        self.focus_pane_tab(tab_id);
+        true
+    }
+
+    /// 将标签加入左右分屏：未分屏时与当前标签组成 2 栏；最多 4 栏，超出时提示并替换当前聚焦栏。
+    pub fn add_pane_tab(&mut self, tab_id: u64) -> bool {
+        self.prune_split_panes();
+        if self.tiled_panes.contains(&tab_id) {
+            self.focus_pane_tab(tab_id);
+            return true;
+        }
+        if !self.is_split_active() {
+            let current = self.active_tab().id;
+            if current == tab_id {
+                return true;
+            }
+            self.tiled_panes = vec![current, tab_id];
+            self.pane_ratios = vec![1.0, 1.0];
+            self.normalize_pane_ratios();
+            self.maximized_pane = None;
+            self.focus_pane_tab(tab_id);
+            return true;
+        }
+        if self.tiled_panes.len() >= 4 {
+            self.toast = Some(ToastNotice {
+                message: "最多支持 4 栏并排".to_owned(),
+                can_undo: false,
+            });
+            if self.tab_index_by_id(tab_id).is_some() {
+                let active_id = self.active_tab().id;
+                let slot = self
+                    .tiled_panes
+                    .iter()
+                    .position(|id| *id == active_id)
+                    .unwrap_or(0);
+                self.tiled_panes[slot] = tab_id;
+                self.focus_pane_tab(tab_id);
+            }
+            return false;
+        }
+        self.tiled_panes.push(tab_id);
+        self.pane_ratios.push(1.0);
+        self.normalize_pane_ratios();
+        self.maximized_pane = None;
+        self.focus_pane_tab(tab_id);
+        true
+    }
+
+    pub fn start_split_with(&mut self, left_tab_id: u64, right_tab_id: u64) {
+        if left_tab_id == right_tab_id {
+            self.focus_pane_tab(right_tab_id);
+            return;
+        }
+        if self.tab_index_by_id(left_tab_id).is_none()
+            || self.tab_index_by_id(right_tab_id).is_none()
+        {
+            return;
+        }
+        if self.is_split_active() {
+            self.add_pane_tab(right_tab_id);
+            return;
+        }
+        self.tiled_panes = vec![left_tab_id, right_tab_id];
+        self.pane_ratios = vec![1.0, 1.0];
+        self.normalize_pane_ratios();
+        self.maximized_pane = None;
+        self.focus_pane_tab(right_tab_id);
+    }
+
+    pub fn close_pane_tab(&mut self, tab_id: u64) {
+        if let Some(pos) = self.tiled_panes.iter().position(|id| *id == tab_id) {
+            self.tiled_panes.remove(pos);
+            if pos < self.pane_ratios.len() {
+                self.pane_ratios.remove(pos);
+            }
+            if self.maximized_pane == Some(tab_id) {
+                self.maximized_pane = None;
+            }
+            if self.tiled_panes.len() < 2 {
+                self.clear_split();
+            } else {
+                self.normalize_pane_ratios();
+                if !self.tiled_panes.contains(&self.active_tab().id) {
+                    if let Some(first) = self.tiled_panes.first().copied() {
+                        self.focus_pane_tab(first);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn toggle_maximized_pane(&mut self, tab_id: u64) {
+        if !self.tiled_panes.contains(&tab_id) {
+            return;
+        }
+        if self.maximized_pane == Some(tab_id) {
+            self.maximized_pane = None;
+        } else {
+            self.maximized_pane = Some(tab_id);
+            self.focus_pane_tab(tab_id);
+        }
+    }
+
+    /// 当前可渲染的分屏标签索引（从左到右）；未分屏时为空。
+    pub fn tiled_pane_indices(&self) -> Vec<(usize, u64)> {
+        if !self.is_split_active() {
+            return Vec::new();
+        }
+        self.tiled_panes
+            .iter()
+            .filter_map(|id| self.tab_index_by_id(*id).map(|idx| (idx, *id)))
+            .collect()
+    }
+
     pub fn select_tab(&mut self, idx: usize) {
         if idx >= self.tabs.len() {
             return;
         }
+        let tab_id = self.tabs[idx].id;
+        if self.is_split_active() && self.tiled_panes.contains(&tab_id) {
+            self.focus_pane_tab(tab_id);
+            return;
+        }
+        let old_key = self.active_tab().chat_key().to_owned();
+        self.clear_split();
         self.active_tab_idx = idx;
+        self.switch_chat_draft(Some(&old_key), idx);
         self.focused_secondary = false;
         self.sync_settings_flag();
     }
 
     pub fn open_settings_page(&mut self) {
+        let old_key = self.active_tab().chat_key().to_owned();
         if let Some(idx) = self.tabs.iter().position(|t| t.kind == TabKind::Settings) {
             self.active_tab_idx = idx;
         } else {
@@ -1681,6 +2086,9 @@ impl FmState {
             self.tabs.push(PaneTab::new_settings(id));
             self.active_tab_idx = self.tabs.len() - 1;
         }
+        self.clear_split();
+        let active_idx = self.active_tab_idx;
+        self.switch_chat_draft(Some(&old_key), active_idx);
         self.focused_secondary = false;
         self.settings_open = true;
         self.overlay = None;
@@ -1688,7 +2096,31 @@ impl FmState {
         self.search_focused = false;
     }
 
+    /// 在新的或已有的工作区标签中打开真实本地目录（不替换当前对话标签）。
+    pub fn open_folder_tab(&mut self, path: impl Into<String>) {
+        let path = path.into();
+        if let Some(idx) = self.tabs.iter().position(|tab| {
+            tab.kind == TabKind::Workspace && tab.agent.is_none() && tab.path == path
+        }) {
+            self.select_tab(idx);
+            return;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs.push(PaneTab::new(id, path));
+        self.active_tab_idx = self.tabs.len() - 1;
+        self.clear_split();
+        self.focused_secondary = false;
+        self.settings_open = false;
+        self.settings.search_focused = false;
+        self.search_focused = false;
+        self.overlay = None;
+        self.menu_anchor = None;
+        self.sync_settings_flag();
+    }
+
     pub fn open_new_chat_tab(&mut self, project_id: Option<u64>) {
+        let old_key = self.active_tab().chat_key().to_owned();
         match project_id {
             Some(pid) => {
                 if let Some(proj) = self.host_project_by_id(pid).cloned() {
@@ -1705,7 +2137,9 @@ impl FmState {
         self.next_id += 1;
         self.tabs.push(PaneTab::new_chat(id));
         self.active_tab_idx = self.tabs.len() - 1;
+        self.switch_chat_draft(Some(&old_key), self.active_tab_idx);
         self.last_chat_tab_id = Some(id);
+        self.clear_split();
         self.focused_secondary = false;
         self.settings_open = false;
         self.settings.search_focused = false;
@@ -1747,7 +2181,7 @@ impl FmState {
         }
         self.sync_settings_flag();
         self.toast = Some(ToastNotice {
-            message: format!("已创建会话「{title}」（{agent} · 演示模式，未连接真实进程）"),
+            message: format!("已创建会话「{title}」（{agent} · 未连接真实 Agent 进程）"),
             can_undo: false,
         });
         Some((target_pid, sid))
@@ -1786,6 +2220,7 @@ impl FmState {
         self.rename_session(project_id, sid, title.clone());
         let tab_key = db_session_id.as_str().to_owned();
         let mut thread = ChatThread::live_for(&trimmed);
+        thread.set_agent_label(agent);
         thread.db_session_id = Some(db_session_id);
         self.chat_threads.insert(tab_key.clone(), thread);
         self.new_chat.input.clear();
@@ -1812,12 +2247,19 @@ impl FmState {
         agent: &str,
         thread_key: &str,
     ) {
+        let old_key = self.active_tab().chat_key().to_owned();
         if let Some(idx) = self
             .tabs
             .iter()
             .position(|t| t.kind == TabKind::Workspace && t.chat_key() == thread_key)
         {
-            self.active_tab_idx = idx;
+            let tab_id = self.tabs[idx].id;
+            if self.is_split_active() && self.tiled_panes.contains(&tab_id) {
+                self.focus_pane_tab(tab_id);
+            } else {
+                self.clear_split();
+                self.active_tab_idx = idx;
+            }
         } else {
             let id = self.next_id;
             self.next_id += 1;
@@ -1826,7 +2268,10 @@ impl FmState {
                     .with_thread_key(thread_key.to_owned()),
             );
             self.active_tab_idx = self.tabs.len() - 1;
+            self.clear_split();
         }
+        let active_idx = self.active_tab_idx;
+        self.switch_chat_draft(Some(&old_key), active_idx);
         self.focused_secondary = false;
         self.search_query.clear();
         self.sync_settings_flag();
@@ -2038,12 +2483,13 @@ impl FmState {
                 db_session_id,
                 &mut self.next_id,
             )?;
-            self.chat_threads.insert(target, thread);
+            self.chat_threads.insert(target.clone(), thread);
         } else if let Some(thread) = self.chat_threads.get_mut(&target) {
             if thread.db_session_id.is_none() {
                 thread.db_session_id = Some(db_session_id.clone());
             }
         }
+        self.apply_launch_snapshot_to_thread(&target);
         Ok(())
     }
 
@@ -2138,7 +2584,7 @@ impl FmState {
                 } else {
                     thread.items.push(ChatMessageItem::Assistant {
                         parts: vec![(false, text.clone())],
-                        meta: "Claude · 流式生成中…".to_owned(),
+                        meta: format!("{} · 流式生成中…", thread.agent_label),
                         changes: None,
                     });
                 }
@@ -2180,6 +2626,17 @@ impl FmState {
                         }) {
                             if *is_error {
                                 step.extra_lines_note = Some("执行返回错误".to_owned());
+                            }
+                            if !output_text.trim().is_empty() {
+                                let truncated = output_text.len() > 50 * 1024;
+                                step.output_text = Some(output_text.to_string());
+                                step.output_truncated = truncated;
+                                if truncated && step.extra_lines_note.is_none() {
+                                    step.extra_lines_note = Some(format!(
+                                        "输出较长（{} 字节），仅展示预览，可复制完整输出",
+                                        output_text.len()
+                                    ));
+                                }
                             }
                             if let Some(diff) = inline_diff {
                                 for line in diff.lines().take(24) {
@@ -2236,6 +2693,7 @@ impl FmState {
                         kind_label,
                         summary: summary.clone(),
                         details: summarize_inline(details_json),
+                        expanded: false,
                     });
                 }
             }
@@ -2263,7 +2721,7 @@ impl FmState {
                 if !matches!(thread.items.last(), Some(ChatMessageItem::Assistant { .. })) {
                     thread.items.push(ChatMessageItem::Assistant {
                         parts: vec![(false, format!("提示：{reason}"))],
-                        meta: "Claude · 警告".to_owned(),
+                        meta: format!("{} · 警告", thread.agent_label),
                         changes: None,
                     });
                 }
@@ -2288,20 +2746,39 @@ impl FmState {
                         || lower.contains("api key")
                 };
                 if !raw_err.is_empty() || exit_code.is_some_and(|c| c != 0) {
+                    let agent = thread.agent_label.clone();
+                    let cli = thread.agent_cli_executable();
                     let msg = if needs_auth_hint {
-                        format!("Claude 尚未登录或鉴权失效（{raw_err}）。请先在终端运行 `claude` 登录或设置 `ANTHROPIC_API_KEY` 后重试。")
+                        if agent.to_ascii_lowercase().contains("claude") {
+                            format!("{agent} 尚未登录或鉴权失效（{raw_err}）。请先在终端运行 `{cli}` 登录或设置 `ANTHROPIC_API_KEY` 后重试。")
+                        } else {
+                            format!("{agent} 尚未登录或鉴权失效（{raw_err}）。请先在终端运行 `{cli}` 完成登录后重试。")
+                        }
                     } else if !raw_err.is_empty() {
-                        format!("Claude 进程已退出：{raw_err}")
+                        format!("{agent} 进程已退出：{raw_err}")
                     } else {
-                        format!("Claude 进程异常退出（退出码：{exit_code:?}）")
+                        format!("{agent} 进程异常退出（退出码：{exit_code:?}）")
                     };
                     thread.last_error = Some(msg.clone());
                     thread.items.push(ChatMessageItem::Assistant {
                         parts: vec![(false, msg)],
-                        meta: "Claude · 进程已退出".to_owned(),
+                        meta: format!("{} · 进程已退出", thread.agent_label),
                         changes: None,
                     });
                 }
+            }
+        }
+    }
+
+    /// 切换某条未决审批的详情展开状态。
+    pub fn toggle_pending_approval_details(&mut self, key: &str, external_request_id: &str) {
+        if let Some(thread) = self.chat_threads.get_mut(key) {
+            if let Some(req) = thread
+                .pending_approvals
+                .iter_mut()
+                .find(|p| p.external_request_id == external_request_id)
+            {
+                req.expanded = !req.expanded;
             }
         }
     }
@@ -2333,7 +2810,7 @@ impl FmState {
         thread.last_error = Some(message.clone());
         thread.items.push(ChatMessageItem::Assistant {
             parts: vec![(false, message)],
-            meta: "Claude · 启动失败".to_owned(),
+            meta: format!("{} · 启动失败", thread.agent_label),
             changes: None,
         });
     }
@@ -2464,6 +2941,46 @@ impl FmState {
         thread.nav_active_idx = idx;
         thread.nav_open = false;
         thread.nav_hover_tick = None;
+    }
+
+    pub fn set_session_launch_snapshot(&mut self, key: &str, snapshot: SessionLaunchSnapshot) {
+        if let Some(thread) = self.chat_threads.get_mut(key) {
+            thread.launch_profile_id = snapshot.profile_id.clone();
+            thread.launch_model = snapshot.model.clone();
+            thread.launch_permission = snapshot.permission;
+        }
+        self.launch_snapshots.insert(key.to_owned(), snapshot);
+    }
+
+    pub fn apply_launch_snapshot_to_thread(&mut self, key: &str) {
+        let Some(snapshot) = self.launch_snapshots.get(key).cloned() else {
+            return;
+        };
+        if let Some(thread) = self.chat_threads.get_mut(key) {
+            thread.launch_profile_id = snapshot.profile_id;
+            thread.launch_model = snapshot.model;
+            thread.launch_permission = snapshot.permission;
+        }
+    }
+
+    pub fn grow_chat_render_limit(&mut self, key: &str, add: usize) {
+        if let Some(thread) = self.chat_threads.get_mut(key) {
+            thread.render_limit = thread.render_limit.saturating_add(add).max(80);
+        }
+    }
+
+    pub fn expand_chat_render_all(&mut self, key: &str) {
+        if let Some(thread) = self.chat_threads.get_mut(key) {
+            thread.render_limit = thread.items.len().saturating_add(8);
+        }
+    }
+
+    pub fn toggle_long_message(&mut self, key: &str, item_idx: usize) {
+        if let Some(thread) = self.chat_threads.get_mut(key) {
+            if !thread.expanded_long_messages.remove(&item_idx) {
+                thread.expanded_long_messages.insert(item_idx);
+            }
+        }
     }
 
     pub fn set_chat_git_branch(&mut self, key: &str, branch: String) {
@@ -2819,10 +3336,7 @@ impl FmState {
             parts: vec![
                 (false, "已收到指令：".to_owned()),
                 (true, text),
-                (
-                    false,
-                    "（演示模式响应，尚未接真实 Agent 进程）。".to_owned(),
-                ),
+                (false, "（当前未接入真实 Agent 进程）。".to_owned()),
             ],
             meta: "刚刚 · 用时 1.2 秒 · 1.4k token".to_owned(),
             changes: None,
@@ -2835,20 +3349,30 @@ impl FmState {
     }
 
     pub fn open_session_tab(&mut self, project_name: &str, session_title: &str, agent: &str) {
+        let old_key = self.active_tab().chat_key().to_owned();
         let target = format!("{project_name}/{session_title}");
         if let Some(idx) = self
             .tabs
             .iter()
             .position(|t| t.kind == TabKind::Workspace && t.chat_key() == target)
         {
-            self.active_tab_idx = idx;
+            let tab_id = self.tabs[idx].id;
+            if self.is_split_active() && self.tiled_panes.contains(&tab_id) {
+                self.focus_pane_tab(tab_id);
+            } else {
+                self.clear_split();
+                self.active_tab_idx = idx;
+            }
         } else {
             let id = self.next_id;
             self.next_id += 1;
             self.tabs
                 .push(PaneTab::new_session(id, project_name, session_title, agent));
             self.active_tab_idx = self.tabs.len() - 1;
+            self.clear_split();
         }
+        let active_idx = self.active_tab_idx;
+        self.switch_chat_draft(Some(&old_key), active_idx);
         self.focused_secondary = false;
         self.search_query.clear();
         self.sync_settings_flag();
@@ -2862,6 +3386,7 @@ impl FmState {
     }
 
     pub fn navigate_current(&mut self, target: impl Into<String>) {
+        let old_key = self.active_tab().chat_key().to_owned();
         let t = target.into();
         if matches!(self.active_tab().kind, TabKind::Settings | TabKind::NewChat) {
             if let Some(idx) = self
@@ -2880,6 +3405,7 @@ impl FmState {
         self.settings_open = false;
         self.settings.search_focused = false;
         self.new_chat.focused = false;
+        let cache_key = t.clone();
         if self.dual_pane_enabled && self.focused_secondary {
             self.secondary_path = t;
             self.secondary_selected = None;
@@ -2889,6 +3415,9 @@ impl FmState {
             tab.navigate(t);
         }
         self.search_query.clear();
+        self.invalidate_dir_cache(Some(cache_key.as_str()));
+        let active_idx = self.active_tab_idx;
+        self.switch_chat_draft(Some(&old_key), active_idx);
     }
 
     pub fn open_new_tab(&mut self, path: impl Into<String>) {
@@ -2904,10 +3433,23 @@ impl FmState {
         if self.tabs.len() <= 1 || idx >= self.tabs.len() {
             return;
         }
-        self.tabs.remove(idx);
+        let old_key = self.active_tab().chat_key().to_owned();
+        let removed = self.tabs.remove(idx);
+        let removed_id = removed.id;
+        self.chat_drafts.remove(removed.chat_key());
+        self.close_pane_tab(removed_id);
         if self.active_tab_idx >= self.tabs.len() {
             self.active_tab_idx = self.tabs.len() - 1;
+        } else if idx < self.active_tab_idx {
+            self.active_tab_idx -= 1;
         }
+        if self.is_split_active() && !self.tiled_panes.contains(&self.active_tab().id) {
+            if let Some(first) = self.tiled_panes.first().copied() {
+                self.focus_pane_tab(first);
+            }
+        }
+        let active_idx = self.active_tab_idx;
+        self.switch_chat_draft(Some(&old_key), active_idx);
         self.sync_settings_flag();
     }
 
@@ -3295,11 +3837,71 @@ impl FmState {
         }
     }
 
+    /// 读取真实目录（带 2 秒内存缓存，避免每帧同步扫描磁盘）。
+    fn cached_real_entries(&self, path: &str) -> Option<Vec<MockEntry>> {
+        if let Some(cached) = self.dir_cache.borrow().get(path) {
+            if cached.loaded_at.elapsed() < DIR_CACHE_TTL {
+                return Some(cached.entries.clone());
+            }
+        }
+        let entries = real_entries_for_path(path)?;
+        self.dir_cache.borrow_mut().insert(
+            path.to_owned(),
+            CachedDir {
+                entries: entries.clone(),
+                loaded_at: Instant::now(),
+            },
+        );
+        Some(entries)
+    }
+
+    pub fn invalidate_dir_cache(&mut self, path: Option<&str>) {
+        match path {
+            Some(path) => {
+                self.dir_cache.borrow_mut().remove(path);
+            }
+            None => {
+                self.dir_cache.borrow_mut().clear();
+            }
+        }
+    }
+
     pub fn visible_entries_for(&self, path: &str) -> Vec<MockEntry> {
         let prefs = self.prefs_for(path);
         let q = self.search_query.value.trim().to_lowercase();
-        let mut out: Vec<MockEntry> = self
-            .entries
+        let recursive =
+            !q.is_empty() && self.search_include_subfolders && std::path::Path::new(path).is_dir();
+        if recursive {
+            let mut found = Vec::new();
+            recursive_search_entries(
+                std::path::Path::new(path),
+                &q,
+                self.show_hidden,
+                self.search_folders_only,
+                0,
+                400,
+                &mut found,
+            );
+            found.sort_by(|a, b| {
+                let dir_ord = b.is_dir.cmp(&a.is_dir);
+                if dir_ord != std::cmp::Ordering::Equal {
+                    return dir_ord;
+                }
+                let ord = match prefs.sort_field {
+                    SortField::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                    SortField::Modified => a.modified_rank.cmp(&b.modified_rank),
+                    SortField::Kind => a.kind_label.cmp(&b.kind_label),
+                    SortField::Size => a.size_bytes.cmp(&b.size_bytes),
+                };
+                match prefs.sort_dir {
+                    SortDir::Asc => ord,
+                    SortDir::Desc => ord.reverse(),
+                }
+            });
+            return found;
+        }
+        let base = self.cached_real_entries(path).unwrap_or_default();
+        let mut out: Vec<MockEntry> = base
             .iter()
             .filter(|e| {
                 let path_ok = if !q.is_empty() && self.search_include_subfolders {
@@ -3345,10 +3947,9 @@ impl FmState {
     }
 
     pub fn hidden_count_for(&self, path: &str) -> usize {
-        self.entries
-            .iter()
-            .filter(|e| e.parent_path == path && e.hidden)
-            .count()
+        self.cached_real_entries(path)
+            .map(|entries| entries.iter().filter(|e| e.hidden).count())
+            .unwrap_or(0)
     }
 
     pub fn selected_entry(&self) -> Option<MockEntry> {
@@ -3358,14 +3959,23 @@ impl FmState {
             let tab = self.active_tab();
             (&tab.path, tab.selected.as_deref()?)
         };
-        self.entries
-            .iter()
-            .find(|e| e.parent_path == *path && e.name == sel)
-            .cloned()
+        self.cached_real_entries(path)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|e| e.name == sel)
     }
 
-    pub fn create_mock_folder(&mut self, custom_name: Option<String>) {
+    /// 在真实当前目录下创建文件夹（仅本地存在的目录允许操作）。
+    pub fn create_folder(&mut self, custom_name: Option<String>) {
         let parent = self.current_path();
+        let parent_path = std::path::Path::new(&parent);
+        if !parent_path.is_dir() {
+            self.toast = Some(ToastNotice {
+                message: "当前不是本地目录，无法新建文件夹".to_owned(),
+                can_undo: false,
+            });
+            return;
+        }
         let name = custom_name
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
@@ -3374,79 +3984,59 @@ impl FmState {
                 self.new_folder_counter += 1;
                 n
             });
-        let entry = MockEntry {
-            name: name.clone(),
-            is_dir: true,
-            modified: "刚刚".to_owned(),
-            modified_rank: 0,
-            kind_label: "文件夹".to_owned(),
-            size_bytes: 0,
-            size_label: "0 B".to_owned(),
-            hidden: false,
-            parent_path: parent.clone(),
-            summary: format!("在 {parent} 中创建的示例文件夹"),
-        };
-        self.entries.insert(0, entry);
-        self.undo_stack.push(UndoAction::RestoreCreated {
-            parent_path: parent.clone(),
-            name: name.clone(),
-        });
-        self.record_op("新建文件夹", format!("{parent} → {name}"));
-        self.toast = Some(ToastNotice {
-            message: format!("已新建「{name}」"),
-            can_undo: true,
-        });
-        if self.dual_pane_enabled && self.focused_secondary {
-            self.secondary_selected = Some(name);
-        } else {
-            self.active_tab_mut().selected = Some(name);
+        if name == "." || name == ".." || name.contains(['/', '\\']) {
+            self.toast = Some(ToastNotice {
+                message: "文件夹名称不能包含路径分隔符".to_owned(),
+                can_undo: false,
+            });
+            return;
+        }
+        let target = parent_path.join(&name);
+        if target.exists() {
+            self.toast = Some(ToastNotice {
+                message: format!("已存在同名项目「{name}」"),
+                can_undo: false,
+            });
+            return;
+        }
+        match std::fs::create_dir(&target) {
+            Ok(()) => {
+                self.invalidate_dir_cache(Some(&parent));
+                self.record_op("新建文件夹", format!("{parent} → {name}"));
+                self.toast = Some(ToastNotice {
+                    message: format!("已新建「{name}」"),
+                    can_undo: false,
+                });
+                if self.dual_pane_enabled && self.focused_secondary {
+                    self.secondary_selected = Some(name);
+                } else {
+                    self.active_tab_mut().selected = Some(name);
+                }
+            }
+            Err(err) => {
+                self.toast = Some(ToastNotice {
+                    message: format!("新建文件夹失败：{err}"),
+                    can_undo: false,
+                });
+            }
         }
     }
 
+    /// 真实文件工作区当前为只读浏览，禁用删除避免误删磁盘文件。
     pub fn delete_selected_to_recycle(&mut self) {
-        let Some(entry) = self.selected_entry() else {
+        if self.selected_entry().is_none() {
             return;
-        };
-        let parent = entry.parent_path.clone();
-        let name = entry.name.clone();
-        self.entries
-            .retain(|e| !(e.parent_path == parent && e.name == name));
-        self.undo_stack.push(UndoAction::RestoreDeleted {
-            entry: entry.clone(),
-        });
-        self.record_op("移至回收站", format!("{parent} · {name}"));
-        self.toast = Some(ToastNotice {
-            message: format!("已移除「{name}」"),
-            can_undo: true,
-        });
-        if self.dual_pane_enabled && self.focused_secondary {
-            self.secondary_selected = None;
-        } else {
-            self.active_tab_mut().selected = None;
         }
+        self.record_op("只读浏览", "已禁用删除操作".to_owned());
+        self.toast = Some(ToastNotice {
+            message: "当前为真实目录只读浏览，已禁用删除操作".to_owned(),
+            can_undo: false,
+        });
     }
 
     pub fn undo_last(&mut self) -> Option<UndoAction> {
         let action = self.undo_stack.pop()?;
         match action.clone() {
-            UndoAction::RestoreCreated { parent_path, name } => {
-                self.entries
-                    .retain(|e| !(e.parent_path == parent_path && e.name == name));
-                self.record_op("已撤销新建", name.clone());
-                self.toast = Some(ToastNotice {
-                    message: format!("已撤销新建「{name}」"),
-                    can_undo: !self.undo_stack.is_empty(),
-                });
-            }
-            UndoAction::RestoreDeleted { entry } => {
-                let name = entry.name.clone();
-                self.entries.push(entry);
-                self.record_op("已撤销删除", name.clone());
-                self.toast = Some(ToastNotice {
-                    message: format!("已恢复「{name}」"),
-                    can_undo: !self.undo_stack.is_empty(),
-                });
-            }
             UndoAction::RestoreArchivedProject { project_id } => {
                 if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
                     p.archived = false;
@@ -3501,33 +4091,80 @@ impl FmState {
         Some(action)
     }
 
-    pub fn record_paste_mock(&mut self) {
+    pub fn record_paste_unavailable(&mut self) {
         let path = self.current_path();
-        self.record_op("模拟粘贴", format!("目标：{path}（演示模式）"));
+        self.record_op("只读浏览", format!("目标：{path}"));
         self.toast = Some(ToastNotice {
-            message: "剪贴板为空（演示模式）".to_owned(),
+            message: "当前为真实目录只读浏览，暂不支持粘贴写入".to_owned(),
             can_undo: false,
         });
+    }
+
+    /// 输入框 `@路径` 补全：基于当前项目根目录列出匹配的相对路径。
+    pub fn mention_candidates(&self, query: &str, limit: usize) -> Vec<String> {
+        let Some(root) = self.active_project_path() else {
+            return Vec::new();
+        };
+        let root_path = std::path::Path::new(&root);
+        if !root_path.is_dir() {
+            return Vec::new();
+        }
+        let normalized = query.replace('\\', "/");
+        let (dir_part, name_part) = match normalized.rfind('/') {
+            Some(idx) => (&normalized[..=idx], &normalized[idx + 1..]),
+            None => ("", normalized.as_str()),
+        };
+        let base = if dir_part.is_empty() {
+            root_path.to_path_buf()
+        } else {
+            root_path.join(dir_part.trim_end_matches('/'))
+        };
+        if !base.is_dir() {
+            return Vec::new();
+        }
+        let Ok(entries) = read_local_dir(&base) else {
+            return Vec::new();
+        };
+        let needle = name_part.to_lowercase();
+        let mut out: Vec<String> = entries
+            .into_iter()
+            .filter(|entry| {
+                !entry.name.starts_with('.')
+                    && (needle.is_empty() || entry.name.to_lowercase().contains(&needle))
+            })
+            .map(|entry| {
+                let mut rel = format!("{dir_part}{}", entry.name);
+                if entry.is_dir {
+                    rel.push('/');
+                }
+                rel
+            })
+            .collect();
+        out.truncate(limit);
+        out
     }
 
     /// 对齐 `arke-app-src/palette.rs`：以 `>` 开头搜索命令，否则模糊匹配常用位置与工作区。
     pub fn palette_candidates(&self, query: &str) -> Vec<PaletteCandidate> {
         let trimmed = query.trim();
+        let command_table = [
+            ("new_folder", "新建文件夹", "Ctrl+Shift+N"),
+            ("toggle_dual", "切换双窗格", "分屏"),
+            ("toggle_preview", "切换预览面板", "面板"),
+            ("toggle_ops", "打开操作中心", "日志"),
+            ("toggle_hidden", "显示 / 隐藏隐藏项", "Ctrl+H"),
+            ("toggle_sidebar", "折叠 / 展开侧栏", "Ctrl+B"),
+            ("open_settings", "打开设置", "偏好"),
+            ("open_terminal", "打开右侧终端", "终端"),
+            ("show_shortcuts", "快捷键帮助", "帮助"),
+            ("toggle_reduce_motion", "切换减少动画", "动效"),
+            ("theme_dark", "主题：深邃暗色 (Dark)", "主题"),
+            ("theme_gray", "主题：经典柔灰 (Gray)", "主题"),
+            ("theme_light", "主题：明亮浅色 (Light)", "主题"),
+        ];
         if let Some(cmd_q) = trimmed.strip_prefix('>') {
             let needle = cmd_q.trim().to_lowercase();
-            let cmds = [
-                ("new_folder", "新建文件夹", "Ctrl+Shift+N"),
-                ("toggle_dual", "切换双窗格", "分屏"),
-                ("toggle_preview", "切换预览面板", "面板"),
-                ("toggle_ops", "打开操作中心", "日志"),
-                ("toggle_hidden", "显示 / 隐藏隐藏项", "Ctrl+H"),
-                ("toggle_sidebar", "折叠 / 展开侧栏", "Ctrl+B"),
-                ("open_settings", "打开设置", "偏好"),
-                ("theme_dark", "主题：深邃暗色 (Dark)", "主题"),
-                ("theme_gray", "主题：经典柔灰 (Gray)", "主题"),
-                ("theme_light", "主题：明亮浅色 (Light)", "主题"),
-            ];
-            return cmds
+            return command_table
                 .into_iter()
                 .filter(|(_, label, _)| needle.is_empty() || label.to_lowercase().contains(&needle))
                 .map(|(id, label, hint)| PaletteCandidate {
@@ -3539,32 +4176,114 @@ impl FmState {
         }
 
         let needle = trimmed.to_lowercase();
+        let mut out = Vec::new();
+        let matches = |text: &str| needle.is_empty() || text.to_lowercase().contains(&needle);
+
+        // 真实 Space / 项目与新建对话入口
+        for project in &self.host_projects {
+            if project.archived {
+                continue;
+            }
+            let new_chat_label = format!("新建对话 · {}", project.name);
+            if matches(&new_chat_label) || matches(&project.path) || matches("项目") {
+                out.push(PaletteCandidate {
+                    label: new_chat_label,
+                    hint: "项目",
+                    target: PaletteTarget::NewChatInProject {
+                        project_id: project.id,
+                    },
+                });
+            }
+            for session in &project.sessions {
+                if session.archived {
+                    continue;
+                }
+                let combined = format!("{} {}", session.title, project.name);
+                if !matches(&combined) && !needle.is_empty() {
+                    continue;
+                }
+                let thread_key = FmState::session_chat_key(
+                    &project.name,
+                    &session.title,
+                    session.db_session_id.as_ref(),
+                );
+                let waiting = self
+                    .chat_threads
+                    .get(&thread_key)
+                    .is_some_and(|t| !t.pending_approvals.is_empty());
+                out.push(PaletteCandidate {
+                    label: format!("{} · {}", session.title, project.name),
+                    hint: if waiting { "待审批" } else { "会话" },
+                    target: PaletteTarget::OpenSession {
+                        project_id: project.id,
+                        session_id: session.id,
+                    },
+                });
+            }
+        }
+
+        // 常用位置入口（真实项目已在上面按 host_projects 列出，不再保留占位项目）
         let places = [
-            ("主页", "首页卡片"),
-            ("D:\\", "数据盘"),
-            ("项目1", "常用项目"),
-            ("项目2", "常用项目"),
-            ("项目3", "常用项目"),
-            ("项目4", "常用项目"),
-            ("项目5", "常用项目"),
-            ("项目6", "常用项目"),
-            ("bot", "Agent 列表"),
+            ("主页", "首页"),
             ("此电脑", "设备与驱动器"),
             ("WSL", "Linux 子系统"),
         ];
-        places
-            .into_iter()
-            .filter(|(label, hint)| {
-                needle.is_empty()
-                    || label.to_lowercase().contains(&needle)
-                    || hint.to_lowercase().contains(&needle)
-            })
-            .map(|(label, hint)| PaletteCandidate {
-                label: label.to_owned(),
-                hint,
-                target: PaletteTarget::Navigate(label.to_owned()),
-            })
-            .collect()
+        for (label, hint) in places {
+            if matches(label) || matches(hint) {
+                out.push(PaletteCandidate {
+                    label: label.to_owned(),
+                    hint,
+                    target: PaletteTarget::Navigate(label.to_owned()),
+                });
+            }
+        }
+
+        // 不带 `>` 时也可直接搜索常用动作
+        for (id, label, hint) in command_table {
+            if !needle.is_empty() && matches(label) {
+                out.push(PaletteCandidate {
+                    label: label.to_owned(),
+                    hint,
+                    target: PaletteTarget::Command(id),
+                });
+            }
+        }
+        out
+    }
+
+    /// 打开 Agent 模板编辑器（`None` 为新增）。
+    pub fn open_profile_editor(&mut self, profile: Option<&AgentProfileRecord>) {
+        let mut name = TextFieldState::new("模板名称");
+        let mut executable = TextFieldState::new("可执行文件（如 claude / codex / pi）");
+        let mut model = TextFieldState::new("默认模型（可选）");
+        let mut extra_args = TextFieldState::new("附加参数（空格分隔，可选）");
+        let (profile_id, kind, permission_mode) = match profile {
+            Some(p) => {
+                name.set_value(p.name.clone());
+                executable.set_value(p.executable.clone());
+                if let Some(m) = p.default_model.as_ref() {
+                    model.set_value(m.clone());
+                }
+                if !p.extra_args.is_empty() {
+                    extra_args.set_value(p.extra_args.join(" "));
+                }
+                (Some(p.id.clone()), p.kind, p.permission_mode)
+            }
+            None => (None, AgentKind::Claude, PermissionMode::Manual),
+        };
+        self.overlay = Some(FmOverlay::ProfileEditorModal(Box::new(
+            ProfileEditorState {
+                profile_id,
+                kind,
+                name,
+                executable,
+                model,
+                extra_args,
+                permission_mode,
+                focus: 0,
+                error: None,
+            },
+        )));
     }
 
     fn record_op(&mut self, label: &str, detail: String) {
@@ -3722,23 +4441,40 @@ mod tests {
     }
 
     #[test]
-    fn fm_state_hidden_toggle_and_undo_create_work() {
-        let mut state = FmState::new();
-        let without_hidden = state.visible_entries_for("D:\\").len();
-        assert_eq!(state.hidden_count_for("D:\\"), 5);
-        state.show_hidden = true;
-        assert_eq!(state.visible_entries_for("D:\\").len(), without_hidden + 5);
+    fn fm_state_real_directory_listing_hidden_filter_and_create_folder() {
+        let tmp = std::env::temp_dir().join(format!("arcpi-fm-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+        std::fs::write(tmp.join("visible.txt"), b"hello").expect("write visible");
+        std::fs::write(tmp.join(".hidden"), b"secret").expect("write hidden");
+        let path = tmp.to_string_lossy().to_string();
 
-        state.create_mock_folder(Some("test-dir".to_owned()));
+        let mut state = FmState::new();
+        state.open_new_tab(path.clone());
+        let without_hidden = state.visible_entries_for(&path).len();
+        assert_eq!(without_hidden, 1);
+        assert_eq!(state.hidden_count_for(&path), 1);
+        state.show_hidden = true;
+        assert_eq!(state.visible_entries_for(&path).len(), 2);
+        state.show_hidden = false;
+
+        state.create_folder(Some("test-dir".to_owned()));
+        assert!(tmp.join("test-dir").is_dir());
         assert!(state
-            .visible_entries_for("D:\\")
+            .visible_entries_for(&path)
             .iter()
-            .any(|e| e.name == "test-dir"));
-        assert!(state.undo_last().is_some());
-        assert!(!state
-            .visible_entries_for("D:\\")
-            .iter()
-            .any(|e| e.name == "test-dir"));
+            .any(|e| e.name == "test-dir" && e.is_dir));
+        state.create_folder(Some("test-dir".to_owned()));
+        assert!(state
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.message.contains("已存在同名项目")));
+
+        // 只读浏览下删除不会触碰真实文件
+        state.active_tab_mut().selected = Some("visible.txt".to_owned());
+        state.delete_selected_to_recycle();
+        assert!(tmp.join("visible.txt").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3758,15 +4494,67 @@ mod tests {
     }
 
     #[test]
+    fn palette_candidates_include_real_projects_sessions_and_actions() {
+        let state = FmState::new();
+        let sessions = state.palette_candidates("Arke");
+        assert!(sessions
+            .iter()
+            .any(|c| matches!(c.target, PaletteTarget::OpenSession { .. })));
+        let project = state.palette_candidates("demo-web");
+        assert!(project
+            .iter()
+            .any(|c| matches!(c.target, PaletteTarget::NewChatInProject { .. })));
+        let actions = state.palette_candidates("打开设置");
+        assert!(actions
+            .iter()
+            .any(|c| matches!(c.target, PaletteTarget::Command("open_settings"))));
+        let waiting = state.palette_candidates("复刻");
+        assert_eq!(waiting[0].hint, "会话");
+    }
+
+    #[test]
+    fn pending_approval_details_toggle() {
+        let mut state = FmState::new();
+        let key = "palette/approval".to_owned();
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::ApprovalRequested {
+                external_request_id: "req-toggle".to_owned(),
+                kind: ApprovalKind::CommandExec,
+                summary: "请求运行命令".to_owned(),
+                details_json: r#"{"command":"cargo test"}"#.to_owned(),
+                options: vec![],
+            },
+        );
+        assert!(!state.ensure_chat_thread(&key).pending_approvals[0].expanded);
+        state.toggle_pending_approval_details(&key, "req-toggle");
+        assert!(state.ensure_chat_thread(&key).pending_approvals[0].expanded);
+    }
+
+    #[test]
     fn palette_candidates_switch_between_places_and_commands() {
         let state = FmState::new();
         let places = state.palette_candidates("项目");
-        assert_eq!(places.len(), 6);
-        assert!(matches!(places[0].target, PaletteTarget::Navigate(_)));
+        assert_eq!(places.len(), 4);
+        assert!(places
+            .iter()
+            .all(|c| matches!(c.target, PaletteTarget::NewChatInProject { .. })));
+        let home = state.palette_candidates("主页");
+        assert!(home
+            .iter()
+            .any(|c| matches!(&c.target, PaletteTarget::Navigate(p) if p == "主页")));
 
         let cmds = state.palette_candidates(">主题");
         assert_eq!(cmds.len(), 3);
         assert!(matches!(cmds[0].target, PaletteTarget::Command(_)));
+        assert!(state
+            .palette_candidates(">终端")
+            .iter()
+            .any(|c| matches!(c.target, PaletteTarget::Command("open_terminal"))));
+        assert!(state
+            .palette_candidates(">快捷键")
+            .iter()
+            .any(|c| matches!(c.target, PaletteTarget::Command("show_shortcuts"))));
     }
 
     #[test]
@@ -4369,6 +5157,186 @@ mod tests {
     }
 
     #[test]
+    fn tool_output_over_50kb_keeps_full_text_and_marks_truncated() {
+        let mut state = FmState::new();
+        let key = "arcpi/large-output".to_owned();
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::ToolCallStarted {
+                call_id: "call-big".to_owned(),
+                name: "Bash".to_owned(),
+                input_json: r#"{"command":"print"}"#.to_owned(),
+            },
+        );
+        let large: String = (0..2000)
+            .map(|i| {
+                format!(
+                    "line {i:04} of large tool output
+"
+                )
+            })
+            .collect();
+        assert!(large.len() > 50 * 1024);
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::ToolCallFinished {
+                call_id: "call-big".to_owned(),
+                output_text: large.clone(),
+                is_error: false,
+                inline_diff: None,
+            },
+        );
+        let thread = state.ensure_chat_thread(&key);
+        let step = thread
+            .items
+            .iter()
+            .find_map(|item| match item {
+                ChatMessageItem::Trace(group) => group.steps.first(),
+                _ => None,
+            })
+            .expect("trace step");
+        assert_eq!(step.output_text.as_deref().map(str::len), Some(large.len()));
+        assert!(step.output_truncated);
+        assert!(step
+            .extra_lines_note
+            .as_deref()
+            .is_some_and(|note| note.contains("可复制完整输出")));
+        assert_eq!(step.lines.len(), 12);
+    }
+
+    #[test]
+    fn split_pane_layout_limits_ratios_and_cleanup() {
+        let mut state = FmState::new();
+        let mut ids = Vec::new();
+        for idx in 0..4 {
+            state.open_session_tab("arcpi", &format!("会话{idx}"), "Claude Code");
+            ids.push(state.active_tab().id);
+        }
+        state.start_split_with(ids[0], ids[1]);
+        assert!(state.is_split_active());
+        assert_eq!(state.tiled_panes, vec![ids[0], ids[1]]);
+        assert_eq!(state.active_tab().id, ids[1]);
+        state.add_pane_tab(ids[2]);
+        state.add_pane_tab(ids[3]);
+        assert_eq!(state.tiled_panes.len(), 4);
+        assert_eq!(state.active_tab().id, ids[3]);
+        let sum: f32 = state.pane_ratios.iter().sum();
+        assert!((sum - 1.0).abs() < 0.001);
+
+        // 第 5 栏：提示并替换当前聚焦栏，不产生第 5 栏
+        state
+            .tabs
+            .push(PaneTab::new_session(990, "arcpi", "第5会话", "Claude Code"));
+        state.active_tab_idx = state.tabs.len() - 1;
+        assert!(!state.add_pane_tab(990));
+        assert_eq!(state.tiled_panes.len(), 4);
+        assert!(state.tiled_panes.contains(&990));
+        assert!(state
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.message.contains("最多支持 4 栏并排")));
+
+        // 最大化 / 还原
+        state.toggle_maximized_pane(990);
+        assert_eq!(state.maximized_pane, Some(990));
+        state.toggle_maximized_pane(990);
+        assert_eq!(state.maximized_pane, None);
+
+        // 关闭栏位直至退出分屏
+        state.close_pane_tab(990);
+        assert_eq!(state.tiled_panes.len(), 3);
+        state.close_pane_tab(ids[2]);
+        state.close_pane_tab(ids[1]);
+        assert!(!state.is_split_active());
+        assert!(state.tiled_panes.is_empty());
+        assert!(state.pane_ratios.is_empty());
+    }
+
+    #[test]
+    fn chat_drafts_are_preserved_when_switching_session_tabs() {
+        let mut state = FmState::new();
+        state.open_session_tab("arcpi", "会话A", "Claude Code");
+        let tab_a = state.active_tab_idx;
+        state.chat_reply_input.set_value("草稿 A");
+        state.open_session_tab("arcpi", "会话B", "Claude Code");
+        let tab_b = state.active_tab_idx;
+        assert!(state.chat_reply_input.value.is_empty());
+        state.chat_reply_input.set_value("草稿 B");
+        state.select_tab(tab_a);
+        assert_eq!(state.chat_reply_input.value, "草稿 A");
+        state.select_tab(tab_b);
+        assert_eq!(state.chat_reply_input.value, "草稿 B");
+    }
+
+    #[test]
+    fn text_preview_reads_small_utf8_and_rejects_binary_or_large() {
+        let tmp = std::env::temp_dir().join(format!("arcpi-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("dir");
+        let text_path = tmp.join("note.txt");
+        let bin_path = tmp.join("data.bin");
+        let big_path = tmp.join("big.txt");
+        std::fs::write(&text_path, "你好 ArcPi").expect("text");
+        std::fs::write(&bin_path, [0u8, 1, 2, 3]).expect("bin");
+        std::fs::write(&big_path, vec![b'a'; 2048]).expect("big");
+        assert_eq!(
+            read_text_preview(&text_path.to_string_lossy(), 64 * 1024).as_deref(),
+            Some("你好 ArcPi")
+        );
+        assert!(read_text_preview(&bin_path.to_string_lossy(), 64 * 1024).is_none());
+        assert!(read_text_preview(&big_path.to_string_lossy(), 1024).is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn recursive_search_finds_nested_files_and_skips_heavy_dirs() {
+        let tmp = std::env::temp_dir().join(format!("arcpi-recurse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("src").join("nested")).expect("dirs");
+        std::fs::create_dir_all(tmp.join("node_modules")).expect("node_modules");
+        std::fs::write(
+            tmp.join("src").join("nested").join("needle.rs"),
+            b"fn main() {}",
+        )
+        .expect("write nested");
+        std::fs::write(tmp.join("node_modules").join("needle.js"), b"x").expect("write ignored");
+        let path = tmp.to_string_lossy().to_string();
+
+        let mut state = FmState::new();
+        state.open_new_tab(path.clone());
+        state.search_query.set_value("needle");
+        state.search_include_subfolders = true;
+        let hits = state.visible_entries_for(&path);
+        assert!(hits.iter().any(|entry| entry.name == "needle.rs"));
+        assert!(!hits.iter().any(|entry| entry.name == "needle.js"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mention_candidates_list_project_files_and_directories() {
+        let tmp = std::env::temp_dir().join(format!("arcpi-mention-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("src")).expect("create src");
+        std::fs::write(tmp.join("Cargo.toml"), b"[package]").expect("write file");
+        std::fs::write(tmp.join("src").join("main.rs"), b"fn main() {}").expect("write main");
+        let path = tmp.to_string_lossy().to_string();
+
+        let mut state = FmState::new();
+        let pid = state
+            .add_host_project(HostKind::ThisPc, path)
+            .expect("add project");
+        state.open_new_chat_tab(Some(pid));
+        let all = state.mention_candidates("", 10);
+        assert!(all.iter().any(|entry| entry == "src/"));
+        assert!(all.iter().any(|entry| entry == "Cargo.toml"));
+        let src = state.mention_candidates("src/", 10);
+        assert!(src.iter().any(|entry| entry == "src/main.rs"));
+        let filtered = state.mention_candidates("car", 10);
+        assert_eq!(filtered, vec!["Cargo.toml".to_owned()]);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn active_project_path_resolves_from_active_session_tab() {
         let mut state = FmState::new();
         state.open_new_chat_tab(None);
@@ -4404,5 +5372,174 @@ mod tests {
         assert_eq!(format_elapsed(12.34), "12.3s");
         assert_eq!(format_elapsed(65.9), "1m 05s");
         assert_eq!(format_elapsed(120.0), "2m 00s");
+    }
+
+    #[test]
+    fn agent_labels_are_used_for_stream_and_process_exit_messages() {
+        let mut state = FmState::new();
+        let key = "codex-thread-label";
+        let mut thread = ChatThread::live_for("hello");
+        thread.set_agent_label("Codex");
+        state.chat_threads.insert(key.to_owned(), thread);
+        state.apply_agent_event(
+            key,
+            &arcpi_contract::AgentEvent::MessageDelta {
+                text: "reply".to_owned(),
+            },
+        );
+        state.apply_agent_event(
+            key,
+            &arcpi_contract::AgentEvent::ProcessExited {
+                exit_code: Some(2),
+                stderr_summary: None,
+            },
+        );
+        let thread = state.chat_threads.get(key).expect("thread");
+        let combined: Vec<String> = thread
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                ChatMessageItem::Assistant { parts, meta, .. } => Some(format!(
+                    "{meta}|{}",
+                    parts.iter().map(|(_, t)| t.as_str()).collect::<String>()
+                )),
+                _ => None,
+            })
+            .collect();
+        assert!(combined
+            .iter()
+            .any(|line| line.contains("Codex · 流式生成中")));
+        assert!(combined
+            .iter()
+            .any(|line| line.contains("Codex · 进程已退出")));
+        assert!(combined
+            .iter()
+            .any(|line| line.contains("Codex 进程异常退出")));
+        assert!(!combined.iter().any(|line| line.contains("Claude 进程")));
+    }
+
+    #[test]
+    fn git_info_applies_behind_and_working_tree_changes() {
+        let mut thread = ChatThread::live_for("hi");
+        let info = arcpi_core::GitRepoInfo {
+            branch: "main".to_owned(),
+            ahead: 2,
+            behind: 1,
+            changes: vec![arcpi_core::GitChangeEntry {
+                path: "src/main.rs".to_owned(),
+                status_code: " M".to_owned(),
+                status_label: "修改".to_owned(),
+                staged: false,
+            }],
+            branches: vec![arcpi_core::GitBranchEntry {
+                name: "main".to_owned(),
+                relative_time: "now".to_owned(),
+            }],
+        };
+        thread.apply_git_info("E:\repo", Some(info));
+        assert!(thread.git_probed);
+        assert_eq!(thread.git_branch.as_deref(), Some("main"));
+        assert_eq!(thread.git_ahead, 2);
+        assert_eq!(thread.git_behind, 1);
+        assert_eq!(thread.git_changes.len(), 1);
+        assert_eq!(thread.git_changes[0].status_label, "修改");
+        thread.apply_git_info("E:\repo", None);
+        assert!(thread.git_repo_path.is_none());
+        assert!(thread.git_changes.is_empty());
+        assert_eq!(thread.git_behind, 0);
+    }
+
+    #[test]
+    fn pane_tab_history_back_and_forward_navigation_work() {
+        let mut tab = PaneTab::new(1, r"C:\tmp\a");
+        assert!(!tab.can_back());
+        assert!(!tab.can_forward());
+        tab.navigate(r"C:\tmp\b".to_owned());
+        tab.navigate(r"C:\tmp\c".to_owned());
+        assert!(tab.can_back());
+        assert!(tab.go_back());
+        assert_eq!(tab.path, r"C:\tmp\b");
+        assert!(tab.go_back());
+        assert_eq!(tab.path, r"C:\tmp\a");
+        assert!(!tab.go_back());
+        assert!(tab.go_forward());
+        assert_eq!(tab.path, r"C:\tmp\b");
+        tab.navigate(r"C:\tmp\d".to_owned());
+        assert!(!tab.can_forward());
+        assert_eq!(tab.path, r"C:\tmp\d");
+    }
+
+    #[test]
+    fn split_focus_slots_and_chat_render_window_helpers_work() {
+        let mut state = FmState::new();
+        state.open_session_tab("arcpi", "槽位A", "Claude Code");
+        let a = state.active_tab().id;
+        state.open_session_tab("arcpi", "槽位B", "Claude Code");
+        let b = state.active_tab().id;
+        assert!(!state.focus_pane_slot(0));
+        state.start_split_with(a, b);
+        assert!(state.focus_pane_slot(0));
+        assert_eq!(state.active_tab().id, a);
+        assert!(state.focus_pane_slot(1));
+        assert_eq!(state.active_tab().id, b);
+        assert!(!state.focus_pane_slot(4));
+
+        let key = "render-window-thread";
+        let mut thread = ChatThread::live_for("q");
+        thread.render_limit = 80;
+        thread.items = (0..200)
+            .map(|i| ChatMessageItem::User {
+                text: format!("m{i}"),
+                source: "本机".to_owned(),
+                timestamp: "刚刚".to_owned(),
+            })
+            .collect();
+        state.chat_threads.insert(key.to_owned(), thread);
+        state.grow_chat_render_limit(key, 40);
+        assert_eq!(state.chat_threads.get(key).unwrap().render_limit, 120);
+        state.expand_chat_render_all(key);
+        assert!(state.chat_threads.get(key).unwrap().render_limit >= 200);
+        state.toggle_long_message(key, 7);
+        assert!(state
+            .chat_threads
+            .get(key)
+            .unwrap()
+            .expanded_long_messages
+            .contains(&7));
+        state.toggle_long_message(key, 7);
+        assert!(!state
+            .chat_threads
+            .get(key)
+            .unwrap()
+            .expanded_long_messages
+            .contains(&7));
+    }
+
+    #[test]
+    fn palette_candidates_filter_500_sessions_within_budget() {
+        let mut state = FmState::new();
+        for idx in 0..500 {
+            let pid = if idx % 2 == 0 { 101 } else { 102 };
+            if let Some(project) = state.host_projects.iter_mut().find(|p| p.id == pid) {
+                project.sessions.push(ProjectSession {
+                    id: 900_000 + idx,
+                    title: format!("性能筛选会话 {idx}"),
+                    agent: "Claude Code".to_owned(),
+                    created_rank: idx,
+                    active_rank: idx,
+                    pinned: false,
+                    archived: false,
+                    db_session_id: None,
+                });
+            }
+        }
+        let started = Instant::now();
+        let results = state.palette_candidates("性能筛选会话 499");
+        let elapsed = started.elapsed();
+        assert!(results.iter().any(|c| c.label.contains("性能筛选会话 499")));
+        assert!(
+            elapsed.as_millis() < 1500,
+            "palette filtering 500 sessions took {elapsed:?}"
+        );
     }
 }

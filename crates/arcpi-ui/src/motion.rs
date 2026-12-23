@@ -1,6 +1,26 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{px, Animation, AnimationExt, ElementId, IntoElement, Styled, Window};
+
+static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+
+/// 全局“减少动画”偏好：由 Shell 渲染入口同步，供弹簧/淡入工具统一读取。
+pub fn set_reduce_motion(enabled: bool) {
+    REDUCE_MOTION.store(enabled, Ordering::Relaxed);
+}
+
+pub fn reduce_motion() -> bool {
+    REDUCE_MOTION.load(Ordering::Relaxed)
+}
+
+pub fn effective_duration(duration: Duration) -> Duration {
+    if reduce_motion() {
+        Duration::ZERO
+    } else {
+        duration
+    }
+}
 
 pub const FAST: Duration = Duration::from_millis(120);
 pub const MENU: Duration = Duration::from_millis(100);
@@ -138,6 +158,10 @@ impl SpringValue {
 
     /// 在 GPUI `render()` 内安全推进并在未收敛时请求下一帧；收敛后零额外重绘。
     pub fn tick(&mut self, window: &mut Window) -> f32 {
+        if reduce_motion() {
+            self.snap_to(self.target);
+            return self.value;
+        }
         if self.is_animating() || self.last_tick.is_some() {
             let active = self.advance_at(Instant::now());
             if active {
@@ -162,7 +186,7 @@ pub fn fade_in<E: Styled + IntoElement + AnimationExt + 'static>(
 ) -> impl IntoElement {
     el.with_animation(
         id,
-        Animation::new(duration).with_easing(ease_out_cubic),
+        Animation::new(effective_duration(duration)).with_easing(ease_out_cubic),
         |e, t| e.opacity(t),
     )
 }
@@ -177,7 +201,7 @@ pub fn fade_in_slide<E: Styled + IntoElement + AnimationExt + 'static>(
 ) -> impl IntoElement {
     el.with_animation(
         id,
-        Animation::new(duration).with_easing(ease_out_quint),
+        Animation::new(effective_duration(duration)).with_easing(ease_out_quint),
         move |e, t| {
             e.opacity(t)
                 .left(px(dx * (1.0 - t)))
