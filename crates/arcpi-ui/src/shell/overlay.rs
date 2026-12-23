@@ -1532,7 +1532,7 @@ impl ArcPiShell {
                 Some((320.0, 42.0 + (entries.len().min(8) as f32 * 30.0)))
             }
             FmOverlay::NewChatApprovalMenu => Some((356.0, 326.0)),
-            FmOverlay::NewChatModelMenu => Some((452.0, 396.0)),
+            FmOverlay::NewChatModelMenu => Some((520.0, 476.0)),
             FmOverlay::NewChatProfileMenu => Some((316.0, 252.0)),
             FmOverlay::NewChatHostMenu => Some((272.0, 114.0)),
             FmOverlay::NewChatProjectMenu => Some((296.0, 260.0)),

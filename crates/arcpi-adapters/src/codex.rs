@@ -1044,7 +1044,8 @@ impl ProtocolCodec for CodexAdapter {
                 }
             }
             "thread/settings/updated" => {
-                if let Some(model) = params
+                let settings = params.get("threadSettings").unwrap_or(params);
+                if let Some(model) = settings
                     .get("model")
                     .and_then(Value::as_str)
                     .map(str::trim)
@@ -1052,9 +1053,9 @@ impl ProtocolCodec for CodexAdapter {
                 {
                     self.current_model = Some(model.to_owned());
                 }
-                if let Some(effort) = params
+                if let Some(effort) = settings
                     .get("reasoningEffort")
-                    .or_else(|| params.get("effort"))
+                    .or_else(|| settings.get("effort"))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())

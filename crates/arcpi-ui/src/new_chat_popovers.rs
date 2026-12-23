@@ -1,9 +1,10 @@
-use gpui::{canvas, div, prelude::*, px, rgb, svg, AnyElement, Context, SharedString, Window};
+use gpui::{canvas, div, prelude::*, px, rgb, AnyElement, Context, SharedString, Window};
 
 use crate::components::blinking_caret;
 use crate::components::{
-    icon, keycap, menu_row, menu_surface, model_option_row, model_picker_card, switch,
-    ModelPickerLayout, ModelRowSpec,
+    icon, menu_row, menu_surface, model_switcher_card, model_switcher_notice_footer,
+    model_switcher_rail_tab, model_switcher_row, model_switcher_settings_button, switch, ModelChip,
+    ModelRating, ModelSwitcherHeader, ModelSwitcherLayout, ModelSwitcherModel,
 };
 use crate::fm_state::{
     ApprovalMode, EffortLevel, FmState, HostKind, SettingsCategory, ToastNotice, AGENT_TABS,
@@ -14,8 +15,8 @@ use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::render_field_text_content;
 use crate::shell::ArcPiShell;
 use crate::theme::{
-    FmPalette, UiFont as _, FS_11, FS_12, FS_13, FW_STRONG, R_8, R_FULL, SEGMENT_RADIUS, S_12, S_2,
-    S_4, S_6, S_8,
+    FmPalette, FS_11, FS_12, FS_13, FW_STRONG, R_8, R_FULL, SEGMENT_RADIUS, S_12, S_2, S_4, S_6,
+    S_8,
 };
 
 fn agent_brand_color(agent: &str, palette: &FmPalette) -> gpui::Rgba {
@@ -498,14 +499,98 @@ fn find_model_info<'a>(
     catalog: &'a [arcpi_contract::AgentModelInfo],
     model: &str,
 ) -> Option<&'a arcpi_contract::AgentModelInfo> {
-    catalog.iter().find(|info| {
-        info.value.eq_ignore_ascii_case(model)
-            || info
-                .resolved_model
-                .as_deref()
-                .is_some_and(|resolved| resolved.eq_ignore_ascii_case(model))
-            || info.display_name.eq_ignore_ascii_case(model)
-    })
+    catalog
+        .iter()
+        .find(|info| info.value.eq_ignore_ascii_case(model))
+        .or_else(|| {
+            catalog
+                .iter()
+                .find(|info| info.display_name.eq_ignore_ascii_case(model))
+        })
+        .or_else(|| {
+            let matches: Vec<&arcpi_contract::AgentModelInfo> = catalog
+                .iter()
+                .filter(|info| {
+                    info.resolved_model
+                        .as_deref()
+                        .is_some_and(|resolved| resolved.eq_ignore_ascii_case(model))
+                })
+                .collect();
+            // 多个别名（如 default/opus/sonnet）可能解析到同一实际模型：优先具体模型条目，
+            // 其次默认条目，避免一行选择被多个别名同时命中。
+            matches
+                .iter()
+                .copied()
+                .find(|info| {
+                    info.resolved_model
+                        .as_deref()
+                        .is_some_and(|resolved| resolved.eq_ignore_ascii_case(&info.value))
+                })
+                .or_else(|| {
+                    matches
+                        .iter()
+                        .copied()
+                        .find(|info| info.value.eq_ignore_ascii_case("default"))
+                })
+                .or_else(|| matches.first().copied())
+        })
+}
+
+fn model_matches_live(info: &arcpi_contract::AgentModelInfo, live: &str) -> bool {
+    info.value.eq_ignore_ascii_case(live)
+        || info.display_name.eq_ignore_ascii_case(live)
+        || info
+            .resolved_model
+            .as_deref()
+            .is_some_and(|resolved| resolved.eq_ignore_ascii_case(live))
+}
+
+fn model_capability_chips(info: &arcpi_contract::AgentModelInfo) -> Vec<ModelChip> {
+    let mut chips = Vec::new();
+    let levels: Vec<&'static str> = info
+        .supported_effort_levels
+        .iter()
+        .filter_map(|level| EffortLevel::from_cli(level))
+        .map(EffortLevel::label)
+        .collect();
+    if let (Some(first), Some(last)) = (levels.first(), levels.last()) {
+        chips.push(ModelChip::new(if first == last {
+            format!("Effort {first}")
+        } else {
+            format!("Effort {first}–{last}")
+        }));
+    } else if info.supports_effort {
+        chips.push(ModelChip::new("Effort"));
+    }
+    if info.supports_fast_mode {
+        chips.push(ModelChip::accent("Fast"));
+    }
+    if info.supports_auto_mode {
+        chips.push(ModelChip::new("Auto"));
+    }
+    chips
+}
+
+fn row_display_name(info: &arcpi_contract::AgentModelInfo) -> String {
+    let name = info.display_name.trim();
+    let name = if name.is_empty() { &info.value } else { name };
+    // Claude 的 opus/sonnet/haiku 别名可能都解析到同一个自定义模型：在行首补上别名区分。
+    let is_alias = !info.value.contains('/')
+        && !info.value.eq_ignore_ascii_case("default")
+        && !name.eq_ignore_ascii_case(&info.value)
+        && !name
+            .to_ascii_lowercase()
+            .starts_with(&format!("{} ", info.value.to_ascii_lowercase()));
+    if is_alias {
+        let mut alias_chars = info.value.chars();
+        let alias = match alias_chars.next() {
+            Some(first) => format!("{}{}", first.to_uppercase(), alias_chars.as_str()),
+            None => info.value.clone(),
+        };
+        format!("{alias} · {name}")
+    } else {
+        name.to_owned()
+    }
 }
 
 fn effort_levels_for_info(info: Option<&arcpi_contract::AgentModelInfo>) -> Vec<EffortLevel> {
@@ -584,9 +669,12 @@ pub(crate) fn render_model_menu(
                 .clone()
                 .or_else(|| thread.telemetry.live_model.clone())
         });
-        let selected = live
-            .clone()
-            .or_else(|| thread.and_then(|thread| thread.launch_model.clone()))
+        // 以用户选择的模型别名（launch_model）为准；Claude set_model 返回的是解析后的实际模型，
+        // 不能覆盖用户的别名选择。
+        let selected = thread
+            .and_then(|thread| thread.launch_model.clone())
+            .filter(|model| !model.trim().is_empty())
+            .or_else(|| live.clone())
             .unwrap_or_else(|| fm.new_chat.model_name.clone());
         (agent_key, selected, live)
     } else {
@@ -636,11 +724,18 @@ pub(crate) fn render_model_menu(
             fallback_default_model(&active_agent)
         };
     }
-    let current_info = find_model_info(&catalog, &active_model).or_else(|| {
-        live_model
-            .as_deref()
-            .and_then(|m| find_model_info(&catalog, m))
-    });
+    let selected_info = find_model_info(&catalog, &active_model);
+    let live_info = live_model
+        .as_deref()
+        .and_then(|m| find_model_info(&catalog, m));
+    let current_info = selected_info.or(live_info);
+    let running_info = selected_info
+        .filter(|info| {
+            live_model
+                .as_deref()
+                .is_some_and(|live| model_matches_live(info, live))
+        })
+        .or(live_info);
     let active_effort = if in_active_chat {
         active_thread
             .and_then(|thread| thread.launch_effort.as_deref())
@@ -698,6 +793,16 @@ pub(crate) fn render_model_menu(
         .unwrap_or("Claude Code");
     let active_accent = agent_brand_color(&active_agent, palette);
 
+    let selected_label = selected_info
+        .map(row_display_name)
+        .unwrap_or_else(|| active_model.clone());
+    let header_subtitle = if in_active_chat {
+        format!("当前：{selected_label}")
+    } else {
+        format!("新会话将使用：{selected_label}")
+    };
+    let header_meta = format!("{} 个模型", catalog.len());
+
     let rail_tabs: Vec<AnyElement> = AGENT_TABS
         .into_iter()
         .map(|(agent_key, _)| {
@@ -715,447 +820,381 @@ pub(crate) fn render_model_menu(
                 .cloned()
                 .or_else(|| catalog_values.first().cloned())
                 .unwrap_or_else(|| "default".to_owned());
-            div()
-                .relative()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(is_active, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .w(px(2.5))
-                            .h(px(18.0))
-                            .rounded_r(px(R_FULL))
-                            .bg(color),
-                    )
-                })
-                .child(
-                    div()
-                        .id(SharedString::from(format!("nc-agent-tab-{agent_key}")))
-                        .size(px(34.0))
-                        .rounded(px(R_8))
-                        .bg(if is_active {
-                            palette.wash_strong()
-                        } else {
-                            palette.clear().into()
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(!is_active, |el| el.hover(|s| s.bg(palette.wash())))
-                        .when(!in_active_chat, |el| {
-                            let model_for_agent = default_model.clone();
-                            el.on_click(cx.listener(move |this, _, _, cx| {
-                                this.fm.new_chat.agent = agent_key.to_owned();
-                                this.fm.new_chat.model_explicit = false;
-                                this.fm.new_chat.profile_id = None;
-                                this.fm.new_chat.model_name = model_for_agent.clone();
-                                cx.notify();
-                            }))
-                        })
-                        .child(
-                            svg()
-                                .path(agent_icon_path(agent_key))
-                                .size(px(16.0))
-                                .text_color(if in_active_chat && !is_active {
-                                    palette.text_disabled()
-                                } else {
-                                    color
-                                }),
-                        ),
-                )
-                .into_any_element()
+            let tab = model_switcher_rail_tab(
+                format!("nc-agent-tab-{agent_key}"),
+                agent_icon_path(agent_key),
+                color,
+                is_active,
+                palette,
+            );
+            let tab = if in_active_chat && is_active {
+                tab
+            } else {
+                let model_for_agent = default_model.clone();
+                tab.on_click(cx.listener(move |this, _, _, cx| {
+                    if in_active_chat {
+                        // 当前会话已绑定 Agent，切换 Agent 时新建对应 Agent 的对话草稿。
+                        this.switch_agent_from_picker(agent_key, cx);
+                        return;
+                    }
+                    this.fm.new_chat.agent = agent_key.to_owned();
+                    this.fm.new_chat.model_explicit = false;
+                    this.fm.new_chat.profile_id = None;
+                    this.fm.new_chat.model_name = model_for_agent.clone();
+                    cx.notify();
+                }))
+            };
+            tab.into_any_element()
         })
         .collect();
 
-    let settings_btn = div()
-        .id("nc-agent-settings")
-        .size(px(32.0))
-        .rounded(px(R_8))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(|s| s.bg(palette.wash()))
+    let settings_btn = model_switcher_settings_button(palette)
         .on_click(cx.listener(|this, _, _, cx| {
             close_overlay(this);
             this.fm.settings.active = SettingsCategory::Agents;
             this.fm.open_settings_page();
             cx.notify();
         }))
-        .child(icon(LucideIcon::Settings, 15.0, palette.text_subtle()))
         .into_any_element();
 
     let active_key_for_rows = active_tab_key.clone();
     let active_agent_for_rows = active_agent.clone();
     let icon_for_rows = agent_icon_path(&active_agent);
-    let rows: Vec<AnyElement> = if !catalog.is_empty() {
-        catalog
-            .iter()
-            .map(|info| {
-                let model_value = info.value.clone();
-                let display_name = if info.display_name.trim().is_empty() {
-                    info.value.clone()
-                } else {
-                    info.display_name.clone()
-                };
-                let desc = if info.description.trim().is_empty() {
-                    info.resolved_model
-                        .clone()
-                        .unwrap_or_else(|| display_name.clone())
-                } else {
-                    info.description.clone()
-                };
-                let selected = active_model.eq_ignore_ascii_case(&info.value)
-                    || info
-                        .resolved_model
-                        .as_deref()
-                        .is_some_and(|resolved| active_model.eq_ignore_ascii_case(resolved));
-                let is_running = in_active_chat
-                    && live_model.as_deref().is_some_and(|live| {
-                        live.eq_ignore_ascii_case(&info.value)
-                            || info
-                                .resolved_model
-                                .as_deref()
-                                .is_some_and(|resolved| live.eq_ignore_ascii_case(resolved))
-                    });
-                let preset = MODEL_PRESETS.iter().find(|preset| {
+    let rows: Vec<AnyElement> = catalog
+        .iter()
+        .map(|info| {
+            let model_value = info.value.clone();
+            let display_name = row_display_name(info);
+            let desc = if info.description.trim().is_empty() {
+                info.resolved_model
+                    .clone()
+                    .unwrap_or_else(|| display_name.clone())
+            } else {
+                info.description.clone()
+            };
+            let selected =
+                selected_info.is_some_and(|sel| sel.value.eq_ignore_ascii_case(&info.value));
+            let is_running = in_active_chat
+                && running_info.is_some_and(|run| run.value.eq_ignore_ascii_case(&info.value));
+            let rating = MODEL_PRESETS
+                .iter()
+                .find(|preset| {
                     preset.agent == active_agent_for_rows
                         && (preset.model_name.eq_ignore_ascii_case(&info.value)
                             || info
                                 .resolved_model
                                 .as_deref()
                                 .is_some_and(|r| preset.model_name.eq_ignore_ascii_case(r)))
+                })
+                .map(|preset| ModelRating {
+                    speed: preset.speed,
+                    quality: preset.quality,
+                    cost: preset.cost,
                 });
-                let (speed, quality, cost) = preset
-                    .map(|p| (p.speed, p.quality, p.cost))
-                    .unwrap_or((3, 3, 3));
-                let key_click = active_key_for_rows.clone();
-                let agent_click = active_agent_for_rows.clone();
-                let info_click = info.clone();
-                model_option_row(
-                    ModelRowSpec {
-                        id: SharedString::from(format!("nc-model-opt-{model_value}")),
-                        name: SharedString::from(display_name),
-                        desc: SharedString::from(desc),
-                        icon_path: icon_for_rows,
-                        accent: active_accent,
-                        selected,
-                        running_badge: is_running,
-                        speed,
-                        quality,
-                        cost,
-                    },
-                    palette,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let is_chat = this.fm.active_tab().kind == crate::fm_state::TabKind::Workspace
-                        && this.fm.active_tab().agent.is_some();
-                    if is_chat {
-                        this.switch_active_chat_model(&key_click, &info_click.value, cx);
-                    } else {
-                        if this.fm.new_chat.agent != agent_click {
-                            this.fm.new_chat.profile_id = None;
-                        }
-                        this.fm.new_chat.agent = agent_click.clone();
-                        this.fm.new_chat.model_name = info_click.value.clone();
-                        this.fm.new_chat.model_explicit = true;
-                        this.fm.new_chat.effort =
-                            clamp_effort_to_info(&info_click, this.fm.new_chat.effort);
-                        cx.notify();
+            let key_click = active_key_for_rows.clone();
+            let agent_click = active_agent_for_rows.clone();
+            let info_click = info.clone();
+            model_switcher_row(
+                ModelSwitcherModel {
+                    id: SharedString::from(format!("nc-model-opt-{model_value}")),
+                    name: SharedString::from(display_name),
+                    description: SharedString::from(desc),
+                    icon_path: icon_for_rows,
+                    accent: active_accent,
+                    selected,
+                    running: is_running,
+                    chips: model_capability_chips(info),
+                    rating,
+                },
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let is_chat = this.fm.active_tab().kind == crate::fm_state::TabKind::Workspace
+                    && this.fm.active_tab().agent.is_some();
+                if is_chat {
+                    this.switch_active_chat_model(&key_click, &info_click.value, cx);
+                } else {
+                    if this.fm.new_chat.agent != agent_click {
+                        this.fm.new_chat.profile_id = None;
                     }
-                }))
-                .into_any_element()
-            })
-            .collect()
-    } else {
-        MODEL_PRESETS
-            .iter()
-            .copied()
-            .filter(|m| m.agent == active_agent)
-            .map(|preset| {
-                let selected = preset.model_name == active_model;
-                let is_running = in_active_chat
-                    && live_model
-                        .as_deref()
-                        .is_some_and(|lm| lm.eq_ignore_ascii_case(preset.model_name));
-                model_option_row(
-                    ModelRowSpec {
-                        id: SharedString::from(format!("nc-model-opt-{}", preset.model_name)),
-                        name: SharedString::from(preset.model_name),
-                        desc: SharedString::from(preset.desc),
-                        icon_path: agent_icon_path(preset.agent),
-                        accent: active_accent,
-                        selected,
-                        running_badge: is_running,
-                        speed: preset.speed,
-                        quality: preset.quality,
-                        cost: preset.cost,
-                    },
-                    palette,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let is_chat = this.fm.active_tab().kind == crate::fm_state::TabKind::Workspace
-                        && this.fm.active_tab().agent.is_some();
-                    if is_chat {
-                        let key = this.fm.active_tab().chat_key().to_owned();
-                        this.switch_active_chat_model(&key, preset.model_name, cx);
-                    } else {
-                        if this.fm.new_chat.agent != preset.agent {
-                            this.fm.new_chat.profile_id = None;
-                        }
-                        this.fm.new_chat.agent = preset.agent.to_owned();
-                        this.fm.new_chat.model_name = preset.model_name.to_owned();
-                        this.fm.new_chat.model_explicit = true;
-                        cx.notify();
-                    }
-                }))
-                .into_any_element()
-            })
-            .collect()
-    };
+                    this.fm.new_chat.agent = agent_click.clone();
+                    this.fm.new_chat.model_name = info_click.value.clone();
+                    this.fm.new_chat.model_explicit = true;
+                    this.fm.new_chat.effort =
+                        clamp_effort_to_info(&info_click, this.fm.new_chat.effort);
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+        })
+        .collect();
 
     let effort_switch_key = active_tab_key.clone();
-    let effort_row = (!effort_levels.is_empty()).then(|| {
-        div()
-            .px(px(14.0))
-            .pt(px(10.0))
-            .pb(px(S_8))
-            .flex()
-            .flex_col()
-            .gap(px(S_6))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(FS_12))
-                            .font_weight(FW_STRONG)
-                            .text_color(palette.text_muted())
-                            .child("Effort"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(FS_12))
-                            .text_color(palette.text_subtle())
-                            .child(active_effort.label()),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .p(px(S_2))
-                    .rounded(px(R_8))
-                    .bg(palette.segment_track())
-                    .flex()
-                    .items_center()
-                    .gap(px(S_2))
-                    .children(effort_levels.into_iter().map(|lvl| {
-                        let on = lvl == active_effort;
-                        let key_for_click = effort_switch_key.clone();
-                        let mut item = div()
-                            .id(SharedString::from(format!("nc-effort-{}", lvl.label())))
-                            .flex_1()
-                            .h(px(26.0))
-                            .rounded(px(SEGMENT_RADIUS))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(FS_12))
-                            .font_weight(if on {
-                                FW_STRONG
-                            } else {
-                                gpui::FontWeight::NORMAL
-                            })
-                            .text_color(if on {
-                                palette.text()
-                            } else {
-                                palette.text_muted()
-                            })
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let is_chat = this.fm.active_tab().kind
-                                    == crate::fm_state::TabKind::Workspace
-                                    && this.fm.active_tab().agent.is_some();
-                                if is_chat {
-                                    this.switch_active_effort(
-                                        &key_for_click,
-                                        Some(lvl.cli_value().to_owned()),
-                                        cx,
-                                    );
-                                } else {
-                                    this.fm.new_chat.effort = lvl;
-                                    cx.notify();
-                                }
-                            }))
-                            .child(lvl.label());
-                        if on {
-                            item = item
-                                .bg(palette.segment_thumb())
-                                .shadow(palette.elev_thumb());
-                        } else {
-                            item = item.hover(|s| s.bg(palette.wash()).text_color(palette.text()));
-                        }
-                        item
-                    })),
-            )
-    });
-
-    let fast_key = active_tab_key.clone();
-    let ultra_key = active_tab_key.clone();
-    let toggles_row =
-        div()
-            .px(px(14.0))
-            .pb(px(10.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(S_12))
-            .when(show_fast, |el| {
-                el.child(
+    let mut controls: Vec<AnyElement> = Vec::new();
+    if !effort_levels.is_empty() {
+        controls.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(S_6))
+                .child(
                     div()
-                        .flex_1()
-                        .px(px(S_6))
-                        .py(px(4.0))
-                        .rounded(px(R_8))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(S_6))
-                        .hover(|s| s.bg(palette.wash()))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(S_6))
-                                .text_size(px(FS_12))
-                                .text_color(palette.text())
-                                .child(icon(LucideIcon::Cpu, 13.0, palette.text_subtle()))
-                                .child("Fast mode"),
+                                .child(icon(LucideIcon::Brain, 13.0, palette.text_subtle()))
+                                .child(
+                                    div()
+                                        .text_size(px(FS_12))
+                                        .font_weight(FW_STRONG)
+                                        .text_color(palette.text_muted())
+                                        .child("Effort"),
+                                ),
                         )
                         .child(
-                            switch("nc-fast-mode", fast_value, palette).on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            div()
+                                .px(px(S_6))
+                                .py(px(1.0))
+                                .rounded(px(R_FULL))
+                                .bg(palette.wash())
+                                .text_size(px(FS_11))
+                                .font_weight(FW_STRONG)
+                                .text_color(active_accent)
+                                .child(active_effort.label()),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .p(px(S_2))
+                        .rounded(px(R_8))
+                        .bg(palette.segment_track())
+                        .flex()
+                        .items_center()
+                        .gap(px(S_2))
+                        .children(effort_levels.into_iter().map(|lvl| {
+                            let on = lvl == active_effort;
+                            let key_for_click = effort_switch_key.clone();
+                            let mut item = div()
+                                .id(SharedString::from(format!("nc-effort-{}", lvl.label())))
+                                .flex_1()
+                                .h(px(26.0))
+                                .rounded(px(SEGMENT_RADIUS))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(FS_12))
+                                .font_weight(if on {
+                                    FW_STRONG
+                                } else {
+                                    gpui::FontWeight::NORMAL
+                                })
+                                .text_color(if on {
+                                    palette.text()
+                                } else {
+                                    palette.text_muted()
+                                })
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     let is_chat = this.fm.active_tab().kind
                                         == crate::fm_state::TabKind::Workspace
                                         && this.fm.active_tab().agent.is_some();
                                     if is_chat {
-                                        this.switch_active_fast_mode(&fast_key, !fast_value, cx);
+                                        this.switch_active_effort(
+                                            &key_for_click,
+                                            Some(lvl.cli_value().to_owned()),
+                                            cx,
+                                        );
                                     } else {
-                                        this.fm.new_chat.fast_mode = !this.fm.new_chat.fast_mode;
+                                        this.fm.new_chat.effort = lvl;
                                         cx.notify();
                                     }
-                                },
-                            )),
-                        ),
+                                }))
+                                .child(lvl.label());
+                            if on {
+                                item = item
+                                    .bg(palette.segment_thumb())
+                                    .shadow(palette.elev_thumb());
+                            } else {
+                                item =
+                                    item.hover(|s| s.bg(palette.wash()).text_color(palette.text()));
+                            }
+                            item
+                        })),
                 )
-            })
-            .when(show_ultracode, |el| {
-                el.child(
-                    div()
-                        .flex_1()
-                        .px(px(S_6))
-                        .py(px(4.0))
-                        .rounded(px(R_8))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(S_6))
-                        .hover(|s| s.bg(palette.wash()))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(S_6))
-                                .text_size(px(FS_12))
-                                .text_color(palette.text())
-                                .child(icon(LucideIcon::Radio, 13.0, palette.text_subtle()))
-                                .child("Ultracode"),
-                        )
-                        .child(switch("nc-ultracode", ultracode_value, palette).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                let is_chat = this.fm.active_tab().kind
-                                    == crate::fm_state::TabKind::Workspace
-                                    && this.fm.active_tab().agent.is_some();
-                                if is_chat {
-                                    this.switch_active_ultracode(&ultra_key, !ultracode_value, cx);
-                                } else {
-                                    this.fm.new_chat.ultracode = !this.fm.new_chat.ultracode;
-                                    cx.notify();
-                                }
-                            }),
-                        )),
-                )
-            });
+                .into_any_element(),
+        );
+    }
 
-    let footer = div()
-        .flex()
-        .flex_col()
-        .children(effort_row)
-        .child(toggles_row)
-        .child(
+    let fast_key = active_tab_key.clone();
+    let ultra_key = active_tab_key.clone();
+    let mut toggles: Vec<AnyElement> = Vec::new();
+    if show_fast {
+        toggles.push(
             div()
-                .border_t_1()
-                .border_color(palette.line())
-                .px(px(14.0))
-                .py(px(8.0))
-                .bg(palette.surface())
+                .flex_1()
+                .px(px(10.0))
+                .py(px(S_8))
+                .rounded(px(R_8))
+                .bg(palette.wash())
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(S_8))
                 .child(
                     div()
-                        .ui_font()
-                        .flex_1()
                         .min_w_0()
-                        .text_size(px(FS_12))
-                        .text_color(palette.text_subtle())
-                        .truncate()
-                        .child(if in_active_chat {
-                            live_model
-                                .clone()
-                                .or_else(|| current_info.map(|info| info.display_name.clone()))
-                                .unwrap_or_else(|| {
-                                    "模型选择将实时下发到活跃会话（未启动则下次生效）".to_owned()
-                                })
-                        } else {
-                            fm.new_chat.active_model_desc().to_owned()
-                        }),
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_6))
+                                .text_size(px(FS_12))
+                                .font_weight(FW_STRONG)
+                                .text_color(palette.text())
+                                .child(icon(LucideIcon::Cpu, 13.0, palette.text_subtle()))
+                                .child("Fast mode"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FS_11))
+                                .text_color(palette.text_subtle())
+                                .truncate()
+                                .child("优先速度通道"),
+                        ),
                 )
                 .child(
+                    switch("nc-fast-mode", fast_value, palette).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let is_chat = this.fm.active_tab().kind
+                                == crate::fm_state::TabKind::Workspace
+                                && this.fm.active_tab().agent.is_some();
+                            if is_chat {
+                                this.switch_active_fast_mode(&fast_key, !fast_value, cx);
+                            } else {
+                                this.fm.new_chat.fast_mode = !this.fm.new_chat.fast_mode;
+                                cx.notify();
+                            }
+                        },
+                    )),
+                )
+                .into_any_element(),
+        );
+    }
+    if show_ultracode {
+        toggles.push(
+            div()
+                .flex_1()
+                .px(px(10.0))
+                .py(px(S_8))
+                .rounded(px(R_8))
+                .bg(palette.wash())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(S_8))
+                .child(
                     div()
+                        .min_w_0()
                         .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(S_4))
-                        .child(keycap("↑↓", palette))
-                        .child(keycap("↵", palette)),
-                ),
-        )
-        .into_any_element();
+                        .flex_col()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_6))
+                                .text_size(px(FS_12))
+                                .font_weight(FW_STRONG)
+                                .text_color(palette.text())
+                                .child(icon(LucideIcon::Radio, 13.0, palette.text_subtle()))
+                                .child("Ultracode"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FS_11))
+                                .text_color(palette.text_subtle())
+                                .truncate()
+                                .child("最高强度推理"),
+                        ),
+                )
+                .child(
+                    switch("nc-ultracode", ultracode_value, palette).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let is_chat = this.fm.active_tab().kind
+                                == crate::fm_state::TabKind::Workspace
+                                && this.fm.active_tab().agent.is_some();
+                            if is_chat {
+                                this.switch_active_ultracode(&ultra_key, !ultracode_value, cx);
+                            } else {
+                                this.fm.new_chat.ultracode = !this.fm.new_chat.ultracode;
+                                cx.notify();
+                            }
+                        },
+                    )),
+                )
+                .into_any_element(),
+        );
+    }
+    if !toggles.is_empty() {
+        controls.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S_8))
+                .children(toggles)
+                .into_any_element(),
+        );
+    }
 
-    let mode_badge = if in_active_chat {
-        Some((SharedString::from("实时配置"), palette.text_subtle()))
+    let notice = if in_active_chat {
+        "切换模型将实时下发到当前会话"
     } else {
-        Some((SharedString::from("新会话默认"), active_accent))
+        "新会话将使用所选模型与参数"
     };
+    let detail = if in_active_chat {
+        live_model
+            .clone()
+            .or_else(|| selected_info.map(|info| info.display_name.clone()))
+            .map(SharedString::from)
+    } else {
+        None
+    };
+    let footer = model_switcher_notice_footer(notice, detail, true, palette);
 
-    model_picker_card(
-        ModelPickerLayout {
-            width: 456.0,
-            agent_title: SharedString::from(active_agent_title),
-            mode_badge,
+    let mode_badge = Some((
+        SharedString::from(if in_active_chat {
+            "实时配置"
+        } else {
+            "新会话默认"
+        }),
+        active_accent,
+    ));
+
+    model_switcher_card(
+        ModelSwitcherLayout {
+            width: 520.0,
+            header: ModelSwitcherHeader {
+                title: SharedString::from(active_agent_title),
+                accent: active_accent,
+                badge: mode_badge,
+                subtitle: Some(SharedString::from(header_subtitle)),
+                meta: Some(SharedString::from(header_meta)),
+            },
             rail_tabs,
             settings_btn,
             rows,
+            controls,
             footer,
+            max_list_height: 286.0,
         },
         palette,
     )

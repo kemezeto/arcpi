@@ -1105,6 +1105,48 @@ impl ArcPiShell {
         }
     }
 
+    /// 模型弹窗左侧 Agent 栏：当前会话已绑定 Agent，切换 Agent 时新建对应 Agent 的对话草稿，
+    /// 保留原会话标签并让模型弹窗继续显示新 Agent 的实时模型列表。
+    pub(crate) fn switch_agent_from_picker(&mut self, agent_key: &str, cx: &mut Context<Self>) {
+        let in_active_chat = self.fm.active_tab().kind == crate::fm_state::TabKind::Workspace
+            && self.fm.active_tab().agent.is_some();
+        if !in_active_chat {
+            return;
+        }
+        let project_id = self.fm.active_project_path().and_then(|path| {
+            self.fm
+                .host_projects
+                .iter()
+                .find(|project| !project.archived && project.path == path)
+                .map(|project| project.id)
+        });
+        let overlay = self.fm.overlay.clone();
+        let menu_anchor = self.fm.menu_anchor;
+        self.fm.open_new_chat_tab(project_id);
+        self.fm.new_chat.agent = agent_key.to_owned();
+        self.fm.new_chat.model_explicit = false;
+        self.fm.new_chat.profile_id = None;
+        let cached = match agent_key {
+            "Codex" => &self.fm.codex_models,
+            "Pi" => &self.fm.pi_models,
+            _ => &self.fm.claude_models,
+        };
+        self.fm.new_chat.model_name = cached
+            .iter()
+            .find(|model| model.value.eq_ignore_ascii_case("default"))
+            .or_else(|| cached.first())
+            .map(|model| model.value.clone())
+            .unwrap_or_else(|| "default".to_owned());
+        self.fm.new_chat.focused = false;
+        self.fm.overlay = overlay;
+        self.fm.menu_anchor = menu_anchor;
+        self.fm.toast = Some(ToastNotice {
+            message: format!("已新建 {agent_key} 对话，请选择模型"),
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
     /// 在活跃会话中切换模型：若子进程存活则实时下发 `set_model`，并按新模型能力校正 effort。
     pub(crate) fn switch_active_chat_model(
         &mut self,
