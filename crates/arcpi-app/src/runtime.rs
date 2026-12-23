@@ -17,17 +17,27 @@ pub struct ProcessRuntimeBridge {
     terminals: HashMap<String, TerminalSession>,
     probe_tx: std::sync::mpsc::Sender<(String, AppResult<String>)>,
     probe_rx: std::sync::mpsc::Receiver<(String, AppResult<String>)>,
+    wsl_tx: std::sync::mpsc::Sender<AppResult<Vec<arcpi_contract::WslDistroInfo>>>,
+    wsl_rx: std::sync::mpsc::Receiver<AppResult<Vec<arcpi_contract::WslDistroInfo>>>,
+    wsl_dir_tx: std::sync::mpsc::Sender<AppResult<arcpi_contract::WslDirListing>>,
+    wsl_dir_rx: std::sync::mpsc::Receiver<AppResult<arcpi_contract::WslDirListing>>,
     platform: PlatformBridge,
 }
 
 impl Default for ProcessRuntimeBridge {
     fn default() -> Self {
         let (probe_tx, probe_rx) = std::sync::mpsc::channel();
+        let (wsl_tx, wsl_rx) = std::sync::mpsc::channel();
+        let (wsl_dir_tx, wsl_dir_rx) = std::sync::mpsc::channel();
         Self {
             sessions: HashMap::new(),
             terminals: HashMap::new(),
             probe_tx,
             probe_rx,
+            wsl_tx,
+            wsl_rx,
+            wsl_dir_tx,
+            wsl_dir_rx,
             platform: PlatformBridge::new(),
         }
     }
@@ -210,6 +220,51 @@ impl SessionRuntime for ProcessRuntimeBridge {
             cwd,
             external_session_id,
         )
+    }
+
+    fn list_wsl_distros_async(&mut self) {
+        let tx = self.wsl_tx.clone();
+        std::thread::spawn(move || {
+            let result = arcpi_adapters::wsl::list_wsl_distros();
+            let _ = tx.send(result);
+        });
+    }
+
+    fn take_wsl_distro_results(&mut self) -> Option<AppResult<Vec<arcpi_contract::WslDistroInfo>>> {
+        let mut latest = None;
+        while let Ok(res) = self.wsl_rx.try_recv() {
+            latest = Some(res);
+        }
+        latest
+    }
+
+    fn probe_wsl_executable_async(&mut self, request_id: &str, distro: &str, executable: &str) {
+        let request_id = request_id.to_owned();
+        let distro = distro.to_owned();
+        let executable = executable.to_owned();
+        let tx = self.probe_tx.clone();
+        std::thread::spawn(move || {
+            let result = arcpi_adapters::wsl::probe_wsl_executable_version(&distro, &executable);
+            let _ = tx.send((request_id, result));
+        });
+    }
+
+    fn list_wsl_dirs_async(&mut self, distro: &str, posix_path: &str) {
+        let distro = distro.to_owned();
+        let posix_path = posix_path.to_owned();
+        let tx = self.wsl_dir_tx.clone();
+        std::thread::spawn(move || {
+            let result = arcpi_adapters::wsl::list_wsl_directories(&distro, &posix_path);
+            let _ = tx.send(result);
+        });
+    }
+
+    fn take_wsl_dir_results(&mut self) -> Option<AppResult<arcpi_contract::WslDirListing>> {
+        let mut latest = None;
+        while let Ok(res) = self.wsl_dir_rx.try_recv() {
+            latest = Some(res);
+        }
+        latest
     }
 }
 

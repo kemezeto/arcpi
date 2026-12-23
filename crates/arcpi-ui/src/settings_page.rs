@@ -1270,19 +1270,7 @@ fn render_category_body(
             palette,
         )
         .into_any_element(),
-        SettingsCategory::Remote => settings_group_card(
-            Some("主机与子系统"),
-            vec![setting_row(
-                LucideIcon::Radio,
-                "自动探测 WSL2 发行版（未接入）",
-                Some("WSL 发行版探测尚未实现；当前仅支持手动输入 WSL 路径，开关暂不可用"),
-                false,
-                palette,
-                switch_disabled("st-wsl-auto", fm.settings.remote_wsl_auto_detect, palette),
-            )],
-            palette,
-        )
-        .into_any_element(),
+        SettingsCategory::Remote => crate::settings_wsl_ui::render_wsl_settings(fm, palette, cx),
         SettingsCategory::Agents => div()
             .flex()
             .flex_col()

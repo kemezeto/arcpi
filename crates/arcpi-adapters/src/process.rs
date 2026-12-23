@@ -71,6 +71,7 @@ pub struct ProcessSession {
     stderr_buf: Arc<Mutex<String>>,
     stdout_closed: Arc<AtomicBool>,
     exit_emitted: bool,
+    is_wsl: bool,
 }
 
 impl ProcessSession {
@@ -85,7 +86,13 @@ impl ProcessSession {
                 "spawn 必须传入 StartSession 指令",
             ));
         };
-        if !cwd.is_dir() {
+        let cwd_str = cwd.to_string_lossy();
+        let wsl_target = if cfg!(windows) {
+            arcpi_contract::wsl_target_for_path(&cwd_str)
+        } else {
+            None
+        };
+        if wsl_target.is_none() && !cwd.is_dir() {
             return Err(AppError::new(
                 AppErrorCode::SessionCwdNotFound,
                 "工作目录不存在",
@@ -94,14 +101,30 @@ impl ProcessSession {
 
         let kind = codec.kind();
         let (raw_exec, args) = codec.build_spawn_args(start_cmd)?;
-        let executable = resolve_executable(&raw_exec);
-        let mut command = Command::new(&executable);
-        command
-            .args(&args)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let is_wsl = wsl_target.is_some();
+        let (executable, mut command) = if let Some((distro, posix_cwd)) = wsl_target {
+            let wsl_exe = crate::wsl::resolve_wsl_executable();
+            let mut exec_cmd = Vec::with_capacity(args.len() + 1);
+            exec_cmd.push(raw_exec.trim().to_owned());
+            exec_cmd.extend(args.iter().cloned());
+            let wsl_args = crate::wsl::wsl_exec_args(&distro, Some(&posix_cwd), &exec_cmd);
+            let mut cmd = Command::new(&wsl_exe);
+            cmd.args(&wsl_args)
+                .env("WSL_UTF8", "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            (format!("wsl:{distro}:{raw_exec}"), cmd)
+        } else {
+            let resolved = resolve_executable(&raw_exec);
+            let mut cmd = Command::new(&resolved);
+            cmd.args(&args)
+                .current_dir(cwd)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            (resolved, cmd)
+        };
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt as _;
@@ -181,6 +204,7 @@ impl ProcessSession {
             stderr_buf,
             stdout_closed,
             exit_emitted: false,
+            is_wsl,
         };
 
         // 对需要握手帧的协议（如 Codex app-server initialize）立即发送初始帧
@@ -252,8 +276,12 @@ impl ProcessSession {
     }
 
     pub fn terminate(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if self.is_wsl {
+            crate::wsl::kill_process_tree(&mut self.child);
+        } else {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 
     fn write_frame(&mut self, frame: &str) -> AppResult<()> {

@@ -141,6 +141,29 @@ pub trait SessionRuntime: Send {
         let _ = (cwd, external_session_id);
         None
     }
+
+    /// 异步探测本机 WSL 发行版列表（通过后台线程调用 `wsl.exe`，不阻塞 UI）。
+    fn list_wsl_distros_async(&mut self) {}
+
+    /// 消费后台 WSL 发行版探测结果（若有）。
+    fn take_wsl_distro_results(&mut self) -> Option<AppResult<Vec<arcpi_contract::WslDistroInfo>>> {
+        None
+    }
+
+    /// 在指定 WSL 发行版内异步检测 CLI 可执行文件版本（结果经 `take_probe_results` 返回）。
+    fn probe_wsl_executable_async(&mut self, request_id: &str, distro: &str, executable: &str) {
+        let _ = (request_id, distro, executable);
+    }
+
+    /// 异步读取指定 WSL 发行版内的子目录列表（不经过 Windows 原生文件夹对话框）。
+    fn list_wsl_dirs_async(&mut self, distro: &str, posix_path: &str) {
+        let _ = (distro, posix_path);
+    }
+
+    /// 消费后台 WSL 目录列表结果（若有）。
+    fn take_wsl_dir_results(&mut self) -> Option<AppResult<arcpi_contract::WslDirListing>> {
+        None
+    }
 }
 
 /// 测试/离线占位运行时。

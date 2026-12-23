@@ -275,7 +275,7 @@ fn agent_display_label(kind: AgentKind) -> &'static str {
 /// 1:1 复刻 Arke 设计系统与「框架 + 圆角纸面」布局壳（保留用户定制的标题栏精简与侧栏命名）。
 pub struct ArcPiShell {
     core: AppCore,
-    runtime: Box<dyn SessionRuntime>,
+    pub(crate) runtime: Box<dyn SessionRuntime>,
     live_store: ClaudeLiveStore,
     live_sessions: HashMap<String, SessionId>,
     session_to_tab: HashMap<SessionId, String>,
@@ -478,7 +478,7 @@ impl ArcPiShell {
         }
     }
 
-    fn add_project_persisted(&mut self, host: HostKind, input: String) -> Option<u64> {
+    pub(crate) fn add_project_persisted(&mut self, host: HostKind, input: String) -> Option<u64> {
         ui_store::add_project(&mut self.core, &mut self.fm, host, input)
     }
 
@@ -1312,13 +1312,34 @@ impl ArcPiShell {
         cx.notify();
     }
 
-    /// 唤起系统原生文件夹选择弹窗（`此电脑`）；WSL 保留手动输入路径弹窗。
+    /// 触发本机 WSL 发行版异步探测（不阻塞 UI 线程）。
+    pub(crate) fn refresh_wsl_distros(&mut self, cx: &mut Context<Self>) {
+        self.fm.wsl_distros_loading = true;
+        self.fm.wsl_distros_error = None;
+        self.runtime.list_wsl_distros_async();
+        cx.notify();
+    }
+
+    /// 唤起系统原生文件夹选择弹窗（`此电脑`）；WSL 打开应用内目录浏览器（不调用 Win 版对话）。
     pub(crate) fn open_project_picker(&mut self, host: HostKind, cx: &mut Context<Self>) {
         if host == HostKind::Wsl {
+            self.fm.wsl_browser.selected = None;
+            self.fm.wsl_browser.error = None;
             self.fm.overlay = Some(FmOverlay::AddProjectModal {
                 host,
-                input: TextFieldState::new("输入 WSL 路径或项目名，如 /home/dev/app"),
+                input: TextFieldState::new("输入 WSL 路径跳转，如 /home/dev/app"),
             });
+            if self.fm.settings.remote_wsl_auto_detect && !self.fm.wsl_distros_loading {
+                self.refresh_wsl_distros(cx);
+            }
+            if let Some(distro) = self.fm.wsl_selected_distro.clone() {
+                let start = if self.fm.wsl_browser.path.is_empty() {
+                    "~".to_owned()
+                } else {
+                    self.fm.wsl_browser.path.clone()
+                };
+                self.browse_wsl_dir(distro, start, cx);
+            }
             cx.notify();
             return;
         }

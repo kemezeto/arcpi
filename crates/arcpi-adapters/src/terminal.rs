@@ -16,6 +16,7 @@ pub struct TerminalSession {
     pending: Vec<u8>,
     closed: Arc<AtomicBool>,
     exit_code: Option<i32>,
+    is_wsl: bool,
 }
 
 /// 规范化终端 shell 名称；未知值回退到 cmd，避免任意可执行文件注入。
@@ -33,11 +34,29 @@ impl TerminalSession {
         Self::spawn_with_shell(cwd, "cmd")
     }
 
-    /// 按配置启动持久 shell：`cmd`（默认）或 `powershell`；仅逐行命令，不启用 ConPTY（P6）。
+    /// 按配置启动持久 shell：`cmd`（默认）或 `powershell`；若 `cwd` 指向本机 WSL UNC 路径则自动进入对应发行版 `sh`。
     pub fn spawn_with_shell(cwd: Option<&str>, shell: &str) -> AppResult<Self> {
+        let wsl_target = if cfg!(windows) {
+            cwd.and_then(arcpi_contract::wsl_target_for_path)
+        } else {
+            None
+        };
+        let is_wsl = wsl_target.is_some();
         let shell_kind = normalize_shell_name(shell);
         #[cfg(windows)]
-        let mut command = {
+        let mut command = if let Some((distro, posix_cwd)) = wsl_target {
+            use std::os::windows::process::CommandExt as _;
+            let wsl_exe = crate::wsl::resolve_wsl_executable();
+            let wsl_args = crate::wsl::wsl_exec_args(
+                &distro,
+                Some(&posix_cwd),
+                &["sh".to_owned(), "-s".to_owned()],
+            );
+            let mut cmd = Command::new(wsl_exe);
+            cmd.args(wsl_args).env("WSL_UTF8", "1");
+            cmd.creation_flags(0x0800_0000);
+            cmd
+        } else {
             use std::os::windows::process::CommandExt as _;
             if shell_kind == "powershell" {
                 let mut cmd = Command::new("powershell.exe");
@@ -64,8 +83,10 @@ impl TerminalSession {
             cmd.arg("-i");
             cmd
         };
-        if let Some(dir) = cwd.filter(|dir| !dir.trim().is_empty() && Path::new(dir).is_dir()) {
-            command.current_dir(dir);
+        if !is_wsl {
+            if let Some(dir) = cwd.filter(|dir| !dir.trim().is_empty() && Path::new(dir).is_dir()) {
+                command.current_dir(dir);
+            }
         }
         command
             .stdin(Stdio::piped())
@@ -120,11 +141,16 @@ impl TerminalSession {
             pending: Vec::new(),
             closed,
             exit_code: None,
+            is_wsl,
         })
     }
 
     pub fn send_line(&mut self, line: &str) -> AppResult<()> {
-        let payload = format!("{line}\r\n");
+        let payload = if self.is_wsl {
+            format!("{line}\n")
+        } else {
+            format!("{line}\r\n")
+        };
         self.stdin.write_all(payload.as_bytes()).map_err(|err| {
             AppError::new(
                 AppErrorCode::AdapterProtocolError,
@@ -166,16 +192,24 @@ impl TerminalSession {
     }
 
     pub fn terminate(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if self.is_wsl {
+            crate::wsl::kill_process_tree(&mut self.child);
+        } else {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
         self.closed.store(true, Ordering::SeqCst);
     }
 }
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if self.is_wsl {
+            crate::wsl::kill_process_tree(&mut self.child);
+        } else {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
         self.closed.store(true, Ordering::SeqCst);
     }
 }

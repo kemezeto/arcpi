@@ -978,56 +978,70 @@ impl ArcPiShell {
                         ),
                 )
                 .into_any_element(),
-            FmOverlay::AddProjectModal { host, input } => dialog_surface(DIALOG_W, &palette)
-                .p(px(S_20))
-                .gap(px(S_16))
-                .child(
-                    div()
-                        .text_size(px(FS_15))
-                        .font_weight(FW_STRONG)
-                        .text_color(palette.text())
-                        .child(format!("打开项目 · {}", host.label())),
-                )
-                .child(input.render_box(&palette, true, window, cx))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(S_8))
+            FmOverlay::AddProjectModal { host, input } => {
+                if *host == HostKind::Wsl {
+                    crate::wsl_browser_ui::render_wsl_folder_dialog(
+                        self, input, &palette, window, cx,
+                    )
+                } else {
+                    dialog_surface(DIALOG_W, &palette)
+                        .p(px(S_20))
+                        .gap(px(S_16))
                         .child(
-                            button(
-                                "ap-cancel",
-                                "取消",
-                                None,
-                                ButtonVariant::Standard,
-                                ButtonSize::Regular,
-                                &palette,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.fm.overlay = None;
-                                cx.notify();
-                            })),
+                            div()
+                                .text_size(px(FS_15))
+                                .font_weight(FW_STRONG)
+                                .text_color(palette.text())
+                                .child(format!("打开项目 · {}", host.label())),
                         )
+                        .child(input.render_box(&palette, true, window, cx))
                         .child(
-                            button(
-                                "ap-ok",
-                                "添加项目",
-                                None,
-                                ButtonVariant::Primary,
-                                ButtonSize::Regular,
-                                &palette,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(FmOverlay::AddProjectModal { host, input }) =
-                                    this.fm.overlay.take()
-                                {
-                                    this.add_project_persisted(host, input.value);
-                                    cx.notify();
-                                }
-                            })),
-                        ),
-                )
-                .into_any_element(),
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(px(S_8))
+                                .child(
+                                    button(
+                                        "ap-cancel",
+                                        "取消",
+                                        None,
+                                        ButtonVariant::Standard,
+                                        ButtonSize::Regular,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.fm.overlay = None;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    button(
+                                        "ap-ok",
+                                        "添加项目",
+                                        None,
+                                        ButtonVariant::Primary,
+                                        ButtonSize::Regular,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            if let Some(FmOverlay::AddProjectModal {
+                                                host,
+                                                input,
+                                            }) = this.fm.overlay.take()
+                                            {
+                                                this.add_project_persisted(host, input.value);
+                                                cx.notify();
+                                            }
+                                        },
+                                    )),
+                                ),
+                        )
+                        .into_any_element()
+                }
+            }
             FmOverlay::RenameProjectModal { input, .. } => dialog_surface(380.0, &palette)
                 .p(px(S_20))
                 .gap(px(S_16))

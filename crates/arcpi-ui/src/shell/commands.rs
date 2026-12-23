@@ -462,6 +462,54 @@ impl ArcPiShell {
                         }
                         let probe_results = shell.runtime.take_probe_results();
                         let mut probe_updated = false;
+                        if let Some(wsl_res) = shell.runtime.take_wsl_distro_results() {
+                            shell.fm.wsl_distros_loading = false;
+                            match wsl_res {
+                                Ok(list) => {
+                                    if shell.fm.wsl_selected_distro.is_none()
+                                        || !list.iter().any(|d| {
+                                            Some(d.name.as_str())
+                                                == shell.fm.wsl_selected_distro.as_deref()
+                                        })
+                                    {
+                                        shell.fm.wsl_selected_distro = list
+                                            .iter()
+                                            .find(|d| d.is_default)
+                                            .or_else(|| list.first())
+                                            .map(|d| d.name.clone());
+                                    }
+                                    shell.fm.wsl_distros = list;
+                                    shell.fm.wsl_distros_error = None;
+                                    if matches!(
+                                        shell.fm.overlay,
+                                        Some(FmOverlay::AddProjectModal {
+                                            host: HostKind::Wsl,
+                                            ..
+                                        })
+                                    ) && !shell.fm.wsl_browser.loading
+                                        && (shell.fm.wsl_browser.entries.is_empty()
+                                            || shell.fm.wsl_browser.loaded_distro
+                                                != shell.fm.wsl_selected_distro)
+                                    {
+                                        if let Some(distro) = shell.fm.wsl_selected_distro.clone() {
+                                            shell.fm.wsl_browser.loading = true;
+                                            shell.fm.wsl_browser.error = None;
+                                            shell.fm.wsl_browser.loaded_distro =
+                                                Some(distro.clone());
+                                            shell.runtime.list_wsl_dirs_async(&distro, "~");
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    shell.fm.wsl_distros_error = Some(err.message);
+                                }
+                            }
+                            probe_updated = true;
+                        }
+                        if let Some(dir_res) = shell.runtime.take_wsl_dir_results() {
+                            shell.apply_wsl_dir_result(dir_res);
+                            probe_updated = true;
+                        }
                         for (profile_id, result) in probe_results {
                             let target_id = ProfileId::from_raw(profile_id);
                             match result {

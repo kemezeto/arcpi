@@ -192,6 +192,24 @@ impl ArcPiShell {
                     return;
                 }
                 if key == "enter" {
+                    if host == HostKind::Wsl {
+                        let typed = input.value.trim().to_owned();
+                        if let Some(distro) = self.fm.wsl_selected_distro.clone() {
+                            if typed.starts_with('/') || typed == "~" {
+                                self.fm.overlay = Some(FmOverlay::AddProjectModal { host, input });
+                                self.browse_wsl_dir(distro, typed, cx);
+                                return;
+                            }
+                        }
+                        let raw = self.current_wsl_target_path(&typed);
+                        let resolved = arcpi_contract::normalize_wsl_project_input(
+                            &raw,
+                            self.fm.wsl_selected_distro.as_deref(),
+                        );
+                        self.add_project_persisted(host, resolved);
+                        cx.notify();
+                        return;
+                    }
                     self.add_project_persisted(host, input.value);
                     cx.notify();
                     return;

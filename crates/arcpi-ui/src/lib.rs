@@ -26,6 +26,7 @@ pub mod session_find;
 pub mod settings_extras;
 pub mod settings_page;
 pub mod settings_storage_ui;
+pub mod settings_wsl_ui;
 pub mod shell;
 pub mod slash_commands;
 pub mod terminal_text;
@@ -33,6 +34,7 @@ pub mod trace_util;
 pub mod trace_view;
 pub mod ui_store;
 pub mod usage_dashboard;
+pub mod wsl_browser_ui;
 
 pub use icons::{
     agent_icon_path, list_agent_assets, list_lucide_assets, list_os_assets, load_agent_asset,
