@@ -1575,6 +1575,20 @@ pub struct SettingsState {
     pub reduce_motion: bool,
     /// 右侧终端使用的 shell：`cmd` 或 `powershell`。
     pub terminal_shell: String,
+    /// P0/P1 扩展设置项。
+    pub ext: crate::settings_extras::ExtendedSettings,
+    /// 最近一次本地存储空间扫描缓存（瞬态，不持久化）。
+    pub storage_scan: Option<crate::settings_extras::StorageScanReport>,
+    /// 最近一次探测到的系统 Git CLI 版本文本（瞬态）。
+    pub git_cli_status: Option<String>,
+    /// 全部重置按钮的二次确认武装状态（瞬态）。
+    pub confirm_reset_all: bool,
+    /// 已归档会话删除二次确认目标 `(project_id, session_id)`（瞬态）。
+    pub confirm_delete_archived: Option<(u64, u64)>,
+    /// Git Diff 预览是否展开全部行（瞬态）。
+    pub git_diff_expanded: bool,
+    /// 最近一次点击复制的控件 ID 与时间，用于 1.5s 对勾态反馈（瞬态）。
+    pub copied_feedback: Option<(String, Instant)>,
 }
 
 impl Default for SettingsState {
@@ -1597,6 +1611,13 @@ impl Default for SettingsState {
             auto_check_updates: true,
             reduce_motion: false,
             terminal_shell: "cmd".to_owned(),
+            ext: crate::settings_extras::ExtendedSettings::default(),
+            storage_scan: None,
+            git_cli_status: None,
+            confirm_reset_all: false,
+            confirm_delete_archived: None,
+            git_diff_expanded: false,
+            copied_feedback: None,
         }
     }
 }
@@ -1622,56 +1643,6 @@ impl SettingsState {
             })
             .filter(|g| !g.is_empty())
             .collect()
-    }
-
-    pub fn general_modified_count(&self) -> usize {
-        let mut n = 0;
-        if self.launch_on_startup {
-            n += 1;
-        }
-        if !self.show_tray_icon {
-            n += 1;
-        }
-        if !self.keep_running_in_bg {
-            n += 1;
-        }
-        n
-    }
-
-    pub fn appearance_modified_count(&self) -> usize {
-        usize::from(self.tab_strip_place != TabStripPlace::default())
-            + usize::from(self.reduce_motion)
-    }
-
-    pub fn reset_category(&mut self, cat: SettingsCategory) {
-        let def = Self::default();
-        match cat {
-            SettingsCategory::General => {
-                self.launch_on_startup = false;
-                self.show_tray_icon = def.show_tray_icon;
-                self.keep_running_in_bg = def.keep_running_in_bg;
-            }
-            SettingsCategory::Appearance => {
-                self.tab_strip_place = def.tab_strip_place;
-                self.reduce_motion = def.reduce_motion;
-            }
-            SettingsCategory::Chat => {
-                self.stream_markdown = def.stream_markdown;
-                self.enter_to_send = def.enter_to_send;
-            }
-            SettingsCategory::Notifications => {
-                self.notify_on_approval = def.notify_on_approval;
-                self.notify_on_complete = def.notify_on_complete;
-            }
-            SettingsCategory::Browser => self.browser_open_external = def.browser_open_external,
-            SettingsCategory::Remote => self.remote_wsl_auto_detect = def.remote_wsl_auto_detect,
-            SettingsCategory::Memory => {
-                self.remember_memory_across_sessions = def.remember_memory_across_sessions;
-            }
-            SettingsCategory::Updates => self.auto_check_updates = def.auto_check_updates,
-            SettingsCategory::DevTools => self.terminal_shell = def.terminal_shell,
-            _ => {}
-        }
     }
 }
 

@@ -123,6 +123,15 @@ pub trait SessionRuntime: Send {
         ))
     }
 
+    /// 通过系统文件管理器打开本地已存在的目录（UI 层不直接 spawn 子进程）。
+    fn open_local_folder(&mut self, path: &str) -> AppResult<()> {
+        let _ = path;
+        Err(arcpi_contract::AppError::new(
+            arcpi_contract::AppErrorCode::AdapterProtocolError,
+            "当前运行时不支持打开本地目录",
+        ))
+    }
+
     /// 读取本地 Agent 会话日志（如 Claude `.jsonl`）恢复历史真实计量与最近请求明细。
     fn load_transcript_telemetry(
         &self,

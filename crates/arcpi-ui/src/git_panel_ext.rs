@@ -257,7 +257,13 @@ pub fn render_git_panel(
                     .gap(px(S_2))
                     .children(rows)
                     .when_some(diff_view, |el, (fp, diff)| {
-                        el.child(render_git_diff_preview(fp, diff, palette, cx))
+                        el.child(render_git_diff_preview(
+                            fp,
+                            diff,
+                            fm.settings.git_diff_expanded,
+                            palette,
+                            cx,
+                        ))
                     })
                     .child(render_worktree_section(
                         repo_path.as_deref(),
@@ -291,14 +297,18 @@ pub fn render_git_panel(
         .into_any_element()
 }
 
-/// 渲染选中变更文件的内联 `git diff` 预览（增行绿底、删行红底、hunk 头蓝字）。
+/// 渲染选中变更文件的内联 `git diff` 预览（增行绿底、删行红底、hunk 头蓝字，支持展开完整行数）。
 pub fn render_git_diff_preview(
     file_path: &str,
     diff_text: &str,
+    expanded: bool,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let lines: Vec<String> = diff_text.lines().take(240).map(str::to_owned).collect();
+    let total_lines = diff_text.lines().count();
+    let truncated = !expanded && total_lines > 240;
+    let limit = if expanded { total_lines } else { 240 };
+    let lines: Vec<String> = diff_text.lines().take(limit).map(str::to_owned).collect();
     let empty = lines.is_empty();
     let dark = palette.is_dark;
     let add_bg = if dark { rgb(0x132b1c) } else { rgb(0xe7f6ec) };
@@ -339,6 +349,29 @@ pub fn render_git_diff_preview(
                         .truncate()
                         .child(file_path.to_owned()),
                 )
+                .when(total_lines > 240, |el| {
+                    el.child(
+                        div()
+                            .id("rp-git-diff-expand")
+                            .px(px(S_6))
+                            .py(px(2.0))
+                            .rounded(px(R_4))
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_muted())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.wash_strong()).text_color(palette.text()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.fm.settings.git_diff_expanded =
+                                    !this.fm.settings.git_diff_expanded;
+                                cx.notify();
+                            }))
+                            .child(if truncated {
+                                format!("展开全部 {total_lines} 行")
+                            } else {
+                                "收起至 240 行".to_owned()
+                            }),
+                    )
+                })
                 .child(
                     div()
                         .id("rp-git-diff-close")

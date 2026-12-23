@@ -388,11 +388,40 @@ impl ArcPiShell {
                                     }
                                 }
                                 if exited {
+                                    if let arcpi_contract::AgentEvent::ProcessExited {
+                                        exit_code: Some(code),
+                                        ..
+                                    } = &env.event
+                                    {
+                                        if *code != 0 && shell.fm.settings.ext.notify_on_error {
+                                            shell.runtime.show_system_notification(
+                                                &SystemNotification {
+                                                    title: "ArcPi · 会话异常退出".to_owned(),
+                                                    body: format!("进程退出码：{code}"),
+                                                    session_key: tab_key.clone(),
+                                                },
+                                            );
+                                        }
+                                    }
                                     shell.idle_compact.on_turn_started(&tab_key);
                                     shell.live_sessions.remove(&tab_key);
                                     shell.session_to_tab.remove(&env.session_id);
                                 }
                                 if turn_done && !exited {
+                                    if shell.fm.settings.ext.auto_collapse_after_turn {
+                                        if let Some(thread) =
+                                            shell.fm.chat_threads.get_mut(&tab_key)
+                                        {
+                                            for msg in &mut thread.items {
+                                                if let crate::fm_state::ChatMessageItem::Trace(
+                                                    trace,
+                                                ) = msg
+                                                {
+                                                    trace.expanded = false;
+                                                }
+                                            }
+                                        }
+                                    }
                                     if let Some(next_q) = shell.fm.pop_next_queued_prompt(&tab_key)
                                     {
                                         shell.submit_live_prompt_for_tab(

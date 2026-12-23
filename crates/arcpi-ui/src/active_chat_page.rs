@@ -120,10 +120,50 @@ pub fn render_active_chat_page(
         HostKind::ThisPc => arcpi_kit::OsBrandIcon::Windows,
         HostKind::Wsl => arcpi_kit::OsBrandIcon::Linux,
     };
-    let show_speed_btn =
-        !thread.telemetry.speed_readings.is_empty() || (!thread.is_live && thread.tok_per_sec > 0);
-    let show_context_btn =
-        thread.telemetry.context_window.is_some() || (!thread.is_live && thread.context_pct > 0);
+    let show_speed_btn = fm.settings.ext.show_speed_indicator
+        && (!thread.telemetry.speed_readings.is_empty()
+            || (!thread.is_live && thread.tok_per_sec > 0));
+    let show_context_btn = fm.settings.ext.show_context_indicator
+        && (thread.telemetry.context_window.is_some()
+            || (!thread.is_live && thread.context_pct > 0));
+    let chat_max_w = fm.settings.ext.conversation_width.max_width_px();
+    let md_prefs = crate::markdown_view::MarkdownPrefs {
+        font_scale: fm.settings.ext.font_scale.multiplier(),
+        code_wrap: fm.settings.ext.code_block_wrap,
+        code_collapse: fm.settings.ext.code_block_collapse,
+        copied_id: fm
+            .settings
+            .copied_feedback
+            .as_ref()
+            .and_then(|(id, at)| (at.elapsed().as_millis() < 1500).then(|| id.clone())),
+    };
+    let copy_btn =
+        |cid: String, copy_text: String, toast_msg: &'static str, cx: &mut Context<ArcPiShell>| {
+            let ok = fm
+                .settings
+                .copied_feedback
+                .as_ref()
+                .is_some_and(|(k, at)| k == &cid && at.elapsed().as_millis() < 1500);
+            let glyph = if ok {
+                LucideIcon::SquareCheck
+            } else {
+                LucideIcon::ClipboardPaste
+            };
+            icon_button(
+                cid.clone(),
+                glyph,
+                IconButtonSize::Compact,
+                false,
+                true,
+                &palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                this.fm.settings.copied_feedback = Some((cid.clone(), std::time::Instant::now()));
+                copy_toast(this, toast_msg);
+                cx.notify();
+            }))
+        };
 
     // 将连续的 (Trace, Assistant) 合并为同一显示块：执行过程 → 输出正文 → 文件改动 → 悬浮操作/元信息条
     enum DisplayItem {
@@ -360,26 +400,12 @@ pub fn render_active_chat_page(
                                                 })
                                             }),
                                         )
-                                        .child(
-                                            icon_button(
-                                                format!("usr-copy-{mi}"),
-                                                LucideIcon::ClipboardPaste,
-                                                IconButtonSize::Compact,
-                                                false,
-                                                true,
-                                                &palette,
-                                            )
-                                            .on_click({
-                                                let copy_text = forward_text_base.clone();
-                                                cx.listener(move |this, _, _, cx| {
-                                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                                        copy_text.clone(),
-                                                    ));
-                                                    copy_toast(this, "已复制用户输入");
-                                                    cx.notify();
-                                                })
-                                            }),
-                                        )
+                                        .child(copy_btn(
+                                            format!("usr-copy-{mi}"),
+                                            forward_text_base.clone(),
+                                            "已复制用户输入",
+                                            cx,
+                                        ))
                                         .child(
                                             icon_button(
                                                 format!("usr-forward-{mi}"),
@@ -466,6 +492,7 @@ pub fn render_active_chat_page(
                                     format!("md-{asst_mi}"),
                                     &render_parts,
                                     show_reply_dot,
+                                    &md_prefs,
                                     &palette,
                                     cx,
                                 )
@@ -546,30 +573,16 @@ pub fn render_active_chat_page(
                                         .gap(px(S_8))
                                         .text_size(px(FS_13))
                                         .text_color(palette.text_subtle())
-                                        .child(
-                                            icon_button(
-                                                format!("asst-copy-{asst_mi}"),
-                                                LucideIcon::ClipboardPaste,
-                                                IconButtonSize::Compact,
-                                                false,
-                                                true,
-                                                &palette,
-                                            )
-                                            .on_click({
-                                                let copy_text = parts
-                                                    .iter()
-                                                    .map(|(_, text)| text.as_str())
-                                                    .collect::<Vec<_>>()
-                                                    .join("\n");
-                                                cx.listener(move |this, _, _, cx| {
-                                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                                        copy_text.clone(),
-                                                    ));
-                                                    copy_toast(this, "已复制输出内容");
-                                                    cx.notify();
-                                                })
-                                            }),
-                                        )
+                                        .child(copy_btn(
+                                            format!("asst-copy-{asst_mi}"),
+                                            parts
+                                                .iter()
+                                                .map(|(_, text)| text.as_str())
+                                                .collect::<Vec<_>>()
+                                                .join("\n"),
+                                            "已复制输出内容",
+                                            cx,
+                                        ))
                                         .child(
                                             icon_button(
                                                 format!("asst-forward-{asst_mi}"),
@@ -735,7 +748,7 @@ pub fn render_active_chat_page(
                         .flex()
                         .justify_center()
                         .pb(px(S_20))
-                        .child(div().w_full().min_w_0().max_w(px(720.0)).child(inner))
+                        .child(div().w_full().min_w_0().max_w(px(chat_max_w)).child(inner))
                 }))
                 .when(
                     matches!(
@@ -814,7 +827,7 @@ pub fn render_active_chat_page(
                                 div()
                                     .w_full()
                                     .min_w_0()
-                                    .max_w(px(720.0))
+                                    .max_w(px(chat_max_w))
                                     .child(fade_in(row, "live-phase-fade", MENU)),
                             ),
                         )

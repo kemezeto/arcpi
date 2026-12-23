@@ -85,6 +85,26 @@ impl PlatformBridge {
         validate_external_url(url)?;
         platform_open_url(url)
     }
+
+    pub fn open_folder(&mut self, path: &str) -> AppResult<()> {
+        let trimmed = path.trim();
+        let target = Path::new(trimmed);
+        if !target.exists() {
+            std::fs::create_dir_all(target).map_err(|e| {
+                AppError::new(
+                    AppErrorCode::DbWriteFailed,
+                    format!("创建本地目录失败：{e}"),
+                )
+            })?;
+        }
+        if !target.is_dir() {
+            return Err(AppError::new(
+                AppErrorCode::SessionCwdNotFound,
+                "目标路径不是有效本地目录",
+            ));
+        }
+        platform_open_url(trimmed)
+    }
 }
 
 impl Drop for PlatformBridge {

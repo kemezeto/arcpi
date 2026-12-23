@@ -399,7 +399,7 @@ impl ArcPiShell {
         shell
     }
 
-    fn sync_platform_settings(&mut self) {
+    pub(crate) fn sync_platform_settings(&mut self) {
         let settings = PlatformSettings {
             launch_on_startup: self.fm.settings.launch_on_startup,
             show_tray_icon: self.fm.settings.show_tray_icon,
@@ -460,7 +460,7 @@ impl ArcPiShell {
         cx.quit();
     }
 
-    fn persist_ui_state_if_dirty(&mut self) {
+    pub(crate) fn persist_ui_state_if_dirty(&mut self) {
         if self.sidebar_drag.is_some() || self.right_panel_drag.is_some() {
             return;
         }

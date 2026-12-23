@@ -33,6 +33,7 @@ pub struct PersistedSettings {
     pub auto_check_updates: bool,
     pub reduce_motion: bool,
     pub terminal_shell: String,
+    pub ext: crate::settings_extras::ExtendedSettings,
 }
 
 impl Default for PersistedSettings {
@@ -91,7 +92,26 @@ pub fn snapshot_settings(settings: &SettingsState) -> PersistedSettings {
         auto_check_updates: settings.auto_check_updates,
         reduce_motion: settings.reduce_motion,
         terminal_shell: settings.terminal_shell.clone(),
+        ext: settings.ext.clone(),
     }
+}
+
+/// 导出不含任何敏感信息的设置 JSON 文本。
+pub fn export_settings_json(settings: &SettingsState) -> AppResult<String> {
+    serde_json::to_string_pretty(&snapshot_settings(settings))
+        .map_err(|e| AppError::new(AppErrorCode::DbWriteFailed, format!("序列化设置失败：{e}")))
+}
+
+/// 从 JSON 文本校验并应用设置（兼容旧版本缺省字段）。
+pub fn import_settings_json(raw: &str, settings: &mut SettingsState) -> AppResult<()> {
+    let parsed: PersistedSettings = serde_json::from_str(raw).map_err(|e| {
+        AppError::new(
+            AppErrorCode::DbWriteFailed,
+            format!("设置文件格式无效：{e}"),
+        )
+    })?;
+    apply_settings(settings, &parsed);
+    Ok(())
 }
 
 pub fn apply_settings(settings: &mut SettingsState, persisted: &PersistedSettings) {
@@ -115,6 +135,7 @@ pub fn apply_settings(settings: &mut SettingsState, persisted: &PersistedSetting
     } else {
         "cmd".to_owned()
     };
+    settings.ext = persisted.ext.clone();
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1316,5 +1337,38 @@ mod tests {
         assert_eq!(t.context_pct, 14);
         assert_eq!(t.tok_per_sec, 17);
         assert_eq!(t.telemetry.speed_readings.len(), 1);
+    }
+
+    #[test]
+    fn settings_export_import_and_reset_all_roundtrip() {
+        let s = SettingsState {
+            enter_to_send: false,
+            ext: crate::settings_extras::ExtendedSettings {
+                code_block_wrap: true,
+                notify_on_error: false,
+                new_session_workspace: crate::settings_extras::NewSessionWorkspace::Worktree,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let json = export_settings_json(&s).expect("export json");
+
+        let mut restored = SettingsState::default();
+        import_settings_json(&json, &mut restored).expect("import json");
+        assert!(!restored.enter_to_send);
+        assert!(restored.ext.code_block_wrap);
+        assert!(!restored.ext.notify_on_error);
+        assert_eq!(
+            restored.ext.new_session_workspace,
+            crate::settings_extras::NewSessionWorkspace::Worktree
+        );
+        assert!(import_settings_json("not-json", &mut restored).is_err());
+
+        restored.active = crate::fm_state::SettingsCategory::Storage;
+        restored.reset_all();
+        assert_eq!(restored.active, crate::fm_state::SettingsCategory::Storage);
+        assert!(restored.enter_to_send);
+        assert!(!restored.ext.code_block_wrap);
+        assert!(restored.ext.notify_on_error);
     }
 }

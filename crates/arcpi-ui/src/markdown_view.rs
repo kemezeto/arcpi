@@ -841,11 +841,32 @@ fn cached_markdown_blocks(parts: &[(bool, String)]) -> Vec<MdBlock> {
     blocks
 }
 
+/// 从设置页注入的 Markdown 排版偏好。
+#[derive(Debug, Clone)]
+pub struct MarkdownPrefs {
+    pub font_scale: f32,
+    pub code_wrap: bool,
+    pub code_collapse: bool,
+    pub copied_id: Option<String>,
+}
+
+impl Default for MarkdownPrefs {
+    fn default() -> Self {
+        Self {
+            font_scale: 1.0,
+            code_wrap: false,
+            code_collapse: true,
+            copied_id: None,
+        }
+    }
+}
+
 /// 方案 A（Codex 桌面端风）：克制字号、柔化正文、组内紧组间松、真实表格、可复制代码块与安静脚注。
 pub fn render_assistant_markdown(
     id_prefix: String,
     parts: &[(bool, String)],
     show_reply_dot: bool,
+    prefs: &MarkdownPrefs,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
@@ -968,13 +989,24 @@ pub fn render_assistant_markdown(
                 .into_any_element(),
             MdBlock::CodeBlock { lang, code } => {
                 let copy_text = code.clone();
-                let copy_id = SharedString::from(format!("{id_prefix}-copy-{bi}"));
+                let copy_key = format!("{id_prefix}-copy-{bi}");
+                let copy_id = SharedString::from(copy_key.clone());
+                let is_copied = prefs.copied_id.as_deref() == Some(copy_key.as_str());
                 let scroll_id = SharedString::from(format!("{id_prefix}-code-{bi}"));
                 let lang_label = if lang.is_empty() {
                     "code".to_owned()
                 } else {
                     lang
                 };
+                let line_count = code.lines().count();
+                let collapsed = prefs.code_collapse && line_count > 24;
+                let display_code = if collapsed {
+                    code.lines().take(24).collect::<Vec<_>>().join("\n")
+                } else {
+                    code.clone()
+                };
+                let code_fs = (FS_13 * prefs.font_scale).round();
+                let code_lh = (20.0 * prefs.font_scale).round();
                 div()
                     .w_full()
                     .min_w_0()
@@ -1016,7 +1048,11 @@ pub fn render_assistant_markdown(
                                             .py(px(2.0))
                                             .rounded(px(R_4))
                                             .text_size(px(FS_12))
-                                            .text_color(palette.text_muted())
+                                            .text_color(if is_copied {
+                                                palette.success
+                                            } else {
+                                                palette.text_muted()
+                                            })
                                             .cursor_pointer()
                                             .hover(|s| {
                                                 s.bg(palette.wash_strong())
@@ -1026,13 +1062,21 @@ pub fn render_assistant_markdown(
                                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                                     copy_text.clone(),
                                                 ));
+                                                this.fm.settings.copied_feedback = Some((
+                                                    copy_key.clone(),
+                                                    std::time::Instant::now(),
+                                                ));
                                                 this.fm.toast = Some(ToastNotice {
                                                     message: "已复制代码".to_owned(),
                                                     can_undo: false,
                                                 });
                                                 cx.notify();
                                             }))
-                                            .child("复制"),
+                                            .child(if is_copied {
+                                                "✓ 已复制"
+                                            } else {
+                                                "复制"
+                                            }),
                                     ),
                             )
                             .child(
@@ -1040,15 +1084,30 @@ pub fn render_assistant_markdown(
                                     .id(scroll_id)
                                     .w_full()
                                     .min_w_0()
-                                    .rounded_b(px(9.0))
-                                    .overflow_x_scroll()
+                                    .rounded_b(px(if collapsed { 0.0 } else { 9.0 }))
+                                    .when(!prefs.code_wrap, |el| el.overflow_x_scroll())
                                     .p(px(S_12))
                                     .mono_font()
-                                    .text_size(px(FS_13))
-                                    .line_height(px(20.0))
+                                    .text_size(px(code_fs))
+                                    .line_height(px(code_lh))
                                     .text_color(palette.text())
-                                    .child(code_styled_text(&code, &lang_label, palette)),
-                            ),
+                                    .child(code_styled_text(&display_code, &lang_label, palette)),
+                            )
+                            .when(collapsed, |el| {
+                                el.child(
+                                    div()
+                                        .px(px(S_12))
+                                        .py(px(S_6))
+                                        .bg(palette.wash())
+                                        .border_t_1()
+                                        .border_color(palette.line())
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text_subtle())
+                                        .child(format!(
+                                            "已按设置折叠（显示前 24 / 共 {line_count} 行；可在「设置 → 外观」关闭自动折叠）"
+                                        )),
+                                )
+                            }),
                     )
                     .into_any_element()
             }

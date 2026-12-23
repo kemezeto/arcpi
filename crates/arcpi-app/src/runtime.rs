@@ -197,6 +197,10 @@ impl SessionRuntime for ProcessRuntimeBridge {
         self.platform.open_url(url)
     }
 
+    fn open_local_folder(&mut self, path: &str) -> AppResult<()> {
+        self.platform.open_folder(path)
+    }
+
     fn load_transcript_telemetry(
         &self,
         cwd: &str,
