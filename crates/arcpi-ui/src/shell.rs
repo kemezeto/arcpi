@@ -300,6 +300,7 @@ pub struct ArcPiShell {
     pub(crate) sidebar_drag: Option<(f32, f32)>,
     pub(crate) composer_probes: ComposerProbes,
     pub(crate) settings_glide: crate::glide_fill::GlideFillState,
+    pub(crate) outline_rail: crate::outline_rail::OutlineRailState,
     pub(crate) idle_compact: crate::idle_compact::IdleCompactTracker,
     last_persisted_snapshot: String,
     /// 文本输入框右键菜单锚点（窗口坐标）。
@@ -368,6 +369,7 @@ impl ArcPiShell {
             sidebar_drag: None,
             composer_probes: ComposerProbes::default(),
             settings_glide: crate::glide_fill::GlideFillState::new(),
+            outline_rail: crate::outline_rail::OutlineRailState::new(),
             idle_compact: crate::idle_compact::IdleCompactTracker::default(),
             last_persisted_snapshot,
             text_menu: None,

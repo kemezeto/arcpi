@@ -125,7 +125,10 @@ impl ArcPiShell {
                         self.composer_probes.clone(),
                         ChatAnimFrame {
                             nav_wave_center: wave,
+                            nav_spread_t: open_t,
                             nav_open_t: open_t,
+                            outline_glide: (0.0, 0.0, 0.0),
+                            rail_compact: true,
                             changes,
                             traces,
                         },

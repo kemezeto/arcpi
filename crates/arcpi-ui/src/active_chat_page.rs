@@ -17,7 +17,8 @@ use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::render_field_text_content;
 use crate::markdown_view::{render_assistant_markdown, render_assistant_plain};
-use crate::motion::{fade_in, fisheye_weight, MENU};
+use crate::motion::{fade_in, MENU};
+use crate::outline_rail::{render_outline_rail, OutlineItem, OutlineRailProps};
 use crate::right_panel::render_chat_corner_actions;
 use crate::shell::ArcPiShell;
 use crate::theme::{
@@ -29,7 +30,10 @@ use crate::trace_view::{render_trace_group, TraceAnimState};
 /// 正式对话页当帧动画快照（保持 `render_active_chat_page` 参数精简）。
 pub struct ChatAnimFrame<'a> {
     pub nav_wave_center: f32,
+    pub nav_spread_t: f32,
     pub nav_open_t: f32,
+    pub outline_glide: (f32, f32, f32),
+    pub rail_compact: bool,
     pub changes: &'a [(usize, ChangeAnimState)],
     pub traces: &'a [(u64, TraceAnimState)],
 }
@@ -55,6 +59,7 @@ pub fn render_active_chat_page(
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
     let nav_wave_center = anim.nav_wave_center;
+    let nav_spread_t = anim.nav_spread_t;
     let nav_open_t = anim.nav_open_t;
     let changes_anim = anim.changes;
     let trace_anim = anim.traces;
@@ -163,7 +168,6 @@ pub fn render_active_chat_page(
         }
     }
 
-    let nav_key_leave = tab_key.clone();
     let nav_open = thread.nav_open;
     let nav_active = thread.nav_active_idx;
     let nav_hover = thread.nav_hover_tick;
@@ -185,17 +189,9 @@ pub fn render_active_chat_page(
         .map(|t| format_elapsed(t.elapsed().as_secs_f32()));
     let pending_approvals = thread.pending_approvals;
 
-    let tick_count = nav_item_count;
-    let active_tick = nav_active.min(tick_count.saturating_sub(1));
-    let tick_hit_h = if tick_count <= 8 {
-        14.0
-    } else if tick_count <= 18 {
-        12.0
-    } else {
-        10.0
-    };
-    let show_nav_card = tick_count > 0 && (nav_open || nav_open_t > 0.01);
-    let nav_hover_strength = nav_open_t.clamp(0.0, 1.0);
+    let _ = nav_item_count;
+    let outline_glide = anim.outline_glide;
+    let rail_compact = anim.rail_compact;
 
     div()
         .relative()
@@ -737,165 +733,33 @@ pub fn render_active_chat_page(
                 .child(render_chat_corner_actions(fm, "ac", &palette, cx)),
         )
         // Codex 风格磁吸鱼眼左侧对话导航栏（悬浮展开曲线 + 实时预览卡片 + 点击精准滚动跳转）
-        .child(
-            div()
-                .id("chat-nav-zone")
-                .absolute()
-                .left(px(4.0))
-                .top(px(28.0))
-                .bottom(px(148.0))
-                .flex()
-                .items_center()
-                .gap(px(S_8))
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    if !*hovered {
-                        this.fm.set_chat_nav_hover(&nav_key_leave, None, false);
-                        cx.notify();
-                    }
-                }))
-                .child(
-                    div()
-                        .id("chat-nav-ruler")
-                        .w(px(28.0))
-                        .h_full()
-                        .pl(px(4.0))
-                        .flex()
-                        .flex_col()
-                        .justify_center()
-                        .children((0..tick_count).map(|i| {
-                            let dist = (i as f32 - nav_wave_center).abs();
-                            let wave = fisheye_weight(dist, 1.8);
-                            let is_active = i == active_tick;
-                            let is_hover = nav_hover == Some(i);
-                            let base_w = if is_active { 14.0 } else { 6.0 };
-                            let w =
-                                base_w + (24.0 - base_w) * wave * (0.45 + 0.55 * nav_hover_strength);
-                            let h = 1.2
-                                + 1.2 * wave * nav_hover_strength
-                                + if is_active { 0.6 } else { 0.0 };
-                            let bar_color = if is_hover || is_active || wave > 0.78 {
-                                palette.text()
-                            } else if wave > 0.35 && nav_hover_strength > 0.1 {
-                                palette.text_muted()
-                            } else {
-                                palette.line_strong()
-                            };
-                            let mapped_turn = i;
-                            let raw_jump = nav_items
-                                .get(mapped_turn)
-                                .map(|c| c.item_idx)
-                                .unwrap_or(0);
-                            let jump_idx = item_to_display_idx
-                                .get(raw_jump)
-                                .copied()
-                                .unwrap_or(0);
-                            let key_hov = tab_key.clone();
-                            let key_clk = tab_key.clone();
-                            div()
-                                .id(SharedString::from(format!("chat-nav-tick-{i}")))
-                                .w_full()
-                                .h(px(tick_hit_h))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                    if *hovered {
-                                        this.fm.set_chat_nav_hover(&key_hov, Some(i), true);
-                                        cx.notify();
-                                    }
-                                }))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.fm.expand_chat_render_all(&key_clk);
-                                    this.fm.select_chat_nav_item(&key_clk, mapped_turn);
-                                    this.scroll_tab_to_item(&key_clk, jump_idx);
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .w(px(w))
-                                        .h(px(h))
-                                        .rounded(px(R_FULL))
-                                        .bg(bar_color),
-                                )
-                        })),
-                )
-                .when(show_nav_card, |el| {
-                    let hover_turn = nav_hover.map(|t| t.min(tick_count.saturating_sub(1)));
-                    let card = div()
-                        .relative()
-                        .left(px(-14.0 * (1.0 - nav_hover_strength)))
-                        .opacity(nav_hover_strength)
-                        .w(px(320.0))
-                        .rounded(px(12.0))
-                        .bg(palette.overlay())
-                        .border_1()
-                        .border_color(palette.line_strong())
-                        .shadow(palette.elev_menu())
-                        .child(
-                            div()
-                                .id("chat-nav-card-scroll")
-                                .w_full()
-                                .max_h(px(380.0))
-                                .p(px(S_6))
-                                .overflow_y_scroll()
-                                .flex()
-                                .flex_col()
-                                .gap(px(S_2))
-                                .children(nav_items.into_iter().enumerate().map(|(idx, item)| {
-                                    let highlighted = hover_turn.unwrap_or(nav_active) == idx;
-                                    let pick_key = tab_key.clone();
-                                    let jump_idx = item_to_display_idx
-                                        .get(item.item_idx)
-                                        .copied()
-                                        .unwrap_or(0);
-                                    div()
-                                        .id(SharedString::from(format!("chat-nav-item-{idx}")))
-                                        .h(px(34.0))
-                                        .px(px(S_12))
-                                        .rounded(px(R_8))
-                                        .bg(if highlighted {
-                                            palette.wash_strong()
-                                        } else {
-                                            palette.clear().into()
-                                        })
-                                        .flex()
-                                        .flex_none()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(S_12))
-                                        .cursor_pointer()
-                                        .when(!highlighted, |r| r.hover(|s| s.bg(palette.wash())))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.fm.expand_chat_render_all(&pick_key);
-                                            this.fm.select_chat_nav_item(&pick_key, idx);
-                                            this.scroll_tab_to_item(&pick_key, jump_idx);
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(px(FS_14))
-                                                .text_color(if highlighted {
-                                                    palette.text()
-                                                } else {
-                                                    palette.text_muted()
-                                                })
-                                                .truncate()
-                                                .child(item.label),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .text_size(px(FS_13))
-                                                .text_color(palette.text_subtle())
-                                                .child(item.date),
-                                        )
-                                })),
-                        );
-                    el.child(card)
-                }),
-        )
+        .child({
+            let outline_items: Vec<OutlineItem> = nav_items
+                .into_iter()
+                .map(|c| OutlineItem {
+                    label: c.label,
+                    meta: c.date,
+                    target_idx: item_to_display_idx.get(c.item_idx).copied().unwrap_or(0),
+                })
+                .collect();
+            render_outline_rail(
+                OutlineRailProps {
+                    scope: &tab_key,
+                    items: outline_items,
+                    active_idx: nav_active,
+                    hover_idx: nav_hover,
+                    open: nav_open,
+                    wave_center: nav_wave_center,
+                    spread_t: nav_spread_t,
+                    open_t: nav_open_t,
+                    glide: outline_glide,
+                    compact: rail_compact,
+                    viewport_h: 720.0,
+                },
+                &palette,
+                cx,
+            )
+        })
         // 非聚焦分屏栏保留底部操作提示（输入草稿按会话线程键独立保存）
         .when(!pane_focused, |el| {
             el.child(

@@ -2,6 +2,22 @@
 
 use super::*;
 
+impl crate::outline_rail::OutlineRailHost for ArcPiShell {
+    fn outline_state_mut(&mut self) -> &mut crate::outline_rail::OutlineRailState {
+        &mut self.outline_rail
+    }
+
+    fn on_outline_hover(&mut self, scope: &str, item_idx: Option<usize>, open: bool) {
+        self.fm.set_chat_nav_hover(scope, item_idx, open);
+    }
+
+    fn on_outline_select(&mut self, scope: &str, item_idx: usize, target_idx: usize) {
+        self.fm.expand_chat_render_all(scope);
+        self.fm.select_chat_nav_item(scope, item_idx);
+        self.scroll_tab_to_item(scope, target_idx);
+    }
+}
+
 impl Render for ArcPiShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.activate_requested {
@@ -87,12 +103,16 @@ impl Render for ArcPiShell {
             }
             let changes_anim = self.tick_changes_animations(&key, window);
             let trace_anim = self.tick_trace_animations(&key, window);
-            let (nav_active_idx, count, nav_hover_tick, nav_open) = self.fm.chat_nav_metrics(&key);
+            let (nav_active_idx, count, nav_hover_tick, _nav_open) = self.fm.chat_nav_metrics(&key);
             let active_tick = nav_active_idx.min(count.saturating_sub(1));
             let target_wave = nav_hover_tick
                 .map(|t| t.min(count.saturating_sub(1)))
                 .unwrap_or(active_tick) as f32;
-            let target_open = if count > 0 && nav_open { 1.0 } else { 0.0 };
+            let target_open = if count > 0 && self.outline_rail.card_visible {
+                1.0
+            } else {
+                0.0
+            };
             self.nav_wave_spring.set_target(target_wave);
             self.nav_open_spring.set_target(target_open);
             (
@@ -526,7 +546,19 @@ impl Render for ArcPiShell {
                                                 self.composer_probes.clone(),
                                                 ChatAnimFrame {
                                                     nav_wave_center,
+                                                    nav_spread_t: self
+                                                        .outline_rail
+                                                        .spread
+                                                        .tick(window),
                                                     nav_open_t,
+                                                    outline_glide: self
+                                                        .outline_rail
+                                                        .glide
+                                                        .tick(window),
+                                                    rail_compact: f32::from(
+                                                        window.viewport_size().width,
+                                                    ) < 980.0
+                                                        || show_right_panel,
                                                     changes: &changes_anim,
                                                     traces: &trace_anim,
                                                 },

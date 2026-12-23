@@ -1,4 +1,6 @@
-pub use arcpi_kit::{components, file_icons, glide_fill, icons, input, motion, theme};
+pub use arcpi_kit::{
+    components, file_icons, glide_fill, icons, input, motion, outline_rail, theme,
+};
 
 pub mod active_chat_page;
 pub mod active_chat_popovers;

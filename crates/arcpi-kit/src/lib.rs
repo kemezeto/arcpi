@@ -9,6 +9,7 @@ pub mod glide_fill;
 pub mod icons;
 pub mod input;
 pub mod motion;
+pub mod outline_rail;
 pub mod theme;
 
 pub use icons::{
@@ -16,4 +17,5 @@ pub use icons::{
     lucide, LucideIcon,
 };
 pub use input::{TextFieldHost, TextFieldState};
+pub use outline_rail::{OutlineItem, OutlineRailHost, OutlineRailProps, OutlineRailState};
 pub use theme::{ArkeTheme, FmPalette, KitThemeMode};
