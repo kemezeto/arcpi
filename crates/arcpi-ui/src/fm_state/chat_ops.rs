@@ -60,6 +60,7 @@ impl FmState {
             codex_models: Vec::new(),
             pi_models: Vec::new(),
             pending_agent_handoff: HashMap::new(),
+            approval_text_answers: HashMap::new(),
             model_menu_highlight: None,
             model_menu_query: String::new(),
             chat_item_heights: RefCell::new(HashMap::new()),
@@ -910,6 +911,7 @@ impl FmState {
         let mut sync_tel: Option<crate::fm_state::SessionTelemetry> = None;
         let mut cached_models: Option<(String, Vec<arcpi_contract::AgentModelInfo>)> = None;
         let mut resume_handoff_label: Option<String> = None;
+        let mut reset_fork_snapshot = false;
         match event {
             AgentEvent::SessionStarted {
                 external_session_id,
@@ -1479,7 +1481,9 @@ impl FmState {
                 thread.pending_resume = false;
                 if resume_failed {
                     thread.external_session_id = None;
+                    thread.launch_fork_session = false;
                     resume_handoff_label = Some(thread.agent_label.clone());
+                    reset_fork_snapshot = true;
                 }
                 let raw_err = stderr_summary.as_deref().unwrap_or("").trim();
                 let needs_auth_hint = {
@@ -1527,6 +1531,11 @@ impl FmState {
         thread.touch_view();
         if let Some(label) = resume_handoff_label {
             self.pending_agent_handoff.insert(key.to_owned(), label);
+        }
+        if reset_fork_snapshot {
+            if let Some(snapshot) = self.launch_snapshots.get_mut(key) {
+                snapshot.fork_session = false;
+            }
         }
         if let Some(tel) = sync_tel {
             self.telemetry_snapshots.insert(key.to_owned(), tel);

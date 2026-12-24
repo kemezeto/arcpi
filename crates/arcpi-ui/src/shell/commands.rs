@@ -985,6 +985,7 @@ impl ArcPiShell {
             ApprovalDecision::Deny
         };
         self.decision_selections.remove(external_request_id);
+        self.fm.approval_text_answers.remove(external_request_id);
         // C3：先在 SQLite 原子落定，仅 changed == 1 才允许回传子进程
         match self.live_store.resolve_approval(
             &mut self.core,
@@ -1755,14 +1756,9 @@ impl ArcPiShell {
                 .collect();
             let tool_summaries: Vec<String> = self
                 .core
-                .list_tool_calls(&session_id, 200)
+                .list_recent_tool_calls(&session_id, 10)
                 .unwrap_or_default()
                 .into_iter()
-                .rev()
-                .take(10)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
                 .map(|call| {
                     let raw_input = call.input_json.replace(['\r', '\n'], " ");
                     let mut input: String = raw_input.trim().chars().take(120).collect();

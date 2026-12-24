@@ -882,10 +882,10 @@ impl ProtocolCodec for CodexAdapter {
         if method.is_empty() {
             let response_id = val.get("id").and_then(Value::as_u64);
             if let Some(err) = val.get("error").filter(|e| !e.is_null()) {
-                if response_id.is_some()
+                let handshake_request = response_id.is_some()
                     && (response_id == self.pending_init_id
-                        || response_id == self.pending_thread_request_id)
-                {
+                        || response_id == self.pending_thread_request_id);
+                if handshake_request {
                     self.handshake_done = true;
                 }
                 if response_id == self.pending_init_id {
@@ -899,6 +899,12 @@ impl ProtocolCodec for CodexAdapter {
                 }
                 if response_id == self.pending_settings_update_id {
                     self.pending_settings_update_id = None;
+                }
+                if handshake_request {
+                    return vec![AgentEvent::ProcessExited {
+                        exit_code: None,
+                        stderr_summary: Some(format!("启动 Codex 会话失败：{err}")),
+                    }];
                 }
                 return vec![AgentEvent::ProtocolWarning {
                     raw_snippet: trimmed.chars().take(256).collect(),
@@ -958,7 +964,12 @@ impl ProtocolCodec for CodexAdapter {
                 if !thread_id.is_empty() {
                     return self.bind_thread(thread_id, result);
                 }
-                return Vec::new();
+                self.pending_thread_request_id = None;
+                self.handshake_done = true;
+                return vec![AgentEvent::ProcessExited {
+                    exit_code: None,
+                    stderr_summary: Some("启动 Codex 会话失败：响应缺少 thread id".to_owned()),
+                }];
             }
             if response_id.is_some() && response_id == self.pending_settings_update_id {
                 self.pending_settings_update_id = None;
@@ -1378,6 +1389,30 @@ mod tests {
             event,
             AgentEvent::SessionStarted { external_session_id, .. } if external_session_id == "thr-hand"
         )));
+        assert!(adapter.handshake_complete());
+    }
+
+    #[test]
+    fn codex_thread_error_reports_startup_failure() {
+        let mut adapter = CodexAdapter::new();
+        let frames = complete_handshake(&mut adapter);
+        let parsed: Vec<Value> = frames
+            .iter()
+            .map(|frame| serde_json::from_str(frame).expect("frame json"))
+            .collect();
+        let req_id = parsed
+            .iter()
+            .find(|frame| frame["method"] == json!("thread/start"))
+            .and_then(|frame| frame["id"].as_u64())
+            .expect("thread/start id");
+        let events = adapter.parse_line(&format!(
+            r#"{{"jsonrpc":"2.0","id":{req_id},"error":{{"message":"thread locked"}}}}"#
+        ));
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::ProcessExited { stderr_summary: Some(reason), .. }]
+                if reason.contains("启动 Codex 会话失败") && reason.contains("thread locked")
+        ));
         assert!(adapter.handshake_complete());
     }
 

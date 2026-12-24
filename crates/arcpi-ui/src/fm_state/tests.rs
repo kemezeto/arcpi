@@ -854,7 +854,15 @@ fn resume_failure_clears_external_id_and_queues_handoff() {
         let thread = state.chat_threads.get_mut(&key).expect("thread");
         thread.external_session_id = Some("stale-ext".to_owned());
         thread.pending_resume = true;
+        thread.launch_fork_session = true;
     }
+    state.set_session_launch_snapshot(
+        &key,
+        SessionLaunchSnapshot {
+            fork_session: true,
+            ..SessionLaunchSnapshot::default()
+        },
+    );
     state.apply_agent_event(
         &key,
         &AgentEvent::ProcessExited {
@@ -865,6 +873,11 @@ fn resume_failure_clears_external_id_and_queues_handoff() {
     let thread = state.ensure_chat_thread(&key);
     assert!(thread.external_session_id.is_none());
     assert!(!thread.pending_resume);
+    assert!(!thread.launch_fork_session);
+    assert!(state
+        .launch_snapshots
+        .get(&key)
+        .is_some_and(|snapshot| !snapshot.fork_session));
     assert!(thread
         .last_error
         .as_deref()

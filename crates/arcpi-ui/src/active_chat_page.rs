@@ -873,11 +873,15 @@ pub fn render_active_chat_page(
                                 let selected = anim
                                     .decision_selections
                                     .get(&req.external_request_id);
+                                let answers = fm
+                                    .approval_text_answers
+                                    .get(&req.external_request_id);
                                 return crate::decision_card::render_decision_card(
                                     &tab_key,
                                     &req,
                                     &questions,
                                     selected,
+                                    answers,
                                     &palette,
                                     cx,
                                 );

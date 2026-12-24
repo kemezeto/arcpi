@@ -539,6 +539,55 @@ impl AppCore {
             .map_err(|e| db_err("映射工具调用失败", e))
     }
 
+    /// 查询最近 N 条工具调用（按开始时间倒序取最新，结果按时间正序返回）。
+    pub fn list_recent_tool_calls(
+        &self,
+        session_id: &SessionId,
+        limit: usize,
+    ) -> AppResult<Vec<ToolCallRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, session_id, message_id, call_id, name, input_json, output_text, output_bytes, inline_diff, status, is_error, started_at, finished_at
+                 FROM tool_calls
+                 WHERE session_id = ?1
+                 ORDER BY started_at DESC, id DESC
+                 LIMIT ?2",
+            )
+            .map_err(|e| db_err("准备查询最近工具调用失败", e))?;
+        let rows = stmt
+            .query_map(params![session_id.as_str(), limit as i64], |row| {
+                let status_raw: String = row.get(9)?;
+                let status = match status_raw.as_str() {
+                    "succeeded" => ToolCallStatus::Succeeded,
+                    "failed" => ToolCallStatus::Failed,
+                    "cancelled" => ToolCallStatus::Cancelled,
+                    _ => ToolCallStatus::Running,
+                };
+                Ok(ToolCallRecord {
+                    id: ToolCallId::from_raw(row.get::<_, String>(0)?),
+                    session_id: SessionId::from_raw(row.get::<_, String>(1)?),
+                    message_id: row.get::<_, Option<String>>(2)?.map(MessageId::from_raw),
+                    call_id: row.get(3)?,
+                    name: row.get(4)?,
+                    input_json: row.get(5)?,
+                    output_text: row.get(6)?,
+                    output_bytes: row.get(7)?,
+                    inline_diff: row.get(8)?,
+                    status,
+                    is_error: row.get::<_, i64>(10)? != 0,
+                    started_at: row.get(11)?,
+                    finished_at: row.get(12)?,
+                })
+            })
+            .map_err(|e| db_err("执行查询最近工具调用失败", e))?;
+        let mut records = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| db_err("映射最近工具调用失败", e))?;
+        records.reverse();
+        Ok(records)
+    }
+
     pub fn list_pending_approvals(
         &self,
         session_id: &SessionId,
@@ -758,6 +807,28 @@ mod tests {
         assert!(!tools[0].is_error);
         assert_eq!(tools[1].status, ToolCallStatus::Failed);
         assert!(tools[1].is_error);
+    }
+
+    #[test]
+    fn recent_tool_calls_returns_latest_chronological_subset() {
+        let (mut core, session_id) = setup_session();
+        for idx in 1..=3 {
+            core.upsert_tool_call_started(
+                &session_id,
+                None,
+                &format!("c{idx}"),
+                &format!("Tool{idx}"),
+                "{}",
+            )
+            .expect("start tool");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let recent = core
+            .list_recent_tool_calls(&session_id, 2)
+            .expect("recent tools");
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].call_id, "c2");
+        assert_eq!(recent[1].call_id, "c3");
     }
 
     #[test]

@@ -255,7 +255,8 @@ impl ClaudeAdapter {
             self.pending_requests.remove(&request_id)
         };
         if subtype != "success" {
-            if matches!(&pending, Some(ClaudePendingRequest::Initialize)) {
+            let is_initialize = matches!(&pending, Some(ClaudePendingRequest::Initialize));
+            if is_initialize {
                 self.handshake_complete = true;
             }
             let error_text = response
@@ -265,6 +266,12 @@ impl ClaudeAdapter {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Claude 控制请求失败");
+            if is_initialize {
+                return vec![AgentEvent::ProcessExited {
+                    exit_code: None,
+                    stderr_summary: Some(format!("启动 Claude Code 会话失败：{error_text}")),
+                }];
+            }
             let reason = match pending {
                 Some(ClaudePendingRequest::SetModel) => format!("切换模型失败：{error_text}"),
                 Some(ClaudePendingRequest::SetPermissionMode) => {
@@ -1231,6 +1238,37 @@ mod tests {
         let request_id = init["request_id"].as_str().expect("request id");
         let _ = adapter.parse_line(&format!(
             r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"{request_id}","response":{{"model":"sonnet"}}}}}}"#
+        ));
+        assert!(adapter.handshake_complete());
+    }
+
+    #[test]
+    fn claude_initialize_error_reports_startup_failure() {
+        let mut adapter = ClaudeAdapter::new();
+        let frames = adapter
+            .encode_command(&AgentCommand::StartSession {
+                session_id: SessionId::from_raw("s1"),
+                cwd: PathBuf::from("E:\\repo"),
+                executable: "claude".to_owned(),
+                model: None,
+                permission_mode: PermissionMode::Manual,
+                extra_args: vec![],
+                resume_external_id: None,
+                fork_session: false,
+                effort: None,
+                fast_mode: None,
+                ultracode: None,
+            })
+            .expect("encode start");
+        let init: Value = serde_json::from_str(&frames[0]).expect("init json");
+        let request_id = init["request_id"].as_str().expect("request id");
+        let events = adapter.parse_line(&format!(
+            r#"{{"type":"control_response","response":{{"subtype":"error","request_id":"{request_id}","error":"bad init"}}}}"#
+        ));
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::ProcessExited { stderr_summary: Some(reason), .. }]
+                if reason.contains("启动 Claude Code 会话失败") && reason.contains("bad init")
         ));
         assert!(adapter.handshake_complete());
     }

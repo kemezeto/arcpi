@@ -411,6 +411,28 @@ impl PiAdapter {
                     PiPendingDialog::Confirm,
                 )
             }
+            "input" | "editor" => {
+                let question = if !title.is_empty() {
+                    title.to_owned()
+                } else if !message.is_empty() {
+                    message.to_owned()
+                } else {
+                    "请输入".to_owned()
+                };
+                let mut detail = val.clone();
+                detail["questions"] = json!([{
+                    "header": if title.is_empty() { "Pi 输入" } else { title },
+                    "question": question,
+                    "options": [],
+                    "isOther": true,
+                    "isSecret": val.get("isSecret").and_then(Value::as_bool).unwrap_or(false),
+                }]);
+                (
+                    ApprovalKind::UserInput,
+                    detail.to_string(),
+                    PiPendingDialog::Input,
+                )
+            }
             _ => (
                 ApprovalKind::UserInput,
                 val.to_string(),
@@ -458,13 +480,17 @@ impl PiAdapter {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Pi 请求失败");
+            if matches!(&pending, Some(PiPendingRequest::GetState)) {
+                self.handshake_done = true;
+                return vec![AgentEvent::ProcessExited {
+                    exit_code: None,
+                    stderr_summary: Some(format!("启动 Pi 会话失败：{error}")),
+                }];
+            }
             let mut events = vec![AgentEvent::ProtocolWarning {
                 reason: format!("Pi {command} 失败：{error}"),
                 raw_snippet: raw.chars().take(256).collect(),
             }];
-            if matches!(&pending, Some(PiPendingRequest::GetState)) {
-                self.handshake_done = true;
-            }
             if matches!(pending, Some(PiPendingRequest::GetStats)) {
                 let event = self.finish_turn_event(None);
                 events.push(event);
@@ -1274,8 +1300,11 @@ mod tests {
     use arcpi_contract::SessionId;
 
     fn start_cmd() -> AgentCommand {
+        static NEXT_SESSION: std::sync::atomic::AtomicUsize =
+            std::sync::atomic::AtomicUsize::new(1);
+        let session = NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         AgentCommand::StartSession {
-            session_id: SessionId::from_raw("s1"),
+            session_id: SessionId::from_raw(format!("pi-test-{session}")),
             cwd: std::path::PathBuf::from("."),
             executable: "pi".to_owned(),
             model: None,
@@ -1427,6 +1456,23 @@ mod tests {
         let state_id = state_req["id"].as_str().expect("state id");
         let _ = adapter.parse_line(&format!(
             r#"{{"id":"{state_id}","type":"response","command":"get_state","success":true,"data":{{"sessionId":"pi-hand"}}}}"#
+        ));
+        assert!(adapter.handshake_complete());
+    }
+
+    #[test]
+    fn pi_get_state_error_reports_startup_failure() {
+        let mut adapter = PiAdapter::new();
+        let frames = adapter.encode_command(&start_cmd()).expect("handshake");
+        let state_req: Value = serde_json::from_str(&frames[0]).expect("state req");
+        let state_id = state_req["id"].as_str().expect("state id");
+        let events = adapter.parse_line(&format!(
+            r#"{{"id":"{state_id}","type":"response","command":"get_state","success":false,"error":"state unavailable"}}"#
+        ));
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::ProcessExited { stderr_summary: Some(reason), .. }]
+                if reason.contains("启动 Pi 会话失败") && reason.contains("state unavailable")
         ));
         assert!(adapter.handshake_complete());
     }
@@ -1674,6 +1720,29 @@ mod tests {
         assert!(matches!(
             finished.as_slice(),
             [AgentEvent::TurnCompleted { .. }]
+        ));
+    }
+
+    #[test]
+    fn pi_extension_input_and_editor_emit_text_questions() {
+        let mut adapter = PiAdapter::new();
+        let input = adapter.parse_line(
+            r#"{"type":"extension_ui_request","id":"ui-in","method":"input","title":"分支名？","message":"输入分支"}"#,
+        );
+        assert!(matches!(
+            &input[0],
+            AgentEvent::ApprovalRequested { external_request_id, details_json, .. }
+                if external_request_id == "ui-in"
+                    && details_json.contains("\"questions\"")
+                    && details_json.contains("\"isOther\":true")
+        ));
+        let editor = adapter.parse_line(
+            r#"{"type":"extension_ui_request","id":"ui-ed","method":"editor","title":"提交说明"}"#,
+        );
+        assert!(matches!(
+            &editor[0],
+            AgentEvent::ApprovalRequested { details_json, .. }
+                if details_json.contains("提交说明") && details_json.contains("\"options\":[]")
         ));
     }
 

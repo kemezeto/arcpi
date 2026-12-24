@@ -334,6 +334,126 @@ impl ArcPiShell {
                     )
                     .into_any_element()
             }
+            FmOverlay::ApprovalTextInput {
+                title,
+                secret,
+                input,
+                ..
+            } => {
+                let heading = if *secret {
+                    "输入密钥/密码"
+                } else {
+                    "输入回答"
+                };
+                let input_view: AnyElement = if *secret {
+                    // 密钥输入使用掩码显示；键盘输入仍由 active_text_field 路由到 TextFieldState。
+                    let masked = "•".repeat(input.value.chars().count());
+                    div()
+                        .h(px(H_CTL))
+                        .px(px(S_12))
+                        .rounded(px(R_8))
+                        .bg(palette.wash())
+                        .border_1()
+                        .border_color(palette.signal_line())
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .text_size(px(FS_14))
+                        .text_color(palette.text())
+                        .child(masked)
+                        .child(blinking_caret(
+                            "approval-secret-caret",
+                            16.0,
+                            palette.signal(),
+                        ))
+                        .into_any_element()
+                } else {
+                    input
+                        .render_box("审批回答输入框", &palette, true, window, cx)
+                        .into_any_element()
+                };
+                dialog_surface(DIALOG_W, &palette)
+                    .p(px(S_20))
+                    .gap(px(S_12))
+                    .child(
+                        div()
+                            .text_size(px(FS_15))
+                            .font_weight(FW_STRONG)
+                            .text_color(palette.text())
+                            .child(heading),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FS_13))
+                            .text_color(palette.text_muted())
+                            .child(title.clone()),
+                    )
+                    .child(input_view)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(S_8))
+                            .child(
+                                button(
+                                    "approval-text-cancel",
+                                    "取消",
+                                    None,
+                                    ButtonVariant::Standard,
+                                    ButtonSize::Regular,
+                                    &palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.fm.overlay = None;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                button(
+                                    "approval-text-ok",
+                                    "确认",
+                                    None,
+                                    ButtonVariant::Primary,
+                                    ButtonSize::Regular,
+                                    &palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        let value = match &this.fm.overlay {
+                                            Some(FmOverlay::ApprovalTextInput {
+                                                input, ..
+                                            }) => input.value.trim().to_owned(),
+                                            _ => return,
+                                        };
+                                        if value.is_empty() {
+                                            this.fm.toast = Some(ToastNotice {
+                                                message: "请输入回答".to_owned(),
+                                                can_undo: false,
+                                            });
+                                            cx.notify();
+                                            return;
+                                        }
+                                        if let Some(FmOverlay::ApprovalTextInput {
+                                            approval_id,
+                                            question_idx,
+                                            ..
+                                        }) = this.fm.overlay.take()
+                                        {
+                                            this.fm
+                                                .approval_text_answers
+                                                .entry(approval_id)
+                                                .or_default()
+                                                .insert(question_idx, value);
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .into_any_element()
+            }
             FmOverlay::ShortcutsHelp => {
                 let rows = [
                     ("Ctrl+K", "打开前往/命令面板"),

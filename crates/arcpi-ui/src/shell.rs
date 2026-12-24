@@ -1345,6 +1345,7 @@ impl ArcPiShell {
             | Some(FmOverlay::RenameProjectModal { input, .. })
             | Some(FmOverlay::RenameSessionModal { input, .. })
             | Some(FmOverlay::NewFolderModal { input }) => return Some(input),
+            Some(FmOverlay::ApprovalTextInput { input, .. }) => return Some(input),
             Some(FmOverlay::ProfileEditorModal(state)) => {
                 return Some(match state.focus {
                     0 => &state.name,
@@ -1443,6 +1444,7 @@ impl ArcPiShell {
                     | FmOverlay::RenameSessionModal { .. }
                     | FmOverlay::NewFolderModal { .. }
                     | FmOverlay::ProfileEditorModal(_)
+                    | FmOverlay::ApprovalTextInput { .. }
             )
         );
         if has_modal_input {
@@ -1452,6 +1454,7 @@ impl ArcPiShell {
                 | Some(FmOverlay::RenameProjectModal { input, .. })
                 | Some(FmOverlay::RenameSessionModal { input, .. })
                 | Some(FmOverlay::NewFolderModal { input }) => Some(input),
+                Some(FmOverlay::ApprovalTextInput { input, .. }) => Some(input),
                 Some(FmOverlay::ProfileEditorModal(state)) => Some(match state.focus {
                     0 => &mut state.name,
                     1 => &mut state.executable,

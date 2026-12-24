@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, HashMap};
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
 
 use crate::components::icon;
-use crate::fm_state::PendingApproval;
+use crate::fm_state::{FmOverlay, PendingApproval};
 use crate::icons::LucideIcon;
+use crate::input::TextFieldState;
 use crate::shell::ArcPiShell;
 use crate::theme::{FmPalette, FS_12, FS_13, R_8, R_FULL, S_12, S_4, S_6, S_8};
 
@@ -21,9 +22,11 @@ pub struct DecisionQuestion {
     pub header: String,
     pub question: String,
     pub options: Vec<DecisionOption>,
+    pub allows_text: bool,
+    pub secret: bool,
 }
 
-/// 从审批详情 JSON 中解析结构化问题选项（如 Claude `AskUserQuestion` / 方案选择）。
+/// 从审批详情 JSON 中解析结构化问题选项（如 Claude `AskUserQuestion` / Codex `requestUserInput` / Pi 扩展输入）。
 pub fn parse_decision_questions(details_json: &str) -> Vec<DecisionQuestion> {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(details_json) else {
         return Vec::new();
@@ -67,13 +70,19 @@ pub fn parse_decision_questions(details_json: &str) -> Vec<DecisionQuestion> {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            if options.is_empty() {
-                return None;
-            }
+            let is_other = q
+                .get("isOther")
+                .or_else(|| q.get("allows_text"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let secret = q.get("isSecret").and_then(|v| v.as_bool()).unwrap_or(false);
+            let allows_text = is_other || options.is_empty();
             Some(DecisionQuestion {
                 header,
                 question: question.to_owned(),
                 options,
+                allows_text,
+                secret,
             })
         })
         .collect()
@@ -84,21 +93,35 @@ pub fn option_letter(idx: usize) -> char {
     b as char
 }
 
-/// 根据每题已选下标生成回传反馈：
-/// - 单问题回传选中项 label（兼容 Pi `select` 的 `{value}` 语义）；
-/// - 多问题回传 JSON 对象 `{ "问题": "选项" }`（Claude `AskUserQuestion` 的 `answers` 形状）。
+/// 根据每题已选下标与自由文本回答生成回传反馈：
+/// - 单问题回传最终答案文本（兼容 Pi `select` / `input` 与单题自由输入）；
+/// - 多问题回传 JSON 对象 `{ "问题": "答案" }`（Claude `AskUserQuestion` / Codex `requestUserInput` 的 answers 形状）。
 pub fn decision_feedback(
     questions: &[DecisionQuestion],
     selections: &HashMap<usize, usize>,
+    texts: &HashMap<usize, String>,
 ) -> Option<String> {
     if questions.is_empty() {
         return None;
     }
     let mut answers: Vec<(String, String)> = Vec::with_capacity(questions.len());
     for (qi, question) in questions.iter().enumerate() {
-        let oi = *selections.get(&qi)?;
-        let option = question.options.get(oi)?;
-        answers.push((question.question.clone(), option.label.clone()));
+        let text_allowed = question.allows_text || question.options.is_empty();
+        let text = if text_allowed {
+            texts
+                .get(&qi)
+                .map(|value| value.trim())
+                .filter(|value| !value.is_empty())
+        } else {
+            None
+        };
+        let value = if let Some(text) = text {
+            text.to_owned()
+        } else {
+            let oi = *selections.get(&qi)?;
+            question.options.get(oi)?.label.clone()
+        };
+        answers.push((question.question.clone(), value));
     }
     if answers.len() == 1 {
         answers.into_iter().next().map(|(_, label)| label)
@@ -114,6 +137,7 @@ pub fn render_decision_card(
     req: &PendingApproval,
     questions: &[DecisionQuestion],
     selections: Option<&HashMap<usize, usize>>,
+    answers: Option<&HashMap<usize, String>>,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
@@ -121,7 +145,13 @@ pub fn render_decision_card(
     let req_id_no = req.external_request_id.clone();
     let tab_ok = tab_key.to_owned();
     let tab_no = tab_key.to_owned();
-    let feedback = selections.and_then(|sel| decision_feedback(questions, sel));
+    let empty_selections = HashMap::new();
+    let empty_texts = HashMap::new();
+    let feedback = decision_feedback(
+        questions,
+        selections.unwrap_or(&empty_selections),
+        answers.unwrap_or(&empty_texts),
+    );
     let can_submit = feedback.is_some();
 
     let question_blocks = questions.iter().enumerate().map(|(qi, question)| {
@@ -129,6 +159,7 @@ pub fn render_decision_card(
         let options = question.options.iter().enumerate().map(|(oi, opt)| {
             let is_sel = selected_idx == Some(oi);
             let sel_key = format!("{}::{}", tab_key, req.external_request_id);
+            let req_id_clear = req.external_request_id.clone();
             div()
                 .id(SharedString::from(format!(
                     "ac-decision-opt-{}-{qi}-{oi}",
@@ -156,6 +187,9 @@ pub fn render_decision_card(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let entry = this.decision_selections.entry(sel_key.clone()).or_default();
                     entry.insert(qi, oi);
+                    if let Some(answers) = this.fm.approval_text_answers.get_mut(&req_id_clear) {
+                        answers.remove(&qi);
+                    }
                     cx.notify();
                 }))
                 .child(
@@ -202,6 +236,96 @@ pub fn render_decision_card(
                         }),
                 )
         });
+        let existing_answer = answers
+            .and_then(|map| map.get(&qi))
+            .map(String::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .map(str::to_owned);
+        let text_allowed = question.allows_text || question.options.is_empty();
+        let text_input: AnyElement = if text_allowed {
+            let display = match existing_answer.as_deref() {
+                Some(text) if question.secret => "•".repeat(text.chars().count()),
+                Some(text) => text.to_owned(),
+                None => "填写回答…".to_owned(),
+            };
+            let has_existing = existing_answer.is_some();
+            let tab_key_text = tab_key.to_owned();
+            let req_id_text = req.external_request_id.clone();
+            let title = question.question.clone();
+            let secret = question.secret;
+            let existing = existing_answer;
+            div()
+                .id(SharedString::from(format!(
+                    "ac-decision-text-{}-{qi}",
+                    req.external_request_id
+                )))
+                .w_full()
+                .px(px(S_8))
+                .py(px(S_6))
+                .rounded(px(R_8))
+                .bg(if has_existing {
+                    palette.signal_wash()
+                } else {
+                    palette.wash()
+                })
+                .border_1()
+                .border_color(if has_existing {
+                    palette.signal_line()
+                } else {
+                    palette.line()
+                })
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(S_8))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut input = if secret {
+                        TextFieldState::new("输入密钥/密码…")
+                    } else {
+                        TextFieldState::new("输入回答…")
+                    };
+                    if let Some(text) = existing.clone() {
+                        input.set_value(text);
+                    }
+                    this.fm.overlay = Some(FmOverlay::ApprovalTextInput {
+                        tab_key: tab_key_text.clone(),
+                        approval_id: req_id_text.clone(),
+                        question_idx: qi,
+                        title: title.clone(),
+                        secret,
+                        input,
+                    });
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(FS_13))
+                        .text_color(if has_existing {
+                            palette.text()
+                        } else {
+                            palette.text_subtle()
+                        })
+                        .truncate()
+                        .child(display),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(FS_12))
+                        .text_color(palette.signal())
+                        .child(if has_existing {
+                            "修改回答"
+                        } else {
+                            "填写回答"
+                        }),
+                )
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
         div()
             .w_full()
             .flex()
@@ -230,6 +354,7 @@ pub fn render_decision_card(
                     ),
             )
             .children(options)
+            .when(text_allowed, |el| el.child(text_input))
     });
 
     div()
@@ -360,13 +485,60 @@ mod tests {
 
         let mut one = HashMap::new();
         one.insert(0, 1);
-        assert_eq!(decision_feedback(&qs[..1], &one).as_deref(), Some("分屏"));
-        assert!(decision_feedback(&qs, &one).is_none());
+        let no_texts = HashMap::new();
+        assert_eq!(
+            decision_feedback(&qs[..1], &one, &no_texts).as_deref(),
+            Some("分屏")
+        );
+        assert!(decision_feedback(&qs, &one, &no_texts).is_none());
 
         one.insert(1, 0);
-        let feedback = decision_feedback(&qs, &one).expect("multi feedback");
+        let feedback = decision_feedback(&qs, &one, &no_texts).expect("multi feedback");
         let parsed: serde_json::Value = serde_json::from_str(&feedback).expect("json answers");
         assert_eq!(parsed["布局？"], "分屏");
         assert_eq!(parsed["审批模式？"], "手动");
+    }
+
+    #[test]
+    fn parses_text_questions_and_prefers_text_answers() {
+        let json = r#"{
+            "questions": [
+                {"header": "分支", "question": "分支名？", "options": null, "isOther": true},
+                {"header": "密钥", "question": "令牌？", "isOther": true, "isSecret": true},
+                {"header": "布局", "question": "布局？", "options": [{"label":"单栏"},{"label":"分屏"}], "isOther": true}
+            ]
+        }"#;
+        let qs = parse_decision_questions(json);
+        assert_eq!(qs.len(), 3);
+        assert!(qs[0].allows_text && !qs[0].secret);
+        assert!(qs[1].allows_text && qs[1].secret);
+        assert!(qs[2].allows_text && !qs[2].options.is_empty());
+
+        let mut texts = HashMap::new();
+        texts.insert(0, "feature-x".to_owned());
+        texts.insert(1, "sk-123".to_owned());
+        texts.insert(2, "   ".to_owned());
+        let mut selections = HashMap::new();
+        selections.insert(2, 1);
+        let feedback = decision_feedback(&qs, &selections, &texts).expect("mixed feedback");
+        let parsed: serde_json::Value = serde_json::from_str(&feedback).expect("json answers");
+        assert_eq!(parsed["分支名？"], "feature-x");
+        assert_eq!(parsed["令牌？"], "sk-123");
+        assert_eq!(parsed["布局？"], "分屏");
+
+        texts.insert(2, "自定义".to_owned());
+        let feedback = decision_feedback(&qs, &selections, &texts).expect("text override feedback");
+        let parsed: serde_json::Value = serde_json::from_str(&feedback).expect("json answers");
+        assert_eq!(parsed["布局？"], "自定义");
+
+        let single = parse_decision_questions(
+            r#"{"questions":[{"header":"Pi 输入","question":"名称？","options":[],"isOther":true}]}"#,
+        );
+        let mut one_text = HashMap::new();
+        one_text.insert(0, "pi-answer".to_owned());
+        assert_eq!(
+            decision_feedback(&single, &HashMap::new(), &one_text).as_deref(),
+            Some("pi-answer")
+        );
     }
 }
