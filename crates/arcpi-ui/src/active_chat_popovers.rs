@@ -1,10 +1,10 @@
 use gpui::{canvas, div, prelude::*, px, rgb, AnyElement, Context, SharedString, Window};
 
 use crate::components::{
-    blinking_caret, context_popover_card, icon, speed_popover_card, ContextPopoverProps,
-    ContextSegment, SpeedPopoverProps,
+    blinking_caret, context_popover_card, icon, menu_row, menu_surface, speed_popover_card,
+    ContextPopoverProps, ContextSegment, SpeedPopoverProps,
 };
-use crate::fm_state::{FmState, SettingsCategory, ToastNotice};
+use crate::fm_state::{FmOverlay, FmState, SettingsCategory, ToastNotice};
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::render_field_text_content;
 use crate::motion::{fade_in_slide, FAST};
@@ -755,6 +755,68 @@ pub(crate) fn render_context_menu(
         },
         palette,
     )
+}
+
+/// 对话输入托盘「更多」菜单：导出 Markdown、输出速度与上下文用量。
+pub(crate) fn render_chat_more_menu(
+    fm: &FmState,
+    palette: &FmPalette,
+    cx: &mut Context<ArcPiShell>,
+) -> AnyElement {
+    let tab_key = fm.active_tab().chat_key().to_owned();
+    let export_key = tab_key.clone();
+    menu_surface(220.0, palette)
+        .child(
+            div()
+                .px(px(S_8))
+                .py(px(S_4))
+                .text_size(px(FS_12))
+                .text_color(palette.text_subtle())
+                .child("更多"),
+        )
+        .child(
+            menu_row(
+                "chat-more-export",
+                "导出 Markdown",
+                Some(LucideIcon::FileText),
+                false,
+                None,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                close_chat_popover(this);
+                this.export_chat_markdown_for_tab(&export_key, cx);
+            })),
+        )
+        .child(
+            menu_row(
+                "chat-more-speed",
+                "输出速度",
+                Some(LucideIcon::Radio),
+                false,
+                None,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.fm.overlay = Some(FmOverlay::ChatSpeedMenu);
+                cx.notify();
+            })),
+        )
+        .child(
+            menu_row(
+                "chat-more-context",
+                "上下文用量",
+                Some(LucideIcon::Cpu),
+                false,
+                None,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.fm.overlay = Some(FmOverlay::ChatContextMenu);
+                cx.notify();
+            })),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]

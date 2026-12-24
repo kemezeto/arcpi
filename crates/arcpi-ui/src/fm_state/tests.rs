@@ -807,6 +807,114 @@ fn live_claude_events_stream_and_clear_approvals_on_exit() {
 }
 
 #[test]
+fn turn_failed_clears_streaming_and_appends_error_card() {
+    let mut state = FmState::new();
+    let key = "arcpi/turn-failed".to_owned();
+    state.start_live_user_turn(&key, "跑一下");
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::MessageDelta {
+            text: "半截输出".to_owned(),
+        },
+    );
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::ApprovalRequested {
+            external_request_id: "req-turn-failed".to_owned(),
+            kind: ApprovalKind::CommandExec,
+            summary: "请求调用工具 Bash".to_owned(),
+            details_json: r#"{"command":"ls"}"#.to_owned(),
+            options: vec![],
+        },
+    );
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::TurnFailed {
+            reason: "配额不足".to_owned(),
+        },
+    );
+    let thread = state.ensure_chat_thread(&key);
+    assert!(!thread.is_streaming);
+    assert_eq!(thread.live_phase, LivePhase::Idle);
+    assert!(thread.pending_approvals.is_empty());
+    assert_eq!(thread.last_error.as_deref(), Some("配额不足"));
+    assert!(matches!(
+        thread.items.last(),
+        Some(ChatMessageItem::Assistant { parts, meta, .. })
+            if parts[0].1.contains("配额不足") && meta.contains("回合失败")
+    ));
+}
+
+#[test]
+fn resume_failure_clears_external_id_and_queues_handoff() {
+    let mut state = FmState::new();
+    let key = "arcpi/resume-fail".to_owned();
+    state.start_live_user_turn(&key, "继续");
+    {
+        let thread = state.chat_threads.get_mut(&key).expect("thread");
+        thread.external_session_id = Some("stale-ext".to_owned());
+        thread.pending_resume = true;
+        thread.launch_fork_session = true;
+    }
+    state.set_session_launch_snapshot(
+        &key,
+        SessionLaunchSnapshot {
+            fork_session: true,
+            ..SessionLaunchSnapshot::default()
+        },
+    );
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::ProcessExited {
+            exit_code: Some(1),
+            stderr_summary: Some("session not found".to_owned()),
+        },
+    );
+    let thread = state.ensure_chat_thread(&key);
+    assert!(thread.external_session_id.is_none());
+    assert!(!thread.pending_resume);
+    assert!(!thread.launch_fork_session);
+    assert!(state
+        .launch_snapshots
+        .get(&key)
+        .is_some_and(|snapshot| !snapshot.fork_session));
+    assert!(thread
+        .last_error
+        .as_deref()
+        .is_some_and(|err| err.contains("恢复点")));
+    assert!(matches!(
+        thread.items.last(),
+        Some(ChatMessageItem::Assistant { meta, .. }) if meta.contains("恢复失败")
+    ));
+    assert_eq!(
+        state.pending_agent_handoff.get(&key).map(String::as_str),
+        Some("Claude Code")
+    );
+}
+
+#[test]
+fn session_started_clears_pending_resume() {
+    let mut state = FmState::new();
+    let key = "arcpi/resume-ok".to_owned();
+    state.start_live_user_turn(&key, "继续");
+    {
+        let thread = state.chat_threads.get_mut(&key).expect("thread");
+        thread.pending_resume = true;
+    }
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::SessionStarted {
+            external_session_id: "ext-new".to_owned(),
+            model: None,
+        },
+    );
+    let thread = state.ensure_chat_thread(&key);
+    assert!(!thread.pending_resume);
+    assert_eq!(thread.external_session_id.as_deref(), Some("ext-new"));
+    assert!(!state.pending_agent_handoff.contains_key(&key));
+}
+
+#[test]
 fn subagent_events_render_as_trace_step_with_status_and_summary() {
     let mut state = FmState::new();
     let key = "arcpi/subagent".to_owned();
@@ -1385,4 +1493,129 @@ fn telemetry_computes_real_context_pct_model_and_filters_short_speed_samples() {
     assert_eq!(t2.context_pct, 25);
     assert_eq!(t2.telemetry.speed_readings.len(), 1);
     assert!(t2.tok_per_sec > 0);
+}
+
+#[test]
+fn right_panel_tab_reorder_and_close_helpers_preserve_active_tab() {
+    let mut state = FmState::new();
+    state.right_panel.open = true;
+    state.right_panel.tabs = vec![
+        RightPanelTab::new(1, RightPanelMode::Terminal),
+        RightPanelTab::new(2, RightPanelMode::Files),
+        RightPanelTab::new(3, RightPanelMode::Git),
+    ];
+    state.right_panel.active_tab_idx = 2;
+    state.reorder_right_panel_tab(0, 2);
+    let modes: Vec<RightPanelMode> = state.right_panel.tabs.iter().map(|t| t.mode).collect();
+    assert_eq!(
+        modes,
+        vec![
+            RightPanelMode::Files,
+            RightPanelMode::Git,
+            RightPanelMode::Terminal
+        ]
+    );
+    assert_eq!(state.right_panel.active_mode(), RightPanelMode::Git);
+
+    state.close_right_panel_tabs_to_right(0);
+    assert_eq!(state.right_panel.tabs.len(), 1);
+    assert_eq!(state.right_panel.active_mode(), RightPanelMode::Files);
+
+    state
+        .right_panel
+        .tabs
+        .push(RightPanelTab::new(4, RightPanelMode::Git));
+    state.close_right_panel_other_tabs(1);
+    assert_eq!(state.right_panel.tabs.len(), 1);
+    assert_eq!(state.right_panel.active_tab_idx, 0);
+    assert_eq!(state.right_panel.active_mode(), RightPanelMode::Git);
+}
+
+#[test]
+fn workspace_secondary_history_and_display_cache_behave() {
+    let mut state = FmState::new();
+    state.dual_pane_enabled = true;
+    state.focused_secondary = true;
+    state.navigate_current("C:\\alpha");
+    state.navigate_current("C:\\beta");
+    assert_eq!(state.secondary_path, "C:\\beta");
+    assert!(state.workspace_go_back(true));
+    assert_eq!(state.secondary_path, "C:\\alpha");
+    assert!(state.workspace_go_forward(true));
+    assert_eq!(state.secondary_path, "C:\\beta");
+    assert!(state.workspace_go_up(true));
+    assert_eq!(state.secondary_path, "C:\\");
+    assert!(state.workspace_can_back(true));
+    assert!(state.workspace_go_back(true));
+    assert_eq!(state.secondary_path, "C:\\beta");
+
+    let demo = std::env::temp_dir()
+        .join(format!("arcpi-ws-test-{}", std::process::id()))
+        .to_string_lossy()
+        .into_owned();
+    std::fs::create_dir_all(&demo).expect("create demo dir");
+    let entry = |name: &str, is_dir: bool, size: u64| MockEntry {
+        name: name.to_owned(),
+        is_dir,
+        modified: "刚刚".to_owned(),
+        modified_rank: 10,
+        kind_label: if is_dir { "文件夹" } else { "文件" }.to_owned(),
+        size_bytes: size,
+        size_label: format!("{size} B"),
+        hidden: false,
+        parent_path: demo.clone(),
+        summary: String::new(),
+    };
+    state.finish_dir_load(
+        &demo,
+        Ok((
+            vec![
+                entry("zeta.txt", false, 20),
+                entry("src", true, 0),
+                entry("alpha.txt", false, 10),
+            ],
+            true,
+        )),
+    );
+    assert!(state.dir_ui_state(&demo).truncated);
+    let names =
+        |entries: Vec<MockEntry>| -> Vec<String> { entries.into_iter().map(|e| e.name).collect() };
+    assert_eq!(
+        names(state.visible_entries_for_display(&demo, "", false)),
+        vec!["src", "alpha.txt", "zeta.txt"]
+    );
+    let prefs = state.prefs_mut(&demo);
+    prefs.sort_field = SortField::Size;
+    prefs.sort_dir = SortDir::Desc;
+    assert_eq!(
+        names(state.visible_entries_for_display(&demo, "", false)),
+        vec!["src", "zeta.txt", "alpha.txt"]
+    );
+    assert_eq!(
+        names(state.visible_entries_for_display(&demo, "ALP", false)),
+        vec!["alpha.txt"]
+    );
+
+    let key = FmState::workspace_search_key(&demo, "txt", true, false, false);
+    assert!(state.begin_workspace_search(&key));
+    assert!(state.workspace_search_pending(&key));
+    assert!(state
+        .visible_entries_for_display(&demo, "txt", true)
+        .is_empty());
+    state.finish_workspace_search(&demo, &key, vec![entry("nested.txt", false, 5)]);
+    assert!(!state.workspace_search_pending(&key));
+    assert_eq!(
+        names(state.visible_entries_for_display(&demo, "txt", true)),
+        vec!["nested.txt"]
+    );
+
+    state.finish_dir_load("C:\\missing", Err("目录不存在".to_owned()));
+    assert_eq!(
+        state.dir_ui_state("C:\\missing").error.as_deref(),
+        Some("目录不存在")
+    );
+    assert!(state
+        .visible_entries_for_display("C:\\missing", "", false)
+        .is_empty());
+    let _ = std::fs::remove_dir_all(&demo);
 }

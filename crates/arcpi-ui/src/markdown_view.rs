@@ -958,6 +958,7 @@ fn selectable_text_block(
                     rect,
                     font_size,
                     line_height,
+                    mono_font: false,
                 };
                 let byte = selection.byte_at_point(
                     window,

@@ -130,12 +130,11 @@ pub fn render_active_chat_page(
         HostKind::ThisPc => arcpi_kit::OsBrandIcon::Windows,
         HostKind::Wsl => arcpi_kit::OsBrandIcon::Linux,
     };
-    let show_speed_btn = fm.settings.ext.show_speed_indicator
-        && (!thread.telemetry.speed_readings.is_empty()
-            || (!thread.is_live && thread.tok_per_sec > 0));
     let show_context_btn = fm.settings.ext.show_context_indicator
+        && thread.context_pct >= 70
         && (thread.telemetry.context_window.is_some()
             || (!thread.is_live && thread.context_pct > 0));
+    let approval_tip = format!("审批模式：{}", active_approval_label);
     let chat_max_w = fm.settings.ext.conversation_width.max_width_px();
     let md_prefs = crate::markdown_view::MarkdownPrefs {
         font_scale: fm.settings.ext.font_scale.multiplier(),
@@ -874,11 +873,15 @@ pub fn render_active_chat_page(
                                 let selected = anim
                                     .decision_selections
                                     .get(&req.external_request_id);
+                                let answers = fm
+                                    .approval_text_answers
+                                    .get(&req.external_request_id);
                                 return crate::decision_card::render_decision_card(
                                     &tab_key,
                                     &req,
                                     &questions,
                                     selected,
+                                    answers,
                                     &palette,
                                     cx,
                                 );
@@ -1421,14 +1424,20 @@ pub fn render_active_chat_page(
                                                     div()
                                                         .id("ac-approval-btn")
                                                         .h(px(28.0))
-                                                        .px(px(S_8))
+                                                        .w(px(28.0))
                                                         .rounded(px(R_8))
                                                         .flex()
                                                         .items_center()
-                                                        .gap(px(S_6))
-                                                        .text_size(px(FS_14))
+                                                        .justify_center()
                                                         .text_color(palette.text_muted())
                                                         .cursor_pointer()
+                                                        .tooltip(move |_window, cx| {
+                                                            crate::components::tooltip_view(
+                                                                cx,
+                                                                approval_tip.clone(),
+                                                                palette,
+                                                            )
+                                                        })
                                                         .hover(|s| {
                                                             s.bg(palette.wash())
                                                                 .text_color(palette.text())
@@ -1459,8 +1468,7 @@ pub fn render_active_chat_page(
                                                             LucideIcon::Shield,
                                                             14.0,
                                                             palette.text_subtle(),
-                                                        ))
-                                                        .child(active_approval_label),
+                                                        )),
                                                 ),
                                         )
                                         .child(
@@ -1628,7 +1636,7 @@ pub fn render_active_chat_page(
                                         .flex()
                                         .items_center()
                                         .gap(px(S_12))
-                                        // 静态本机/WSL 标签（不可点击弹窗）
+                                        // 静态项目上下文（简化合并为一个低干扰标签）
                                         .child(
                                             div()
                                                 .h(px(26.0))
@@ -1641,20 +1649,8 @@ pub fn render_active_chat_page(
                                                 .child(arcpi_kit::components::os_icon(
                                                     host_brand, 13.0,
                                                 ))
-                                                .child(host_label),
-                                        )
-                                        // 静态项目文件夹标签（不可点击弹窗）
-                                        .child(
-                                            div()
-                                                .h(px(26.0))
-                                                .px(px(S_6))
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(S_6))
-                                                .text_size(px(FS_13))
-                                                .text_color(palette.text_muted())
-                                                .child(render_folder_icon(&palette, 14.0, false))
-                                                .child(project_label),
+                                                .child(render_folder_icon(&palette, 13.0, false))
+                                                .child(format!("{host_label} · {project_label}")),
                                         )
                                         // 第 8 条 / 图 8：条件显示 Git 分支按钮（Mock UI）
                                         .when_some(git_branch_opt, |el, branch| {
@@ -1709,19 +1705,90 @@ pub fn render_active_chat_page(
                                             )
                                         }),
                                 )
-                                // 右侧：仅在有真实采样/窗口数据时显示速度与上下文（对齐 Kettu 口径，不显示假 0）
+                                // 右侧：默认仅保留一个「更多」入口；上下文接近上限时显示低干扰警告胶囊
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(S_8))
-                                        .child({
-                                            let export_key = tab_key.clone();
+                                        .gap(px(S_6))
+                                        .when(show_context_btn, |el| {
+                                            let ctx_open = matches!(
+                                                fm.overlay,
+                                                Some(FmOverlay::ChatContextMenu)
+                                            );
+                                            let ring_fill = if thread.context_pct >= 90 {
+                                                palette.danger
+                                            } else if palette.is_dark {
+                                                rgb(0xf59e0b)
+                                            } else {
+                                                rgb(0xd97706)
+                                            };
+                                            el.child(
+                                                div()
+                                                    .id("ac-context-btn")
+                                                    .h(px(26.0))
+                                                    .px(px(S_8))
+                                                    .rounded(px(R_8))
+                                                    .bg(if ctx_open {
+                                                        palette.wash_strong()
+                                                    } else {
+                                                        palette.wash()
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(S_6))
+                                                    .text_size(px(FS_13))
+                                                    .text_color(ring_fill)
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(palette.wash_strong()))
+                                                    .on_click(cx.listener(
+                                                        |this, ev: &gpui::ClickEvent, _, cx| {
+                                                            cx.stop_propagation();
+                                                            let pos = ev.position();
+                                                            this.fm.menu_anchor = Some((
+                                                                f32::from(pos.x),
+                                                                f32::from(pos.y),
+                                                            ));
+                                                            this.fm.overlay = match this.fm.overlay
+                                                            {
+                                                                Some(
+                                                                    FmOverlay::ChatContextMenu,
+                                                                ) => None,
+                                                                _ => Some(
+                                                                    FmOverlay::ChatContextMenu,
+                                                                ),
+                                                            };
+                                                            cx.notify();
+                                                        },
+                                                    ))
+                                                    .child(circular_progress_ring(
+                                                        thread.context_pct,
+                                                        14.0,
+                                                        1.8,
+                                                        palette.line_strong(),
+                                                        ring_fill,
+                                                    ))
+                                                    .child(
+                                                        div()
+                                                            .ui_font()
+                                                            .child(format!("{}%", thread.context_pct)),
+                                                    ),
+                                            )
+                                        })
+                                        .child(
                                             div()
-                                                .id("ac-export-btn")
+                                                .id("ac-more-btn")
                                                 .h(px(26.0))
                                                 .w(px(26.0))
                                                 .rounded(px(R_8))
+                                                .bg(if matches!(
+                                                    fm.overlay,
+                                                    Some(FmOverlay::ChatMoreMenu)
+                                                ) {
+                                                    palette.wash_strong()
+                                                } else {
+                                                    palette.clear().into()
+                                                })
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
@@ -1730,42 +1797,12 @@ pub fn render_active_chat_page(
                                                 .hover(|s| {
                                                     s.bg(palette.wash()).text_color(palette.text())
                                                 })
-                                                .on_click(cx.listener(
-                                                    move |this, _, _, cx| {
-                                                        this.export_chat_markdown_for_tab(
-                                                            &export_key, cx,
-                                                        );
-                                                    },
-                                                ))
-                                                .child(icon(
-                                                    LucideIcon::FileText,
-                                                    13.0,
-                                                    palette.text_muted(),
-                                                ))
-                                        })
-                                        .when(show_speed_btn, |el| {
-                                            el.child(
-                                            div()
-                                                .id("ac-speed-btn")
-                                                .h(px(26.0))
-                                                .px(px(S_8))
-                                                .rounded(px(R_8))
-                                                .bg(if matches!(
-                                                    fm.overlay,
-                                                    Some(FmOverlay::ChatSpeedMenu)
-                                                ) {
-                                                    palette.wash_strong()
-                                                } else {
-                                                    palette.clear().into()
-                                                })
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(S_6))
-                                                .text_size(px(FS_13))
-                                                .text_color(palette.text_muted())
-                                                .cursor_pointer()
-                                                .hover(|s| {
-                                                    s.bg(palette.wash()).text_color(palette.text())
+                                                .tooltip(move |_window, cx| {
+                                                    crate::components::tooltip_view(
+                                                        cx,
+                                                        "更多：导出 / 速度 / 上下文",
+                                                        palette,
+                                                    )
                                                 })
                                                 .on_click(cx.listener(
                                                     |this, ev: &gpui::ClickEvent, _, cx| {
@@ -1776,98 +1813,18 @@ pub fn render_active_chat_page(
                                                             f32::from(pos.y),
                                                         ));
                                                         this.fm.overlay = match this.fm.overlay {
-                                                            Some(FmOverlay::ChatSpeedMenu) => None,
-                                                            _ => Some(FmOverlay::ChatSpeedMenu),
+                                                            Some(FmOverlay::ChatMoreMenu) => None,
+                                                            _ => Some(FmOverlay::ChatMoreMenu),
                                                         };
                                                         cx.notify();
                                                     },
                                                 ))
                                                 .child(icon(
-                                                    LucideIcon::Radio,
-                                                    13.0,
-                                                    palette.text_subtle(),
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .ui_font()
-                                                        .child(format!("{} tok/s", thread.tok_per_sec)),
-                                                ),
-                                        )
-                                        })
-                                        .when(show_context_btn, |el| {
-                                            el.child({
-                                            let ctx_open = matches!(
-                                                fm.overlay,
-                                                Some(FmOverlay::ChatContextMenu)
-                                            );
-                                            let ring_fill = if thread.context_pct >= 90 {
-                                                palette.danger
-                                            } else if thread.context_pct >= 70 {
-                                                if palette.is_dark {
-                                                    rgb(0xf59e0b)
-                                                } else {
-                                                    rgb(0xd97706)
-                                                }
-                                            } else if ctx_open {
-                                                palette.signal()
-                                            } else {
-                                                palette.text_muted()
-                                            };
-                                            let ring_track = palette.line_strong();
-                                            div()
-                                                .id("ac-context-btn")
-                                                .h(px(26.0))
-                                                .px(px(S_8))
-                                                .rounded(px(R_8))
-                                                .bg(if ctx_open {
-                                                    palette.wash_strong()
-                                                } else {
-                                                    palette.clear().into()
-                                                })
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(S_6))
-                                                .text_size(px(FS_13))
-                                                .text_color(if ctx_open {
-                                                    palette.text()
-                                                } else {
-                                                    palette.text_muted()
-                                                })
-                                                .cursor_pointer()
-                                                .hover(|s| {
-                                                    s.bg(palette.wash()).text_color(palette.text())
-                                                })
-                                                .on_click(cx.listener(
-                                                    |this, ev: &gpui::ClickEvent, _, cx| {
-                                                        cx.stop_propagation();
-                                                        let pos = ev.position();
-                                                        this.fm.menu_anchor = Some((
-                                                            f32::from(pos.x),
-                                                            f32::from(pos.y),
-                                                        ));
-                                                        this.fm.overlay = match this.fm.overlay {
-                                                            Some(FmOverlay::ChatContextMenu) => {
-                                                                None
-                                                            }
-                                                            _ => Some(FmOverlay::ChatContextMenu),
-                                                        };
-                                                        cx.notify();
-                                                    },
-                                                ))
-                                                .child(circular_progress_ring(
-                                                    thread.context_pct,
+                                                    LucideIcon::Ellipsis,
                                                     14.0,
-                                                    1.8,
-                                                    ring_track,
-                                                    ring_fill,
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .ui_font()
-                                                        .child(format!("{}%", thread.context_pct)),
-                                                )
-                                        })
-                                        }),
+                                                    palette.text_muted(),
+                                                )),
+                                        ),
                                 ),
                         ),
                         )
@@ -1885,6 +1842,7 @@ pub fn render_active_chat_page(
                                         | FmOverlay::ChatGitMenu
                                         | FmOverlay::ChatSpeedMenu
                                         | FmOverlay::ChatContextMenu
+                                        | FmOverlay::ChatMoreMenu
                                 )
                             ),
                             |el| {

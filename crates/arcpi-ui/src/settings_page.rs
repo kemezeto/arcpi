@@ -484,7 +484,11 @@ fn render_page_header(
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.fm.settings.reset_category(cat);
-                cx.notify();
+                if cat == SettingsCategory::Remote {
+                    this.remote_apply_preferences(cx);
+                } else {
+                    cx.notify();
+                }
             })),
         )
 }
@@ -537,7 +541,7 @@ fn render_category_body(
                         Some("写入当前用户开机启动项；可通过右侧开关随时移除"),
                         fm.settings.launch_on_startup,
                         palette,
-                        switch("st-startup", fm.settings.launch_on_startup, palette).on_click(
+                        switch("st-startup", "登录 Windows 时启动", fm.settings.launch_on_startup, palette).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.fm.settings.launch_on_startup =
                                     !this.fm.settings.launch_on_startup;
@@ -551,7 +555,7 @@ fn render_category_body(
                         None,
                         !fm.settings.show_tray_icon,
                         palette,
-                        switch("st-tray", fm.settings.show_tray_icon, palette).on_click(
+                        switch("st-tray", "在通知区域显示图标", fm.settings.show_tray_icon, palette).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.fm.settings.show_tray_icon = !this.fm.settings.show_tray_icon;
                                 cx.notify();
@@ -564,7 +568,7 @@ fn render_category_body(
                         Some("关闭按钮/Alt+F4 时最小化到后台，并可从托盘菜单退出"),
                         !fm.settings.keep_running_in_bg,
                         palette,
-                        switch("st-bg", fm.settings.keep_running_in_bg, palette).on_click(
+                        switch("st-bg", "关闭窗口后继续在后台运行", fm.settings.keep_running_in_bg, palette).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.fm.settings.keep_running_in_bg =
                                     !this.fm.settings.keep_running_in_bg;
@@ -580,6 +584,7 @@ fn render_category_body(
                         palette,
                         switch(
                             "st-restore-last",
+                            "启动时恢复上次会话",
                             fm.settings.ext.restore_last_session,
                             palette,
                         )
@@ -597,6 +602,7 @@ fn render_category_body(
                         palette,
                         switch(
                             "st-confirm-quit",
+                            "运行中退出前确认",
                             fm.settings.ext.confirm_quit_while_running,
                             palette,
                         )
@@ -705,6 +711,7 @@ fn render_category_body(
                                     this.fm.settings.confirm_reset_all = false;
                                     this.fm.settings.reset_all();
                                     this.sync_platform_settings();
+                                    this.remote_apply_preferences(cx);
                                     this.fm.toast = Some(crate::fm_state::ToastNotice {
                                         message: "已将全部已接入设置恢复为默认值".to_owned(),
                                         can_undo: false,
@@ -767,7 +774,7 @@ fn render_category_body(
                         Some("快捷键 Ctrl+H 随时切换"),
                         fm.show_hidden,
                         palette,
-                        switch("st-hidden", fm.show_hidden, palette).on_click(cx.listener(
+                        switch("st-hidden", "显示隐藏项目", fm.show_hidden, palette).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.fm.show_hidden = !this.fm.show_hidden;
                                 cx.notify();
@@ -780,7 +787,7 @@ fn render_category_body(
                         Some("关闭面板弹簧、淡入与脉冲动画，适合低配设备或远程桌面"),
                         fm.settings.reduce_motion,
                         palette,
-                        switch("st-reduce-motion", fm.settings.reduce_motion, palette).on_click(
+                        switch("st-reduce-motion", "减少动画", fm.settings.reduce_motion, palette).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.fm.settings.reduce_motion = !this.fm.settings.reduce_motion;
                                 cx.notify();
@@ -847,7 +854,7 @@ fn render_category_body(
                         Some("开启后长代码行自动折行，避免横向滚动"),
                         fm.settings.ext.code_block_wrap,
                         palette,
-                        switch("st-code-wrap", fm.settings.ext.code_block_wrap, palette).on_click(
+                        switch("st-code-wrap", "代码块自动换行", fm.settings.ext.code_block_wrap, palette).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.fm.settings.ext.code_block_wrap =
                                     !this.fm.settings.ext.code_block_wrap;
@@ -863,6 +870,7 @@ fn render_category_body(
                         palette,
                         switch(
                             "st-code-collapse",
+                            "超长代码块默认折叠",
                             fm.settings.ext.code_block_collapse,
                             palette,
                         )
@@ -924,7 +932,13 @@ fn render_category_body(
                                     )),
                                 )
                                 .child(
-                                    switch(format!("sec-vis-{i}"), sec.visible, palette).on_click(
+                                    switch(
+                                        format!("sec-vis-{i}"),
+                                        format!("侧栏区块：{}", sec.id.label()),
+                                        sec.visible,
+                                        palette,
+                                    )
+                                    .on_click(
                                         cx.listener(move |this, _, _, cx| {
                                             if let Some(s) = this.fm.sidebar_sections.get_mut(i) {
                                                 s.visible = !s.visible;
@@ -952,7 +966,7 @@ fn render_category_body(
                         Some("Agent 输出时实时排版代码块与列表"),
                         !fm.settings.stream_markdown,
                         palette,
-                        switch("st-stream-md", fm.settings.stream_markdown, palette).on_click(
+                        switch("st-stream-md", "流式渲染 Markdown", fm.settings.stream_markdown, palette).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.fm.settings.stream_markdown = !this.fm.settings.stream_markdown;
                                 cx.notify();
@@ -965,7 +979,7 @@ fn render_category_body(
                         Some("关闭后使用 Ctrl+Enter 发送，Enter 换行"),
                         !fm.settings.enter_to_send,
                         palette,
-                        switch("st-enter-send", fm.settings.enter_to_send, palette).on_click(
+                        switch("st-enter-send", "Enter 直接发送消息", fm.settings.enter_to_send, palette).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.fm.settings.enter_to_send = !this.fm.settings.enter_to_send;
                                 cx.notify();
@@ -1006,6 +1020,7 @@ fn render_category_body(
                         palette,
                         switch(
                             "st-restore-prompt",
+                            "停止生成时恢复草稿",
                             fm.settings.ext.restore_prompt_on_cancel,
                             palette,
                         )
@@ -1055,6 +1070,7 @@ fn render_category_body(
                         palette,
                         switch(
                             "st-auto-collapse-trace",
+                            "回合结束后自动折叠过程",
                             fm.settings.ext.auto_collapse_after_turn,
                             palette,
                         )
@@ -1072,6 +1088,7 @@ fn render_category_body(
                         palette,
                         switch(
                             "st-show-speed",
+                            "显示输出速度指示",
                             fm.settings.ext.show_speed_indicator,
                             palette,
                         )
@@ -1089,6 +1106,7 @@ fn render_category_body(
                         palette,
                         switch(
                             "st-show-context",
+                            "显示上下文占用指示",
                             fm.settings.ext.show_context_indicator,
                             palette,
                         )
@@ -1111,7 +1129,7 @@ fn render_category_body(
                     Some("后台会话等待人工确认工具调用时发送系统通知与应用内提示"),
                     !fm.settings.notify_on_approval,
                     palette,
-                    switch("st-notify-apr", fm.settings.notify_on_approval, palette).on_click(
+                    switch("st-notify-apr", "审批请求提醒", fm.settings.notify_on_approval, palette).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.fm.settings.notify_on_approval =
                                 !this.fm.settings.notify_on_approval;
@@ -1125,7 +1143,7 @@ fn render_category_body(
                     Some("后台会话完成回复时发送系统通知与应用内提示"),
                     !fm.settings.notify_on_complete,
                     palette,
-                    switch("st-notify-done", fm.settings.notify_on_complete, palette).on_click(
+                    switch("st-notify-done", "任务完成提醒", fm.settings.notify_on_complete, palette).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.fm.settings.notify_on_complete =
                                 !this.fm.settings.notify_on_complete;
@@ -1139,7 +1157,7 @@ fn render_category_body(
                     Some("会话进程意外退出或协议出错时发送系统通知"),
                     !fm.settings.ext.notify_on_error,
                     palette,
-                    switch("st-notify-err", fm.settings.ext.notify_on_error, palette).on_click(
+                    switch("st-notify-err", "异常与错误提醒", fm.settings.ext.notify_on_error, palette).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.fm.settings.ext.notify_on_error =
                                 !this.fm.settings.ext.notify_on_error;
@@ -1274,6 +1292,7 @@ fn render_category_body(
                 palette,
                 switch(
                     "st-browser-external",
+                    "使用系统默认浏览器打开链接",
                     fm.settings.browser_open_external,
                     palette,
                 )
@@ -1286,7 +1305,7 @@ fn render_category_body(
             palette,
         )
         .into_any_element(),
-        SettingsCategory::Remote => crate::settings_wsl_ui::render_wsl_settings(fm, palette, cx),
+        SettingsCategory::Remote => crate::settings_remote_ui::render_remote_settings(fm, palette, cx),
         SettingsCategory::Agents => div()
             .flex()
             .flex_col()
@@ -1337,6 +1356,7 @@ fn render_category_body(
                 palette,
                 switch_disabled(
                     "st-mem",
+                    "跨会话项目记忆",
                     fm.settings.remember_memory_across_sessions,
                     palette,
                 ),
@@ -1507,7 +1527,12 @@ fn render_category_body(
                     Some("当前版本 v0.1.0；暂不联网检查更新，后续版本随发布渠道接入"),
                     false,
                     palette,
-                    switch_disabled("st-upd-auto", fm.settings.auto_check_updates, palette),
+                    switch_disabled(
+                        "st-upd-auto",
+                        "自动检查更新",
+                        fm.settings.auto_check_updates,
+                        palette,
+                    ),
                 ),
                 setting_row(
                     LucideIcon::Info,

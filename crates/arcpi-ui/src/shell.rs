@@ -11,7 +11,7 @@ use gpui::{
     WindowControlArea,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -20,8 +20,8 @@ use std::time::Duration;
 use crate::active_chat_page::{render_active_chat_page, ChatAnimFrame};
 use crate::active_chat_popovers::{render_context_menu, render_git_menu, render_speed_menu};
 use crate::components::{
-    blinking_caret, button, dialog_surface, icon, icon_button, keycap, menu_row, menu_surface,
-    segment_item, segmented_track, side_rule, ButtonSize, ButtonVariant, IconButtonSize,
+    blinking_caret, button, dialog_surface, icon, icon_button, icon_button_labeled, keycap,
+    menu_row, menu_surface, side_rule, ButtonSize, ButtonVariant, IconButtonSize,
 };
 use crate::file_changes_view::ChangeAnimState;
 use crate::fm_state::{
@@ -33,7 +33,7 @@ use crate::fm_state::{
 };
 use crate::fm_views::{
     render_alt_view, render_details_view, render_entry_icon, render_folder_icon,
-    render_folder_open_icon, render_home_view, render_operations_panel, render_preview_panel,
+    render_folder_open_icon, render_preview_panel,
 };
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::{render_field_text_content, utf8_to_utf16_offset, TextFieldState};
@@ -45,7 +45,7 @@ use crate::new_chat_popovers::{
     render_profile_menu, render_project_menu,
 };
 use crate::right_panel::{
-    clamp_right_panel_width, render_new_tab_menu, render_right_panel, MAIN_MIN_WIDTH,
+    clamp_right_panel_width, render_new_tab_menu, with_tooltip, MAIN_MIN_WIDTH,
     RIGHT_PANEL_MIN_WIDTH, RIGHT_PANEL_WIDTH, RIGHT_PANEL_WIDTH_WIDE, SPLITTER_W,
 };
 use crate::runtime::{PlatformEvent, PlatformSettings, SessionRuntime, SystemNotification};
@@ -53,8 +53,9 @@ use crate::settings_page::{render_settings_page, render_tab_strip_layout_choices
 use crate::terminal_text::normalize_terminal_output;
 use crate::theme::{
     ArkeTheme, FmPalette, UiFont as _, DIALOG_W, DIALOG_W_WIDE, FS_12, FS_13, FS_14, FS_15,
-    FW_STRONG, H_BAR, H_CTL, H_CTL_SM, H_ROW_SIDE, PAPER_GAP, RAIL_W, R_12, R_8, R_FULL, R_PAPER,
-    R_ROW, SIDEBAR_W, S_12, S_16, S_2, S_20, S_4, S_6, S_8, TILE_H, TILE_ICON,
+    FW_STRONG, H_BAR, H_CTL, H_CTL_SM, H_ROW_SIDE, LIST_INSET, PAPER_GAP, RAIL_W, R_12, R_8,
+    R_FULL, R_PAPER, R_ROW, SIDEBAR_W, S_12, S_16, S_2, S_20, S_24, S_4, S_6, S_8, TILE_H,
+    TILE_ICON,
 };
 use crate::trace_view::TraceAnimState;
 use crate::ui_store;
@@ -94,6 +95,7 @@ mod terminal_ops;
 mod text_input;
 mod titlebar;
 mod workspace;
+mod workspace_panels;
 
 #[derive(Clone, Copy)]
 pub(crate) enum TextMenuAction {
@@ -102,7 +104,6 @@ pub(crate) enum TextMenuAction {
     Paste,
     SelectAll,
 }
-
 #[derive(Clone, Debug)]
 pub(crate) struct PaneDrag {
     splitter_idx: usize,
@@ -110,18 +111,15 @@ pub(crate) struct PaneDrag {
     start_ratios: Vec<f32>,
     stage_w: f32,
 }
-
 #[derive(Clone, Debug)]
 struct DraggedHostProject {
     host: HostKind,
     id: u64,
     name: SharedString,
 }
-
 struct DragProjectGhost {
     label: SharedString,
 }
-
 #[derive(Clone)]
 pub(crate) struct DraggedSession {
     project_name: String,
@@ -129,11 +127,9 @@ pub(crate) struct DraggedSession {
     agent: String,
     db_session_id: Option<SessionId>,
 }
-
 struct DragSessionGhost {
     label: SharedString,
 }
-
 impl Render for DragSessionGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -148,11 +144,9 @@ impl Render for DragSessionGhost {
             .child(self.label.clone())
     }
 }
-
 fn palette_signal_fallback() -> Rgba {
     rgb(0xfb923c)
 }
-
 impl Render for DragProjectGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -167,7 +161,6 @@ impl Render for DragProjectGhost {
             .child(self.label.clone())
     }
 }
-
 pub fn default_key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("ctrl-f", FocusSearch, None),
@@ -188,7 +181,6 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", CloseOverlay, None),
     ]
 }
-
 fn enter_sends_message(enter_to_send: bool, shift: bool, ctrl: bool, alt: bool) -> bool {
     if alt || (shift && !ctrl) {
         false
@@ -196,7 +188,6 @@ fn enter_sends_message(enter_to_send: bool, shift: bool, ctrl: bool, alt: bool) 
         ctrl || enter_to_send
     }
 }
-
 const SIDEBAR_MIN_W: f32 = 196.0;
 const SIDEBAR_MAX_W: f32 = 420.0;
 const SIDEBAR_COLLAPSE_THRESHOLD: f32 = 148.0;
@@ -207,7 +198,6 @@ enum SidebarDragResult {
     Collapsed,
     Width(f32),
 }
-
 fn sidebar_max_width(viewport_w: f32, right_panel_open: bool) -> f32 {
     let rp_reserve = if right_panel_open {
         RIGHT_PANEL_MIN_WIDTH + SPLITTER_W
@@ -216,7 +206,6 @@ fn sidebar_max_width(viewport_w: f32, right_panel_open: bool) -> f32 {
     };
     (viewport_w - MAIN_MIN_WIDTH - rp_reserve - PAPER_GAP).clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W)
 }
-
 fn resolve_sidebar_drag(
     desired_w: f32,
     viewport_w: f32,
@@ -228,7 +217,6 @@ fn resolve_sidebar_drag(
     let max_w = sidebar_max_width(viewport_w, right_panel_open);
     SidebarDragResult::Width(desired_w.clamp(SIDEBAR_MIN_W, max_w))
 }
-
 fn real_claude_model_arg(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") || trimmed == "claude-opus-5.5"
@@ -237,18 +225,9 @@ fn real_claude_model_arg(raw: &str) -> Option<String> {
     }
     Some(trimmed.to_owned())
 }
-
 fn agent_kind_from_label(agent: &str) -> AgentKind {
-    let lower = agent.to_lowercase();
-    if lower.contains("codex") {
-        AgentKind::Codex
-    } else if lower.contains("pi") {
-        AgentKind::Pi
-    } else {
-        AgentKind::Claude
-    }
+    AgentKind::from_label(agent)
 }
-
 fn agent_executable_default(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "claude",
@@ -256,7 +235,6 @@ fn agent_executable_default(kind: AgentKind) -> &'static str {
         AgentKind::Pi => "pi",
     }
 }
-
 fn agent_display_label(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "Claude",
@@ -268,10 +246,27 @@ fn agent_display_label(kind: AgentKind) -> &'static str {
 /// 1:1 复刻 Arke 设计系统与「框架 + 圆角纸面」布局壳（保留用户定制的标题栏精简与侧栏命名）。
 pub(crate) type SidebarRectProbe = Rc<Cell<Option<[f32; 4]>>>;
 
+/// 工作区详情列宽拖动状态。
+#[derive(Clone, Debug)]
+pub(crate) struct ColumnDrag {
+    pub field: SortField,
+    pub start_x: f32,
+    pub start_w: f32,
+    pub secondary: bool,
+}
+
+/// 右侧终端输出滚动句柄及贴底状态缓存。
+pub(crate) struct RightTerminalScrollState {
+    pub handle: ScrollHandle,
+    pub last_len: usize,
+    pub was_bottom: bool,
+}
 pub struct ArcPiShell {
     core: AppCore,
     pub(crate) runtime: Box<dyn SessionRuntime>,
     live_store: ClaudeLiveStore,
+    remote: Option<arcpi_host::RemoteHostBridge>,
+    remote_controller: Option<Box<dyn arcpi_host::RemoteAccessController>>,
     live_sessions: HashMap<String, SessionId>,
     session_to_tab: HashMap<SessionId, String>,
     runtime_poll_active: bool,
@@ -306,6 +301,26 @@ pub struct ArcPiShell {
     pub(crate) sidebar_glide: crate::glide_fill::GlideFillState,
     pub(crate) sidebar_root_probe: Rc<Cell<Option<[f32; 4]>>>,
     pub(crate) sidebar_row_probes: RefCell<HashMap<String, SidebarRectProbe>>,
+    pub(crate) right_panel_glide: crate::glide_fill::GlideFillState,
+    pub(crate) right_panel_glide_frame: Cell<(f32, f32, f32)>,
+    pub(crate) right_panel_root_probe: SidebarRectProbe,
+    pub(crate) right_panel_row_probes: RefCell<HashMap<String, SidebarRectProbe>>,
+    pub(crate) right_terminal_scrolls: RefCell<HashMap<u64, RightTerminalScrollState>>,
+    pub(crate) workspace_primary_scroll: ScrollHandle,
+    pub(crate) workspace_secondary_scroll: ScrollHandle,
+    pub(crate) workspace_scroll_paths: RefCell<(String, String)>,
+    pub(crate) workspace_pane_widths: [Rc<Cell<f32>>; 2],
+    pub(crate) workspace_glides: [crate::glide_fill::GlideFillState; 2],
+    pub(crate) workspace_glide_frames: [Cell<(f32, f32, f32)>; 2],
+    pub(crate) workspace_root_probes: [SidebarRectProbe; 2],
+    pub(crate) workspace_row_probes: [RefCell<HashMap<usize, SidebarRectProbe>>; 2],
+    pub(crate) column_drag: Option<ColumnDrag>,
+    pub(crate) ops_filter: TextFieldState,
+    pub(crate) ops_filter_focused: bool,
+    pub(crate) architecture_cache:
+        RefCell<HashMap<String, crate::code_architecture::ArchitectureOverview>>,
+    pub(crate) architecture_pending: RefCell<HashSet<String>>,
+    pub(crate) architecture_tab: usize,
     pub(crate) outline_rail: crate::outline_rail::OutlineRailState,
     pub(crate) idle_compact: crate::idle_compact::IdleCompactTracker,
     pub(crate) session_find: crate::session_find::SessionFindState,
@@ -318,7 +333,6 @@ pub struct ArcPiShell {
     close_hook_registered: bool,
     activate_requested: bool,
 }
-
 fn ui_snapshot_key(fm: &FmState, sidebar_width: f32) -> String {
     let ui = ui_store::snapshot_ui_state(fm, sidebar_width);
     let layout = ui_store::build_layout_record(fm, sidebar_width);
@@ -326,7 +340,6 @@ fn ui_snapshot_key(fm: &FmState, sidebar_width: f32) -> String {
     let layout_json = serde_json::to_string(&layout).unwrap_or_default();
     format!("{ui_json}|{layout_json}")
 }
-
 impl Focusable for ArcPiShell {
     fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
         self.focus_handle.clone()
@@ -354,12 +367,15 @@ impl ArcPiShell {
             core,
             runtime,
             live_store: ClaudeLiveStore::new(),
+            remote: None,
+            remote_controller: None,
             live_sessions: HashMap::new(),
             session_to_tab: HashMap::new(),
             runtime_poll_active: false,
             focus_handle,
             theme: match mode {
                 ThemeMode::Dark => ArkeTheme::Dark,
+                ThemeMode::Gray => ArkeTheme::Gray,
                 ThemeMode::Light => ArkeTheme::Light,
             },
             fm,
@@ -386,6 +402,28 @@ impl ArcPiShell {
             sidebar_glide: crate::glide_fill::GlideFillState::new(),
             sidebar_root_probe: Rc::new(Cell::new(None)),
             sidebar_row_probes: RefCell::new(HashMap::new()),
+            right_panel_glide: crate::glide_fill::GlideFillState::new(),
+            right_panel_glide_frame: Cell::new((0.0, 0.0, 0.0)),
+            right_panel_root_probe: Rc::new(Cell::new(None)),
+            right_panel_row_probes: RefCell::new(HashMap::new()),
+            right_terminal_scrolls: RefCell::new(HashMap::new()),
+            workspace_primary_scroll: ScrollHandle::new(),
+            workspace_secondary_scroll: ScrollHandle::new(),
+            workspace_scroll_paths: RefCell::new((String::new(), String::new())),
+            workspace_pane_widths: [Rc::new(Cell::new(640.0)), Rc::new(Cell::new(640.0))],
+            workspace_glides: [
+                crate::glide_fill::GlideFillState::new(),
+                crate::glide_fill::GlideFillState::new(),
+            ],
+            workspace_glide_frames: [Cell::new((0.0, 0.0, 0.0)), Cell::new((0.0, 0.0, 0.0))],
+            workspace_root_probes: [Rc::new(Cell::new(None)), Rc::new(Cell::new(None))],
+            workspace_row_probes: [RefCell::new(HashMap::new()), RefCell::new(HashMap::new())],
+            column_drag: None,
+            ops_filter: TextFieldState::new("筛选操作记录…"),
+            ops_filter_focused: false,
+            architecture_cache: RefCell::new(HashMap::new()),
+            architecture_pending: RefCell::new(HashSet::new()),
+            architecture_tab: 0,
             outline_rail: crate::outline_rail::OutlineRailState::new(),
             idle_compact: crate::idle_compact::IdleCompactTracker::default(),
             session_find: crate::session_find::SessionFindState::default(),
@@ -721,7 +759,8 @@ impl ArcPiShell {
         self.theme = next;
         let mode = match next {
             ArkeTheme::Light => ThemeMode::Light,
-            ArkeTheme::Dark | ArkeTheme::Gray => ThemeMode::Dark,
+            ArkeTheme::Gray => ThemeMode::Gray,
+            ArkeTheme::Dark => ThemeMode::Dark,
         };
         let _ = self.core.set_theme(mode);
         cx.notify();
@@ -1310,6 +1349,7 @@ impl ArcPiShell {
             | Some(FmOverlay::RenameProjectModal { input, .. })
             | Some(FmOverlay::RenameSessionModal { input, .. })
             | Some(FmOverlay::NewFolderModal { input }) => return Some(input),
+            Some(FmOverlay::ApprovalTextInput { input, .. }) => return Some(input),
             Some(FmOverlay::ProfileEditorModal(state)) => {
                 return Some(match state.focus {
                     0 => &state.name,
@@ -1352,10 +1392,30 @@ impl ArcPiShell {
         if self.fm.path_input_focused {
             return Some(&self.fm.path_input);
         }
+        if self.ops_filter_focused {
+            return Some(&self.ops_filter);
+        }
         if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Files {
             if let Some(tab) = self.fm.right_panel.active_tab() {
+                if tab.file_path_focused {
+                    return Some(&tab.file_path_input);
+                }
                 if tab.file_search_focused {
                     return Some(&tab.file_search);
+                }
+            }
+        }
+        if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Git {
+            if let Some(tab) = self.fm.right_panel.active_tab() {
+                if tab.git_search_focused {
+                    return Some(&tab.git_search);
+                }
+            }
+        }
+        if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Web {
+            if let Some(tab) = self.fm.right_panel.active_tab() {
+                if tab.web_focused {
+                    return Some(&tab.web_input);
                 }
             }
         }
@@ -1388,6 +1448,7 @@ impl ArcPiShell {
                     | FmOverlay::RenameSessionModal { .. }
                     | FmOverlay::NewFolderModal { .. }
                     | FmOverlay::ProfileEditorModal(_)
+                    | FmOverlay::ApprovalTextInput { .. }
             )
         );
         if has_modal_input {
@@ -1397,6 +1458,7 @@ impl ArcPiShell {
                 | Some(FmOverlay::RenameProjectModal { input, .. })
                 | Some(FmOverlay::RenameSessionModal { input, .. })
                 | Some(FmOverlay::NewFolderModal { input }) => Some(input),
+                Some(FmOverlay::ApprovalTextInput { input, .. }) => Some(input),
                 Some(FmOverlay::ProfileEditorModal(state)) => Some(match state.focus {
                     0 => &mut state.name,
                     1 => &mut state.executable,
@@ -1447,8 +1509,24 @@ impl ArcPiShell {
         if self.fm.path_input_focused {
             return Some(&mut self.fm.path_input);
         }
+        if self.ops_filter_focused {
+            return Some(&mut self.ops_filter);
+        }
         let files_panel =
             self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Files;
+        let file_path_focused = files_panel
+            && self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.file_path_focused);
+        if file_path_focused {
+            return self
+                .fm
+                .right_panel
+                .active_tab_mut()
+                .map(|tab| &mut tab.file_path_input);
+        }
         let file_search_focused = files_panel
             && self
                 .fm
@@ -1461,6 +1539,34 @@ impl ArcPiShell {
                 .right_panel
                 .active_tab_mut()
                 .map(|tab| &mut tab.file_search);
+        }
+        if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Git {
+            let focused = self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.git_search_focused);
+            if focused {
+                return self
+                    .fm
+                    .right_panel
+                    .active_tab_mut()
+                    .map(|tab| &mut tab.git_search);
+            }
+        }
+        if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Web {
+            let focused = self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.web_focused);
+            if focused {
+                return self
+                    .fm
+                    .right_panel
+                    .active_tab_mut()
+                    .map(|tab| &mut tab.web_input);
+            }
         }
         let terminal_panel = self.fm.right_panel.open
             && self.fm.right_panel.active_mode() == RightPanelMode::Terminal;
@@ -1633,20 +1739,6 @@ impl ArcPiShell {
             })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn view_seg(
-        &self,
-        id: &'static str,
-        glyph: LucideIcon,
-        mode: ViewMode,
-        current: ViewMode,
-        palette: FmPalette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        segment_item(id, Some(glyph), None, mode == current, &palette)
-            .on_click(cx.listener(move |this, _, _, cx| this.set_view(mode, cx)))
-    }
-
     fn effective_sidebar_w(&self, window: &Window) -> f32 {
         if self.fm.sidebar_collapsed {
             RAIL_W
@@ -1784,6 +1876,7 @@ fn profile_field_row(
     let boxed = input.render_box_with_id(
         SharedString::from(format!("profile-field-{idx}")),
         Some(idx),
+        label,
         palette,
         focus == idx,
         window,

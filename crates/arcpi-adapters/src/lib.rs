@@ -33,6 +33,11 @@ pub trait ProtocolCodec: Send {
     fn spawn_env(&self) -> Vec<(String, String)> {
         Vec::new()
     }
+
+    /// 启动握手是否已完成；默认无握手协议直接视为完成（用于启动握手超时 watchdog）。
+    fn handshake_complete(&self) -> bool {
+        true
+    }
 }
 
 /// 统一 Agent 运行时会话接口。

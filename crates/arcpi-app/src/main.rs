@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod platform;
+mod remote;
 mod runtime;
 
 use std::borrow::Cow;
@@ -353,8 +354,9 @@ fn bootstrap_core() -> AppResult<AppCore> {
     Ok(core)
 }
 
-fn launch_window(core: AppCore) {
+fn launch_window(core: AppCore, remote_init: remote::RemoteIdentityInit) {
     let mut core_slot = Some(core);
+    let mut remote_slot = Some(remote_init);
     gpui_platform::application()
         .with_assets(ArcPiAssetSource)
         .run(move |cx: &mut App| {
@@ -377,11 +379,33 @@ fn launch_window(core: AppCore) {
             let Some(core) = core_slot.take() else {
                 return;
             };
+            let Some(remote_init) = remote_slot.take() else {
+                return;
+            };
             let open_task = cx.open_window(options, move |window, cx| {
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
                 let runtime = Box::new(ProcessRuntimeBridge::new());
-                cx.new(|cx| ArcPiShell::new(core, runtime, focus, cx))
+                let remote_queue = arcpi_host::RemoteRequestQueue::new();
+                let request_sender = remote_queue.sender();
+                let event_hub = Arc::new(arcpi_remote::EventHub::new());
+                let bridge = arcpi_host::RemoteHostBridge {
+                    requests: remote_queue,
+                    events: Arc::new(remote::EventHubSink::new(Arc::clone(&event_hub))),
+                };
+                let controller: Box<dyn arcpi_host::RemoteAccessController> =
+                    Box::new(remote::RemoteAccessRuntime::new(
+                        remote_init,
+                        request_sender,
+                        event_hub,
+                        remote::DEFAULT_REMOTE_PORT,
+                    ));
+                cx.new(move |cx| {
+                    let mut shell = ArcPiShell::new(core, runtime, focus, cx);
+                    shell.attach_remote_bridge(bridge);
+                    shell.attach_remote_access(controller);
+                    shell
+                })
             });
             cx.spawn(async move |cx| {
                 if let Err(err) = open_task.await {
@@ -399,7 +423,7 @@ fn main() {
     install_panic_hook();
     let smoke_exit = std::env::args().any(|arg| arg == "--smoke-exit");
 
-    let core = match bootstrap_core() {
+    let mut core = match bootstrap_core() {
         Ok(core) => core,
         Err(err) => {
             tracing::error!(code = ?err.code, message = %err.message, "arcpi startup failed");
@@ -412,7 +436,14 @@ fn main() {
         return;
     }
 
-    launch_window(core);
+    let remote_init = match remote::load_remote_state(&mut core) {
+        Ok(init) => init,
+        Err(err) => {
+            tracing::error!(code = ?err.code, message = %err.message, "arcpi remote bootstrap failed");
+            std::process::exit(1);
+        }
+    };
+    launch_window(core, remote_init);
 }
 
 #[cfg(test)]

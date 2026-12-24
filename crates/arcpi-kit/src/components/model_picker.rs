@@ -2,7 +2,7 @@
 
 use gpui::{div, prelude::*, px, AnyElement, Div, Rgba, SharedString, Stateful};
 
-use crate::components::{check_mark, icon, keycap};
+use crate::components::{badge_tinted, check_mark, icon, keycap};
 use crate::icons::LucideIcon;
 use crate::theme::{
     FmPalette, UiFont as _, FS_11, FS_12, FS_13, FS_14, FW_STRONG, R_12, R_4, R_8, R_FULL, S_12,
@@ -34,23 +34,9 @@ pub fn model_rating_meter(
         }))
 }
 
-/// 弹窗右上角紧凑状态胶囊（如「实时配置」「新会话默认」）。
-pub fn popover_badge(
-    label: impl Into<SharedString>,
-    color: Rgba,
-    _palette: &FmPalette,
-) -> AnyElement {
-    div()
-        .px(px(S_6))
-        .py(px(1.5))
-        .rounded(px(R_FULL))
-        .bg(color.alpha(0.12))
-        .text_size(px(FS_11))
-        .font_weight(FW_STRONG)
-        .text_color(color)
-        .flex_none()
-        .child(label.into())
-        .into_any_element()
+/// 弹窗右上角紧凑状态胶囊（如「实时配置」「新会话默认」），委托通用 `badge_tinted`。
+pub fn popover_badge(label: impl Into<SharedString>, color: Rgba) -> AnyElement {
+    badge_tinted(label, color).into_any_element()
 }
 
 /// 可选的能力标签（如 `Fast`、`Effort`）；`accent` 为高亮语义标签。
@@ -461,7 +447,7 @@ pub fn model_switcher_card(layout: ModelSwitcherLayout, palette: &FmPalette) -> 
                                                 .child(header.title),
                                         )
                                         .when_some(header.badge, |el, (txt, col)| {
-                                            el.child(popover_badge(txt, col, palette))
+                                            el.child(popover_badge(txt, col))
                                         }),
                                 )
                                 .when_some(header.subtitle, |el, subtitle| {

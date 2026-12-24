@@ -47,6 +47,12 @@ impl Render for ArcPiShell {
         crate::motion::set_reduce_motion(self.fm.settings.reduce_motion);
         let palette = FmPalette::for_arke_theme(self.theme);
         let sidebar_glide = self.sidebar_glide.tick(window);
+        self.right_panel_glide_frame
+            .set(self.right_panel_glide.tick(window));
+        for pane in 0..2 {
+            self.workspace_glide_frames[pane].set(self.workspace_glides[pane].tick(window));
+        }
+        self.ensure_workspace_data_loaded(cx);
         let in_chat_view = !self.fm.settings_open
             && (self.fm.active_tab().kind == TabKind::NewChat
                 || (self.fm.active_tab().kind == TabKind::Workspace
@@ -162,7 +168,10 @@ impl Render for ArcPiShell {
             .bg(palette.frame())
             .text_color(palette.text())
             .when(
-                is_dragging_rp || is_dragging_sb || self.pane_drag.is_some(),
+                is_dragging_rp
+                    || is_dragging_sb
+                    || self.pane_drag.is_some()
+                    || self.column_drag.is_some(),
                 |el| el.cursor_col_resize(),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
@@ -260,6 +269,34 @@ impl Render for ArcPiShell {
                     }
                     return;
                 }
+                if let Some(drag) = this.column_drag.clone() {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        this.column_drag = None;
+                        cx.notify();
+                        return;
+                    }
+                    let delta = f32::from(ev.position.x) - drag.start_x;
+                    let path = if drag.secondary {
+                        this.fm.secondary_path.clone()
+                    } else {
+                        this.fm.active_tab().path.clone()
+                    };
+                    let prefs = this.fm.prefs_mut(&path);
+                    match drag.field {
+                        SortField::Modified => {
+                            prefs.modified_col_w = (drag.start_w + delta).clamp(90.0, 240.0);
+                        }
+                        SortField::Kind => {
+                            prefs.kind_col_w = (drag.start_w + delta).clamp(80.0, 220.0);
+                        }
+                        SortField::Size => {
+                            prefs.size_col_w = (drag.start_w + delta).clamp(64.0, 160.0);
+                        }
+                        SortField::Name => {}
+                    }
+                    cx.notify();
+                    return;
+                }
                 let Some((start_x, start_w)) = this.right_panel_drag else {
                     return;
                 };
@@ -283,6 +320,7 @@ impl Render for ArcPiShell {
                     let cleared_rp = this.right_panel_drag.take().is_some();
                     let cleared_sb = this.sidebar_drag.take().is_some();
                     let cleared_pane = this.pane_drag.take().is_some();
+                    let cleared_col = this.column_drag.take().is_some();
                     let cleared_comp = this.fm.composer_drag.take().is_some();
                     let cleared_selection =
                         this.fm
@@ -303,6 +341,7 @@ impl Render for ArcPiShell {
                     if cleared_rp
                         || cleared_sb
                         || cleared_pane
+                        || cleared_col
                         || cleared_comp
                         || cleared_selection
                         || cleared_text
@@ -317,6 +356,7 @@ impl Render for ArcPiShell {
                     let cleared_rp = this.right_panel_drag.take().is_some();
                     let cleared_sb = this.sidebar_drag.take().is_some();
                     let cleared_pane = this.pane_drag.take().is_some();
+                    let cleared_col = this.column_drag.take().is_some();
                     let cleared_comp = this.fm.composer_drag.take().is_some();
                     let cleared_selection =
                         this.fm
@@ -337,6 +377,7 @@ impl Render for ArcPiShell {
                     if cleared_rp
                         || cleared_sb
                         || cleared_pane
+                        || cleared_col
                         || cleared_comp
                         || cleared_selection
                         || cleared_text
@@ -384,7 +425,11 @@ impl Render for ArcPiShell {
                             this.fm.path_input_focused = false;
                             if let Some(tab) = this.fm.right_panel.active_tab_mut() {
                                 tab.file_search_focused = false;
+                                tab.file_path_focused = false;
+                                tab.list_focused = false;
                                 tab.term_search_focused = false;
+                                tab.git_search_focused = false;
+                                tab.web_focused = false;
                             }
                             for thread in this.fm.chat_threads.values_mut() {
                                 thread.git_search_focused = false;
@@ -489,7 +534,8 @@ impl Render for ArcPiShell {
                     cx.propagate();
                     return;
                 }
-                this.refresh_active_file_workspace(cx);
+                let secondary = this.fm.dual_pane_enabled && this.fm.focused_secondary;
+                this.refresh_workspace_dir(secondary, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusPane1, _, cx| {
                 this.focus_split_slot(0, cx);
@@ -606,8 +652,7 @@ impl Render for ArcPiShell {
                                                     &palette,
                                                     cx,
                                                 ))
-                                                .child(render_right_panel(
-                                                    &self.fm,
+                                                .child(self.render_right_panel(
                                                     right_panel_w,
                                                     rp_fixed_inner_w,
                                                     crate::git_panel_ext::GitPanelView {
@@ -674,8 +719,7 @@ impl Render for ArcPiShell {
                                                     &palette,
                                                     cx,
                                                 ))
-                                                .child(render_right_panel(
-                                                    &self.fm,
+                                                .child(self.render_right_panel(
                                                     right_panel_w,
                                                     rp_fixed_inner_w,
                                                     crate::git_panel_ext::GitPanelView {

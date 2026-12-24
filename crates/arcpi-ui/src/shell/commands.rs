@@ -134,6 +134,7 @@ impl ArcPiShell {
             let Some(proj) = project_opt else {
                 return;
             };
+            let wsl_distro = arcpi_contract::wsl_target_for_path(&proj.path).map(|(d, _)| d);
             let attachments = std::mem::take(&mut self.fm.composer_attachments);
             let agent_attachments: Vec<arcpi_contract::AgentAttachment> = attachments
                 .iter()
@@ -142,8 +143,11 @@ impl ArcPiShell {
                     is_image: attachment.is_image,
                 })
                 .collect();
-            let prompt =
-                crate::composer_extras::format_prompt_with_attachments(&raw_prompt, &attachments);
+            let prompt = crate::composer_extras::format_prompt_with_attachments_for_host(
+                &raw_prompt,
+                &attachments,
+                wsl_distro.as_deref(),
+            );
             let title: String = if raw_prompt.is_empty() {
                 "附件会话".to_owned()
             } else {
@@ -311,8 +315,6 @@ impl ArcPiShell {
                 is_image: attachment.is_image,
             })
             .collect();
-        let prompt =
-            crate::composer_extras::format_prompt_with_attachments(&raw_prompt, &attachments);
         // 流式生成期间自动转为排队发送（不打断当前回合）
         if !broadcast
             && self
@@ -321,6 +323,11 @@ impl ArcPiShell {
                 .get(&tab_key)
                 .is_some_and(|t| t.is_streaming)
         {
+            let prompt = crate::composer_extras::format_prompt_with_attachments_for_host(
+                &raw_prompt,
+                &attachments,
+                self.wsl_distro_for_tab(&tab_key).as_deref(),
+            );
             if self.fm.enqueue_chat_prompt(&tab_key, &prompt) {
                 self.fm.chat_reply_input.clear();
                 self.fm.toast = Some(ToastNotice {
@@ -346,6 +353,11 @@ impl ArcPiShell {
             let mut sent = 0usize;
             for key in keys {
                 if self.fm.active_thread_db_session(&key).is_some() {
+                    let prompt = crate::composer_extras::format_prompt_with_attachments_for_host(
+                        &raw_prompt,
+                        &attachments,
+                        self.wsl_distro_for_tab(&key).as_deref(),
+                    );
                     self.submit_live_prompt_for_tab(&key, &prompt, &agent_attachments, cx);
                     sent += 1;
                 }
@@ -368,10 +380,291 @@ impl ArcPiShell {
             return;
         }
         self.fm.chat_reply_input.clear();
+        let prompt = crate::composer_extras::format_prompt_with_attachments_for_host(
+            &raw_prompt,
+            &attachments,
+            self.wsl_distro_for_tab(&tab_key).as_deref(),
+        );
         self.submit_live_prompt_for_tab(&tab_key, &prompt, &agent_attachments, cx);
         self.request_scroll_to_bottom();
         cx.notify();
     }
+
+    /// 解析某标签真实会话所属 cwd 是否为 WSL，返回发行版名（用于附件路径转换）。
+    fn wsl_distro_for_tab(&self, tab_key: &str) -> Option<String> {
+        let sid = self.fm.active_thread_db_session(tab_key)?;
+        let cwd = self.core.get_session(&sid).ok().flatten()?.cwd;
+        arcpi_contract::wsl_target_for_path(&cwd).map(|(distro, _)| distro)
+    }
+
+    /// 在 UI 线程执行远程桥接投递的 RPC 请求（保持 SQLite 与子进程唯一所有者）。
+    pub(crate) fn process_remote_requests(&mut self) {
+        loop {
+            let Some(command) = self
+                .remote
+                .as_ref()
+                .and_then(|bridge| bridge.requests.try_recv())
+            else {
+                break;
+            };
+            let result = {
+                let mut runtime = crate::runtime::AgentRuntimeAdapter::new(self.runtime.as_mut());
+                let mut ctx = arcpi_host::HostContext {
+                    core: &mut self.core,
+                    runtime: &mut runtime,
+                    store: &mut self.live_store,
+                };
+                arcpi_host::dispatch_rpc(&mut ctx, &command.method, command.params.clone())
+            };
+            command.respond(result);
+        }
+    }
+
+    /// 把已落库的 Agent 事件广播给远程客户端。
+    pub(crate) fn publish_remote_event(&self, envelope: &arcpi_contract::AgentEventEnvelope) {
+        if let Some(bridge) = self.remote.as_ref() {
+            bridge.events.publish(envelope.clone());
+        }
+    }
+
+    /// 挂载远程桥接（由桌面入口在窗口创建后注入）。
+    pub fn attach_remote_bridge(&mut self, bridge: arcpi_host::RemoteHostBridge) {
+        self.remote = Some(bridge);
+    }
+
+    /// 挂载远程访问控制器（由桌面入口在窗口创建后注入），并按持久化偏好尝试启动。
+    pub fn attach_remote_access(
+        &mut self,
+        controller: Box<dyn arcpi_host::RemoteAccessController>,
+    ) {
+        self.remote_controller = Some(controller);
+        self.remote_apply_preferences_inner();
+    }
+
+    fn remote_apply_preferences_inner(&mut self) {
+        let desired = self.fm.settings.remote_enabled;
+        let allow_lan = self.fm.settings.remote_allow_lan;
+        let Some(controller) = self.remote_controller.as_mut() else {
+            return;
+        };
+        if let Err(err) = controller.set_enabled(desired, allow_lan) {
+            if desired {
+                self.fm.settings.remote_enabled = false;
+            }
+            self.fm.toast = Some(ToastNotice {
+                message: format!("远程访问启动失败：{}", err.message),
+                can_undo: false,
+            });
+        }
+        self.sync_remote_access();
+    }
+
+    pub(crate) fn remote_apply_preferences(&mut self, cx: &mut Context<Self>) {
+        self.remote_apply_preferences_inner();
+        cx.notify();
+    }
+
+    /// 轮询远程访问状态：把设备变更落盘并刷新设置页展示；返回状态是否有变化。
+    pub(crate) fn sync_remote_access(&mut self) -> bool {
+        let dirty_devices = self
+            .remote_controller
+            .as_mut()
+            .and_then(|controller| controller.take_dirty_devices());
+        let mut changed = false;
+        if let Some(devices) = dirty_devices {
+            let records: Vec<arcpi_core::PairedDeviceRecord> = devices
+                .into_iter()
+                .map(|device| arcpi_core::PairedDeviceRecord {
+                    id: device.id,
+                    name: device.name,
+                    public_key: device.public_key,
+                    added_at: device.added_at_ms,
+                })
+                .collect();
+            match self.core.replace_paired_devices(&records) {
+                Ok(()) => changed = true,
+                Err(err) => tracing::warn!(
+                    error = %err.message,
+                    "persist paired remote devices failed"
+                ),
+            }
+        }
+        let snapshot = self
+            .remote_controller
+            .as_ref()
+            .map(|controller| controller.snapshot());
+        if let Some(snapshot) = snapshot {
+            let previous_pending = self.fm.settings.remote.pending_pairings.clone();
+            let mut next = self.fm.settings.remote.clone();
+            next.apply_snapshot(snapshot);
+            if next != self.fm.settings.remote {
+                let new_request = next
+                    .pending_pairings
+                    .iter()
+                    .find(|request| {
+                        !previous_pending
+                            .iter()
+                            .any(|previous| previous.id == request.id)
+                    })
+                    .map(|request| request.device_name.clone());
+                if let Some(device_name) = new_request {
+                    self.fm.toast = Some(ToastNotice {
+                        message: format!(
+                            "设备 {device_name} 请求配对，请在「设置 › 远程控制」确认"
+                        ),
+                        can_undo: false,
+                    });
+                }
+                self.fm.settings.remote = next;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn toggle_remote_access(&mut self, cx: &mut Context<Self>) {
+        let next = !self.fm.settings.remote_enabled;
+        self.fm.settings.remote_enabled = next;
+        if !next {
+            self.fm.settings.remote_allow_lan = false;
+        }
+        let allow_lan = self.fm.settings.remote_allow_lan;
+        let result = self
+            .remote_controller
+            .as_mut()
+            .map(|controller| controller.set_enabled(next, allow_lan));
+        match result {
+            Some(Ok(())) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: if next {
+                        "已启用 Android 远程访问".to_owned()
+                    } else {
+                        "已关闭 Android 远程访问".to_owned()
+                    },
+                    can_undo: false,
+                });
+            }
+            Some(Err(err)) => {
+                if next {
+                    self.fm.settings.remote_enabled = false;
+                }
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("切换远程访问失败：{}", err.message),
+                    can_undo: false,
+                });
+            }
+            None => {
+                self.fm.settings.remote_enabled = false;
+                self.fm.toast = Some(ToastNotice {
+                    message: "远程访问服务未装配".to_owned(),
+                    can_undo: false,
+                });
+            }
+        }
+        self.sync_remote_access();
+        self.persist_ui_state_if_dirty();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_remote_lan(&mut self, cx: &mut Context<Self>) {
+        if !self.fm.settings.remote_enabled {
+            return;
+        }
+        let next = !self.fm.settings.remote_allow_lan;
+        let result = self
+            .remote_controller
+            .as_mut()
+            .map(|controller| controller.set_enabled(true, next));
+        match result {
+            Some(Ok(())) => {
+                self.fm.settings.remote_allow_lan = next;
+                self.fm.toast = Some(ToastNotice {
+                    message: if next {
+                        "已允许局域网访问（远程服务已重启）".to_owned()
+                    } else {
+                        "已限制为仅本机访问（远程服务已重启）".to_owned()
+                    },
+                    can_undo: false,
+                });
+            }
+            Some(Err(err)) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("切换局域网访问失败：{}", err.message),
+                    can_undo: false,
+                });
+            }
+            None => {}
+        }
+        self.sync_remote_access();
+        self.persist_ui_state_if_dirty();
+        cx.notify();
+    }
+
+    pub(crate) fn issue_remote_pairing(&mut self, cx: &mut Context<Self>) {
+        let result = self
+            .remote_controller
+            .as_mut()
+            .map(|controller| controller.issue_pairing());
+        let message = match result {
+            Some(Ok(())) => "已生成一次性配对链接（5 分钟内有效）".to_owned(),
+            Some(Err(err)) => format!("生成配对链接失败：{}", err.message),
+            None => "远程访问服务未装配".to_owned(),
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
+            can_undo: false,
+        });
+        self.sync_remote_access();
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_remote_pairing(
+        &mut self,
+        request_id: &str,
+        accept: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self
+            .remote_controller
+            .as_mut()
+            .map(|controller| controller.confirm_pairing(request_id, accept));
+        let message = match result {
+            Some(Ok(())) => {
+                if accept {
+                    "已允许设备配对".to_owned()
+                } else {
+                    "已拒绝设备配对".to_owned()
+                }
+            }
+            Some(Err(err)) => format!("处理配对请求失败：{}", err.message),
+            None => "远程访问服务未装配".to_owned(),
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
+            can_undo: false,
+        });
+        self.sync_remote_access();
+        cx.notify();
+    }
+
+    pub(crate) fn revoke_remote_device(&mut self, device_id: &str, cx: &mut Context<Self>) {
+        let result = self
+            .remote_controller
+            .as_mut()
+            .map(|controller| controller.revoke_device(device_id));
+        let message = match result {
+            Some(Ok(())) => "已撤销设备配对".to_owned(),
+            Some(Err(err)) => format!("撤销设备失败：{}", err.message),
+            None => "远程访问服务未装配".to_owned(),
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
+            can_undo: false,
+        });
+        self.sync_remote_access();
+        cx.notify();
+    }
+
     pub(crate) fn ensure_runtime_poller(&mut self, cx: &mut Context<Self>) {
         if self.runtime_poll_active {
             return;
@@ -410,6 +703,8 @@ impl ArcPiShell {
                     .await;
                 let keep_polling = this
                     .update(cx, |shell, cx| {
+                        shell.process_remote_requests();
+                        let remote_updated = shell.sync_remote_access();
                         let events = shell.runtime.drain_events();
                         let had_events = !events.is_empty();
                         let has_immediate_event =
@@ -420,33 +715,70 @@ impl ArcPiShell {
                         let mut active_updated = false;
                         let now = std::time::Instant::now();
                         for env in events {
-                            if let Some(tab_key) =
-                                shell.session_to_tab.get(&env.session_id).cloned()
-                            {
-                                if tab_key == active_key {
+                            let tab_key = shell.session_to_tab.get(&env.session_id).cloned();
+                            let exited = matches!(
+                                env.event,
+                                arcpi_contract::AgentEvent::ProcessExited { .. }
+                            );
+                            let turn_done = matches!(
+                                env.event,
+                                arcpi_contract::AgentEvent::TurnCompleted { .. }
+                            );
+                            if let Some(tab_key) = tab_key.as_deref() {
+                                if tab_key == active_key.as_str() {
                                     active_updated = true;
                                 }
-                                let exited = matches!(
-                                    env.event,
-                                    arcpi_contract::AgentEvent::ProcessExited { .. }
-                                );
-                                let turn_done = matches!(
-                                    env.event,
-                                    arcpi_contract::AgentEvent::TurnCompleted { .. }
-                                );
-                                if let Err(err) = shell.live_store.on_agent_event(
-                                    &mut shell.core,
-                                    &env.session_id,
-                                    &env.event,
-                                    now,
-                                ) {
-                                    tracing::warn!(
-                                        error = %err.message,
-                                        session = %env.session_id,
-                                        "persist claude agent event failed"
-                                    );
+                                // 恢复点启动但尚未握手就退出：清除持久化恢复点，让下次发送走 handoff 新线程。
+                                if exited
+                                    && shell
+                                        .fm
+                                        .chat_threads
+                                        .get(tab_key)
+                                        .is_some_and(|thread| thread.pending_resume)
+                                {
+                                    if let Err(err) =
+                                        shell.core.clear_session_external_id(&env.session_id)
+                                    {
+                                        tracing::warn!(
+                                            error = %err.message,
+                                            session = %env.session_id,
+                                            "clear stale resume point failed"
+                                        );
+                                    }
                                 }
+                            }
+                            // 所有会话（包括远程端启动、未在桌面标签栏打开的会话）统一落库。
+                            if let Err(err) = shell.live_store.on_agent_event(
+                                &mut shell.core,
+                                &env.session_id,
+                                &env.event,
+                                now,
+                            ) {
+                                tracing::warn!(
+                                    error = %err.message,
+                                    session = %env.session_id,
+                                    "persist claude agent event failed"
+                                );
+                            }
+                            // 广播给远程客户端（seq 与重放由 EventHub 负责）。
+                            shell.publish_remote_event(&env);
+                            if exited {
+                                // 释放已退出的进程槽位（含远程端启动、未映射到桌面标签的会话）。
+                                shell.runtime.stop_session(&env.session_id);
+                            }
+                            if let Some(tab_key) = tab_key {
                                 shell.fm.apply_agent_event(&tab_key, &env.event);
+                                if let arcpi_contract::AgentEvent::ProtocolWarning { reason, .. } =
+                                    &env.event
+                                {
+                                    let message: String = reason.trim().chars().take(180).collect();
+                                    if !message.is_empty() {
+                                        shell.fm.toast = Some(ToastNotice {
+                                            message: format!("Agent 警告：{message}"),
+                                            can_undo: false,
+                                        });
+                                    }
+                                }
                                 if tab_key != active_key {
                                     match &env.event {
                                         arcpi_contract::AgentEvent::ApprovalRequested {
@@ -611,9 +943,15 @@ impl ArcPiShell {
                                     .mark_profile_verified(&target_id, &version)
                                 {
                                     Ok(profile) => {
+                                        let warning = arcpi_contract::version_compat_warning(
+                                            profile.kind,
+                                            &version,
+                                        )
+                                        .map(|text| format!("；{text}"))
+                                        .unwrap_or_default();
                                         shell.fm.toast = Some(ToastNotice {
                                             message: format!(
-                                                "{} 检测通过：{}",
+                                                "{} 检测通过：{}{warning}",
                                                 profile.name, version
                                             ),
                                             can_undo: false,
@@ -715,7 +1053,7 @@ impl ArcPiShell {
                         }
                         let stream_flush_due = pending_stream_notify
                             && last_stream_notify.elapsed() >= STREAM_FLUSH_INTERVAL;
-                        if has_immediate_event || stream_flush_due || tick_due {
+                        if has_immediate_event || stream_flush_due || tick_due || remote_updated {
                             let now_notify = std::time::Instant::now();
                             last_tick_notify = now_notify;
                             if has_immediate_event || stream_flush_due {
@@ -746,6 +1084,11 @@ impl ArcPiShell {
                 self.fm.dual_pane_enabled = !self.fm.dual_pane_enabled;
                 if !self.fm.dual_pane_enabled {
                     self.fm.focused_secondary = false;
+                } else if !std::path::Path::new(&self.fm.secondary_path).is_dir() {
+                    let active = self.fm.active_tab().path.clone();
+                    self.fm.secondary_path = active.clone();
+                    self.fm.secondary_history = vec![active];
+                    self.fm.secondary_history_idx = 0;
                 }
             }
             PaletteTarget::Command("toggle_preview") => {
@@ -919,6 +1262,7 @@ impl ArcPiShell {
             ApprovalDecision::Deny
         };
         self.decision_selections.remove(external_request_id);
+        self.fm.approval_text_answers.remove(external_request_id);
         // C3：先在 SQLite 原子落定，仅 changed == 1 才允许回传子进程
         match self.live_store.resolve_approval(
             &mut self.core,
@@ -1035,13 +1379,37 @@ impl ArcPiShell {
             .chat_threads
             .get(tab_key)
             .and_then(|thread| thread.external_session_id.clone());
+        let agent_label = self
+            .fm
+            .chat_threads
+            .get(tab_key)
+            .map(|thread| thread.agent_label.clone())
+            .unwrap_or_default();
+        let native_fork = self.fm.chat_threads.get(tab_key).is_some_and(|thread| {
+            crate::prompt_queue::fork_can_use_native_context(
+                &thread.items,
+                asst_mi,
+                parent_external_id.is_some(),
+            )
+        });
         if let Some(forked) = self.fm.chat_threads.get_mut(&new_key) {
             forked.db_session_id = Some(forked_session.id.clone());
-            forked.external_session_id = parent_external_id.clone();
-            forked.launch_fork_session = parent_external_id.is_some();
+            if native_fork {
+                forked.external_session_id = parent_external_id;
+                forked.launch_fork_session = true;
+            } else {
+                forked.external_session_id = None;
+                forked.launch_fork_session = false;
+            }
         }
         if let Some(snapshot) = self.fm.launch_snapshots.get_mut(&new_key) {
-            snapshot.fork_session = parent_external_id.is_some();
+            snapshot.fork_session = native_fork;
+        }
+        if !native_fork {
+            // 中间位置分叉或父会话无外部 ID：下次发送用 DB 复制的历史前缀走交接上下文。
+            self.fm
+                .pending_agent_handoff
+                .insert(new_key.clone(), agent_label);
         }
         // 同步侧栏中的新会话条目（与 SQLite 新会话一致）。
         self.fm.restore_sessions_from_core(&self.core);
@@ -1189,12 +1557,36 @@ impl ArcPiShell {
             "Pi" => AgentKind::Pi,
             _ => AgentKind::Claude,
         };
-        let target_profile = self
+        let mut target_profile = self
             .fm
             .profiles
             .iter()
             .find(|profile| profile.kind == kind)
             .map(|profile| profile.id.clone());
+        if target_profile.is_none() {
+            let (name, executable) = crate::live_session::agent_default_profile(kind);
+            match self.core.create_profile(
+                kind,
+                name,
+                executable,
+                None,
+                PermissionMode::Manual,
+                Vec::new(),
+            ) {
+                Ok(profile) => {
+                    target_profile = Some(profile.id);
+                    self.fm.profiles = self.core.list_profiles(50).unwrap_or_default();
+                }
+                Err(err) => {
+                    self.fm.toast = Some(ToastNotice {
+                        message: format!("切换 Agent 失败：{}", err.message),
+                        can_undo: false,
+                    });
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         if let Err(err) = self
             .core
             .switch_session_agent(&session_id, kind, target_profile.as_ref())
@@ -1219,6 +1611,7 @@ impl ArcPiShell {
             thread.live_status_hint.clear();
             thread.stream_started_at = None;
             thread.external_session_id = None;
+            thread.pending_resume = false;
             thread.pending_approvals.clear();
             thread.last_error = None;
             thread.model_catalog.clear();
@@ -1401,7 +1794,7 @@ impl ArcPiShell {
         let message = if let Some(err) = send_error {
             format!("模型切换失败：{err}")
         } else if live_sent {
-            format!("已向活跃会话下发模型切换：{model_name}")
+            format!("已向活跃会话发送模型切换请求（{model_name}），等待 Agent 确认")
         } else {
             format!("已将本会话模型设为 {model_name}（下次启动/新会话生效）")
         };
@@ -1433,7 +1826,10 @@ impl ArcPiShell {
                 effort: effort.clone(),
             };
             match self.runtime.send_command(&sid, cmd) {
-                Ok(()) => format!("已切换 Effort：{}", effort.as_deref().unwrap_or("default")),
+                Ok(()) => format!(
+                    "已向活跃会话发送 Effort 切换请求（{}），等待 Agent 确认",
+                    effort.as_deref().unwrap_or("default")
+                ),
                 Err(err) => format!("Effort 切换失败：{}", err.message),
             }
         } else {
@@ -1470,7 +1866,10 @@ impl ArcPiShell {
                 fast,
             };
             match self.runtime.send_command(&sid, cmd) {
-                Ok(()) => format!("Fast mode 已{}", if fast { "开启" } else { "关闭" }),
+                Ok(()) => format!(
+                    "已向活跃会话发送 Fast mode 切换请求（{}），等待 Agent 确认",
+                    if fast { "开启" } else { "关闭" }
+                ),
                 Err(err) => format!("Fast mode 切换失败：{}", err.message),
             }
         } else {
@@ -1507,7 +1906,10 @@ impl ArcPiShell {
                 enabled,
             };
             match self.runtime.send_command(&sid, cmd) {
-                Ok(()) => format!("Ultracode 已{}", if enabled { "开启" } else { "关闭" }),
+                Ok(()) => format!(
+                    "已向活跃会话发送 Ultracode 切换请求（{}），等待 Agent 确认",
+                    if enabled { "开启" } else { "关闭" }
+                ),
                 Err(err) => format!("Ultracode 切换失败：{}", err.message),
             }
         } else {
@@ -1529,12 +1931,18 @@ impl ArcPiShell {
         mode: PermissionMode,
         cx: &mut Context<Self>,
     ) {
-        let mut snap = self
+        let previous_snapshot = self
             .fm
             .launch_snapshots
             .get(tab_key)
             .cloned()
             .unwrap_or_default();
+        let previous_config = self
+            .fm
+            .chat_threads
+            .get(tab_key)
+            .and_then(|thread| thread.config_permission);
+        let mut snap = previous_snapshot.clone();
         snap.permission = Some(mode);
         self.fm.set_session_launch_snapshot(tab_key, snap);
         if let Some(thread) = self.fm.chat_threads.get_mut(tab_key) {
@@ -1548,10 +1956,18 @@ impl ArcPiShell {
             };
             match self.runtime.send_command(&sid, cmd) {
                 Ok(()) => format!(
-                    "已切换权限模式：{}",
+                    "已向活跃会话发送权限模式切换请求（{}），等待 Agent 确认",
                     crate::fm_state::permission_mode_label(mode)
                 ),
-                Err(err) => format!("权限模式切换失败：{}", err.message),
+                Err(err) => {
+                    // 回滚 UI 显示与启动快照，避免声称的模式与实际门控不一致。
+                    self.fm
+                        .set_session_launch_snapshot(tab_key, previous_snapshot);
+                    if let Some(thread) = self.fm.chat_threads.get_mut(tab_key) {
+                        thread.config_permission = previous_config;
+                    }
+                    format!("权限模式切换失败：{}", err.message)
+                }
             }
         } else {
             format!(
@@ -1579,6 +1995,15 @@ impl ArcPiShell {
             return;
         };
 
+        // 运行时进程已退出但 UI 仍保留 live 映射时，先清理再走重新启动/resume 分支。
+        if let Some(sid) = self.live_sessions.get(&tab_key).cloned() {
+            if !self.runtime.session_is_running(&sid) {
+                self.runtime.stop_session(&sid);
+                self.live_sessions.remove(&tab_key);
+                self.session_to_tab.remove(&sid);
+            }
+        }
+
         let handoff_from = self.fm.pending_agent_handoff.get(&tab_key).cloned();
         let thread_has_external_id = self
             .fm
@@ -1600,11 +2025,31 @@ impl ArcPiShell {
         } else {
             let history: Vec<(String, String)> = self
                 .core
-                .list_messages_page(&session_id, None, 40)
+                .list_messages_page(&session_id, None, 60)
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|message| message.role == "user" || message.role == "assistant")
                 .map(|message| (message.role, message.content))
+                .collect();
+            let tool_summaries: Vec<String> = self
+                .core
+                .list_recent_tool_calls(&session_id, 10)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|call| {
+                    let raw_input = call.input_json.replace(['\r', '\n'], " ");
+                    let mut input: String = raw_input.trim().chars().take(120).collect();
+                    if raw_input.trim().chars().count() > 120 {
+                        input.push('…');
+                    }
+                    let status = match call.status {
+                        arcpi_contract::ToolCallStatus::Succeeded => "ok",
+                        arcpi_contract::ToolCallStatus::Failed => "failed",
+                        arcpi_contract::ToolCallStatus::Cancelled => "cancelled",
+                        arcpi_contract::ToolCallStatus::Running => "running",
+                    };
+                    format!("{}({}) [{}]", call.name, input, status)
+                })
                 .collect();
             let to_agent = self
                 .fm
@@ -1613,7 +2058,13 @@ impl ArcPiShell {
                 .map(|thread| thread.agent_label.clone())
                 .unwrap_or_default();
             let from_agent = handoff_from.as_deref().unwrap_or("先前 Agent");
-            crate::chat_text::build_handoff_prompt(from_agent, &to_agent, &history, &prompt)
+            crate::chat_text::build_handoff_prompt(
+                from_agent,
+                &to_agent,
+                &history,
+                &tool_summaries,
+                &prompt,
+            )
         };
 
         // 先落库用户消息并推进状态机（client_msg_id 用 UUIDv7，避免重启后计数冲突）
@@ -1755,6 +2206,7 @@ impl ArcPiShell {
                 || persisted_snapshot
                     .as_ref()
                     .is_some_and(|snapshot| snapshot.fork_session);
+            let attempted_resume = resume_id.is_some();
             let start_cmd = AgentCommand::StartSession {
                 session_id: session_id.clone(),
                 cwd: project_dir,
@@ -1783,13 +2235,25 @@ impl ArcPiShell {
                 }
                 return;
             }
+            if let Some(thread) = self.fm.chat_threads.get_mut(&tab_key) {
+                thread.pending_resume = attempted_resume;
+            }
+            if let Some(warning) = profile
+                .as_ref()
+                .and_then(|p| p.detected_version.as_deref())
+                .and_then(|version| arcpi_contract::version_compat_warning(kind, version))
+            {
+                self.fm.toast = Some(ToastNotice {
+                    message: warning,
+                    can_undo: false,
+                });
+            }
             self.live_sessions
                 .insert(tab_key.clone(), session_id.clone());
             self.session_to_tab
                 .insert(session_id.clone(), tab_key.clone());
         }
 
-        let had_handoff = handoff_prompt.is_some();
         let outgoing_text = handoff_prompt.unwrap_or_else(|| prompt.clone());
         let msg_cmd = AgentCommand::SendUserMessage {
             session_id: session_id.clone(),
@@ -1815,9 +2279,7 @@ impl ArcPiShell {
             }
             return;
         }
-        if had_handoff {
-            self.fm.pending_agent_handoff.remove(&tab_key);
-        }
+        self.fm.pending_agent_handoff.remove(&tab_key);
         self.ensure_runtime_poller(cx);
     }
 }

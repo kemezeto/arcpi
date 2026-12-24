@@ -43,6 +43,8 @@ pub struct ClaudeAdapter {
     session_totals: Option<BTreeMap<String, ModelUsageSnapshot>>,
     /// `--resume` 前从本地 `.jsonl` `cost-state` 读取的基线快照（防止重开后 Token 双倍计数）。
     inherited_totals: Option<BTreeMap<String, ModelUsageSnapshot>>,
+    /// 启动握手（initialize 控制请求）是否已收到响应。
+    handshake_complete: bool,
 }
 
 impl ClaudeAdapter {
@@ -253,6 +255,10 @@ impl ClaudeAdapter {
             self.pending_requests.remove(&request_id)
         };
         if subtype != "success" {
+            let is_initialize = matches!(&pending, Some(ClaudePendingRequest::Initialize));
+            if is_initialize {
+                self.handshake_complete = true;
+            }
             let error_text = response
                 .get("error")
                 .or_else(|| response.get("message"))
@@ -260,6 +266,12 @@ impl ClaudeAdapter {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Claude 控制请求失败");
+            if is_initialize {
+                return vec![AgentEvent::ProcessExited {
+                    exit_code: None,
+                    stderr_summary: Some(format!("启动 Claude Code 会话失败：{error_text}")),
+                }];
+            }
             let reason = match pending {
                 Some(ClaudePendingRequest::SetModel) => format!("切换模型失败：{error_text}"),
                 Some(ClaudePendingRequest::SetPermissionMode) => {
@@ -284,6 +296,7 @@ impl ClaudeAdapter {
         let payload = response.get("response").cloned().unwrap_or(Value::Null);
         match pending {
             Some(ClaudePendingRequest::Initialize) => {
+                self.handshake_complete = true;
                 let models = Self::parse_models(&payload);
                 if !models.is_empty() {
                     self.models = models;
@@ -384,6 +397,10 @@ impl ClaudeAdapter {
 impl ProtocolCodec for ClaudeAdapter {
     fn kind(&self) -> AgentKind {
         AgentKind::Claude
+    }
+
+    fn handshake_complete(&self) -> bool {
+        self.handshake_complete
     }
 
     fn build_spawn_args(&self, cmd: &AgentCommand) -> AppResult<(String, Vec<String>)> {
@@ -628,6 +645,7 @@ impl ProtocolCodec for ClaudeAdapter {
                 ultracode,
                 ..
             } => {
+                self.handshake_complete = false;
                 let mut frames = vec![self.control_request_frame(
                     ClaudePendingRequest::Initialize,
                     json!({ "subtype": "initialize" }),
@@ -850,20 +868,30 @@ impl ProtocolCodec for ClaudeAdapter {
             "control_request" => self.parse_control_request(&val, trimmed),
             "control_response" => self.parse_control_response(&val, trimmed),
             "result" => {
-                let mut out = Vec::new();
+                self.saw_stream_text_delta = false;
                 if val.get("is_error").and_then(Value::as_bool) == Some(true) {
-                    if let Some(err_text) = val
+                    let reason = val
                         .get("result")
                         .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        out.push(AgentEvent::ProtocolWarning {
-                            reason: err_text.to_owned(),
-                            raw_snippet: trimmed.chars().take(256).collect(),
-                        });
-                    }
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            val.get("errors")
+                                .and_then(Value::as_array)
+                                .and_then(|errors| {
+                                    errors.iter().find_map(|item| {
+                                        item.as_str()
+                                            .map(str::trim)
+                                            .filter(|text| !text.is_empty())
+                                            .map(str::to_owned)
+                                    })
+                                })
+                        })
+                        .unwrap_or_else(|| "Claude 回合失败".to_owned());
+                    return vec![AgentEvent::TurnFailed { reason }];
                 }
-                self.saw_stream_text_delta = false;
+                let mut out = Vec::new();
                 let parsed_model_usage = val
                     .get("modelUsage")
                     .map(parse_model_usage_map)
@@ -1185,6 +1213,64 @@ mod tests {
         assert_eq!(flags["request"]["settings"]["fastMode"], true);
         assert_eq!(flags["request"]["settings"]["ultracode"], false);
         assert_ne!(init["request_id"], flags["request_id"]);
+    }
+
+    #[test]
+    fn claude_handshake_complete_tracks_initialize_response() {
+        let mut adapter = ClaudeAdapter::new();
+        let frames = adapter
+            .encode_command(&AgentCommand::StartSession {
+                session_id: SessionId::from_raw("s1"),
+                cwd: PathBuf::from("E:\\repo"),
+                executable: "claude".to_owned(),
+                model: None,
+                permission_mode: PermissionMode::Manual,
+                extra_args: vec![],
+                resume_external_id: None,
+                fork_session: false,
+                effort: None,
+                fast_mode: None,
+                ultracode: None,
+            })
+            .expect("encode start");
+        assert!(!adapter.handshake_complete());
+        let init: Value = serde_json::from_str(&frames[0]).expect("init json");
+        let request_id = init["request_id"].as_str().expect("request id");
+        let _ = adapter.parse_line(&format!(
+            r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"{request_id}","response":{{"model":"sonnet"}}}}}}"#
+        ));
+        assert!(adapter.handshake_complete());
+    }
+
+    #[test]
+    fn claude_initialize_error_reports_startup_failure() {
+        let mut adapter = ClaudeAdapter::new();
+        let frames = adapter
+            .encode_command(&AgentCommand::StartSession {
+                session_id: SessionId::from_raw("s1"),
+                cwd: PathBuf::from("E:\\repo"),
+                executable: "claude".to_owned(),
+                model: None,
+                permission_mode: PermissionMode::Manual,
+                extra_args: vec![],
+                resume_external_id: None,
+                fork_session: false,
+                effort: None,
+                fast_mode: None,
+                ultracode: None,
+            })
+            .expect("encode start");
+        let init: Value = serde_json::from_str(&frames[0]).expect("init json");
+        let request_id = init["request_id"].as_str().expect("request id");
+        let events = adapter.parse_line(&format!(
+            r#"{{"type":"control_response","response":{{"subtype":"error","request_id":"{request_id}","error":"bad init"}}}}"#
+        ));
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::ProcessExited { stderr_summary: Some(reason), .. }]
+                if reason.contains("启动 Claude Code 会话失败") && reason.contains("bad init")
+        ));
+        assert!(adapter.handshake_complete());
     }
 
     #[test]
@@ -1533,15 +1619,19 @@ mod tests {
             [AgentEvent::MessageDelta { text }] if text == "直接回复"
         ));
 
-        // result.is_error 保留可读错误信息并结束回合
+        // result.is_error 转为 TurnFailed 并保留可读错误信息
         let err_evs =
             adapter.parse_line(r#"{"type":"result","is_error":true,"result":"Not logged in"}"#);
-        assert_eq!(err_evs.len(), 2);
+        assert_eq!(err_evs.len(), 1);
         assert!(matches!(
             &err_evs[0],
-            AgentEvent::ProtocolWarning { reason, .. } if reason == "Not logged in"
+            AgentEvent::TurnFailed { reason } if reason == "Not logged in"
         ));
-        assert!(matches!(&err_evs[1], AgentEvent::TurnCompleted { .. }));
+        let fallback = adapter.parse_line(r#"{"type":"result","is_error":true}"#);
+        assert!(matches!(
+            fallback.as_slice(),
+            [AgentEvent::TurnFailed { reason }] if reason == "Claude 回合失败"
+        ));
     }
 
     #[test]

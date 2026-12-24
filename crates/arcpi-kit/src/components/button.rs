@@ -230,6 +230,39 @@ pub fn icon_button(
     quiet: bool,
     palette: &FmPalette,
 ) -> Stateful<Div> {
+    icon_button_with_label(
+        id,
+        glyph,
+        icon_aria_label(glyph),
+        size,
+        selected,
+        quiet,
+        palette,
+    )
+}
+
+/// 带显式无障碍标签的纯图标按钮（用于“关闭标签页”等需要场景化名称的按钮）。
+pub fn icon_button_labeled(
+    id: impl Into<SharedString>,
+    glyph: LucideIcon,
+    label: impl Into<SharedString>,
+    size: IconButtonSize,
+    selected: bool,
+    quiet: bool,
+    palette: &FmPalette,
+) -> Stateful<Div> {
+    icon_button_with_label(id, glyph, label, size, selected, quiet, palette)
+}
+
+fn icon_button_with_label(
+    id: impl Into<SharedString>,
+    glyph: LucideIcon,
+    label: impl Into<SharedString>,
+    size: IconButtonSize,
+    selected: bool,
+    quiet: bool,
+    palette: &FmPalette,
+) -> Stateful<Div> {
     let (side, radius, icon_sz) = size.metrics();
     let fg = if selected {
         palette.text()
@@ -245,11 +278,12 @@ pub fn icon_button(
     let text_hi = palette.text();
 
     let icon_fg = glyph.semantic_tint(palette).unwrap_or(fg);
+    let aria_label: SharedString = label.into();
 
     div()
         .id(id.into())
         .role(gpui::Role::Button)
-        .aria_label(icon_aria_label(glyph))
+        .aria_label(aria_label)
         .aria_selected(selected)
         .size(px(side))
         .rounded(px(radius))

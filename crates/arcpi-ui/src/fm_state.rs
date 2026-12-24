@@ -9,8 +9,9 @@ use arcpi_contract::{
 use arcpi_core::{AgentProfileRecord, AppCore};
 
 pub use crate::fm_files::{
-    format_file_size, read_local_dir, read_text_preview, AuxiliaryPanel, GroupMode, LocalDirEntry,
-    MockEntry, RightPanelMode, RightPanelState, RightPanelTab, SortDir, SortField, ViewMode,
+    format_file_size, read_local_dir, read_local_dir_limited, read_text_preview, AuxiliaryPanel,
+    FileSortField, GroupMode, LocalDirEntry, MockEntry, RightPanelMode, RightPanelState,
+    RightPanelTab, SortDir, SortField, ViewMode,
 };
 use crate::fm_files::{real_entries_for_path, recursive_search_entries};
 use crate::fm_mock::{default_host_projects, same_host_path};
@@ -40,14 +41,12 @@ impl SidebarSectionId {
         }
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct SidebarSectionConfig {
     pub id: SidebarSectionId,
     pub visible: bool,
     pub expanded: bool,
 }
-
 #[derive(Debug, Clone)]
 pub struct FolderPrefs {
     pub view: ViewMode,
@@ -57,6 +56,9 @@ pub struct FolderPrefs {
     pub show_modified_col: bool,
     pub show_kind_col: bool,
     pub show_size_col: bool,
+    pub modified_col_w: f32,
+    pub kind_col_w: f32,
+    pub size_col_w: f32,
 }
 impl Default for FolderPrefs {
     fn default() -> Self {
@@ -68,10 +70,20 @@ impl Default for FolderPrefs {
             show_modified_col: true,
             show_kind_col: true,
             show_size_col: true,
+            modified_col_w: 140.0,
+            kind_col_w: 130.0,
+            size_col_w: 88.0,
         }
     }
 }
 
+/// 工作区目录的异步加载/错误/截断状态。
+#[derive(Debug, Clone, Default)]
+pub struct DirUiState {
+    pub loading: bool,
+    pub error: Option<String>,
+    pub truncated: bool,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TabStripPlace {
     /// 标签栏在标题栏下方独立成一行。
@@ -97,7 +109,6 @@ impl TabStripPlace {
         }
     }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TabKind {
     #[default]
@@ -105,7 +116,6 @@ pub enum TabKind {
     NewChat,
     Settings,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ApprovalMode {
     /// 默认手动审批（遵守 P8：严禁默认跳过审批）。
@@ -192,7 +202,6 @@ impl ApprovalMode {
 pub fn permission_mode_label(mode: PermissionMode) -> &'static str {
     ApprovalMode::from_permission(mode).label()
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EffortLevel {
     Low,
@@ -236,7 +245,6 @@ impl EffortLevel {
         }
     }
 }
-
 #[derive(Debug, Clone, Copy)]
 pub struct ModelPreset {
     pub agent: &'static str,
@@ -246,13 +254,11 @@ pub struct ModelPreset {
     pub quality: u8,
     pub cost: u8,
 }
-
 pub const AGENT_TABS: [(&str, &str); 3] = [
     ("Claude", "Claude Code"),
     ("Codex", "Codex CLI"),
     ("Pi", "Pi Agent"),
 ];
-
 pub const MODEL_PRESETS: [ModelPreset; 7] = [
     ModelPreset {
         agent: "Claude",
@@ -311,7 +317,6 @@ pub const MODEL_PRESETS: [ModelPreset; 7] = [
         cost: 4,
     },
 ];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TraceKind {
     Thought,
@@ -323,7 +328,6 @@ pub enum TraceKind {
     WebFetch,
     Subagent,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TraceStatus {
     #[default]
@@ -332,14 +336,12 @@ pub enum TraceStatus {
     Failed,
     Cancelled,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffLineKind {
     Context,
     Removed,
     Added,
 }
-
 #[derive(Debug, Clone)]
 pub struct TraceStep {
     pub id: u64,
@@ -417,7 +419,6 @@ impl TraceStep {
         }
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct TraceGroup {
     pub id: u64,
@@ -455,7 +456,6 @@ impl FileChangeSet {
         self.files.iter().map(|f| f.deletions).sum()
     }
 }
-
 #[derive(Debug, Clone)]
 pub enum ChatMessageItem {
     User {
@@ -470,7 +470,6 @@ pub enum ChatMessageItem {
         changes: Option<FileChangeSet>,
     },
 }
-
 #[derive(Debug, Clone)]
 pub struct NavCheckpoint {
     pub label: String,
@@ -490,7 +489,6 @@ pub enum LivePhase {
     /// 正在流式输出正文回复
     Replying,
 }
-
 impl LivePhase {
     pub fn label(self) -> &'static str {
         match self {
@@ -501,7 +499,6 @@ impl LivePhase {
         }
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct PendingApproval {
     pub external_request_id: String,
@@ -581,7 +578,6 @@ pub struct SessionTelemetry {
     pub recent_requests: Vec<arcpi_contract::RequestMetric>,
     pub requests_drawer_open: bool,
 }
-
 impl SessionTelemetry {
     /// 用本地 `.jsonl` 会话日志回填历史计量与请求明细（保留已有的实时 `speed_readings`）。
     pub fn hydrate_from_transcript(&mut self, src: &arcpi_contract::TranscriptTelemetry) {
@@ -670,7 +666,6 @@ pub fn format_compact_tokens(n: u64) -> String {
         n.to_string()
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct ChatThread {
     /// 会话所属 Agent 的展示名（Claude Code / Codex / Pi），用于进程与事件文案。
@@ -706,6 +701,8 @@ pub struct ChatThread {
     pub live_status_hint: String,
     pub stream_started_at: Option<Instant>,
     pub external_session_id: Option<String>,
+    /// 本次启动使用 resume_external_id 且尚未收到 SessionStarted（用于识别恢复点失效）。
+    pub pending_resume: bool,
     pub pending_approvals: Vec<PendingApproval>,
     pub queued_prompts: Vec<crate::prompt_queue::QueuedPrompt>,
     pub last_error: Option<String>,
@@ -730,7 +727,6 @@ pub struct ChatThread {
     pub claude_code_version: Option<String>,
     pub telemetry: SessionTelemetry,
 }
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionLaunchSnapshot {
     pub profile_id: Option<ProfileId>,
@@ -741,7 +737,6 @@ pub struct SessionLaunchSnapshot {
     pub ultracode: Option<bool>,
     pub fork_session: bool,
 }
-
 impl ChatThread {
     pub fn touch_view(&mut self) {
         self.view_revision = self.view_revision.wrapping_add(1);
@@ -1041,6 +1036,7 @@ impl ChatThread {
             live_status_hint: String::new(),
             stream_started_at: None,
             external_session_id: None,
+            pending_resume: false,
             pending_approvals: Vec::new(),
             queued_prompts: Vec::new(),
             last_error: None,
@@ -1099,6 +1095,7 @@ impl ChatThread {
             live_status_hint: "初始化本地进程与工具环境".to_owned(),
             stream_started_at: Some(Instant::now()),
             external_session_id: None,
+            pending_resume: false,
             pending_approvals: Vec::new(),
             queued_prompts: Vec::new(),
             last_error: None,
@@ -1198,7 +1195,6 @@ impl ChatThread {
         }
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct NewChatDraft {
     pub input: TextFieldState,
@@ -1218,7 +1214,6 @@ pub struct NewChatDraft {
     pub fast_mode: bool,
     pub ultracode: bool,
 }
-
 impl Default for NewChatDraft {
     fn default() -> Self {
         Self {
@@ -1239,7 +1234,6 @@ impl Default for NewChatDraft {
         }
     }
 }
-
 impl NewChatDraft {
     pub fn model_button_label(&self) -> String {
         if self.model_name == "default" {
@@ -1260,7 +1254,6 @@ impl NewChatDraft {
             .unwrap_or("CLI 实时模型")
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct PaneTab {
     pub id: u64,
@@ -1273,7 +1266,6 @@ pub struct PaneTab {
     /// 对话线程键：真实 Claude 会话使用 `SessionId` 字符串避免同名标题碰撞；Mock/文件标签回退 `path`。
     pub thread_key: Option<String>,
 }
-
 impl PaneTab {
     pub fn new(id: u64, path: impl Into<String>) -> Self {
         let p = path.into();
@@ -1422,7 +1414,6 @@ impl PaneTab {
         false
     }
 }
-
 pub fn parent_of(path: &str) -> Option<String> {
     let trimmed = path.trim_end_matches('\\');
     if !trimmed.contains('\\') {
@@ -1435,7 +1426,6 @@ pub fn parent_of(path: &str) -> Option<String> {
         Some(parent.to_owned())
     }
 }
-
 #[derive(Debug, Clone)]
 pub enum UndoAction {
     RestoreArchivedProject {
@@ -1453,7 +1443,6 @@ pub enum UndoAction {
         session: ProjectSession,
     },
 }
-
 #[derive(Debug, Clone)]
 pub struct OperationLog {
     pub id: u64,
@@ -1461,13 +1450,11 @@ pub struct OperationLog {
     pub detail: String,
     pub timestamp: String,
 }
-
 #[derive(Debug, Clone)]
 pub struct ToastNotice {
     pub message: String,
     pub can_undo: bool,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteTarget {
     Navigate(String),
@@ -1475,20 +1462,17 @@ pub enum PaletteTarget {
     OpenSession { project_id: u64, session_id: u64 },
     NewChatInProject { project_id: u64 },
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaletteCandidate {
     pub label: String,
     pub hint: &'static str,
     pub target: PaletteTarget,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostKind {
     ThisPc,
     Wsl,
 }
-
 impl HostKind {
     /// 根据项目根路径推断宿主类型：本机 WSL UNC 路径归入 `Wsl`，其余归入 `ThisPc`。
     pub fn for_project_path(path: &str) -> Self {
@@ -1513,14 +1497,12 @@ impl HostKind {
         }
     }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProjectSortMode {
     Recent,
     #[default]
     Manual,
 }
-
 impl ProjectSortMode {
     pub fn label(self) -> &'static str {
         match self {
@@ -1529,7 +1511,6 @@ impl ProjectSortMode {
         }
     }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SessionSortMode {
     #[default]
@@ -1538,7 +1519,6 @@ pub enum SessionSortMode {
     Name,
     Custom,
 }
-
 impl SessionSortMode {
     pub const ALL: [Self; 4] = [
         Self::RecentActive,
@@ -1556,7 +1536,6 @@ impl SessionSortMode {
         }
     }
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSession {
     pub id: u64,
@@ -1569,7 +1548,6 @@ pub struct ProjectSession {
     /// 对应 SQLite `sessions.id`；`None` 表示仅存在于 UI Mock 数据。
     pub db_session_id: Option<SessionId>,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostProject {
     pub id: u64,
@@ -1587,7 +1565,6 @@ pub struct HostProject {
     pub db_space_id: Option<SpaceId>,
     pub sessions: Vec<ProjectSession>,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsCategory {
     #[default]
@@ -1610,7 +1587,6 @@ pub enum SettingsCategory {
     Updates,
     About,
 }
-
 impl SettingsCategory {
     pub const GROUPS: [&'static [Self]; 3] = [
         &[
@@ -1668,7 +1644,7 @@ impl SettingsCategory {
             Self::Shortcuts => "快捷键 键位 ctrl",
             Self::Account => "账号 登录 同步",
             Self::Browser => "浏览器 链接 预览",
-            Self::Remote => "远程控制 wsl ssh 主机",
+            Self::Remote => "远程控制 安卓 android 配对 手机 remote wsl ssh 主机",
             Self::Agents => "智能体 claude codex pi cli",
             Self::ModelApi => "模型 api key 端点",
             Self::Memory => "记忆 上下文 知识",
@@ -1686,7 +1662,6 @@ impl SettingsCategory {
         Self::GROUPS.into_iter().flatten().copied().collect()
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct SettingsState {
     pub active: SettingsCategory,
@@ -1702,6 +1677,12 @@ pub struct SettingsState {
     pub notify_on_complete: bool,
     pub browser_open_external: bool,
     pub remote_wsl_auto_detect: bool,
+    /// 是否启用 Android 远程访问（持久化偏好；启动时按此尝试启动远程服务）。
+    pub remote_enabled: bool,
+    /// 是否允许远程服务监听局域网/虚拟网卡地址（默认仅 127.0.0.1）。
+    pub remote_allow_lan: bool,
+    /// 远程访问服务/配对/设备的瞬态展示状态（不持久化）。
+    pub remote: crate::remote_ui::RemoteAccessUiState,
     pub remember_memory_across_sessions: bool,
     pub auto_check_updates: bool,
     pub reduce_motion: bool,
@@ -1722,7 +1703,6 @@ pub struct SettingsState {
     /// 最近一次点击复制的控件 ID 与时间，用于 1.5s 对勾态反馈（瞬态）。
     pub copied_feedback: Option<(String, Instant)>,
 }
-
 impl Default for SettingsState {
     fn default() -> Self {
         Self {
@@ -1739,6 +1719,9 @@ impl Default for SettingsState {
             notify_on_complete: true,
             browser_open_external: true,
             remote_wsl_auto_detect: true,
+            remote_enabled: false,
+            remote_allow_lan: false,
+            remote: crate::remote_ui::RemoteAccessUiState::default(),
             remember_memory_across_sessions: true,
             auto_check_updates: true,
             reduce_motion: false,
@@ -1753,7 +1736,6 @@ impl Default for SettingsState {
         }
     }
 }
-
 impl SettingsState {
     pub fn matches_query(&self, cat: SettingsCategory) -> bool {
         let q = self.search.value.trim().to_lowercase();
@@ -1788,6 +1770,7 @@ pub enum MentionTarget {
 pub enum FmOverlay {
     SortMenu,
     ViewMenu,
+    WorkspaceMenu,
     SearchOptions,
     LayoutMenu,
     NewChatAttachMenu,
@@ -1800,7 +1783,26 @@ pub enum FmOverlay {
     ChatGitMenu,
     ChatSpeedMenu,
     ChatContextMenu,
+    ChatMoreMenu,
     RightPanelNewTabMenu,
+    RightPanelTabMenu {
+        idx: usize,
+    },
+    RightPanelTabListMenu,
+    RightPanelFileMenu {
+        path: String,
+        name: String,
+        is_dir: bool,
+    },
+    RightPanelFilesMenu {
+        tab_id: u64,
+    },
+    RightPanelTerminalShellMenu {
+        tab_id: u64,
+    },
+    RightPanelTerminalMenu {
+        tab_id: u64,
+    },
     HostSortMenu {
         host: HostKind,
     },
@@ -1857,6 +1859,14 @@ pub enum FmOverlay {
     ForwardToSessionMenu {
         text: String,
     },
+    ApprovalTextInput {
+        tab_key: String,
+        approval_id: String,
+        question_idx: usize,
+        title: String,
+        secret: bool,
+        input: TextFieldState,
+    },
     ShortcutsHelp,
 }
 
@@ -1912,6 +1922,8 @@ pub struct FmState {
     pub maximized_pane: Option<u64>,
     pub dual_pane_enabled: bool,
     pub secondary_path: String,
+    pub secondary_history: Vec<String>,
+    pub secondary_history_idx: usize,
     pub secondary_selected: Option<String>,
     pub focused_secondary: bool,
     pub aux_panel: AuxiliaryPanel,
@@ -1947,6 +1959,9 @@ pub struct FmState {
     /// 分屏/会话切换时按会话线程键保存的输入草稿。
     pub chat_drafts: HashMap<String, TextFieldState>,
     dir_cache: Rc<RefCell<HashMap<String, CachedDir>>>,
+    pub dir_ui: RefCell<HashMap<String, DirUiState>>,
+    pub search_cache: RefCell<HashMap<String, (String, Vec<MockEntry>)>>,
+    pub search_pending: RefCell<HashSet<String>>,
     pub new_folder_counter: usize,
     /// 从 SQLite `agent_profiles` 恢复的真实 Agent 模板。
     pub profiles: Vec<AgentProfileRecord>,
@@ -1962,6 +1977,8 @@ pub struct FmState {
     pub telemetry_snapshots: HashMap<String, SessionTelemetry>,
     /// 会话内切换 Agent 后待继承的上一 Agent 显示名（线程键 -> 来源 Agent），下一次发送时注入交接上下文。
     pub pending_agent_handoff: HashMap<String, String>,
+    /// 审批自由文本/密钥输入回答：approval_id -> (question_idx -> answer)。
+    pub approval_text_answers: HashMap<String, HashMap<usize, String>>,
     /// 模型弹窗键盘导航高亮索引（`↑↓` 移动，`Enter` 选择）。
     pub model_menu_highlight: Option<usize>,
     /// 模型弹窗搜索筛选关键字。

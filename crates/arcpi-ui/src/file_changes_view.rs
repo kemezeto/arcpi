@@ -1,6 +1,6 @@
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context, Rgba, SharedString};
 
-use crate::components::{animated_chevron, icon};
+use crate::components::{animated_chevron, badge, icon, BadgeTone};
 use crate::fm_state::{ChangedFileEntry, DiffLineKind, FileChangeSet, ToastNotice};
 use crate::icons::LucideIcon;
 use crate::shell::ArcPiShell;
@@ -85,42 +85,14 @@ fn file_chip_style(path: &str, palette: &FmPalette) -> (&'static str, Rgba, Rgba
 }
 
 fn diff_stat_pills(add: usize, del: usize, palette: &FmPalette) -> impl IntoElement {
-    let add_fg = if palette.is_dark {
-        rgb(0x4ade80)
-    } else {
-        rgb(0x15803d)
-    };
-    let del_fg = if palette.is_dark {
-        rgb(0xf87171)
-    } else {
-        rgb(0xb91c1c)
-    };
     div()
         .ui_font()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(S_4))
-        .text_size(px(FS_12))
-        .font_weight(FW_STRONG)
-        .child(
-            div()
-                .px(px(5.0))
-                .py(px(1.0))
-                .rounded(px(R_4))
-                .bg(rgba(0x22c55e1c))
-                .text_color(add_fg)
-                .child(format!("+{add}")),
-        )
-        .child(
-            div()
-                .px(px(5.0))
-                .py(px(1.0))
-                .rounded(px(R_4))
-                .bg(rgba(0xef44441c))
-                .text_color(del_fg)
-                .child(format!("-{del}")),
-        )
+        .child(badge(format!("+{add}"), BadgeTone::Success, palette))
+        .child(badge(format!("-{del}"), BadgeTone::Danger, palette))
 }
 
 fn render_diff_drawer(

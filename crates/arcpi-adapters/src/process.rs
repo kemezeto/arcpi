@@ -5,10 +5,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// 启动握手超时时间：超时后终止进程并上报原因。
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// 在 Windows 上解析 npm 包装的 `claude.cmd` 同级原生 `claude.exe`，避免 `cmd.exe` 黑框与参数转义。
 pub fn resolve_windows_claude_exe_in_dir(dir: &Path) -> Option<String> {
@@ -150,7 +153,29 @@ pub struct ProcessSession {
     stderr_buf: Arc<Mutex<String>>,
     stdout_closed: Arc<AtomicBool>,
     exit_emitted: bool,
-    is_wsl: bool,
+    /// 已观察到的子进程退出码（`None` 在外层表示尚未观察，`Some(None)` 表示无可读退出码）。
+    exit_status: Option<Option<i32>>,
+    spawned_at: Instant,
+    handshake_timeout: Duration,
+    handshake_timeout_emitted: bool,
+}
+
+/// 按字节读行并做 lossy UTF-8 解码；单行非法字节不会中止后续行读取。
+fn read_lossy_lines<R: BufRead, F: FnMut(&str)>(mut reader: R, mut on_line: F) {
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let raw = String::from_utf8_lossy(&buf);
+                let line = raw.trim_end_matches(['\r', '\n']);
+                if !line.is_empty() {
+                    on_line(line);
+                }
+            }
+        }
+    }
 }
 
 impl ProcessSession {
@@ -181,7 +206,6 @@ impl ProcessSession {
         let kind = codec.kind();
         let (raw_exec, args) = codec.build_spawn_args(start_cmd)?;
         let spawn_env = codec.spawn_env();
-        let is_wsl = wsl_target.is_some();
         let (executable, mut command) = if let Some((distro, posix_cwd)) = wsl_target {
             let default_bin = match kind {
                 AgentKind::Claude => "claude",
@@ -249,15 +273,14 @@ impl ProcessSession {
         let stderr_handle = if let Some(err_stream) = stderr {
             let err_target = Arc::clone(&stderr_buf);
             Some(thread::spawn(move || {
-                let reader = BufReader::new(err_stream);
-                for line in reader.lines().map_while(Result::ok) {
+                read_lossy_lines(BufReader::new(err_stream), |line| {
                     if let Ok(mut buf) = err_target.lock() {
                         if buf.len() < 2048 {
-                            buf.push_str(&line);
+                            buf.push_str(line);
                             buf.push('\n');
                         }
                     }
-                }
+                });
             }))
         } else {
             None
@@ -265,16 +288,15 @@ impl ProcessSession {
 
         let stdout_closed_reader = Arc::clone(&stdout_closed);
         thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
+            read_lossy_lines(BufReader::new(stdout), |line| {
                 let events = match reader_codec.lock() {
-                    Ok(mut c) => c.parse_line(&line),
-                    Err(_) => break,
+                    Ok(mut c) => c.parse_line(line),
+                    Err(_) => return,
                 };
                 for event in events {
                     send_event(&tx, &reader_sid, event);
                 }
-            }
+            });
             if let Some(handle) = stderr_handle {
                 let _ = handle.join();
             }
@@ -291,7 +313,10 @@ impl ProcessSession {
             stderr_buf,
             stdout_closed,
             exit_emitted: false,
-            is_wsl,
+            exit_status: None,
+            spawned_at: Instant::now(),
+            handshake_timeout: HANDSHAKE_TIMEOUT,
+            handshake_timeout_emitted: false,
         };
 
         // 对需要握手帧的协议（如 Codex app-server initialize）立即发送初始帧
@@ -322,40 +347,78 @@ impl ProcessSession {
                 tracing::warn!(error = %err.message, "flush pending adapter frame failed");
             }
         }
+        if !self.exit_emitted
+            && !self.handshake_timeout_emitted
+            && self.spawned_at.elapsed() >= self.handshake_timeout
+        {
+            let complete = self
+                .codec
+                .lock()
+                .map(|codec| codec.handshake_complete())
+                .unwrap_or(true);
+            if !complete {
+                self.handshake_timeout_emitted = true;
+                self.terminate();
+                self.exit_emitted = true;
+                out.push(AgentEventEnvelope {
+                    session_id: self.session_id.clone(),
+                    received_at_ms: now_unix_ms(),
+                    event: AgentEvent::ProcessExited {
+                        exit_code: None,
+                        stderr_summary: Some(format!(
+                            "启动握手超时（{}s），已终止进程",
+                            self.handshake_timeout.as_secs()
+                        )),
+                    },
+                });
+                return out;
+            }
+        }
         if !self.exit_emitted && self.stdout_closed.load(Ordering::SeqCst) {
-            match self.child.try_wait() {
-                Ok(Some(status)) => {
-                    let stderr_summary = self
-                        .stderr_buf
-                        .lock()
-                        .ok()
-                        .map(|s| s.trim().to_owned())
-                        .filter(|s| !s.is_empty());
-                    out.push(AgentEventEnvelope {
-                        session_id: self.session_id.clone(),
-                        received_at_ms: now_unix_ms(),
-                        event: AgentEvent::ProcessExited {
-                            exit_code: status.code(),
-                            stderr_summary,
-                        },
-                    });
-                    self.exit_emitted = true;
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    out.push(AgentEventEnvelope {
-                        session_id: self.session_id.clone(),
-                        received_at_ms: now_unix_ms(),
-                        event: AgentEvent::ProcessExited {
-                            exit_code: None,
-                            stderr_summary: None,
-                        },
-                    });
-                    self.exit_emitted = true;
-                }
+            if self.exit_status.is_none() {
+                self.exit_status = match self.child.try_wait() {
+                    Ok(Some(status)) => Some(status.code()),
+                    Ok(None) => None,
+                    Err(_) => Some(None),
+                };
+            }
+            if let Some(exit_code) = self.exit_status {
+                let stderr_summary = self
+                    .stderr_buf
+                    .lock()
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                out.push(AgentEventEnvelope {
+                    session_id: self.session_id.clone(),
+                    received_at_ms: now_unix_ms(),
+                    event: AgentEvent::ProcessExited {
+                        exit_code,
+                        stderr_summary,
+                    },
+                });
+                self.exit_emitted = true;
             }
         }
         out
+    }
+
+    /// 进程是否仍在运行；同时缓存观察到的退出码，供后续 `ProcessExited` 事件复用。
+    pub fn is_running(&mut self) -> bool {
+        if self.exit_emitted || self.exit_status.is_some() {
+            return false;
+        }
+        match self.child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(status)) => {
+                self.exit_status = Some(status.code());
+                false
+            }
+            Err(_) => {
+                self.exit_status = Some(None);
+                false
+            }
+        }
     }
 
     pub fn session_id(&self) -> &SessionId {
@@ -363,12 +426,7 @@ impl ProcessSession {
     }
 
     pub fn terminate(&mut self) {
-        if self.is_wsl {
-            crate::wsl::kill_process_tree(&mut self.child);
-        } else {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        crate::wsl::kill_process_tree(&mut self.child);
     }
 
     fn write_frame(&mut self, frame: &str) -> AppResult<()> {
@@ -554,5 +612,154 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(exit_code, Some(Some(3)));
+    }
+
+    #[test]
+    fn is_running_caches_exit_and_process_exited_still_reports_code() {
+        let cwd = std::env::current_dir().expect("cwd");
+        let session_id = SessionId::new_v7();
+        let start_cmd = AgentCommand::StartSession {
+            session_id: session_id.clone(),
+            cwd,
+            executable: "ignored".to_owned(),
+            model: None,
+            permission_mode: arcpi_contract::PermissionMode::Manual,
+            extra_args: Vec::new(),
+            resume_external_id: None,
+            fork_session: false,
+            effort: None,
+            fast_mode: None,
+            ultracode: None,
+        };
+        let mut session = ProcessSession::spawn(session_id, Box::new(ExitCodeCodec), &start_cmd)
+            .expect("spawn short-lived process");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && session.is_running() {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!session.is_running(), "process should have exited");
+
+        let mut exit_code = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            for envelope in session.try_recv_events() {
+                if let AgentEvent::ProcessExited {
+                    exit_code: code, ..
+                } = envelope.event
+                {
+                    exit_code = Some(code);
+                }
+            }
+            if exit_code.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(exit_code, Some(Some(3)));
+    }
+
+    #[test]
+    fn lossy_line_reader_continues_past_invalid_utf8() {
+        let bytes = b"\xff\xfe bad\n{\"ok\":true}\n\nlast";
+        let mut lines = Vec::new();
+        read_lossy_lines(std::io::Cursor::new(&bytes[..]), |line| {
+            lines.push(line.to_owned());
+        });
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].contains("bad"));
+        assert_eq!(lines[1], "{\"ok\":true}");
+        assert_eq!(lines[2], "last");
+    }
+
+    struct NeverHandshakeCodec;
+
+    impl ProtocolCodec for NeverHandshakeCodec {
+        fn kind(&self) -> AgentKind {
+            AgentKind::Claude
+        }
+
+        fn build_spawn_args(&self, _cmd: &AgentCommand) -> AppResult<(String, Vec<String>)> {
+            #[cfg(windows)]
+            {
+                Ok((
+                    "cmd".to_owned(),
+                    vec![
+                        "/C".to_owned(),
+                        "ping".to_owned(),
+                        "-n".to_owned(),
+                        "30".to_owned(),
+                        "127.0.0.1".to_owned(),
+                    ],
+                ))
+            }
+            #[cfg(not(windows))]
+            {
+                Ok((
+                    "sh".to_owned(),
+                    vec!["-c".to_owned(), "sleep 30".to_owned()],
+                ))
+            }
+        }
+
+        fn encode_command(&mut self, _cmd: &AgentCommand) -> AppResult<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        fn parse_line(&mut self, _line: &str) -> Vec<AgentEvent> {
+            Vec::new()
+        }
+
+        fn handshake_complete(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn handshake_timeout_terminates_stuck_process() {
+        let cwd = std::env::current_dir().expect("cwd");
+        let session_id = SessionId::new_v7();
+        let start_cmd = AgentCommand::StartSession {
+            session_id: session_id.clone(),
+            cwd,
+            executable: "ignored".to_owned(),
+            model: None,
+            permission_mode: arcpi_contract::PermissionMode::Manual,
+            extra_args: Vec::new(),
+            resume_external_id: None,
+            fork_session: false,
+            effort: None,
+            fast_mode: None,
+            ultracode: None,
+        };
+        let mut session =
+            ProcessSession::spawn(session_id, Box::new(NeverHandshakeCodec), &start_cmd)
+                .expect("spawn stuck process");
+        session.handshake_timeout = Duration::from_millis(120);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut timeout_reason = None;
+        while Instant::now() < deadline {
+            for envelope in session.try_recv_events() {
+                if let AgentEvent::ProcessExited {
+                    stderr_summary: Some(reason),
+                    ..
+                } = envelope.event
+                {
+                    if reason.contains("握手超时") {
+                        timeout_reason = Some(reason);
+                    }
+                }
+            }
+            if timeout_reason.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            timeout_reason.is_some(),
+            "expected handshake timeout reason"
+        );
+        assert!(!session.is_running());
     }
 }

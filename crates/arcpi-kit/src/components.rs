@@ -1,4 +1,4 @@
-//! `arcpi-kit` 通用 UI 组件（按职责拆分为 `button`、`control`、`surface`、`feedback`、`model_picker`（模型切换弹窗组件）、`telemetry_popovers`）。
+//! `arcpi-kit` 通用 UI 组件（按职责拆分为 `badge`、`button`、`control`、`empty_state`、`feedback`、`model_picker`、`skeleton`、`surface`、`telemetry_popovers`、`toast`）。
 
 use gpui::{
     canvas, div, point, prelude::*, px, Animation, AnimationExt as _, Div, PathBuilder, Rgba,
@@ -15,33 +15,44 @@ use crate::theme::{
     S_8,
 };
 
+mod badge;
 mod button;
 mod control;
+mod empty_state;
 mod feedback;
 mod model_picker;
+mod skeleton;
 mod surface;
 mod telemetry_popovers;
+mod toast;
+mod tooltip;
 
+pub use badge::{badge, badge_colors, badge_tinted, badge_with_icon, BadgeTone};
 pub use button::{
-    button, icon, icon_aria_label, icon_button, os_icon, tinted_icon, ButtonSize, ButtonVariant,
-    IconButtonSize,
+    button, icon, icon_aria_label, icon_button, icon_button_labeled, os_icon, tinted_icon,
+    ButtonSize, ButtonVariant, IconButtonSize,
 };
-pub use control::{keycap, segment_item, segmented_track, switch, switch_disabled};
+pub use control::{checkbox, keycap, segment_item, segmented_track, switch, switch_disabled};
+pub use empty_state::empty_state;
 pub use feedback::{
     animated_arc_spinner, animated_chevron, animated_dot_wave, animated_pulse_dot,
     animated_shimmer_bar, animated_typing_cursor, blinking_caret, check_mark,
-    circular_progress_ring, ring_arc_endpoint,
+    circular_progress_ring, clamp_progress, linear_progress, linear_progress_colored,
+    ring_arc_endpoint,
 };
 pub use model_picker::{
     model_rating_meter, model_switcher_card, model_switcher_notice_footer, model_switcher_rail_tab,
     model_switcher_row, model_switcher_settings_button, popover_badge, ModelChip, ModelRating,
     ModelSwitcherHeader, ModelSwitcherLayout, ModelSwitcherModel,
 };
+pub use skeleton::{skeleton, skeleton_opacity};
 pub use surface::{card, dialog_surface, menu_row, menu_surface, side_rule};
 pub use telemetry_popovers::{
     context_popover_card, normalized_avg_ratio, speed_popover_card, ContextPopoverProps,
     ContextSegment, SpeedPopoverProps,
 };
+pub use toast::{toast, toast_dot_color, ToastTone};
+pub use tooltip::tooltip_view;
 
 #[cfg(test)]
 mod tests {

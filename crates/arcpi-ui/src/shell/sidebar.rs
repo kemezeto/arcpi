@@ -707,6 +707,7 @@ impl ArcPiShell {
                         id: proj_id,
                         name: proj_name.clone(),
                     };
+                    let proj_tip = format!("{} · {}", proj_name, proj.path);
 
                     div()
                         .flex()
@@ -716,6 +717,9 @@ impl ArcPiShell {
                             div()
                                 .id(SharedString::from(format!("host-proj-{proj_id}")))
                                 .group(row_group.clone())
+                                .tooltip(move |_window, cx| {
+                                    crate::components::tooltip_view(cx, proj_tip.clone(), palette)
+                                })
                                 .relative()
                                 .child(Self::sidebar_probe_canvas(glide_probe_draw))
                                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -997,6 +1001,7 @@ impl ArcPiShell {
                                     agent: sess_agent_tab.clone(),
                                     db_session_id: sess_db_id_tab.clone(),
                                 };
+                                let sess_tip = format!("{} · {}", sess.title, sess.agent);
                                 let glide_key = format!("sidebar-sess-{proj_id}-{sess_id}");
                                 let glide_probe = self.sidebar_probe(&glide_key);
                                 let glide_probe_draw = glide_probe.clone();
@@ -1009,6 +1014,13 @@ impl ArcPiShell {
                                     .aria_label(sess.title.clone())
                                     .aria_selected(is_sess_active)
                                     .group(sess_group.clone())
+                                    .tooltip(move |_window, cx| {
+                                        crate::components::tooltip_view(
+                                            cx,
+                                            sess_tip.clone(),
+                                            palette,
+                                        )
+                                    })
                                     .relative()
                                     .child(Self::sidebar_probe_canvas(glide_probe_draw))
                                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {

@@ -9,8 +9,8 @@ ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
 
 | 编号 | 规则 | 自动检查手段 |
 | --- | --- | --- |
-| P1 | 目标平台仅 Windows x64，使用 Rust (`stable-x86_64-pc-windows-msvc`) + GPUI + SQLite (`rusqlite` bundled) | CI 构建目标 |
-| P2 | 严格保持单向依赖：`arcpi-app → (arcpi-ui → arcpi-core, arcpi-adapters) → arcpi-contract` | `checks/check-layering.ps1` |
+| P1 | 桌面宿主仅 Windows x64，使用 Rust (`stable-x86_64-pc-windows-msvc`) + GPUI + SQLite (`rusqlite` bundled)；Android 端为远程伴生客户端（Kotlin + Jetpack Compose），不在手机本地运行 Agent（ADR-019） | CI 构建目标 |
+| P2 | 严格保持单向依赖：`arcpi-app → (arcpi-ui → arcpi-host → arcpi-core, arcpi-adapters) → arcpi-contract`；`arcpi-remote` 仅依赖 `arcpi-contract`（ADR-019） | `checks/check-layering.ps1` |
 | P3 | `arcpi-ui` 禁止直接依赖 `arcpi-adapters` 或 `rusqlite`；禁止直接 spawn 子进程 | `checks/check-layering.ps1` |
 | P4 | `arcpi-adapters` 禁止直接依赖 `arcpi-core` 或 `rusqlite`；原始 CLI JSON 字段不得泄漏出适配器 crate | `checks/check-layering.ps1` + review |
 | P5 | `arcpi-contract` 禁止任何文件/网络/数据库/子进程 IO | `checks/check-layering.ps1` + review |
@@ -31,6 +31,10 @@ ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
 | `rusqlite` | `0.32.1` (`bundled`) | SQLite 单文件存储（ADR-002） |
 | `tracing` / `tracing-subscriber` | `0.1.45` / `0.3.24` | 结构化 JSON 日志 |
 | `gpui` / `gpui_platform` | `0.3.0` / `0.3.0` | Windows GPU 原生 UI 与平台后端（ADR-001）；SemVer 约束由 `Cargo.lock` 锁定 |
+| `snow` | `0.10.3` | Noise_IK / IKpsk1 端到端加密通道（ADR-019） |
+| `base64` | `0.22.1` | 配对载荷与公钥 URL-safe Base64 编码（ADR-019） |
+| `getrandom` | `0.3.4` | 配对密钥、短码与设备 ID 的 CSPRNG（ADR-019） |
+| `qrcode` | `0.14.1` | 配对链接二维码矩阵生成（ADR-019；关闭 image/svg 默认特性） |
 
 > 图标：Lucide 1.89.0 按需 SVG 已内嵌于 `assets/icons`（`arcpi-ui::icons`），未引入 `gpui-icons` crate。
 
@@ -42,3 +46,6 @@ ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
 | 2026-12-21 | 补充 T-001 锁定依赖版本表 | `Cargo.lock` 首次生成 |
 | 2026-12-22 | 依据 ADR-003 修订 P6 允许轻量本地 Git 分支集成 | 用户显式确认增加 Git 集成 |
 | 2026-12-22 | 对齐依赖表与 `Cargo.toml`/`Cargo.lock`，移除未使用的 `gpui-icons` 行 | 文档漂移修复（P2） |
+| 2026-12-24 | 依据 ADR-019 扩展 P1：增加 Android 远程伴生端边界与远程协议依赖（snow/base64/getrandom） | 用户确认安卓端对齐 Kettu 远程模式并授权 D6 |
+| 2026-12-24 | 依据 ADR-019 P1 增加 `arcpi-host` 分层：`arcpi-ui → arcpi-host → arcpi-core`；`arcpi-remote` 禁止依赖 host/core | 宿主编排下沉、远程 RPC 分发落地 |
+| 2026-12-24 | 依据 ADR-019 P1c 增加 `qrcode 0.14.1` 依赖（关闭 image/svg 特性） | 设置页展示配对链接二维码 |

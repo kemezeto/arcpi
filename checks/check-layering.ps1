@@ -9,23 +9,31 @@ $ErrorActionPreference = 'Stop'
 $rules = @(
   @{
     Crate = 'arcpi-contract'
-    Forbidden = @('arcpi-core', 'arcpi-adapters', 'arcpi-kit', 'arcpi-ui', 'arcpi-app', 'rusqlite', 'gpui', 'tokio')
+    Forbidden = @('arcpi-core', 'arcpi-adapters', 'arcpi-host', 'arcpi-kit', 'arcpi-remote', 'arcpi-ui', 'arcpi-app', 'rusqlite', 'gpui', 'tokio')
   },
   @{
     Crate = 'arcpi-core'
-    Forbidden = @('arcpi-adapters', 'arcpi-kit', 'arcpi-ui', 'arcpi-app', 'gpui')
+    Forbidden = @('arcpi-adapters', 'arcpi-host', 'arcpi-kit', 'arcpi-remote', 'arcpi-ui', 'arcpi-app', 'gpui')
   },
   @{
     Crate = 'arcpi-adapters'
-    Forbidden = @('arcpi-core', 'arcpi-kit', 'arcpi-ui', 'arcpi-app', 'rusqlite', 'gpui')
+    Forbidden = @('arcpi-core', 'arcpi-host', 'arcpi-kit', 'arcpi-remote', 'arcpi-ui', 'arcpi-app', 'rusqlite', 'gpui')
   },
   @{
     Crate = 'arcpi-kit'
-    Forbidden = @('arcpi-contract', 'arcpi-core', 'arcpi-adapters', 'arcpi-ui', 'arcpi-app', 'rusqlite', 'tokio')
+    Forbidden = @('arcpi-contract', 'arcpi-core', 'arcpi-adapters', 'arcpi-host', 'arcpi-remote', 'arcpi-ui', 'arcpi-app', 'rusqlite', 'tokio')
+  },
+  @{
+    Crate = 'arcpi-host'
+    Forbidden = @('arcpi-adapters', 'arcpi-kit', 'arcpi-remote', 'arcpi-ui', 'arcpi-app', 'rusqlite', 'gpui')
+  },
+  @{
+    Crate = 'arcpi-remote'
+    Forbidden = @('arcpi-core', 'arcpi-adapters', 'arcpi-host', 'arcpi-kit', 'arcpi-ui', 'arcpi-app', 'rusqlite', 'gpui')
   },
   @{
     Crate = 'arcpi-ui'
-    Forbidden = @('arcpi-adapters', 'arcpi-app', 'rusqlite')
+    Forbidden = @('arcpi-adapters', 'arcpi-remote', 'arcpi-app', 'rusqlite')
   }
 )
 

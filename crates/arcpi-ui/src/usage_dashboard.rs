@@ -4,11 +4,10 @@ use std::collections::BTreeMap;
 
 use gpui::{div, prelude::*, px, AnyElement};
 
-use crate::components::card;
+use crate::components::{card, empty_state, linear_progress_colored};
 use crate::fm_state::{ChatMessageItem, FmState};
-use crate::theme::{
-    FmPalette, FS_12, FS_13, FS_14, FS_20, FW_STRONG, R_FULL, S_12, S_16, S_4, S_6,
-};
+use crate::icons::LucideIcon;
+use crate::theme::{FmPalette, FS_12, FS_13, FS_14, FS_20, FW_STRONG, S_12, S_16, S_4, S_6};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentUsageRow {
@@ -174,12 +173,12 @@ pub fn render_usage_dashboard(fm: &FmState, palette: &FmPalette) -> AnyElement {
                         .child("按 Agent 统计"),
                 )
                 .when(snap.by_agent.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_size(px(FS_13))
-                            .text_color(palette.text_subtle())
-                            .child("暂无已统计的会话 Token 数据，完成一轮对话后自动汇总。"),
-                    )
+                    el.child(empty_state(
+                        Some(LucideIcon::ChartColumn),
+                        "暂无 Token 统计",
+                        Some("完成一轮对话后自动汇总。".into()),
+                        palette,
+                    ))
                 })
                 .children(snap.by_agent.into_iter().map(|row| {
                     let total = row.input_tokens + row.output_tokens;
@@ -213,21 +212,12 @@ pub fn render_usage_dashboard(fm: &FmState, palette: &FmPalette) -> AnyElement {
                                         )),
                                 ),
                         )
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(6.0))
-                                .rounded(px(R_FULL))
-                                .bg(palette.wash_strong())
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(gpui::relative(ratio))
-                                        .rounded(px(R_FULL))
-                                        .bg(bar_color),
-                                ),
-                        )
+                        .child(linear_progress_colored(
+                            ratio,
+                            6.0,
+                            palette.wash_strong(),
+                            bar_color,
+                        ))
                 })),
         )
         .child(

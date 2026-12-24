@@ -3,6 +3,17 @@
 use super::*;
 
 impl ArcPiShell {
+    fn view_mode_icon(mode: ViewMode) -> LucideIcon {
+        match mode {
+            ViewMode::Details => LucideIcon::List,
+            ViewMode::Compact => LucideIcon::TextAlignJustify,
+            ViewMode::Grid => LucideIcon::LayoutGrid,
+            ViewMode::Columns => LucideIcon::Columns3,
+            ViewMode::Tiles => LucideIcon::LayoutList,
+            ViewMode::Architecture => LucideIcon::WorkflowGraph,
+        }
+    }
+
     /// 左右 2~4 栏并排分屏舞台（最大化时仅渲染聚焦栏，其余栏保持比例待还原）。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_split_stage(
@@ -286,9 +297,10 @@ impl ArcPiShell {
                                     )),
                                 )
                                 .child(
-                                    icon_button(
+                                    icon_button_labeled(
                                         format!("pane-close-{tab_id}"),
                                         LucideIcon::X,
+                                        "关闭分栏",
                                         IconButtonSize::Small,
                                         false,
                                         true,
@@ -364,8 +376,7 @@ impl ArcPiShell {
         if show_right_panel {
             row = row
                 .child(self.render_right_splitter(splitter_w, right_panel_w, &palette, cx))
-                .child(render_right_panel(
-                    &self.fm,
+                .child(self.render_right_panel(
                     right_panel_w,
                     rp_fixed_inner_w,
                     crate::git_panel_ext::GitPanelView {
@@ -386,8 +397,34 @@ impl ArcPiShell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let entries_primary = self.fm.visible_entries_for(&self.fm.active_tab().path);
+        let query = self.fm.search_query.value.clone();
         let active_path = self.fm.active_tab().path.clone();
+        let primary_query = if self.fm.dual_pane_enabled && self.fm.focused_secondary {
+            ""
+        } else {
+            query.as_str()
+        };
+        let primary_entries = self.fm.visible_entries_for_display(
+            &active_path,
+            primary_query,
+            self.fm.search_include_subfolders,
+        );
+        let secondary_path = self.fm.secondary_path.clone();
+        let secondary_query = if self.fm.dual_pane_enabled && !self.fm.focused_secondary {
+            query.as_str()
+        } else {
+            ""
+        };
+        let secondary_entries = if self.fm.dual_pane_enabled {
+            self.fm.visible_entries_for_display(
+                &secondary_path,
+                secondary_query,
+                self.fm.search_include_subfolders,
+            )
+        } else {
+            Vec::new()
+        };
+        let _ = window;
 
         div()
             .flex_1()
@@ -401,7 +438,7 @@ impl ArcPiShell {
             .child(self.render_paper_pane(
                 "primary",
                 &active_path,
-                &entries_primary,
+                &primary_entries,
                 self.fm.active_tab().selected.as_deref(),
                 !self.fm.focused_secondary,
                 false,
@@ -410,11 +447,10 @@ impl ArcPiShell {
                 cx,
             ))
             .when(self.fm.dual_pane_enabled, |el| {
-                let sec_entries = self.fm.visible_entries_for(&self.fm.secondary_path);
                 el.child(self.render_paper_pane(
                     "secondary",
-                    &self.fm.secondary_path,
-                    &sec_entries,
+                    &secondary_path,
+                    &secondary_entries,
                     self.fm.secondary_selected.as_deref(),
                     self.fm.focused_secondary,
                     true,
@@ -428,9 +464,10 @@ impl ArcPiShell {
                 el.child(render_preview_panel(sel.as_ref(), &palette))
             })
             .when(self.fm.aux_panel == AuxiliaryPanel::Operations, |el| {
-                el.child(render_operations_panel(&self.fm, &palette))
+                el.child(self.render_workspace_operations_panel(&palette, cx))
             })
     }
+
     /// 独立圆角纸面画布（无外框与外阴影，直接与底色区分）。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_paper_pane(
@@ -446,7 +483,18 @@ impl ArcPiShell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let prefs = self.fm.prefs_for(path);
-        let hidden_count = self.fm.hidden_count_for(path);
+        let hidden_count = self.fm.hidden_count_for_display(path);
+        let dir_state = self.fm.dir_ui_state(path);
+        let selected_label = selected
+            .and_then(|name| entries.iter().find(|e| e.name == name))
+            .map(|e| e.name.clone());
+        let search_active = !self.fm.search_query.value.trim().is_empty()
+            && (if self.fm.dual_pane_enabled {
+                (is_secondary && self.fm.focused_secondary)
+                    || (!is_secondary && !self.fm.focused_secondary)
+            } else {
+                !is_secondary
+            });
         let show_active_ring = self.fm.dual_pane_enabled && focused;
 
         div()
@@ -464,7 +512,7 @@ impl ArcPiShell {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(self.render_toolbar(path, &prefs, palette, window, cx))
+            .child(self.render_toolbar(path, &prefs, palette, window, is_secondary, cx))
             .child(self.render_pane_canvas(
                 id_prefix,
                 path,
@@ -475,36 +523,34 @@ impl ArcPiShell {
                 palette,
                 cx,
             ))
-            .child(self.render_status_bar(entries.len(), hidden_count, palette, cx))
+            .child(self.render_status_bar(
+                entries.len(),
+                hidden_count,
+                selected_label.as_deref(),
+                dir_state.truncated,
+                search_active,
+                palette,
+                cx,
+            ))
     }
+
     /// 纸面内工具栏（44px Arke `h_ctx`，含地址栏 + Quiet 操作 + 凹陷轨道分段视图切换器）。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_toolbar(
         &self,
         cur_path: &str,
         prefs: &crate::fm_state::FolderPrefs,
         palette: FmPalette,
         window: &Window,
+        is_secondary: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let crumb = cur_path.trim_end_matches('\\');
-        let segments: Vec<String> = crumb
-            .split('\\')
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect();
+        let crumbs = crate::fm_files::path_crumbs(cur_path);
         let hover_bg = palette.wash();
         let path_focused = self.fm.path_input_focused;
         let path_for_edit = cur_path.to_owned();
-        let can_back = self
-            .fm
-            .tabs
-            .get(self.fm.active_tab_idx)
-            .is_some_and(|tab| tab.can_back());
-        let can_forward = self
-            .fm
-            .tabs
-            .get(self.fm.active_tab_idx)
-            .is_some_and(|tab| tab.can_forward());
+        let can_back = self.fm.workspace_can_back(is_secondary);
+        let can_forward = self.fm.workspace_can_forward(is_secondary);
         self.fm.path_input.prepare_layout(14.0);
         let path_layout_paint = self.fm.path_input.layout_cell();
         let path_empty = self.fm.path_input.value.is_empty();
@@ -573,8 +619,9 @@ impl ArcPiShell {
                 .child(div().flex_1().min_w_0().child(path_edit_inner))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
+                        this.fm.focused_secondary = is_secondary;
                         this.fm.path_input_focused = true;
                         this.fm.search_focused = false;
                         this.fm.chat_reply_focused = false;
@@ -616,6 +663,7 @@ impl ArcPiShell {
                 .justify_between()
                 .cursor_text()
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.fm.focused_secondary = is_secondary;
                     this.fm.path_input_focused = true;
                     this.fm.path_input.set_value(path_for_edit.clone());
                     this.fm.path_input.focus_end();
@@ -624,22 +672,19 @@ impl ArcPiShell {
                 }))
                 .child(
                     div()
-                        .flex()
+                        .id("path-crumb-scroll")
+                        .flex_1()
                         .min_w_0()
+                        .overflow_x_scroll()
+                        .flex()
                         .items_center()
                         .gap(px(S_2))
                         .text_size(px(FS_14))
                         .text_color(palette.text())
-                        .overflow_hidden()
                         .child(icon(LucideIcon::ChevronRight, 12.0, palette.text_subtle()))
-                        .children(segments.iter().enumerate().map(|(i, seg)| {
-                            let target = if i == 0 && seg.ends_with(':') {
-                                format!("{seg}\\")
-                            } else {
-                                segments[..=i].join("\\")
-                            };
+                        .children(crumbs.into_iter().enumerate().map(|(i, (target, label))| {
                             div()
-                                .id(SharedString::from(format!("crumb-{i}")))
+                                .id(SharedString::from(format!("{is_secondary}-crumb-{i}")))
                                 .flex()
                                 .flex_none()
                                 .items_center()
@@ -651,10 +696,11 @@ impl ArcPiShell {
                                 .hover(move |s| s.bg(hover_bg))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
+                                    this.fm.focused_secondary = is_secondary;
                                     this.fm.navigate_current(target.clone());
                                     cx.notify();
                                 }))
-                                .child(seg.clone())
+                                .child(label)
                                 .child(icon(LucideIcon::ChevronRight, 12.0, palette.text_subtle()))
                         })),
                 )
@@ -681,63 +727,83 @@ impl ArcPiShell {
                     .items_center()
                     .gap(px(S_4))
                     .child(
-                        button(
-                            "path-back",
-                            "←",
-                            None,
-                            ButtonVariant::Quiet,
-                            ButtonSize::Small,
+                        with_tooltip(
+                            button(
+                                "path-back",
+                                "←",
+                                None,
+                                ButtonVariant::Quiet,
+                                ButtonSize::Small,
+                                &palette,
+                            ),
+                            "后退",
                             &palette,
                         )
                         .when(!can_back, |el| el.opacity(0.4))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.fm.active_tab_mut().go_back() {
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.focused_secondary = is_secondary;
+                            if this.fm.workspace_go_back(is_secondary) {
                                 cx.notify();
                             }
                         })),
                     )
                     .child(
-                        button(
-                            "path-forward",
-                            "→",
-                            None,
-                            ButtonVariant::Quiet,
-                            ButtonSize::Small,
+                        with_tooltip(
+                            button(
+                                "path-forward",
+                                "→",
+                                None,
+                                ButtonVariant::Quiet,
+                                ButtonSize::Small,
+                                &palette,
+                            ),
+                            "前进",
                             &palette,
                         )
                         .when(!can_forward, |el| el.opacity(0.4))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.fm.active_tab_mut().go_forward() {
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.focused_secondary = is_secondary;
+                            if this.fm.workspace_go_forward(is_secondary) {
                                 cx.notify();
                             }
                         })),
                     )
                     .child(
-                        icon_button(
-                            "path-up",
-                            LucideIcon::ArrowUp,
-                            IconButtonSize::Large,
-                            false,
-                            true,
+                        with_tooltip(
+                            icon_button(
+                                "path-up",
+                                LucideIcon::ArrowUp,
+                                IconButtonSize::Large,
+                                false,
+                                true,
+                                &palette,
+                            ),
+                            "返回上级目录",
                             &palette,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fm.active_tab_mut().go_up();
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.focused_secondary = is_secondary;
+                            this.fm.workspace_go_up(is_secondary);
                             cx.notify();
                         })),
                     )
                     .child(address_bar)
                     .child(
-                        icon_button(
-                            "path-refresh",
-                            LucideIcon::RefreshCw,
-                            IconButtonSize::Medium,
-                            false,
-                            true,
+                        with_tooltip(
+                            icon_button(
+                                "path-refresh",
+                                LucideIcon::RefreshCw,
+                                IconButtonSize::Medium,
+                                false,
+                                true,
+                                &palette,
+                            ),
+                            "刷新当前目录 (F5)",
                             &palette,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.refresh_active_file_workspace(cx);
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.focused_secondary = is_secondary;
+                            this.refresh_workspace_dir(is_secondary, cx);
                         })),
                     ),
             )
@@ -748,116 +814,22 @@ impl ArcPiShell {
                     .items_center()
                     .gap(px(S_4))
                     .child(
-                        button(
-                            "act-paste",
-                            "粘贴",
-                            Some(LucideIcon::ClipboardPaste),
-                            ButtonVariant::Quiet,
-                            ButtonSize::Small,
-                            &palette,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fm.record_paste_unavailable();
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        button(
-                            "act-new-folder",
-                            "新建文件夹",
-                            Some(LucideIcon::FolderPlus),
-                            ButtonVariant::Quiet,
-                            ButtonSize::Small,
-                            &palette,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fm.create_folder(None);
-                            cx.notify();
-                        })),
-                    )
-                    .child(div().w(px(1.0)).h(px(16.0)).mx(px(S_4)).bg(palette.line()))
-                    .child(
-                        icon_button(
-                            "act-sort",
-                            LucideIcon::ArrowUpDown,
-                            IconButtonSize::Medium,
-                            matches!(self.fm.overlay, Some(FmOverlay::SortMenu)),
-                            true,
+                        with_tooltip(
+                            icon_button(
+                                format!("vw-current-{is_secondary}"),
+                                Self::view_mode_icon(prefs.view),
+                                IconButtonSize::Medium,
+                                matches!(self.fm.overlay, Some(FmOverlay::ViewMenu)),
+                                true,
+                                &palette,
+                            ),
+                            "视图与列选项",
                             &palette,
                         )
                         .on_click(cx.listener(
-                            |this, ev: &gpui::ClickEvent, _, cx| {
+                            move |this, ev: &gpui::ClickEvent, _, cx| {
                                 let pos = ev.position();
-                                this.fm.overlay = match this.fm.overlay {
-                                    Some(FmOverlay::SortMenu) => {
-                                        this.fm.menu_anchor = None;
-                                        None
-                                    }
-                                    _ => {
-                                        this.fm.menu_anchor =
-                                            Some((f32::from(pos.x), f32::from(pos.y)));
-                                        Some(FmOverlay::SortMenu)
-                                    }
-                                };
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        segmented_track(&palette)
-                            .child(self.view_seg(
-                                "vw-details",
-                                LucideIcon::List,
-                                ViewMode::Details,
-                                prefs.view,
-                                palette,
-                                cx,
-                            ))
-                            .child(self.view_seg(
-                                "vw-compact",
-                                LucideIcon::TextAlignJustify,
-                                ViewMode::Compact,
-                                prefs.view,
-                                palette,
-                                cx,
-                            ))
-                            .child(self.view_seg(
-                                "vw-grid",
-                                LucideIcon::LayoutGrid,
-                                ViewMode::Grid,
-                                prefs.view,
-                                palette,
-                                cx,
-                            ))
-                            .child(self.view_seg(
-                                "vw-columns",
-                                LucideIcon::Columns3,
-                                ViewMode::Columns,
-                                prefs.view,
-                                palette,
-                                cx,
-                            ))
-                            .child(self.view_seg(
-                                "vw-tiles",
-                                LucideIcon::LayoutList,
-                                ViewMode::Tiles,
-                                prefs.view,
-                                palette,
-                                cx,
-                            )),
-                    )
-                    .child(
-                        icon_button(
-                            "vw-more",
-                            LucideIcon::ChevronDown,
-                            IconButtonSize::Medium,
-                            matches!(self.fm.overlay, Some(FmOverlay::ViewMenu)),
-                            true,
-                            &palette,
-                        )
-                        .on_click(cx.listener(
-                            |this, ev: &gpui::ClickEvent, _, cx| {
-                                let pos = ev.position();
+                                this.fm.focused_secondary = is_secondary;
                                 this.fm.overlay = match this.fm.overlay {
                                     Some(FmOverlay::ViewMenu) => {
                                         this.fm.menu_anchor = None;
@@ -872,9 +844,300 @@ impl ArcPiShell {
                                 cx.notify();
                             },
                         )),
+                    )
+                    .child(
+                        with_tooltip(
+                            icon_button(
+                                format!("workspace-more-{is_secondary}"),
+                                LucideIcon::Ellipsis,
+                                IconButtonSize::Medium,
+                                matches!(self.fm.overlay, Some(FmOverlay::WorkspaceMenu)),
+                                true,
+                                &palette,
+                            ),
+                            "更多操作",
+                            &palette,
+                        )
+                        .on_click(cx.listener(
+                            move |this, ev: &gpui::ClickEvent, _, cx| {
+                                let pos = ev.position();
+                                this.fm.focused_secondary = is_secondary;
+                                this.fm.overlay = match this.fm.overlay {
+                                    Some(FmOverlay::WorkspaceMenu) => {
+                                        this.fm.menu_anchor = None;
+                                        None
+                                    }
+                                    _ => {
+                                        this.fm.menu_anchor =
+                                            Some((f32::from(pos.x), f32::from(pos.y)));
+                                        Some(FmOverlay::WorkspaceMenu)
+                                    }
+                                };
+                                cx.notify();
+                            },
+                        )),
                     ),
             )
     }
+
+    pub(crate) fn workspace_file_list_active(&self) -> bool {
+        self.fm.active_tab().kind == TabKind::Workspace && self.fm.active_tab().agent.is_none()
+    }
+
+    pub(crate) fn fm_width_for(&self, pane: usize) -> f32 {
+        self.workspace_pane_widths[pane.min(1)].get()
+    }
+
+    /// 工作区行悬停：更新该窗格独立的 Glide 滑块位置。
+    pub(crate) fn workspace_row_hover(
+        &mut self,
+        is_secondary: bool,
+        idx: usize,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = if is_secondary { 1 } else { 0 };
+        if !hovered {
+            self.workspace_glides[pane].clear();
+            cx.notify();
+            return;
+        }
+        let row = self.workspace_row_probes[pane]
+            .borrow()
+            .get(&idx)
+            .and_then(|probe| probe.get());
+        let root = self.workspace_root_probes[pane].get();
+        if let (Some(row), Some(root)) = (row, root) {
+            self.workspace_glides[pane].point_at(
+                format!("ws-{pane}-{idx}"),
+                row[1] - root[1],
+                row[3],
+            );
+            cx.notify();
+        }
+    }
+
+    /// 键盘移动选中项时将对应条目滚动到可视区域（支持详情/紧凑/网格/平铺/分栏与虚拟列表）。
+    pub(crate) fn scroll_workspace_selection_into_view(
+        &self,
+        is_secondary: bool,
+        path: &str,
+        prefs: &crate::fm_state::FolderPrefs,
+        index: usize,
+        total: usize,
+    ) {
+        let pane = if is_secondary { 1 } else { 0 };
+        let handle = if is_secondary {
+            &self.workspace_secondary_scroll
+        } else {
+            &self.workspace_primary_scroll
+        };
+        let view_h = self.workspace_root_probes[pane]
+            .get()
+            .map(|rect| rect[3])
+            .unwrap_or(600.0);
+        let (row_h, row_index) = match prefs.view {
+            ViewMode::Details => (crate::theme::H_ROW, index),
+            ViewMode::Compact => (crate::theme::H_ROW_COMPACT + S_2, index),
+            ViewMode::Columns => (crate::theme::H_ROW, index),
+            ViewMode::Grid | ViewMode::Tiles => {
+                let width = self.workspace_pane_widths[pane].get();
+                let (tile, gap, card_h) = if prefs.view == ViewMode::Grid {
+                    (116.0, 8.0, 128.0)
+                } else {
+                    (232.0, 8.0, 72.0)
+                };
+                let inner = (width - LIST_INSET * 2.0).max(tile);
+                let cols = (((inner + gap) / (tile + gap)).floor() as usize).max(1);
+                (card_h + gap, index / cols)
+            }
+            ViewMode::Architecture => return,
+        };
+        let total_h = total as f32 * row_h;
+        let cur_off = f32::from(handle.offset().y);
+        let item_top = row_index as f32 * row_h;
+        let item_bottom = item_top + row_h;
+        let visible_top = -cur_off;
+        let visible_bottom = visible_top + view_h;
+        let target_top = if item_top < visible_top + row_h * 0.5 {
+            (item_top - row_h * 3.0).max(0.0)
+        } else if item_bottom > visible_bottom - row_h * 0.5 {
+            (item_bottom - view_h + row_h * 3.0).max(0.0)
+        } else {
+            visible_top
+        };
+        let max_scroll = (total_h - view_h).max(0.0);
+        let target_top = target_top.clamp(0.0, max_scroll);
+        let _ = path;
+        handle.set_offset(point(px(0.0), px(-target_top)));
+    }
+
+    fn workspace_probe_canvas(root: SidebarRectProbe, width: Rc<Cell<f32>>) -> AnyElement {
+        canvas(
+            move |bounds, _w, _cx| {
+                width.set(f32::from(bounds.size.width));
+                root.set(Some([
+                    f32::from(bounds.origin.x),
+                    f32::from(bounds.origin.y),
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                ]));
+            },
+            |_bounds, (), _w, _cx| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element()
+    }
+
+    /// 异步刷新指定窗格目录（后台读取，完成后更新缓存并重绘）。
+    pub(crate) fn refresh_workspace_dir(&mut self, is_secondary: bool, cx: &mut Context<Self>) {
+        let path = if is_secondary {
+            self.fm.secondary_path.clone()
+        } else {
+            self.fm.active_tab().path.clone()
+        };
+        self.fm.invalidate_dir_cache(Some(path.as_str()));
+        self.fm.search_cache.borrow_mut().remove(&path);
+        self.architecture_cache.borrow_mut().remove(&path);
+        self.fm.toast = Some(ToastNotice {
+            message: "正在刷新当前目录…".to_owned(),
+            can_undo: false,
+        });
+        self.ensure_workspace_data_loaded(cx);
+        cx.notify();
+    }
+
+    /// 触发当前文件工作区目录与递归搜索的后台加载。
+    pub(crate) fn ensure_workspace_data_loaded(&mut self, cx: &mut Context<Self>) {
+        if self.fm.settings_open
+            || self.fm.active_tab().kind != TabKind::Workspace
+            || self.fm.active_tab().agent.is_some()
+        {
+            return;
+        }
+        let mut paths = vec![self.fm.active_tab().path.clone()];
+        if self.fm.dual_pane_enabled {
+            paths.push(self.fm.secondary_path.clone());
+        }
+        for path in &paths {
+            if matches!(path.as_str(), "主页" | "此电脑" | "WSL" | "bot") {
+                continue;
+            }
+            if !self.fm.is_dir_cache_fresh(path) && self.fm.begin_dir_load(path) {
+                let path_worker = path.clone();
+                let path_done = path.clone();
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            crate::fm_files::real_entries_for_path_limited(&path_worker)
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.fm.finish_dir_load(&path_done, result);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        for path in &paths {
+            if matches!(path.as_str(), "主页" | "此电脑" | "WSL" | "bot") {
+                continue;
+            }
+            if self.fm.prefs_for(path).view != ViewMode::Architecture {
+                continue;
+            }
+            if self.architecture_cache.borrow().contains_key(path) {
+                continue;
+            }
+            if !self.architecture_pending.borrow_mut().insert(path.clone()) {
+                continue;
+            }
+            let path_worker = path.clone();
+            let path_done = path.clone();
+            cx.spawn(async move |this, cx| {
+                let overview = cx
+                    .background_executor()
+                    .spawn(
+                        async move { crate::code_architecture::analyze_architecture(&path_worker) },
+                    )
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.architecture_pending.borrow_mut().remove(&path_done);
+                    this.architecture_cache
+                        .borrow_mut()
+                        .insert(path_done.clone(), overview);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let query = self.fm.search_query.value.trim().to_owned();
+        if query.is_empty() || !self.fm.search_include_subfolders {
+            return;
+        }
+        let focused_path = self.fm.focused_workspace_path();
+        if matches!(focused_path.as_str(), "主页" | "此电脑" | "WSL" | "bot")
+            || !std::path::Path::new(&focused_path).is_dir()
+        {
+            return;
+        }
+        let key = FmState::workspace_search_key(
+            &focused_path,
+            &query,
+            self.fm.search_include_subfolders,
+            self.fm.search_folders_only,
+            self.fm.show_hidden,
+        );
+        let ready = self
+            .fm
+            .search_cache
+            .borrow()
+            .get(&focused_path)
+            .is_some_and(|(cached_key, _)| cached_key == &key);
+        if ready || !self.fm.begin_workspace_search(&key) {
+            return;
+        }
+        let prefs = self.fm.prefs_for(&focused_path);
+        let folders_only = self.fm.search_folders_only;
+        let show_hidden = self.fm.show_hidden;
+        let path_worker = focused_path.clone();
+        let path_done = focused_path;
+        let key_done = key;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let results = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut found = Vec::new();
+                    crate::fm_files::recursive_search_entries(
+                        std::path::Path::new(&path_worker),
+                        &query,
+                        show_hidden,
+                        folders_only,
+                        0,
+                        400,
+                        &mut found,
+                    );
+                    FmState::sort_workspace_entries(&mut found, &prefs);
+                    found
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.fm
+                    .finish_workspace_search(&path_done, &key_done, results);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_pane_canvas(
         &self,
@@ -888,20 +1151,68 @@ impl ArcPiShell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let prefs = self.fm.prefs_for(path);
+        let pane = if is_secondary { 1 } else { 0 };
+        let scroll_handle = if is_secondary {
+            self.workspace_secondary_scroll.clone()
+        } else {
+            self.workspace_primary_scroll.clone()
+        };
+        {
+            let mut paths = self.workspace_scroll_paths.borrow_mut();
+            let stored = if is_secondary {
+                &mut paths.1
+            } else {
+                &mut paths.0
+            };
+            if stored.as_str() != path {
+                *stored = path.to_owned();
+                scroll_handle.set_offset(point(px(0.0), px(0.0)));
+            }
+        }
+        let glide_frame = self.workspace_glide_frames[pane].get();
+        let pane_width_now = self.workspace_pane_widths[pane].get();
+        let (glide_left, glide_right) = match prefs.view {
+            ViewMode::Details | ViewMode::Grid | ViewMode::Tiles => (LIST_INSET, LIST_INSET),
+            ViewMode::Compact => (S_12, S_12),
+            ViewMode::Columns => (S_8, (pane_width_now - 260.0 + S_8).max(S_8)),
+            ViewMode::Architecture => (S_12, S_12),
+        };
+        let root_probe = self.workspace_root_probes[pane].clone();
+        let width_probe = self.workspace_pane_widths[pane].clone();
+        let row_probes: Vec<SidebarRectProbe> = {
+            let mut map = self.workspace_row_probes[pane].borrow_mut();
+            (0..entries.len())
+                .map(|i| map.entry(i).or_default().clone())
+                .collect()
+        };
+        let selected_entry = selected
+            .and_then(|name| entries.iter().find(|e| e.name == name))
+            .cloned();
+        let column_children = if prefs.view == ViewMode::Columns {
+            selected_entry
+                .as_ref()
+                .filter(|entry| entry.is_dir)
+                .map(|entry| {
+                    crate::fm_files::real_entries_for_path(&entry.full_path()).unwrap_or_default()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
         let entity_sel = cx.entity().clone();
         let entity_open = cx.entity().clone();
         let entity_context = cx.entity().clone();
         let entity_sort = cx.entity().clone();
         let entity_nav = cx.entity().clone();
+        let entity_hover = cx.entity().clone();
+        let entity_resize = cx.entity().clone();
 
         let on_select = move |name: String, _: &mut Window, cx: &mut gpui::App| {
             entity_sel.update(cx, |this, cx| {
                 this.fm.focused_secondary = is_secondary;
-                if is_secondary {
-                    this.fm.secondary_selected = Some(name);
-                } else {
-                    this.fm.active_tab_mut().selected = Some(name);
-                }
+                this.fm.set_workspace_selected(Some(name));
+                this.fm.search_focused = false;
                 cx.notify();
             });
         };
@@ -928,21 +1239,211 @@ impl ArcPiShell {
             move |entry: MockEntry, x: f32, y: f32, _: &mut Window, cx: &mut gpui::App| {
                 entity_context.update(cx, |this, cx| {
                     this.fm.focused_secondary = is_secondary;
-                    if is_secondary {
-                        this.fm.secondary_selected = Some(entry.name.clone());
-                    } else {
-                        this.fm.active_tab_mut().selected = Some(entry.name.clone());
-                    }
+                    this.fm.set_workspace_selected(Some(entry.name.clone()));
                     this.fm.menu_anchor = Some((x, y));
                     this.fm.overlay = Some(FmOverlay::FileEntryMenu { entry, x, y });
                     cx.notify();
                 });
             };
+        let on_hover = Rc::new(
+            move |idx: usize, hovered: bool, _w: &mut Window, cx: &mut gpui::App| {
+                entity_hover.update(cx, |this, cx| {
+                    this.workspace_row_hover(is_secondary, idx, hovered, cx);
+                });
+            },
+        );
+        let on_column_resize = Rc::new(
+            move |field: SortField,
+                  start_x: f32,
+                  start_w: f32,
+                  _w: &mut Window,
+                  cx: &mut gpui::App| {
+                entity_resize.update(cx, |this, cx| {
+                    this.fm.focused_secondary = is_secondary;
+                    this.column_drag = Some(ColumnDrag {
+                        field,
+                        start_x,
+                        start_w,
+                        secondary: is_secondary,
+                    });
+                    this.fm.search_focused = false;
+                    cx.notify();
+                });
+            },
+        );
+        let view_height = self.workspace_root_probes[pane]
+            .get()
+            .map(|rect| rect[3])
+            .unwrap_or(600.0);
+        let view_ctx = crate::fm_views::WorkspaceViewContext {
+            scroll_handle,
+            view_height,
+            row_probes,
+            hover: on_hover,
+            column_resize: on_column_resize,
+            column_children,
+        };
 
-        let is_home = path == "主页" && self.fm.search_query.value.trim().is_empty();
+        let is_home = path == "主页";
+        let is_this_pc = path == "此电脑";
+        let is_wsl = path == "WSL";
+        let is_bot = path == "bot";
+        let is_place = is_home || is_this_pc || is_wsl || is_bot;
+        let dir_state = self.fm.dir_ui_state(path);
+        let has_cache = self.fm.cached_entries_for_display(path).is_some();
+        let query = self.fm.search_query.value.trim().to_owned();
+        let search_active = !query.is_empty()
+            && (if self.fm.dual_pane_enabled {
+                (is_secondary && self.fm.focused_secondary)
+                    || (!is_secondary && !self.fm.focused_secondary)
+            } else {
+                !is_secondary
+            });
+        let search_loading = if search_active && self.fm.search_include_subfolders && !is_place {
+            let key = FmState::workspace_search_key(
+                path,
+                &query,
+                true,
+                self.fm.search_folders_only,
+                self.fm.show_hidden,
+            );
+            let ready = self
+                .fm
+                .search_cache
+                .borrow()
+                .get(path)
+                .is_some_and(|(cached_key, _)| cached_key == &key);
+            !ready
+        } else {
+            false
+        };
+
+        let home_projects: Vec<crate::workspace_places::HomeProject> = if is_home {
+            self.fm
+                .host_projects
+                .iter()
+                .filter(|p| !p.archived)
+                .map(|p| crate::workspace_places::HomeProject {
+                    name: p.name.clone(),
+                    path: p.path.clone(),
+                    is_wsl: p.host == HostKind::Wsl,
+                    pinned: p.pinned_local || p.pinned_global,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let recent_sessions: Vec<crate::workspace_places::HomeRecentSession> = if is_home {
+            let mut items: Vec<(u64, crate::workspace_places::HomeRecentSession)> = self
+                .fm
+                .host_projects
+                .iter()
+                .filter(|p| !p.archived)
+                .flat_map(|project| {
+                    project
+                        .sessions
+                        .iter()
+                        .filter(|s| !s.archived)
+                        .map(move |session| {
+                            (
+                                session.active_rank,
+                                crate::workspace_places::HomeRecentSession {
+                                    project_id: project.id,
+                                    session_id: session.id,
+                                    title: session.title.clone(),
+                                    project_name: project.name.clone(),
+                                    agent: session.agent.clone(),
+                                },
+                            )
+                        })
+                })
+                .collect();
+            items.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+            items
+                .into_iter()
+                .take(6)
+                .map(|(_, session)| session)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let entity_home_session = cx.entity().clone();
+        let on_home_session =
+            move |project_id: u64, session_id: u64, _w: &mut Window, cx: &mut gpui::App| {
+                entity_home_session.update(cx, |this, cx| {
+                    let item = crate::sidebar_model::SidebarNavItem::Session {
+                        project_id,
+                        session_id,
+                    };
+                    this.activate_sidebar_nav_item(&item, cx);
+                });
+            };
+        let wsl_projects: Vec<crate::workspace_places::HomeProject> = if is_wsl {
+            self.fm
+                .host_projects
+                .iter()
+                .filter(|p| !p.archived && p.host == HostKind::Wsl)
+                .map(|p| crate::workspace_places::HomeProject {
+                    name: p.name.clone(),
+                    path: p.path.clone(),
+                    is_wsl: true,
+                    pinned: p.pinned_local || p.pinned_global,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let drives = if is_this_pc {
+            crate::workspace_places::local_drives()
+        } else {
+            Vec::new()
+        };
+        let profiles = self.fm.profiles.clone();
+        let distros = self.fm.wsl_distros.clone();
+        let wsl_loading = self.fm.wsl_distros_loading;
+        let wsl_error = self.fm.wsl_distros_error.clone();
+        let on_nav_home = on_nav.clone();
+        let entity_arch_nav = cx.entity().clone();
+        let arch_path = path.to_owned();
+        let on_arch_nav = move |target: String, _w: &mut Window, cx: &mut gpui::App| {
+            entity_arch_nav.update(cx, |this, cx| {
+                this.fm.focused_secondary = is_secondary;
+                let _ = &arch_path;
+                this.fm.navigate_current(target);
+                cx.notify();
+            });
+        };
+        let entity_arch_open = cx.entity().clone();
+        let on_arch_open = move |full_path: String, _w: &mut Window, cx: &mut gpui::App| {
+            entity_arch_open.update(cx, |this, cx| {
+                this.open_right_panel_file_preview(full_path, cx);
+            });
+        };
+        let entity_arch_details = cx.entity().clone();
+        let on_arch_details = move |_w: &mut Window, cx: &mut gpui::App| {
+            entity_arch_details.update(cx, |this, cx| {
+                let path = this.fm.focused_workspace_path();
+                this.fm.prefs_mut(&path).view = ViewMode::Details;
+                this.fm.toast = Some(ToastNotice {
+                    message: "已切换为文件列表视图".to_owned(),
+                    can_undo: false,
+                });
+                cx.notify();
+            });
+        };
+        let arch_overview = self.architecture_cache.borrow().get(path).cloned();
+        let arch_tab = self.architecture_tab;
+        let entity_arch_tab = cx.entity().clone();
+        let on_arch_tab = move |tab: usize, _w: &mut Window, cx: &mut gpui::App| {
+            entity_arch_tab.update(cx, |this, cx| {
+                this.architecture_tab = tab.min(2);
+                cx.notify();
+            });
+        };
 
         div()
             .id(SharedString::from(format!("canvas-{id_prefix}")))
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
@@ -952,6 +1453,15 @@ impl ArcPiShell {
             .when(self.fm.dual_pane_enabled && focused, |el| {
                 el.bg(palette.active_paper_tint())
             })
+            .child(Self::workspace_probe_canvas(root_probe, width_probe))
+            .child(crate::glide_fill::render_glide_fill_layer_x(
+                glide_frame.0,
+                glide_frame.1,
+                glide_frame.2,
+                glide_left,
+                glide_right,
+                palette.wash(),
+            ))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -960,41 +1470,267 @@ impl ArcPiShell {
                     cx.notify();
                 }),
             )
+            .when(!is_place && prefs.view == ViewMode::Architecture, |el| {
+                if let Some(overview) = arch_overview.clone() {
+                    el.child(crate::workspace_architecture::render_architecture_view(
+                        id_prefix,
+                        &overview,
+                        arch_tab,
+                        &palette,
+                        on_arch_nav.clone(),
+                        on_arch_open.clone(),
+                        on_arch_details.clone(),
+                        on_arch_tab.clone(),
+                    ))
+                } else {
+                    el.child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(S_8))
+                            .child(icon(LucideIcon::WorkflowGraph, 24.0, palette.text_subtle()))
+                            .child(
+                                div()
+                                    .text_size(px(FS_13))
+                                    .text_color(palette.text_subtle())
+                                    .child("正在分析项目架构…"),
+                            ),
+                    )
+                }
+            })
             .when(is_home, |el| {
-                let home_projects: Vec<(String, String)> = self
-                    .fm
-                    .host_projects
-                    .iter()
-                    .filter(|p| !p.archived && p.host == HostKind::ThisPc)
-                    .take(6)
-                    .map(|p| (p.name.clone(), p.path.clone()))
-                    .collect();
-                el.child(render_home_view(
+                el.child(crate::workspace_places::render_home_view(
                     id_prefix,
                     &home_projects,
+                    &recent_sessions,
+                    &profiles,
+                    &distros,
                     &palette,
-                    on_nav,
+                    on_nav_home.clone(),
+                    on_home_session.clone(),
                 ))
             })
-            .when(!is_home && prefs.view == ViewMode::Details, |el| {
-                el.child(render_details_view(
+            .when(is_this_pc, |el| {
+                el.child(crate::workspace_places::render_this_pc_view(
                     id_prefix,
-                    entries,
-                    &prefs,
-                    selected,
-                    focused,
+                    &drives,
                     &palette,
-                    on_select.clone(),
-                    on_open.clone(),
-                    on_context.clone(),
-                    on_sort,
+                    on_nav.clone(),
                 ))
             })
-            .when(!is_home && prefs.view != ViewMode::Details, |el| {
-                el.child(render_alt_view(
-                    id_prefix, prefs.view, entries, selected, focused, &palette, on_select,
-                    on_open, on_context,
+            .when(is_wsl, |el| {
+                let entity_probe = cx.entity().clone();
+                el.child(crate::workspace_places::render_wsl_place_view(
+                    id_prefix,
+                    &distros,
+                    &wsl_projects,
+                    wsl_loading,
+                    wsl_error.as_deref(),
+                    &palette,
+                    on_nav.clone(),
+                    move |_w, cx| {
+                        entity_probe.update(cx, |this, cx| {
+                            this.refresh_wsl_distros(cx);
+                        });
+                    },
                 ))
             })
+            .when(is_bot, |el| {
+                let entity_settings = cx.entity().clone();
+                el.child(crate::workspace_places::render_bot_place_view(
+                    id_prefix,
+                    &profiles,
+                    &palette,
+                    move |_w, cx| {
+                        entity_settings.update(cx, |this, cx| {
+                            this.fm.open_settings_page();
+                            this.fm.settings.active = crate::fm_state::SettingsCategory::Agents;
+                            cx.notify();
+                        });
+                    },
+                ))
+            })
+            .when(!is_place && dir_state.error.is_some(), |el| {
+                let msg = dir_state.error.clone().unwrap_or_default();
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(S_12))
+                        .px(px(S_24))
+                        .child(icon(LucideIcon::Info, 24.0, palette.text_subtle()))
+                        .child(
+                            div()
+                                .text_size(px(FS_15))
+                                .font_weight(FW_STRONG)
+                                .text_color(palette.text())
+                                .child("无法读取此目录"),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(320.0))
+                                .text_size(px(FS_13))
+                                .text_color(palette.text_subtle())
+                                .child(msg),
+                        )
+                        .child(
+                            button(
+                                format!("{id_prefix}-dir-retry"),
+                                "重试",
+                                Some(LucideIcon::RefreshCw),
+                                ButtonVariant::Quiet,
+                                ButtonSize::Small,
+                                &palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.fm.focused_secondary = is_secondary;
+                                    this.refresh_workspace_dir(is_secondary, cx);
+                                },
+                            )),
+                        ),
+                )
+            })
+            .when(
+                !is_place
+                    && prefs.view != ViewMode::Architecture
+                    && dir_state.error.is_none()
+                    && !has_cache,
+                |el| {
+                    el.child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(S_8))
+                            .child(icon(LucideIcon::Folder, 24.0, palette.text_subtle()))
+                            .child(
+                                div()
+                                    .text_size(px(FS_13))
+                                    .text_color(palette.text_subtle())
+                                    .child("正在读取目录…"),
+                            ),
+                    )
+                },
+            )
+            .when(
+                !is_place
+                    && prefs.view != ViewMode::Architecture
+                    && dir_state.error.is_none()
+                    && has_cache
+                    && entries.is_empty()
+                    && search_loading,
+                |el| {
+                    el.child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(S_8))
+                            .child(icon(LucideIcon::Search, 24.0, palette.text_subtle()))
+                            .child(
+                                div()
+                                    .text_size(px(FS_13))
+                                    .text_color(palette.text_subtle())
+                                    .child("正在搜索子目录…"),
+                            ),
+                    )
+                },
+            )
+            .when(
+                !is_place
+                    && prefs.view != ViewMode::Architecture
+                    && dir_state.error.is_none()
+                    && has_cache
+                    && entries.is_empty()
+                    && !search_loading,
+                |el| {
+                    el.child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(S_8))
+                            .px(px(S_24))
+                            .child(icon(
+                                if search_active {
+                                    LucideIcon::Search
+                                } else {
+                                    LucideIcon::Folder
+                                },
+                                24.0,
+                                palette.text_subtle(),
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(FS_14))
+                                    .text_color(palette.text_muted())
+                                    .child(if search_active {
+                                        format!("没有匹配“{query}”的项目")
+                                    } else {
+                                        "此目录为空".to_owned()
+                                    }),
+                            ),
+                    )
+                },
+            )
+            .when(
+                !is_place
+                    && dir_state.error.is_none()
+                    && has_cache
+                    && !entries.is_empty()
+                    && prefs.view == ViewMode::Details,
+                |el| {
+                    el.child(render_details_view(
+                        id_prefix,
+                        entries,
+                        &prefs,
+                        selected,
+                        focused,
+                        &palette,
+                        &view_ctx,
+                        on_select.clone(),
+                        on_open.clone(),
+                        on_context.clone(),
+                        on_sort,
+                    ))
+                },
+            )
+            .when(
+                !is_place
+                    && dir_state.error.is_none()
+                    && has_cache
+                    && !entries.is_empty()
+                    && prefs.view != ViewMode::Details
+                    && prefs.view != ViewMode::Architecture,
+                |el| {
+                    el.child(render_alt_view(
+                        id_prefix, prefs.view, entries, selected, focused, &palette, &view_ctx,
+                        on_select, on_open, on_context,
+                    ))
+                },
+            )
     }
 }

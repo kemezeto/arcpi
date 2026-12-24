@@ -215,6 +215,9 @@ pub(crate) fn render_approval_menu(
         fm.new_chat.agent.clone()
     };
     let key_for_click = active_tab_key.clone();
+    let can_switch_permission = arcpi_contract::AgentKind::from_label(&agent_name)
+        .capabilities()
+        .supports_permission_switch;
 
     let render_item = |mode: ApprovalMode, cx: &mut Context<ArcPiShell>| {
         let selected = current == mode;
@@ -258,7 +261,18 @@ pub(crate) fn render_approval_menu(
                 let active_chat = this.fm.active_tab().kind == crate::fm_state::TabKind::Workspace
                     && this.fm.active_tab().agent.is_some();
                 if active_chat {
-                    this.switch_active_permission_mode(&key_for_click, mode.to_permission(), cx);
+                    if can_switch_permission {
+                        this.switch_active_permission_mode(
+                            &key_for_click,
+                            mode.to_permission(),
+                            cx,
+                        );
+                    } else {
+                        this.fm.toast = Some(ToastNotice {
+                            message: "当前 Agent 不支持运行时切换权限模式".to_owned(),
+                            can_undo: false,
+                        });
+                    }
                 } else {
                     this.fm.new_chat.approval = mode;
                 }
@@ -872,13 +886,15 @@ pub(crate) fn render_model_menu(
         EffortLevel::ALL.to_vec()
     };
     let fast_mode_state = active_thread.and_then(|thread| thread.fast_mode_state.as_deref());
-    let show_fast = if has_catalog {
-        current_info.is_some_and(|info| info.supports_fast_mode)
-            || fast_mode_state.is_some_and(|state| !state.eq_ignore_ascii_case("off"))
-    } else {
-        !in_active_chat && active_agent == "Claude"
-    };
-    let show_ultracode = active_agent == "Claude";
+    let capabilities = arcpi_contract::AgentKind::from_label(&active_agent).capabilities();
+    let show_fast = capabilities.supports_fast_mode
+        && if has_catalog {
+            current_info.is_some_and(|info| info.supports_fast_mode)
+                || fast_mode_state.is_some_and(|state| !state.eq_ignore_ascii_case("off"))
+        } else {
+            !in_active_chat
+        };
+    let show_ultracode = capabilities.supports_ultracode;
     let fast_value = if in_active_chat {
         active_thread
             .and_then(|thread| thread.launch_fast_mode)
@@ -1193,8 +1209,8 @@ pub(crate) fn render_model_menu(
                         ),
                 )
                 .child(
-                    switch("nc-fast-mode", fast_value, palette).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    switch("nc-fast-mode", "优先速度通道", fast_value, palette).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             let is_chat = this.fm.active_tab().kind
                                 == crate::fm_state::TabKind::Workspace
                                 && this.fm.active_tab().agent.is_some();
@@ -1204,8 +1220,8 @@ pub(crate) fn render_model_menu(
                                 this.fm.new_chat.fast_mode = !this.fm.new_chat.fast_mode;
                                 cx.notify();
                             }
-                        },
-                    )),
+                        }),
+                    ),
                 )
                 .into_any_element(),
         );
@@ -1248,8 +1264,8 @@ pub(crate) fn render_model_menu(
                         ),
                 )
                 .child(
-                    switch("nc-ultracode", ultracode_value, palette).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    switch("nc-ultracode", "最高强度推理", ultracode_value, palette).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             let is_chat = this.fm.active_tab().kind
                                 == crate::fm_state::TabKind::Workspace
                                 && this.fm.active_tab().agent.is_some();
@@ -1259,8 +1275,8 @@ pub(crate) fn render_model_menu(
                                 this.fm.new_chat.ultracode = !this.fm.new_chat.ultracode;
                                 cx.notify();
                             }
-                        },
-                    )),
+                        }),
+                    ),
                 )
                 .into_any_element(),
         );

@@ -6,6 +6,18 @@ use crate::terminal_text::resolve_cd_command;
 use gpui::{ClipboardItem, Context};
 
 impl ArcPiShell {
+    fn clear_right_terminal_text_selection(&mut self, tab_id: u64) {
+        let block_id = format!("rp-term-text-{tab_id}");
+        if self
+            .fm
+            .chat_text_selection
+            .as_ref()
+            .is_some_and(|selection| selection.block_id == block_id)
+        {
+            self.fm.chat_text_selection = None;
+        }
+    }
+
     pub(crate) fn run_right_terminal_command(&mut self, cx: &mut Context<Self>) {
         let Some((tab_id, line)) = self
             .fm
@@ -19,8 +31,14 @@ impl ArcPiShell {
         if line.is_empty() {
             return;
         }
+        self.clear_right_terminal_text_selection(tab_id);
         let term_id = format!("right-term-{tab_id}");
-        let shell_name = self.fm.settings.terminal_shell.clone();
+        let shell_name = self
+            .fm
+            .right_panel
+            .active_tab()
+            .and_then(|tab| tab.term_shell.clone())
+            .unwrap_or_else(|| self.fm.settings.terminal_shell.clone());
         let cwd = self
             .fm
             .right_panel
@@ -161,13 +179,79 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    /// 切换指定右侧终端标签的 Shell；运行中的终端先安全停止，下一次命令按新 Shell 启动。
+    pub(crate) fn set_right_terminal_shell(
+        &mut self,
+        tab_id: u64,
+        shell: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let normalized = shell.map(|s| {
+            if s == "powershell" {
+                "powershell".to_owned()
+            } else {
+                "cmd".to_owned()
+            }
+        });
+        let label = match normalized.as_deref() {
+            None => "跟随全局设置".to_owned(),
+            Some("powershell") => "PowerShell".to_owned(),
+            _ => "cmd".to_owned(),
+        };
+        self.clear_right_terminal_text_selection(tab_id);
+        let started = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .is_some_and(|tab| tab.term_started);
+        if started {
+            self.stop_right_terminal_tab(tab_id);
+        }
+        self.right_terminal_scrolls.borrow_mut().remove(&tab_id);
+        if let Some(tab) = self
+            .fm
+            .right_panel
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.id == tab_id)
+        {
+            tab.term_shell = normalized;
+            tab.term_started = false;
+            tab.term_running = false;
+            tab.term_exit_code = None;
+            tab.term_follow = true;
+            tab.term_output.push_str(&format!(
+                "\n[Shell 已切换为 {label}，下一次命令将启动新会话]\n"
+            ));
+        }
+        self.fm.toast = Some(ToastNotice {
+            message: format!("终端 Shell：{label}"),
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
     pub(crate) fn clear_active_right_terminal(&mut self, cx: &mut Context<Self>) {
+        let tab_id = self.fm.right_panel.active_tab().map(|tab| tab.id);
+        if let Some(id) = tab_id {
+            self.clear_right_terminal_text_selection(id);
+        }
         if let Some(tab) = self.fm.right_panel.active_tab_mut() {
             if tab.mode == RightPanelMode::Terminal {
                 tab.term_output.clear();
                 tab.term_input.clear();
                 tab.term_search.clear();
                 tab.term_search_focused = false;
+                tab.term_follow = true;
+            }
+        }
+        if let Some(id) = tab_id {
+            if let Some(st) = self.right_terminal_scrolls.borrow_mut().get_mut(&id) {
+                st.last_len = 0;
+                st.was_bottom = true;
+                st.handle.scroll_to_bottom();
             }
         }
         self.fm.toast = Some(ToastNotice {
@@ -178,6 +262,9 @@ impl ArcPiShell {
     }
 
     pub(crate) fn restart_active_right_terminal(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.fm.right_panel.active_tab().map(|tab| tab.id) {
+            self.clear_right_terminal_text_selection(id);
+        }
         if let Some(tab) = self.fm.right_panel.active_tab_mut() {
             if tab.mode != RightPanelMode::Terminal {
                 return;
@@ -195,6 +282,9 @@ impl ArcPiShell {
     }
 
     pub(crate) fn stop_active_right_terminal(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.fm.right_panel.active_tab().map(|tab| tab.id) {
+            self.clear_right_terminal_text_selection(id);
+        }
         if let Some(tab) = self.fm.right_panel.active_tab_mut() {
             if tab.mode != RightPanelMode::Terminal {
                 return;

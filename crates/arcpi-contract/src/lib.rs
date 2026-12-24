@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod command;
 pub mod error;
 pub mod event;
@@ -5,6 +6,10 @@ pub mod ids;
 pub mod status;
 pub mod wsl;
 
+pub use agent::{
+    minimum_supported_version, parse_version_triplet, version_compat_warning, AgentCapabilities,
+    ImageTransport, MIN_CLAUDE_VERSION, MIN_CODEX_VERSION, MIN_PI_VERSION,
+};
 pub use command::{AgentAttachment, AgentCommand, PermissionMode, StreamingBehavior};
 pub use error::{AppError, AppErrorCode, AppResult};
 pub use event::{
@@ -14,8 +19,9 @@ pub use event::{
 pub use ids::{AgentKind, ApprovalId, MessageId, ProfileId, SessionId, SpaceId, ToolCallId};
 pub use status::{ApprovalDecision, PinState, SessionStatus, ToolCallStatus};
 pub use wsl::{
-    is_safe_wsl_distro_name, map_wsl_path_to_canonical_unc, map_wsl_path_to_windows,
-    normalize_wsl_agent_executable, normalize_wsl_project_input, parse_wsl_unc_path,
-    strip_windows_extended_prefix, wsl_posix_crumbs, wsl_posix_parent, wsl_target_for_path,
-    ParsedWslUncPath, WslDirEntry, WslDirListing, WslDistroInfo, WslDistroState,
+    is_safe_wsl_distro_name, map_windows_path_to_wsl, map_wsl_path_to_canonical_unc,
+    map_wsl_path_to_windows, normalize_wsl_agent_executable, normalize_wsl_project_input,
+    parse_wsl_unc_path, strip_windows_extended_prefix, wsl_posix_crumbs, wsl_posix_parent,
+    wsl_target_for_path, ParsedWslUncPath, WslDirEntry, WslDirListing, WslDistroInfo,
+    WslDistroState,
 };

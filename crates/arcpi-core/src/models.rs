@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub enum ThemeMode {
     #[default]
     Dark,
+    Gray,
     Light,
 }
 
@@ -17,6 +18,7 @@ impl ThemeMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Dark => "dark",
+            Self::Gray => "gray",
             Self::Light => "light",
         }
     }
@@ -121,4 +123,22 @@ pub struct LayoutStateRecord {
     pub split_ratios: Vec<f32>,
     pub maximized_pane_id: Option<SessionId>,
     pub updated_at: i64,
+}
+
+/// 远程访问主机静态身份（ADR-019，单行表；私钥不得写入日志）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteIdentityRecord {
+    pub public_key: String,
+    pub private_key: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 已配对远程设备记录（ADR-019）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairedDeviceRecord {
+    pub id: String,
+    pub name: String,
+    pub public_key: String,
+    pub added_at: i64,
 }

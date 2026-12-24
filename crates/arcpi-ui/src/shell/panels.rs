@@ -34,8 +34,24 @@ impl ArcPiShell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.right_panel_drag = Some((f32::from(ev.position.x), cur_panel_w));
                     cx.stop_propagation();
+                    if ev.click_count >= 2 {
+                        this.right_panel_drag = None;
+                        this.fm.toggle_right_panel_expand();
+                        cx.notify();
+                        return;
+                    }
+                    this.right_panel_drag = Some((f32::from(ev.position.x), cur_panel_w));
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.right_panel_drag = None;
+                    this.fm.right_panel.expanded = false;
+                    this.fm.right_panel.custom_width = None;
                     cx.notify();
                 }),
             )
@@ -81,18 +97,31 @@ impl ArcPiShell {
             )
             .child(pill)
     }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_status_bar(
         &self,
         visible_count: usize,
         hidden_count: usize,
+        selected_label: Option<&str>,
+        truncated: bool,
+        search_active: bool,
         palette: FmPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let hidden_text = if hidden_count > 0 && !self.fm.show_hidden {
-            format!("{visible_count} 个项目 · 另有 {hidden_count} 个隐藏项 (Ctrl+H 显示)")
+        let mut hidden_text = if search_active {
+            format!("匹配 {visible_count} 项")
         } else {
             format!("{visible_count} 个项目")
         };
+        if hidden_count > 0 && !self.fm.show_hidden {
+            hidden_text.push_str(&format!(" · 另有 {hidden_count} 个隐藏项 (Ctrl+H 显示)"));
+        }
+        if truncated {
+            hidden_text.push_str(" · 仅显示前 1000 项，可搜索缩小范围");
+        }
+        if let Some(selected) = selected_label {
+            hidden_text.push_str(&format!(" · 已选：{selected}"));
+        }
 
         div()
             .h(px(28.0))
@@ -107,36 +136,30 @@ impl ArcPiShell {
             .text_size(px(FS_12))
             .text_color(palette.text_subtle())
             .child(hidden_text)
-            .when_some(self.fm.toast.clone(), |el, toast| {
+            .when_some(self.fm.toast.clone(), |el, notice| {
                 el.child(
-                    div()
-                        .px(px(S_8))
-                        .py(px(S_2))
-                        .rounded(px(R_8))
-                        .bg(palette.overlay())
-                        .shadow(palette.elev_float())
-                        .flex()
-                        .items_center()
-                        .gap(px(S_8))
-                        .child(div().text_color(palette.text()).child(toast.message))
-                        .when(toast.can_undo, |el| {
-                            el.child(
-                                button(
-                                    "toast-undo-btn",
-                                    "撤销",
-                                    Some(LucideIcon::Undo2),
-                                    ButtonVariant::Subtle,
-                                    ButtonSize::Small,
-                                    &palette,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.undo_last_persisted();
-                                        cx.notify();
-                                    },
-                                )),
+                    crate::components::toast(
+                        "kit-toast",
+                        notice.message.clone(),
+                        crate::components::ToastTone::Info,
+                        &palette,
+                    )
+                    .when(notice.can_undo, |el| {
+                        el.child(
+                            button(
+                                "toast-undo-btn",
+                                "撤销",
+                                Some(LucideIcon::Undo2),
+                                ButtonVariant::Subtle,
+                                ButtonSize::Small,
+                                &palette,
                             )
-                        }),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.undo_last_persisted();
+                                cx.notify();
+                            })),
+                        )
+                    }),
                 )
             })
     }

@@ -74,6 +74,8 @@ pub struct RequestMetric {
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_creation_tokens: u64,
+    pub duration_ms: Option<u64>,
+    pub first_token_ms: Option<u64>,
 }
 
 /// 从本地 Agent 会话日志（如 Claude `.jsonl`）恢复的真实累计计量与请求历史。
@@ -169,6 +171,10 @@ pub enum AgentEvent {
     },
     TurnCompleted {
         usage: Option<TurnUsage>,
+    },
+    /// 回合异常结束（Agent 返回失败/错误结果）；进程可能仍存活，后续回合可继续。
+    TurnFailed {
+        reason: String,
     },
     ProtocolWarning {
         raw_snippet: String,

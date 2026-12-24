@@ -1,0 +1,19 @@
+{
+  "about": "ArcPi pairing vectors (ADR-019). verification_code: u32 big-endian of the first four bytes of the Noise handshake hash modulo 1000000, zero-padded to six digits. Short codes use the unambiguous alphabet, format XXXX-XXXX, TTL 5 minutes and at most 5 failed attempts.",
+  "link_prefix": "arcpi://pair#",
+  "payload_version": 1,
+  "short_code_alphabet": "23456789ABCDEFGHJKMNPQRSTUVWXYZ",
+  "short_code_length": 8,
+  "short_code_ttl_ms": 300000,
+  "short_code_max_attempts": 5,
+  "verification_code": [
+    {
+      "handshake_hash": "00000f4200000000000000000000000000000000000000000000000000000000",
+      "code": "003906"
+    },
+    {
+      "handshake_hash": "ffffffff01020304000000000000000000000000000000000000000000000000",
+      "code": "967295"
+    }
+  ]
+}

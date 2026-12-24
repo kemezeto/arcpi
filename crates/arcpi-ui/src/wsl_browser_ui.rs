@@ -516,7 +516,7 @@ pub(crate) fn render_wsl_folder_dialog(
         .child(nav_bar)
         .child(crumb_bar)
         .child(folder_list)
-        .child(input.render_box(palette, true, window, cx))
+        .child(input.render_box("WSL 文件夹路径输入框", palette, true, window, cx))
         .child(
             div()
                 .mono_font()

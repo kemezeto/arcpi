@@ -60,6 +60,7 @@ impl FmState {
             codex_models: Vec::new(),
             pi_models: Vec::new(),
             pending_agent_handoff: HashMap::new(),
+            approval_text_answers: HashMap::new(),
             model_menu_highlight: None,
             model_menu_query: String::new(),
             chat_item_heights: RefCell::new(HashMap::new()),
@@ -75,6 +76,8 @@ impl FmState {
             maximized_pane: None,
             dual_pane_enabled: false,
             secondary_path: "项目1".to_owned(),
+            secondary_history: vec!["项目1".to_owned()],
+            secondary_history_idx: 0,
             secondary_selected: None,
             focused_secondary: false,
             aux_panel: AuxiliaryPanel::None,
@@ -111,6 +114,9 @@ impl FmState {
             probing_profile: None,
             chat_drafts: HashMap::new(),
             dir_cache: Rc::new(RefCell::new(HashMap::new())),
+            dir_ui: RefCell::new(HashMap::new()),
+            search_cache: RefCell::new(HashMap::new()),
+            search_pending: RefCell::new(HashSet::new()),
             new_folder_counter: 1,
             profiles: Vec::new(),
             launch_snapshots: HashMap::new(),
@@ -904,12 +910,15 @@ impl FmState {
 
         let mut sync_tel: Option<crate::fm_state::SessionTelemetry> = None;
         let mut cached_models: Option<(String, Vec<arcpi_contract::AgentModelInfo>)> = None;
+        let mut resume_handoff_label: Option<String> = None;
+        let mut reset_fork_snapshot = false;
         match event {
             AgentEvent::SessionStarted {
                 external_session_id,
                 model,
             } => {
                 thread.external_session_id = Some(external_session_id.clone());
+                thread.pending_resume = false;
                 thread.launch_fork_session = false;
                 if let Some(snapshot) = self.launch_snapshots.get_mut(key) {
                     snapshot.fork_session = false;
@@ -1313,6 +1322,8 @@ impl FmState {
                                     output_tokens: out,
                                     cache_read_tokens: cache_r,
                                     cache_creation_tokens: cache_w,
+                                    duration_ms: (elapsed_ms > 0).then_some(elapsed_ms),
+                                    first_token_ms,
                                 },
                             );
                             tel.recent_requests.truncate(50);
@@ -1409,6 +1420,34 @@ impl FmState {
                     thread.claude_code_version = Some(version.to_owned());
                 }
             }
+            AgentEvent::TurnFailed { reason } => {
+                thread.is_streaming = false;
+                thread.live_phase = LivePhase::Idle;
+                thread.live_status_hint.clear();
+                thread.stream_started_at = None;
+                thread.telemetry.first_token_at = None;
+                for item in thread.items.iter_mut() {
+                    if let ChatMessageItem::Trace(group) = item {
+                        for step in group.steps.iter_mut() {
+                            if step.status == TraceStatus::Running {
+                                step.finish(TraceStatus::Cancelled);
+                            }
+                        }
+                    }
+                }
+                thread.pending_approvals.clear();
+                let reason = if reason.trim().is_empty() {
+                    "回合失败".to_owned()
+                } else {
+                    reason.trim().to_owned()
+                };
+                thread.last_error = Some(summarize_inline(&reason));
+                thread.items.push(ChatMessageItem::Assistant {
+                    parts: vec![(false, reason)],
+                    meta: format!("{} · 回合失败", thread.agent_label),
+                    changes: None,
+                });
+            }
             AgentEvent::ProtocolWarning { reason, .. } => {
                 thread.last_error = Some(summarize_inline(reason));
                 if !matches!(thread.items.last(), Some(ChatMessageItem::Assistant { .. })) {
@@ -1438,6 +1477,14 @@ impl FmState {
                 }
                 // 遵守 C4：进程退出时只清理未决审批，严禁自动放行
                 thread.pending_approvals.clear();
+                let resume_failed = thread.pending_resume;
+                thread.pending_resume = false;
+                if resume_failed {
+                    thread.external_session_id = None;
+                    thread.launch_fork_session = false;
+                    resume_handoff_label = Some(thread.agent_label.clone());
+                    reset_fork_snapshot = true;
+                }
                 let raw_err = stderr_summary.as_deref().unwrap_or("").trim();
                 let needs_auth_hint = {
                     let lower = raw_err.to_ascii_lowercase();
@@ -1447,10 +1494,10 @@ impl FmState {
                         || lower.contains("401")
                         || lower.contains("api key")
                 };
-                if !raw_err.is_empty() || exit_code.is_some_and(|c| c != 0) {
+                if !raw_err.is_empty() || exit_code.is_some_and(|c| c != 0) || resume_failed {
                     let agent = thread.agent_label.clone();
                     let cli = thread.agent_cli_executable();
-                    let msg = if needs_auth_hint {
+                    let mut msg = if needs_auth_hint {
                         if agent.to_ascii_lowercase().contains("claude") {
                             format!("{agent} 尚未登录或鉴权失效（{raw_err}）。请先在终端运行 `{cli}` 登录或设置 `ANTHROPIC_API_KEY` 后重试。")
                         } else {
@@ -1461,16 +1508,35 @@ impl FmState {
                     } else {
                         format!("{agent} 进程异常退出（退出码：{exit_code:?}）")
                     };
+                    if resume_failed {
+                        msg.push_str("；已清除失效的恢复点，下次发送将继承历史重新开始");
+                    }
                     thread.last_error = Some(msg.clone());
                     thread.items.push(ChatMessageItem::Assistant {
                         parts: vec![(false, msg)],
-                        meta: format!("{} · 进程已退出", thread.agent_label),
+                        meta: format!(
+                            "{} · {}",
+                            thread.agent_label,
+                            if resume_failed {
+                                "恢复失败"
+                            } else {
+                                "进程已退出"
+                            }
+                        ),
                         changes: None,
                     });
                 }
             }
         }
         thread.touch_view();
+        if let Some(label) = resume_handoff_label {
+            self.pending_agent_handoff.insert(key.to_owned(), label);
+        }
+        if reset_fork_snapshot {
+            if let Some(snapshot) = self.launch_snapshots.get_mut(key) {
+                snapshot.fork_session = false;
+            }
+        }
         if let Some(tel) = sync_tel {
             self.telemetry_snapshots.insert(key.to_owned(), tel);
         }

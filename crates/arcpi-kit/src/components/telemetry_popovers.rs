@@ -89,7 +89,7 @@ pub fn speed_popover_card(props: SpeedPopoverProps, palette: &FmPalette) -> AnyE
                         .text_color(palette.text())
                         .child("输出速度"),
                 )
-                .child(popover_badge("含首字等待", palette.text_subtle(), palette)),
+                .child(popover_badge("含首字等待", palette.text_subtle())),
         )
         // 主指标与采样依据
         .child(

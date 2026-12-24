@@ -46,6 +46,10 @@ pub struct CodexAdapter {
     turn_usage: Option<CodexTurnUsage>,
     last_usage_signature: Option<(u64, u64, u64, u64, u64, u64)>,
     model_context_window: Option<u64>,
+    /// 最近一次 `error` 通知的文本，供 `turn/completed` 缺少原因时复用。
+    last_error_reason: Option<String>,
+    /// 启动握手（initialize + 线程绑定）是否完成。
+    handshake_done: bool,
 }
 
 impl Default for CodexAdapter {
@@ -82,6 +86,8 @@ impl CodexAdapter {
             turn_usage: None,
             last_usage_signature: None,
             model_context_window: None,
+            last_error_reason: None,
+            handshake_done: false,
         }
     }
 
@@ -216,12 +222,21 @@ impl CodexAdapter {
         params
     }
 
-    fn turn_input(text: &str, attachments: &[AgentAttachment]) -> Value {
+    fn turn_input(&self, text: &str, attachments: &[AgentAttachment]) -> Value {
+        let wsl_distro = self
+            .start_cwd
+            .as_deref()
+            .and_then(arcpi_contract::wsl_target_for_path)
+            .map(|(distro, _)| distro);
         let mut input = vec![json!({ "type": "text", "text": text })];
         for attachment in attachments {
             let path = attachment.path.trim();
             if attachment.is_image && !path.is_empty() {
-                input.push(json!({ "type": "localImage", "path": path }));
+                let mapped = wsl_distro
+                    .as_deref()
+                    .and_then(|distro| arcpi_contract::map_windows_path_to_wsl(path, distro))
+                    .unwrap_or_else(|| path.to_owned());
+                input.push(json!({ "type": "localImage", "path": mapped }));
             }
         }
         Value::Array(input)
@@ -231,7 +246,7 @@ impl CodexAdapter {
         let thread_id = self.active_thread_id.clone()?;
         let id = self.alloc_id();
         let mut params = self.settings_update_params(&thread_id);
-        params["input"] = Self::turn_input(text, attachments);
+        params["input"] = self.turn_input(text, attachments);
         Some(json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -255,6 +270,7 @@ impl CodexAdapter {
     fn bind_thread(&mut self, thread_id: String, response: &Value) -> Vec<AgentEvent> {
         self.active_thread_id = Some(thread_id.clone());
         self.pending_thread_request_id = None;
+        self.handshake_done = true;
         let model = response
             .get("model")
             .and_then(Value::as_str)
@@ -567,6 +583,10 @@ impl ProtocolCodec for CodexAdapter {
         AgentKind::Codex
     }
 
+    fn handshake_complete(&self) -> bool {
+        self.handshake_done
+    }
+
     fn build_spawn_args(&self, cmd: &AgentCommand) -> AppResult<(String, Vec<String>)> {
         let AgentCommand::StartSession {
             executable,
@@ -623,6 +643,8 @@ impl ProtocolCodec for CodexAdapter {
                 self.turn_usage = None;
                 self.last_usage_signature = None;
                 self.model_context_window = None;
+                self.last_error_reason = None;
+                self.handshake_done = false;
                 self.start_cwd = Some(cwd.to_string_lossy().into_owned());
                 self.start_resume_id = resume_external_id
                     .as_deref()
@@ -682,7 +704,7 @@ impl ProtocolCodec for CodexAdapter {
                             "method": "turn/steer",
                             "params": {
                                 "threadId": self.active_thread_id.clone().unwrap_or_default(),
-                                "input": Self::turn_input(text, attachments),
+                                "input": self.turn_input(text, attachments),
                                 "expectedTurnId": expected_turn
                             }
                         });
@@ -725,48 +747,20 @@ impl ProtocolCodec for CodexAdapter {
                         }
                     }
                     Some((method, params)) if method.contains("requestUserInput") => {
-                        let mut answers = serde_json::Map::new();
-                        if allow {
-                            if let Some(questions) =
-                                params.get("questions").and_then(Value::as_array)
-                            {
-                                let feedback_text =
-                                    feedback.as_deref().map(str::trim).unwrap_or("");
-                                for question in questions {
-                                    let question_id =
-                                        question.get("id").and_then(Value::as_str).unwrap_or("");
-                                    if question_id.is_empty() {
-                                        continue;
-                                    }
-                                    let label = question
-                                        .get("options")
-                                        .and_then(Value::as_array)
-                                        .and_then(|options| {
-                                            options.iter().find_map(|opt| {
-                                                let label = opt
-                                                    .get("label")
-                                                    .and_then(Value::as_str)?
-                                                    .trim();
-                                                let description = opt
-                                                    .get("description")
-                                                    .and_then(Value::as_str)
-                                                    .unwrap_or("");
-                                                (label.eq_ignore_ascii_case(feedback_text)
-                                                    || description
-                                                        .eq_ignore_ascii_case(feedback_text))
-                                                .then(|| label.to_owned())
-                                            })
-                                        })
-                                        .unwrap_or_else(|| feedback_text.to_owned());
-                                    if !label.is_empty() {
-                                        answers.insert(
-                                            question_id.to_owned(),
-                                            json!({ "answers": [label] }),
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                        let answers = if allow {
+                            params
+                                .get("questions")
+                                .and_then(Value::as_array)
+                                .map(|questions| {
+                                    parse_request_user_input_answers(
+                                        questions,
+                                        feedback.as_deref().unwrap_or(""),
+                                    )
+                                })
+                                .unwrap_or_default()
+                        } else {
+                            serde_json::Map::new()
+                        };
                         json!({ "answers": answers })
                     }
                     _ => {
@@ -888,6 +882,12 @@ impl ProtocolCodec for CodexAdapter {
         if method.is_empty() {
             let response_id = val.get("id").and_then(Value::as_u64);
             if let Some(err) = val.get("error").filter(|e| !e.is_null()) {
+                let handshake_request = response_id.is_some()
+                    && (response_id == self.pending_init_id
+                        || response_id == self.pending_thread_request_id);
+                if handshake_request {
+                    self.handshake_done = true;
+                }
                 if response_id == self.pending_init_id {
                     self.pending_init_id = None;
                 }
@@ -899,6 +899,12 @@ impl ProtocolCodec for CodexAdapter {
                 }
                 if response_id == self.pending_settings_update_id {
                     self.pending_settings_update_id = None;
+                }
+                if handshake_request {
+                    return vec![AgentEvent::ProcessExited {
+                        exit_code: None,
+                        stderr_summary: Some(format!("启动 Codex 会话失败：{err}")),
+                    }];
                 }
                 return vec![AgentEvent::ProtocolWarning {
                     raw_snippet: trimmed.chars().take(256).collect(),
@@ -958,7 +964,12 @@ impl ProtocolCodec for CodexAdapter {
                 if !thread_id.is_empty() {
                     return self.bind_thread(thread_id, result);
                 }
-                return Vec::new();
+                self.pending_thread_request_id = None;
+                self.handshake_done = true;
+                return vec![AgentEvent::ProcessExited {
+                    exit_code: None,
+                    stderr_summary: Some("启动 Codex 会话失败：响应缺少 thread id".to_owned()),
+                }];
             }
             if response_id.is_some() && response_id == self.pending_settings_update_id {
                 self.pending_settings_update_id = None;
@@ -1161,6 +1172,30 @@ impl ProtocolCodec for CodexAdapter {
             }
             "turn/completed" => {
                 self.active_turn_id = None;
+                let turn = params.get("turn").unwrap_or(&Value::Null);
+                let status = turn
+                    .get("status")
+                    .or_else(|| params.get("status"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("completed");
+                let turn_error = turn.get("error").filter(|err| !err.is_null());
+                if status.eq_ignore_ascii_case("failed") || turn_error.is_some() {
+                    let reason = turn_error
+                        .and_then(|err| {
+                            err.get("message")
+                                .and_then(Value::as_str)
+                                .or_else(|| err.as_str())
+                        })
+                        .map(str::trim)
+                        .filter(|reason| !reason.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| self.last_error_reason.take())
+                        .unwrap_or_else(|| "Codex 回合失败".to_owned());
+                    self.turn_usage = None;
+                    self.last_error_reason = None;
+                    return vec![AgentEvent::TurnFailed { reason }];
+                }
+                self.last_error_reason = None;
                 let usage = self
                     .turn_usage
                     .take()
@@ -1189,6 +1224,7 @@ impl ProtocolCodec for CodexAdapter {
                     .and_then(Value::as_str)
                     .unwrap_or("Codex 返回错误")
                     .to_owned();
+                self.last_error_reason = Some(reason.clone());
                 vec![AgentEvent::ProtocolWarning {
                     raw_snippet: trimmed.chars().take(256).collect(),
                     reason,
@@ -1201,6 +1237,80 @@ impl ProtocolCodec for CodexAdapter {
     fn take_pending_frames(&mut self) -> Vec<String> {
         std::mem::take(&mut self.outgoing_frames)
     }
+}
+
+fn option_label_for_answer(question: &Value, answer: &str) -> Option<String> {
+    let trimmed = answer.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    question
+        .get("options")
+        .and_then(Value::as_array)
+        .and_then(|options| {
+            options.iter().find_map(|opt| {
+                let label = opt.get("label").and_then(Value::as_str)?.trim();
+                let description = opt
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                (label.eq_ignore_ascii_case(trimmed) || description.eq_ignore_ascii_case(trimmed))
+                    .then(|| label.to_owned())
+            })
+        })
+}
+
+fn parse_request_user_input_answers(
+    questions: &[Value],
+    feedback: &str,
+) -> serde_json::Map<String, Value> {
+    let mut answers = serde_json::Map::new();
+    let feedback_text = feedback.trim();
+    if feedback_text.is_empty() {
+        return answers;
+    }
+    let structured = serde_json::from_str::<Value>(feedback_text)
+        .ok()
+        .and_then(|value| value.as_object().cloned());
+    let single_question = questions.len() == 1;
+    for question in questions {
+        let question_id = question.get("id").and_then(Value::as_str).unwrap_or("");
+        if question_id.is_empty() {
+            continue;
+        }
+        let chosen: Option<String> = if let Some(map) = structured.as_ref() {
+            let keys = [
+                question.get("question").and_then(Value::as_str),
+                Some(question_id),
+                question.get("header").and_then(Value::as_str),
+            ];
+            keys.into_iter().flatten().find_map(|key| {
+                map.get(key).and_then(|value| match value {
+                    Value::String(text) => Some(text.clone()),
+                    Value::Array(items) => items.iter().find_map(Value::as_str).map(str::to_owned),
+                    Value::Object(obj) => obj
+                        .get("answers")
+                        .and_then(Value::as_array)
+                        .and_then(|items| items.iter().find_map(Value::as_str).map(str::to_owned)),
+                    _ => None,
+                })
+            })
+        } else if single_question {
+            Some(feedback_text.to_owned())
+        } else {
+            // 多问题但非 JSON：仅当文本恰好匹配某题选项时回传，不复制到所有题。
+            option_label_for_answer(question, feedback_text)
+        };
+        let Some(chosen) = chosen else {
+            continue;
+        };
+        let normalized = option_label_for_answer(question, &chosen).unwrap_or(chosen);
+        if !normalized.trim().is_empty() {
+            answers.insert(question_id.to_owned(), json!({ "answers": [normalized] }));
+        }
+    }
+    answers
 }
 
 #[cfg(test)]
@@ -1256,6 +1366,54 @@ mod tests {
         assert_eq!(thread["params"]["approvalPolicy"], json!("on-request"));
         assert_eq!(thread["params"]["approvalsReviewer"], json!("user"));
         assert_eq!(thread["params"]["sandbox"], json!("workspace-write"));
+    }
+
+    #[test]
+    fn codex_handshake_complete_after_thread_bound() {
+        let mut adapter = CodexAdapter::new();
+        let frames = complete_handshake(&mut adapter);
+        assert!(!adapter.handshake_complete());
+        let parsed: Vec<Value> = frames
+            .iter()
+            .map(|frame| serde_json::from_str(frame).expect("frame json"))
+            .collect();
+        let req_id = parsed
+            .iter()
+            .find(|frame| frame["method"] == json!("thread/start"))
+            .and_then(|frame| frame["id"].as_u64())
+            .expect("thread/start id");
+        let events = adapter.parse_line(&format!(
+            r#"{{"jsonrpc":"2.0","id":{req_id},"result":{{"thread":{{"id":"thr-hand"}}}}}}"#
+        ));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::SessionStarted { external_session_id, .. } if external_session_id == "thr-hand"
+        )));
+        assert!(adapter.handshake_complete());
+    }
+
+    #[test]
+    fn codex_thread_error_reports_startup_failure() {
+        let mut adapter = CodexAdapter::new();
+        let frames = complete_handshake(&mut adapter);
+        let parsed: Vec<Value> = frames
+            .iter()
+            .map(|frame| serde_json::from_str(frame).expect("frame json"))
+            .collect();
+        let req_id = parsed
+            .iter()
+            .find(|frame| frame["method"] == json!("thread/start"))
+            .and_then(|frame| frame["id"].as_u64())
+            .expect("thread/start id");
+        let events = adapter.parse_line(&format!(
+            r#"{{"jsonrpc":"2.0","id":{req_id},"error":{{"message":"thread locked"}}}}"#
+        ));
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::ProcessExited { stderr_summary: Some(reason), .. }]
+                if reason.contains("启动 Codex 会话失败") && reason.contains("thread locked")
+        ));
+        assert!(adapter.handshake_complete());
     }
 
     #[test]
@@ -1413,6 +1571,68 @@ mod tests {
     }
 
     #[test]
+    fn codex_failed_turn_reports_turn_failed_with_reason() {
+        let mut adapter = CodexAdapter::new();
+        let _ = complete_handshake(&mut adapter);
+        let events = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"t1","status":"failed","error":{"message":"rate limited","codexErrorInfo":null}}}}"#,
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::TurnFailed { reason }] if reason == "rate limited"
+        ));
+    }
+
+    #[test]
+    fn codex_failed_turn_reuses_last_error_notification_reason() {
+        let mut adapter = CodexAdapter::new();
+        let _ = complete_handshake(&mut adapter);
+        let warning = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","method":"error","params":{"message":"provider overloaded"}}"#,
+        );
+        assert!(matches!(
+            &warning[0],
+            AgentEvent::ProtocolWarning { reason, .. } if reason == "provider overloaded"
+        ));
+        let events = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"t1","status":"failed"}}}"#,
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::TurnFailed { reason }] if reason == "provider overloaded"
+        ));
+    }
+
+    #[test]
+    fn codex_interrupted_turn_still_completes_normally() {
+        let mut adapter = CodexAdapter::new();
+        let _ = complete_handshake(&mut adapter);
+        let events = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"t1","status":"interrupted"}}}"#,
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::TurnCompleted { .. }]
+        ));
+    }
+
+    #[test]
+    fn codex_wsl_turn_input_maps_local_image_path_to_posix() {
+        let mut adapter = CodexAdapter::new();
+        adapter.start_cwd = Some(r"\\wsl.localhost\Ubuntu-24.04\home\dev\repo".to_owned());
+        let attachments = vec![AgentAttachment {
+            path: r"C:\Users\dev\AppData\Local\ArcPi\paste-1.png".to_owned(),
+            is_image: true,
+        }];
+        let input = adapter.turn_input("看图", &attachments);
+        assert_eq!(input[1]["type"], json!("localImage"));
+        assert_eq!(
+            input[1]["path"],
+            json!("/mnt/c/Users/dev/AppData/Local/ArcPi/paste-1.png")
+        );
+    }
+
+    #[test]
     fn codex_queues_prompt_until_thread_started_then_flushes_turn() {
         let mut adapter = CodexAdapter::new();
         let _ = complete_handshake(&mut adapter);
@@ -1499,6 +1719,65 @@ mod tests {
         let parsed: Value = serde_json::from_str(&encoded[0]).expect("valid json");
         assert_eq!(parsed["id"], json!(7));
         assert_eq!(parsed["result"]["decision"], json!("accept"));
+    }
+
+    #[test]
+    fn codex_request_user_input_answers_each_question_independently() {
+        let mut adapter = CodexAdapter::new();
+        let request = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","id":41,"method":"item/tool/requestUserInput","params":{"itemId":"i1","threadId":"t1","turnId":"turn-1","questions":[{"id":"q1","header":"布局","question":"布局？","options":[{"label":"单栏","description":"简单"},{"label":"分屏","description":"并排"}]},{"id":"q2","header":"审批","question":"审批模式？","options":[{"label":"手动","description":"逐次确认"},{"label":"自动","description":"自动批准"}]}]}}"#,
+        );
+        assert!(matches!(
+            &request[0],
+            AgentEvent::ApprovalRequested { external_request_id, .. } if external_request_id == "41"
+        ));
+        let encoded = adapter
+            .encode_command(&AgentCommand::RespondApproval {
+                session_id: SessionId::from_raw("s1"),
+                external_request_id: "41".to_owned(),
+                decision: ApprovalDecision::AllowOnce,
+                feedback: Some(r#"{"布局？":"分屏","审批模式？":"自动"}"#.to_owned()),
+            })
+            .expect("encode answers");
+        let parsed: Value = serde_json::from_str(&encoded[0]).expect("valid json");
+        assert_eq!(parsed["id"], json!(41));
+        assert_eq!(
+            parsed["result"]["answers"]["q1"]["answers"],
+            json!(["分屏"])
+        );
+        assert_eq!(
+            parsed["result"]["answers"]["q2"]["answers"],
+            json!(["自动"])
+        );
+    }
+
+    #[test]
+    fn codex_request_user_input_single_free_text_and_multi_plain_text_guarded() {
+        let mut adapter = CodexAdapter::new();
+        let _ = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","id":42,"method":"item/tool/requestUserInput","params":{"itemId":"i2","threadId":"t1","turnId":"turn-1","questions":[{"id":"q1","header":"分支","question":"分支名？","options":null}]}}"#,
+        );
+        let encoded = adapter
+            .encode_command(&AgentCommand::RespondApproval {
+                session_id: SessionId::from_raw("s1"),
+                external_request_id: "42".to_owned(),
+                decision: ApprovalDecision::AllowOnce,
+                feedback: Some("feature-x".to_owned()),
+            })
+            .expect("encode free text answer");
+        let parsed: Value = serde_json::from_str(&encoded[0]).expect("valid json");
+        assert_eq!(
+            parsed["result"]["answers"]["q1"]["answers"],
+            json!(["feature-x"])
+        );
+
+        let questions = vec![
+            json!({"id":"q1","header":"布局","question":"布局？","options":[{"label":"单栏"},{"label":"分屏"}]}),
+            json!({"id":"q2","header":"审批","question":"审批模式？","options":[{"label":"手动"},{"label":"自动"}]}),
+        ];
+        let answers = parse_request_user_input_answers(&questions, "分屏");
+        assert_eq!(answers["q1"]["answers"], json!(["分屏"]));
+        assert!(!answers.contains_key("q2"));
     }
 
     #[test]

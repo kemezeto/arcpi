@@ -182,6 +182,14 @@ mod tests {
     }
 
     #[test]
+    fn ac_08_03_theme_gray_setting_persists() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        core.set_theme(ThemeMode::Gray).expect("set gray");
+        assert_eq!(core.get_theme().expect("re-read"), ThemeMode::Gray);
+        assert_eq!(ThemeMode::Gray.as_str(), "gray");
+    }
+
+    #[test]
     fn generic_setting_kv_roundtrips_and_overwrites() {
         let mut core = AppCore::open_in_memory().expect("open core");
         assert!(core.get_setting("ui_state").expect("missing").is_none());

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use gpui::{point, px, Window};
 
-use crate::input::shape_field_text;
+use crate::input::{shape_field_text, shape_mono_text};
 
 #[derive(Debug, Clone)]
 pub struct ChatTextSelection {
@@ -17,6 +17,7 @@ pub struct ChatTextSelection {
     pub rect: [f32; 4],
     pub font_size: f32,
     pub line_height: f32,
+    pub mono_font: bool,
 }
 
 impl ChatTextSelection {
@@ -51,7 +52,11 @@ impl ChatTextSelection {
         let local_x = x - self.rect[0];
         let local_y = y - self.rect[1];
         let wrap_width = Some(self.rect[2]);
-        let lines = shape_field_text(window, &self.text, self.font_size, wrap_width);
+        let lines = if self.mono_font {
+            shape_mono_text(window, &self.text, self.font_size, wrap_width)
+        } else {
+            shape_field_text(window, &self.text, self.font_size, wrap_width)
+        };
         let line_height = self.line_height.max(1.0);
         if lines.is_empty() {
             return 0;

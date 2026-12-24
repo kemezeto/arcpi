@@ -66,6 +66,9 @@ pub(crate) fn render_background_dock(
     if active.is_empty() {
         return None;
     }
+    let can_stop = arcpi_contract::AgentKind::from_label(&thread.agent_label)
+        .capabilities()
+        .supports_subagent_stop;
     let rows = active.into_iter().map(|task| {
         let stop_key = tab_key.to_owned();
         let stop_task = task.task_id.clone();
@@ -109,19 +112,21 @@ pub(crate) fn render_background_dock(
                         .child(elapsed),
                 )
             })
-            .child(
-                icon_button(
-                    format!("bg-stop-{}", task.task_id),
-                    LucideIcon::Square,
-                    IconButtonSize::Small,
-                    false,
-                    true,
-                    palette,
+            .when(can_stop, |el| {
+                el.child(
+                    icon_button(
+                        format!("bg-stop-{}", task.task_id),
+                        LucideIcon::Square,
+                        IconButtonSize::Small,
+                        false,
+                        true,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.stop_subagent(&stop_key, &stop_task, cx);
+                    })),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.stop_subagent(&stop_key, &stop_task, cx);
-                })),
-            )
+            })
     });
     Some(
         div()

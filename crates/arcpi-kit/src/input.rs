@@ -260,6 +260,21 @@ fn ui_text_font() -> Font {
     font
 }
 
+fn mono_text_font() -> Font {
+    gpui::font(crate::theme::WINDOWS_MONO_FONT)
+}
+
+fn mono_text_run(len: usize) -> TextRun {
+    TextRun {
+        len,
+        font: mono_text_font(),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
+}
+
 fn text_run(len: usize) -> TextRun {
     TextRun {
         len,
@@ -269,6 +284,30 @@ fn text_run(len: usize) -> TextRun {
         underline: None,
         strikethrough: None,
     }
+}
+
+/// 通过 GPUI 文本系统对等宽文本整形（用于终端输出选区命中测试）。
+pub fn shape_mono_text(
+    window: &Window,
+    text: &str,
+    font_size_px: f32,
+    wrap_width: Option<f32>,
+) -> Vec<gpui::WrappedLine> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_owned()),
+            px(font_size_px),
+            &[mono_text_run(text.len())],
+            wrap_width.map(px),
+            None,
+        )
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
 }
 
 /// 通过 GPUI 文本系统对输入文本整形（自动处理显式换行与折行）。
@@ -1332,18 +1371,30 @@ impl TextFieldState {
 
     pub fn render_box<V: TextFieldHost>(
         &self,
+        aria_label: impl Into<SharedString>,
         palette: &FmPalette,
         focused: bool,
         window: &Window,
         cx: &mut Context<V>,
     ) -> impl IntoElement {
-        self.render_box_with_id("tf-input-box", None, palette, focused, window, cx)
+        self.render_box_with_id(
+            "tf-input-box",
+            None,
+            aria_label,
+            palette,
+            focused,
+            window,
+            cx,
+        )
     }
 
+    /// GPUI 渲染签名需要显式传入 id、焦点、无障碍标签、调色板、焦点态、窗口与上下文，无法再合并参数。
+    #[allow(clippy::too_many_arguments)]
     pub fn render_box_with_id<V: TextFieldHost>(
         &self,
         id: impl Into<gpui::ElementId>,
         focus_idx: Option<usize>,
+        aria_label: impl Into<SharedString>,
         palette: &FmPalette,
         focused: bool,
         window: &Window,
@@ -1352,6 +1403,7 @@ impl TextFieldState {
         self.prepare_layout(14.0);
         let layout_cell = self.layout_cell();
         let is_empty = self.value.is_empty();
+        let aria_label: SharedString = aria_label.into();
         let inner = if is_empty {
             let mut row = div().flex().items_center().gap(px(1.0));
             if focused {
@@ -1365,7 +1417,7 @@ impl TextFieldState {
         div()
             .id(id)
             .role(gpui::Role::TextInput)
-            .aria_label("文本输入")
+            .aria_label(aria_label)
             .relative()
             .h(px(H_CTL))
             .px(px(S_12))

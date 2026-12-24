@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KitThemeMode {
     Light,
+    Gray,
     #[default]
     Dark,
 }
@@ -168,6 +169,7 @@ impl ArkeTheme {
     pub fn from_mode(mode: KitThemeMode) -> Self {
         match mode {
             KitThemeMode::Dark => Self::Dark,
+            KitThemeMode::Gray => Self::Gray,
             KitThemeMode::Light => Self::Light,
         }
     }
@@ -175,7 +177,8 @@ impl ArkeTheme {
     pub fn to_mode(self) -> KitThemeMode {
         match self {
             Self::Light => KitThemeMode::Light,
-            Self::Dark | Self::Gray => KitThemeMode::Dark,
+            Self::Gray => KitThemeMode::Gray,
+            Self::Dark => KitThemeMode::Dark,
         }
     }
 
@@ -249,21 +252,9 @@ pub struct FmPalette {
     pub theme: ArkeTheme,
     pub is_dark: bool,
     raw: RawPalette,
-    // 兼容现有调用方的常用字段别名
-    pub shell_bg: Rgba,
-    pub canvas_bg: Rgba,
-    pub control_bg: Rgba,
-    pub hover_bg: Rgba,
-    pub active_bg: Rgba,
-    pub overlay_bg: Rgba,
-    pub border: Rgba,
-    pub border_strong: Rgba,
-    pub text_primary: Rgba,
-    pub text_secondary: Rgba,
-    pub text_muted: Rgba,
+    // 仅保留没有同名语义方法的字段；颜色优先通过方法读取，避免字段/方法取值漂移
     pub brand: Rgba,
     pub folder_yellow: Rgba,
-    pub accent: Rgba,
     pub on_accent: Rgba,
     pub success: Rgba,
     pub warning: Rgba,
@@ -385,24 +376,12 @@ impl FmPalette {
             theme,
             is_dark,
             raw,
-            shell_bg: raw.ground,
-            canvas_bg: raw.surface,
-            control_bg: alpha(raw.ink, raw.a_wash),
-            hover_bg: alpha(raw.ink, raw.a_wash),
-            active_bg: alpha(raw.ink, raw.selection),
-            overlay_bg: raw.overlay,
-            border: alpha(raw.ink, raw.a_line),
-            border_strong: alpha(raw.ink, raw.a_line_strong),
-            text_primary: raw.ink,
-            text_secondary: alpha(raw.ink, raw.a_muted),
-            text_muted: alpha(raw.ink, raw.a_subtle),
             brand: raw.signal,
             folder_yellow: if is_dark {
                 rgb(0xe5a94c)
             } else {
                 rgb(0xd4922a)
             },
-            accent: raw.signal,
             on_accent: raw.on_signal,
             success: raw.synced,
             warning: raw.diff_changed,
@@ -800,5 +779,34 @@ mod tests {
         assert_eq!(light.frame(), rgb(0xf3f3f3));
         assert_eq!(light.signal(), rgb(0xc2410c));
         assert_eq!(light.elev_2().len(), 2);
+    }
+
+    #[test]
+    fn palette_text_tokens_stay_distinct_and_ordered() {
+        for theme in ArkeTheme::ALL {
+            let p = FmPalette::for_arke_theme(theme);
+            assert!(p.raw.a_muted > p.raw.a_subtle);
+            assert_eq!(p.text_muted(), alpha(p.raw.ink, p.raw.a_muted));
+            assert_eq!(p.text_subtle(), alpha(p.raw.ink, p.raw.a_subtle));
+            assert_ne!(p.text_muted(), p.text_subtle());
+            assert_eq!(p.text_disabled(), alpha(p.raw.ink, p.raw.a_disabled));
+        }
+    }
+
+    #[test]
+    fn kit_theme_modes_roundtrip_all_three_themes() {
+        for theme in ArkeTheme::ALL {
+            let mode = theme.to_mode();
+            assert_eq!(ArkeTheme::from_mode(mode), theme);
+            assert_eq!(
+                FmPalette::for_theme(mode).frame(),
+                FmPalette::for_arke_theme(theme).frame()
+            );
+            assert_eq!(
+                FmPalette::for_theme(mode).surface(),
+                FmPalette::for_arke_theme(theme).surface()
+            );
+        }
+        assert_eq!(KitThemeMode::default(), KitThemeMode::Dark);
     }
 }

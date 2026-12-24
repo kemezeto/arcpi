@@ -1,13 +1,53 @@
-use gpui::{div, prelude::*, px, SharedString};
+use std::rc::Rc;
+
+use gpui::{
+    canvas, div, img, prelude::*, px, AnyElement, MouseButton, ScrollHandle, SharedString, Window,
+};
+
+use crate::shell::SidebarRectProbe;
 
 use crate::components::{card, icon};
 use crate::file_icons::render_file_icon_for_name;
-use crate::fm_state::{FmState, FolderPrefs, MockEntry, SortDir, SortField, ViewMode};
+use crate::fm_state::{FolderPrefs, MockEntry, SortDir, SortField, ViewMode};
 use crate::icons::LucideIcon;
 use crate::theme::{
-    FmPalette, FS_12, FS_13, FS_14, FS_15, FS_24, FW_STRONG, H_HEADER, H_ROW, H_ROW_COMPACT,
-    LIST_INSET, ROW_WASH_INSET, R_12, R_4, R_8, R_ROW, S_12, S_16, S_2, S_20, S_24, S_4, S_6, S_8,
+    FmPalette, UiFont as _, FS_12, FS_13, FS_14, FS_15, FW_STRONG, H_HEADER, H_ROW, H_ROW_COMPACT,
+    LIST_INSET, ROW_WASH_INSET, R_8, R_ROW, S_12, S_16, S_2, S_4, S_8,
 };
+
+pub type WorkspaceHoverFn = Rc<dyn Fn(usize, bool, &mut Window, &mut gpui::App)>;
+pub type WorkspaceColumnResizeFn = Rc<dyn Fn(SortField, f32, f32, &mut Window, &mut gpui::App)>;
+
+/// 工作区视图共享的滚动、Glide 悬停与分栏子项上下文。
+pub struct WorkspaceViewContext {
+    pub scroll_handle: ScrollHandle,
+    pub view_height: f32,
+    pub row_probes: Vec<SidebarRectProbe>,
+    pub hover: WorkspaceHoverFn,
+    pub column_resize: WorkspaceColumnResizeFn,
+    pub column_children: Vec<MockEntry>,
+}
+
+impl WorkspaceViewContext {
+    fn probe_canvas(probe: SidebarRectProbe) -> AnyElement {
+        canvas(
+            move |bounds, _w, _cx| {
+                probe.set(Some([
+                    f32::from(bounds.origin.x),
+                    f32::from(bounds.origin.y),
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                ]));
+            },
+            |_bounds, (), _w, _cx| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element()
+    }
+}
 
 /// 双层立体暖黄文件夹图标（原创纯几何层叠：背板 + 内衬白纸（大图）+ 前翻盖 + 顶部高光沿）。
 pub fn render_folder_icon(palette: &FmPalette, size_px: f32, dimmed: bool) -> impl IntoElement {
@@ -176,10 +216,11 @@ pub fn render_details_view(
     selected_name: Option<&str>,
     focused: bool,
     palette: &FmPalette,
-    on_select: impl Fn(String, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
-    on_open: impl Fn(MockEntry, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
-    on_context: impl Fn(MockEntry, f32, f32, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
-    on_sort: impl Fn(SortField, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
+    ctx: &WorkspaceViewContext,
+    on_select: impl Fn(String, &mut Window, &mut gpui::App) + 'static + Clone,
+    on_open: impl Fn(MockEntry, &mut Window, &mut gpui::App) + 'static + Clone,
+    on_context: impl Fn(MockEntry, f32, f32, &mut Window, &mut gpui::App) + 'static + Clone,
+    on_sort: impl Fn(SortField, &mut Window, &mut gpui::App) + 'static + Clone,
 ) -> impl IntoElement {
     let sort_icon = |field: SortField| -> Option<LucideIcon> {
         if prefs.sort_field == field {
@@ -191,20 +232,32 @@ pub fn render_details_view(
             None
         }
     };
-
     let on_sort_name = on_sort.clone();
     let on_sort_mod = on_sort.clone();
     let on_sort_kind = on_sort.clone();
     let on_sort_size = on_sort;
+    let resize_mod = ctx.column_resize.clone();
+    let resize_kind = ctx.column_resize.clone();
+    let resize_size = ctx.column_resize.clone();
+    let modified_col_w = prefs.modified_col_w;
+    let kind_col_w = prefs.kind_col_w;
+    let size_col_w = prefs.size_col_w;
     let text_hi = palette.text();
+    let total_rows = entries.len();
+    let offset_y = f32::from(ctx.scroll_handle.offset().y);
+    let view_h = ctx.view_height.max(H_ROW);
+    let first_visible = ((-offset_y) / H_ROW).floor().max(0.0) as usize;
+    let details_start = first_visible.saturating_sub(6).min(total_rows);
+    let visible_rows = (view_h / H_ROW).ceil() as usize + 12;
+    let details_end = (details_start + visible_rows).min(total_rows);
 
     div()
         .flex_1()
+        .min_h_0()
         .w_full()
         .flex()
         .flex_col()
         .overflow_hidden()
-        // 表头
         .child(
             div()
                 .h(px(H_HEADER))
@@ -233,10 +286,12 @@ pub fn render_details_view(
                         }),
                 )
                 .when(prefs.show_modified_col, |el| {
+                    let w = prefs.modified_col_w;
                     el.child(
                         div()
                             .id(SharedString::from(format!("{id_prefix}-hdr-mod")))
-                            .w(px(140.0))
+                            .relative()
+                            .w(px(w))
                             .pl(px(S_12))
                             .flex()
                             .items_center()
@@ -249,14 +304,36 @@ pub fn render_details_view(
                             .child("修改日期")
                             .when_some(sort_icon(SortField::Modified), |el, glyph| {
                                 el.child(icon(glyph, 12.0, palette.text_subtle()))
-                            }),
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("{id_prefix}-resize-mod")))
+                                    .absolute()
+                                    .right_0()
+                                    .top_0()
+                                    .h_full()
+                                    .w(px(6.0))
+                                    .cursor_col_resize()
+                                    .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                                        cx.stop_propagation();
+                                        resize_mod(
+                                            SortField::Modified,
+                                            f32::from(ev.position.x),
+                                            modified_col_w,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            ),
                     )
                 })
                 .when(prefs.show_kind_col, |el| {
+                    let w = prefs.kind_col_w;
                     el.child(
                         div()
                             .id(SharedString::from(format!("{id_prefix}-hdr-kind")))
-                            .w(px(130.0))
+                            .relative()
+                            .w(px(w))
                             .pl(px(S_12))
                             .flex()
                             .items_center()
@@ -269,14 +346,36 @@ pub fn render_details_view(
                             .child("类型")
                             .when_some(sort_icon(SortField::Kind), |el, glyph| {
                                 el.child(icon(glyph, 12.0, palette.text_subtle()))
-                            }),
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("{id_prefix}-resize-kind")))
+                                    .absolute()
+                                    .right_0()
+                                    .top_0()
+                                    .h_full()
+                                    .w(px(6.0))
+                                    .cursor_col_resize()
+                                    .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                                        cx.stop_propagation();
+                                        resize_kind(
+                                            SortField::Kind,
+                                            f32::from(ev.position.x),
+                                            kind_col_w,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            ),
                     )
                 })
                 .when(prefs.show_size_col, |el| {
+                    let w = prefs.size_col_w;
                     el.child(
                         div()
                             .id(SharedString::from(format!("{id_prefix}-hdr-size")))
-                            .w(px(88.0))
+                            .relative()
+                            .w(px(w))
                             .pl(px(S_12))
                             .flex()
                             .items_center()
@@ -290,122 +389,171 @@ pub fn render_details_view(
                             .child("大小")
                             .when_some(sort_icon(SortField::Size), |el, glyph| {
                                 el.child(icon(glyph, 12.0, palette.text_subtle()))
-                            }),
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("{id_prefix}-resize-size")))
+                                    .absolute()
+                                    .right_0()
+                                    .top_0()
+                                    .h_full()
+                                    .w(px(6.0))
+                                    .cursor_col_resize()
+                                    .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                                        cx.stop_propagation();
+                                        resize_size(
+                                            SortField::Size,
+                                            f32::from(ev.position.x),
+                                            size_col_w,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            ),
                     )
                 }),
         )
-        // 行列表（上下内缩 row_wash_inset 2px，让相邻高亮行保持 Arke 精致呼吸感）
         .child(
             div()
+                .id(SharedString::from(format!("{id_prefix}-rows")))
                 .flex_1()
+                .min_h_0()
                 .w_full()
-                .flex()
-                .flex_col()
+                .overflow_y_scroll()
+                .track_scroll(&ctx.scroll_handle)
                 .py(px(S_4))
                 .px(px(LIST_INSET - S_8))
-                .overflow_hidden()
-                .children(entries.iter().enumerate().map(|(i, entry)| {
-                    let is_sel = selected_name == Some(entry.name.as_str());
-                    let sel_name = entry.name.clone();
-                    let open_entry = entry.clone();
-                    let ctx_entry = entry.clone();
-                    let on_sel = on_select.clone();
-                    let on_op = on_open.clone();
-                    let on_ctx = on_context.clone();
-                    let hover_bg = palette.wash();
-                    let text_color = if entry.hidden {
-                        palette.text_subtle()
-                    } else {
-                        palette.text()
-                    };
-
-                    div()
-                        .id(SharedString::from(format!("{id_prefix}-row-{i}")))
-                        .h(px(H_ROW))
-                        .w_full()
-                        .py(px(ROW_WASH_INSET))
-                        .cursor_pointer()
-                        .on_click(move |ev, w, cx| {
-                            if ev.click_count() >= 2 {
-                                on_op(open_entry.clone(), w, cx);
-                            } else {
-                                on_sel(sel_name.clone(), w, cx);
-                            }
-                        })
-                        .on_mouse_down(gpui::MouseButton::Right, move |ev, w, cx| {
-                            cx.stop_propagation();
-                            on_ctx(
-                                ctx_entry.clone(),
-                                f32::from(ev.position.x),
-                                f32::from(ev.position.y),
-                                w,
-                                cx,
-                            );
-                        })
-                        .child(
-                            div()
-                                .h_full()
-                                .w_full()
-                                .px(px(S_8))
-                                .rounded(px(R_ROW))
-                                .flex()
-                                .items_center()
-                                .bg(if is_sel {
-                                    palette.list_selection(focused)
+                .flex()
+                .flex_col()
+                .when(details_start > 0, |el| {
+                    el.child(div().h(px(H_ROW * details_start as f32)).flex_none())
+                })
+                .children(entries[details_start..details_end].iter().enumerate().map(
+                    |(offset, entry)| {
+                        let i = details_start + offset;
+                        let is_sel = selected_name == Some(entry.name.as_str());
+                        let sel_name = entry.name.clone();
+                        let open_entry = entry.clone();
+                        let ctx_entry = entry.clone();
+                        let on_sel = on_select.clone();
+                        let on_op = on_open.clone();
+                        let on_ctx = on_context.clone();
+                        let text_color = if entry.hidden {
+                            palette.text_subtle()
+                        } else {
+                            palette.text()
+                        };
+                        let probe = ctx.row_probes.get(i).cloned();
+                        let hover = ctx.hover.clone();
+                        let row = div()
+                            .id(SharedString::from(format!("{id_prefix}-row-{i}")))
+                            .h(px(H_ROW))
+                            .w_full()
+                            .py(px(ROW_WASH_INSET))
+                            .cursor_pointer()
+                            .on_click(move |ev, w, cx| {
+                                if ev.click_count() >= 2 {
+                                    on_op(open_entry.clone(), w, cx);
                                 } else {
-                                    palette.clear().into()
-                                })
-                                .when(!is_sel, |el| el.hover(move |s| s.bg(hover_bg)))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(S_12))
-                                        .overflow_hidden()
-                                        .child(render_entry_icon(entry, palette, 16.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(FS_14))
-                                                .text_color(text_color)
-                                                .truncate()
-                                                .child(entry.name.clone()),
-                                        ),
-                                )
-                                .when(prefs.show_modified_col, |el| {
-                                    el.child(
+                                    on_sel(sel_name.clone(), w, cx);
+                                }
+                            })
+                            .on_mouse_down(MouseButton::Right, move |ev, w, cx| {
+                                cx.stop_propagation();
+                                on_ctx(
+                                    ctx_entry.clone(),
+                                    f32::from(ev.position.x),
+                                    f32::from(ev.position.y),
+                                    w,
+                                    cx,
+                                );
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("{id_prefix}-row-bg-{i}")))
+                                    .relative()
+                                    .h_full()
+                                    .w_full()
+                                    .px(px(S_8))
+                                    .rounded(px(R_ROW))
+                                    .flex()
+                                    .items_center()
+                                    .bg(if is_sel {
+                                        palette.list_selection(focused)
+                                    } else {
+                                        palette.clear().into()
+                                    })
+                                    .on_hover(move |hovered: &bool, w, cx| {
+                                        hover(i, *hovered, w, cx);
+                                    })
+                                    .when_some(probe, |el, probe| {
+                                        el.child(WorkspaceViewContext::probe_canvas(probe))
+                                    })
+                                    .child(
                                         div()
-                                            .w(px(140.0))
-                                            .pl(px(S_12))
-                                            .text_size(px(FS_12))
-                                            .text_color(palette.text_muted())
-                                            .child(entry.modified.clone()),
-                                    )
-                                })
-                                .when(prefs.show_kind_col, |el| {
-                                    el.child(
-                                        div()
-                                            .w(px(130.0))
-                                            .pl(px(S_12))
-                                            .text_size(px(FS_12))
-                                            .text_color(palette.text_subtle())
-                                            .child(entry.kind_label.clone()),
-                                    )
-                                })
-                                .when(prefs.show_size_col, |el| {
-                                    el.child(
-                                        div()
-                                            .w(px(88.0))
-                                            .pl(px(S_12))
+                                            .flex_1()
+                                            .min_w_0()
                                             .flex()
-                                            .justify_end()
-                                            .text_size(px(FS_12))
-                                            .text_color(palette.text_muted())
-                                            .child(entry.size_label.clone()),
+                                            .items_center()
+                                            .gap(px(S_12))
+                                            .overflow_hidden()
+                                            .child(render_entry_icon(entry, palette, 16.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(FS_14))
+                                                    .text_color(text_color)
+                                                    .truncate()
+                                                    .child(entry.name.clone()),
+                                            ),
                                     )
-                                }),
-                        )
-                })),
+                                    .when(prefs.show_modified_col, |el| {
+                                        el.child(
+                                            div()
+                                                .w(px(prefs.modified_col_w))
+                                                .flex_none()
+                                                .pl(px(S_12))
+                                                .text_size(px(FS_12))
+                                                .text_color(palette.text_muted())
+                                                .truncate()
+                                                .child(entry.modified.clone()),
+                                        )
+                                    })
+                                    .when(prefs.show_kind_col, |el| {
+                                        el.child(
+                                            div()
+                                                .w(px(prefs.kind_col_w))
+                                                .flex_none()
+                                                .pl(px(S_12))
+                                                .text_size(px(FS_12))
+                                                .text_color(palette.text_subtle())
+                                                .truncate()
+                                                .child(entry.kind_label.clone()),
+                                        )
+                                    })
+                                    .when(prefs.show_size_col, |el| {
+                                        el.child(
+                                            div()
+                                                .w(px(prefs.size_col_w))
+                                                .flex_none()
+                                                .pl(px(S_12))
+                                                .flex()
+                                                .justify_end()
+                                                .text_size(px(FS_12))
+                                                .text_color(palette.text_muted())
+                                                .child(entry.size_label.clone()),
+                                        )
+                                    }),
+                            );
+                        row
+                    },
+                ))
+                .when(details_end < entries.len(), |el| {
+                    el.child(
+                        div()
+                            .h(px(H_ROW * (entries.len() - details_end) as f32))
+                            .flex_none(),
+                    )
+                }),
         )
 }
 
@@ -418,9 +566,10 @@ pub fn render_alt_view(
     selected_name: Option<&str>,
     focused: bool,
     palette: &FmPalette,
-    on_select: impl Fn(String, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
-    on_open: impl Fn(MockEntry, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
-    on_context: impl Fn(MockEntry, f32, f32, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
+    ctx: &WorkspaceViewContext,
+    on_select: impl Fn(String, &mut Window, &mut gpui::App) + 'static + Clone,
+    on_open: impl Fn(MockEntry, &mut Window, &mut gpui::App) + 'static + Clone,
+    on_context: impl Fn(MockEntry, f32, f32, &mut Window, &mut gpui::App) + 'static + Clone,
 ) -> impl IntoElement {
     let icon_size = match view {
         ViewMode::Grid => 48.0,
@@ -430,14 +579,17 @@ pub fn render_alt_view(
 
     if view == ViewMode::Grid || view == ViewMode::Tiles {
         return div()
+            .id(SharedString::from(format!("{id_prefix}-alt-scroll")))
             .flex_1()
+            .min_h_0()
             .w_full()
             .p(px(LIST_INSET))
+            .overflow_y_scroll()
+            .track_scroll(&ctx.scroll_handle)
             .flex()
             .flex_wrap()
             .content_start()
             .gap(px(S_8))
-            .overflow_hidden()
             .children(entries.iter().enumerate().map(|(i, entry)| {
                 let is_sel = selected_name == Some(entry.name.as_str());
                 let sel_name = entry.name.clone();
@@ -446,11 +598,13 @@ pub fn render_alt_view(
                 let on_sel = on_select.clone();
                 let on_op = on_open.clone();
                 let on_ctx = on_context.clone();
-                let hover_bg = palette.wash();
+                let probe = ctx.row_probes.get(i).cloned();
+                let hover = ctx.hover.clone();
                 let tile_w = if view == ViewMode::Grid { 116.0 } else { 232.0 };
 
                 div()
                     .id(SharedString::from(format!("{id_prefix}-card-{i}")))
+                    .relative()
                     .w(px(tile_w))
                     .p(px(S_12))
                     .rounded(px(R_8))
@@ -459,7 +613,6 @@ pub fn render_alt_view(
                     } else {
                         palette.clear().into()
                     })
-                    .when(!is_sel, |el| el.hover(move |s| s.bg(hover_bg)))
                     .flex()
                     .when(view == ViewMode::Grid, |el| {
                         el.flex_col().items_center().gap(px(S_8))
@@ -468,6 +621,12 @@ pub fn render_alt_view(
                         el.flex_row().items_center().gap(px(S_12))
                     })
                     .cursor_pointer()
+                    .on_hover(move |hovered: &bool, w, cx| {
+                        hover(i, *hovered, w, cx);
+                    })
+                    .when_some(probe, |el, probe| {
+                        el.child(WorkspaceViewContext::probe_canvas(probe))
+                    })
                     .on_click(move |ev, w, cx| {
                         if ev.click_count() >= 2 {
                             on_op(open_entry.clone(), w, cx);
@@ -475,7 +634,7 @@ pub fn render_alt_view(
                             on_sel(sel_name.clone(), w, cx);
                         }
                     })
-                    .on_mouse_down(gpui::MouseButton::Right, move |ev, w, cx| {
+                    .on_mouse_down(MouseButton::Right, move |ev, w, cx| {
                         cx.stop_propagation();
                         on_ctx(
                             ctx_entry.clone(),
@@ -519,28 +678,253 @@ pub fn render_alt_view(
             .into_any_element();
     }
 
-    // Compact & Columns 视图
+    if view == ViewMode::Columns {
+        let selected = entries
+            .iter()
+            .find(|e| selected_name == Some(e.name.as_str()));
+        let left_rows: Vec<AnyElement> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let is_sel = selected_name == Some(entry.name.as_str());
+                let sel_name = entry.name.clone();
+                let open_entry = entry.clone();
+                let ctx_entry = entry.clone();
+                let on_sel = on_select.clone();
+                let on_op = on_open.clone();
+                let on_ctx = on_context.clone();
+                let probe = ctx.row_probes.get(i).cloned();
+                let hover = ctx.hover.clone();
+                div()
+                    .id(SharedString::from(format!("{id_prefix}-cmp-{i}")))
+                    .relative()
+                    .h(px(H_ROW))
+                    .px(px(S_8))
+                    .rounded(px(R_8))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(S_8))
+                    .bg(if is_sel {
+                        palette.list_selection(focused)
+                    } else {
+                        palette.clear().into()
+                    })
+                    .cursor_pointer()
+                    .on_hover(move |hovered: &bool, w, cx| {
+                        hover(i, *hovered, w, cx);
+                    })
+                    .when_some(probe, |el, probe| {
+                        el.child(WorkspaceViewContext::probe_canvas(probe))
+                    })
+                    .on_click(move |ev, w, cx| {
+                        if ev.click_count() >= 2 {
+                            on_op(open_entry.clone(), w, cx);
+                        } else {
+                            on_sel(sel_name.clone(), w, cx);
+                        }
+                    })
+                    .on_mouse_down(MouseButton::Right, move |ev, w, cx| {
+                        cx.stop_propagation();
+                        on_ctx(
+                            ctx_entry.clone(),
+                            f32::from(ev.position.x),
+                            f32::from(ev.position.y),
+                            w,
+                            cx,
+                        );
+                    })
+                    .child(render_entry_icon(entry, palette, 15.0))
+                    .child(
+                        div()
+                            .text_size(px(FS_14))
+                            .text_color(palette.text())
+                            .truncate()
+                            .child(entry.name.clone()),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let right_content: AnyElement = match selected {
+            Some(entry) => {
+                let child_rows: Vec<AnyElement> = ctx
+                    .column_children
+                    .iter()
+                    .enumerate()
+                    .map(|(i, child)| {
+                        let open_child = child.clone();
+                        let on_op = on_open.clone();
+                        div()
+                            .id(SharedString::from(format!("{id_prefix}-col-child-{i}")))
+                            .h(px(H_ROW))
+                            .px(px(S_8))
+                            .rounded(px(R_8))
+                            .flex()
+                            .items_center()
+                            .gap(px(S_8))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.wash()))
+                            .on_click(move |ev, w, cx| {
+                                if ev.click_count() >= 2 {
+                                    on_op(open_child.clone(), w, cx);
+                                }
+                            })
+                            .child(render_entry_icon(child, palette, 15.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(FS_13))
+                                    .text_color(palette.text())
+                                    .truncate()
+                                    .child(child.name.clone()),
+                            )
+                            .when(!child.is_dir, |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text_subtle())
+                                        .child(child.size_label.clone()),
+                                )
+                            })
+                            .into_any_element()
+                    })
+                    .collect();
+                let mut col = div().p(px(S_12)).flex().flex_col().gap(px(S_8)).child(
+                    card(palette)
+                        .p(px(S_12))
+                        .flex()
+                        .items_center()
+                        .gap(px(S_12))
+                        .child(render_entry_icon(entry, palette, 28.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(S_2))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(FS_14))
+                                        .font_weight(FW_STRONG)
+                                        .text_color(palette.text())
+                                        .truncate()
+                                        .child(entry.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text_subtle())
+                                        .child(format!(
+                                            "{} · {}",
+                                            entry.kind_label, entry.size_label
+                                        )),
+                                ),
+                        ),
+                );
+                if entry.is_dir {
+                    col = col.child(
+                        div()
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_subtle())
+                            .child(format!(
+                                "目录内容 · {} 项（双击打开）",
+                                ctx.column_children.len()
+                            )),
+                    );
+                    if child_rows.is_empty() {
+                        col = col.child(
+                            div()
+                                .text_size(px(FS_13))
+                                .text_color(palette.text_subtle())
+                                .child("此目录为空"),
+                        );
+                    } else {
+                        col = col.child(div().flex().flex_col().gap(px(S_2)).children(child_rows));
+                    }
+                } else {
+                    col = col.child(
+                        div()
+                            .text_size(px(FS_13))
+                            .text_color(palette.text_muted())
+                            .child(entry.summary.clone()),
+                    );
+                }
+                col.into_any_element()
+            }
+            None => div()
+                .p(px(S_16))
+                .text_size(px(FS_14))
+                .text_color(palette.text_subtle())
+                .child("选择左侧项目查看详情")
+                .into_any_element(),
+        };
+        return div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id_prefix}-cols-left")))
+                    .w(px(260.0))
+                    .h_full()
+                    .flex_none()
+                    .pr(px(S_8))
+                    .border_r_1()
+                    .border_color(palette.line())
+                    .overflow_y_scroll()
+                    .track_scroll(&ctx.scroll_handle)
+                    .p(px(S_8))
+                    .flex()
+                    .flex_col()
+                    .gap(px(S_2))
+                    .children(left_rows),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id_prefix}-cols-right")))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .child(right_content),
+            )
+            .into_any_element();
+    }
+
+    // Compact 视图
+    let compact_offset = f32::from(ctx.scroll_handle.offset().y);
+    let compact_view_h = ctx.view_height.max(H_ROW_COMPACT);
+    let compact_first = ((-compact_offset) / H_ROW_COMPACT).floor().max(0.0) as usize;
+    let compact_start = compact_first.saturating_sub(6).min(entries.len());
+    let compact_visible = (compact_view_h / H_ROW_COMPACT).ceil() as usize + 12;
+    let compact_end = (compact_start + compact_visible).min(entries.len());
     div()
+        .id(SharedString::from(format!("{id_prefix}-alt-scroll")))
         .flex_1()
+        .min_h_0()
         .w_full()
         .p(px(S_12))
+        .overflow_y_scroll()
+        .track_scroll(&ctx.scroll_handle)
         .flex()
-        .when(view == ViewMode::Columns, |el| el.flex_row().gap(px(S_12)))
-        .when(view != ViewMode::Columns, |el| el.flex_col().gap(px(S_2)))
-        .overflow_hidden()
-        .child(
-            div()
-                .when(view == ViewMode::Columns, |el| {
-                    el.w(px(260.0))
-                        .pr(px(S_8))
-                        .border_r_1()
-                        .border_color(palette.line())
-                })
-                .when(view != ViewMode::Columns, |el| el.w_full())
-                .flex()
-                .flex_col()
-                .gap(px(S_2))
-                .children(entries.iter().enumerate().map(|(i, entry)| {
+        .flex_col()
+        .gap(px(S_2))
+        .when(compact_start > 0, |el| {
+            el.child(
+                div()
+                    .h(px((H_ROW_COMPACT + S_2) * compact_start as f32))
+                    .flex_none(),
+            )
+        })
+        .children(
+            entries[compact_start..compact_end]
+                .iter()
+                .enumerate()
+                .map(|(offset, entry)| {
+                    let i = compact_start + offset;
                     let is_sel = selected_name == Some(entry.name.as_str());
                     let sel_name = entry.name.clone();
                     let open_entry = entry.clone();
@@ -548,14 +932,13 @@ pub fn render_alt_view(
                     let on_sel = on_select.clone();
                     let on_op = on_open.clone();
                     let on_ctx = on_context.clone();
-                    let hover_bg = palette.wash();
+                    let probe = ctx.row_probes.get(i).cloned();
+                    let hover = ctx.hover.clone();
                     div()
                         .id(SharedString::from(format!("{id_prefix}-cmp-{i}")))
-                        .h(px(if view == ViewMode::Columns {
-                            H_ROW
-                        } else {
-                            H_ROW_COMPACT
-                        }))
+                        .relative()
+                        .h(px(H_ROW_COMPACT))
+                        .flex_none()
                         .px(px(S_8))
                         .rounded(px(R_8))
                         .flex()
@@ -566,8 +949,13 @@ pub fn render_alt_view(
                         } else {
                             palette.clear().into()
                         })
-                        .when(!is_sel, |el| el.hover(move |s| s.bg(hover_bg)))
                         .cursor_pointer()
+                        .on_hover(move |hovered: &bool, w, cx| {
+                            hover(i, *hovered, w, cx);
+                        })
+                        .when_some(probe, |el, probe| {
+                            el.child(WorkspaceViewContext::probe_canvas(probe))
+                        })
                         .on_click(move |ev, w, cx| {
                             if ev.click_count() >= 2 {
                                 on_op(open_entry.clone(), w, cx);
@@ -575,7 +963,7 @@ pub fn render_alt_view(
                                 on_sel(sel_name.clone(), w, cx);
                             }
                         })
-                        .on_mouse_down(gpui::MouseButton::Right, move |ev, w, cx| {
+                        .on_mouse_down(MouseButton::Right, move |ev, w, cx| {
                             cx.stop_propagation();
                             on_ctx(
                                 ctx_entry.clone(),
@@ -588,331 +976,31 @@ pub fn render_alt_view(
                         .child(render_entry_icon(entry, palette, 15.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_size(px(FS_14))
                                 .text_color(palette.text())
                                 .truncate()
                                 .child(entry.name.clone()),
                         )
-                })),
+                }),
         )
-        .when(view == ViewMode::Columns, |el| {
-            let selected = entries
-                .iter()
-                .find(|e| selected_name == Some(e.name.as_str()));
+        .when(compact_end < entries.len(), |el| {
             el.child(
                 div()
-                    .flex_1()
-                    .p(px(S_16))
-                    .flex()
-                    .flex_col()
-                    .gap(px(S_12))
-                    .when_some(selected, |el, e| {
-                        el.child(
-                            card(palette)
-                                .p(px(S_20))
-                                .flex()
-                                .flex_col()
-                                .gap(px(S_12))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(S_12))
-                                        .child(render_entry_icon(e, palette, 36.0))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(S_2))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(FS_15))
-                                                        .font_weight(FW_STRONG)
-                                                        .text_color(palette.text())
-                                                        .child(e.name.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(FS_12))
-                                                        .text_color(palette.text_subtle())
-                                                        .child(format!(
-                                                            "{} · {}",
-                                                            e.kind_label, e.size_label
-                                                        )),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(FS_14))
-                                        .text_color(palette.text_muted())
-                                        .child(e.summary.clone()),
-                                ),
-                        )
-                    })
-                    .when(selected.is_none(), |el| {
-                        el.child(
-                            div()
-                                .text_size(px(FS_14))
-                                .text_color(palette.text_subtle())
-                                .child("选择左侧项目查看详情"),
-                        )
-                    }),
+                    .h(px(
+                        (H_ROW_COMPACT + S_2) * (entries.len() - compact_end) as f32
+                    ))
+                    .flex_none(),
             )
         })
         .into_any_element()
 }
 
-/// Arke 主页仪表盘视图（真实项目卡片 + 本机磁盘入口 + Agent 状态）。
-pub fn render_home_view(
-    id_prefix: &str,
-    projects: &[(String, String)],
-    palette: &FmPalette,
-    on_navigate: impl Fn(String, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
-) -> impl IntoElement {
-    let fav_colors = [
-        palette.fav_desktop,
-        palette.fav_downloads,
-        palette.fav_docs,
-        palette.fav_pictures,
-        palette.fav_music,
-        palette.fav_videos,
-    ];
-
-    let bots = [
-        ("Claude Code", "JSON Stream · 待命", palette.signal()),
-        ("Codex", "JSON-RPC 2.0 · 待命", palette.diff_unique()),
-        ("Pi", "RPC Mode · 待命", palette.success),
-    ];
-
-    let hover_bg = palette.wash_strong();
-
-    div()
-        .flex_1()
-        .w_full()
-        .px(px(S_24))
-        .py(px(S_20))
-        .flex()
-        .flex_col()
-        .gap(px(S_20))
-        .overflow_hidden()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(S_4))
-                .child(
-                    div()
-                        .text_size(px(FS_24))
-                        .font_weight(FW_STRONG)
-                        .text_color(palette.text())
-                        .child("主页"),
-                )
-                .child(
-                    div()
-                        .text_size(px(FS_14))
-                        .text_color(palette.text_subtle())
-                        .child("Arke 风格工作台首页 · 快速进入常用项目、驱动器与 Agent 节点"),
-                ),
-        )
-        // 真实项目卡片组（来自当前工作区项目列表）
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(S_8))
-                .child(section_heading("项目", palette))
-                .when(projects.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_size(px(FS_13))
-                            .text_color(palette.text_subtle())
-                            .child(
-                                "还没有项目：在左侧“此电脑”中添加本地项目目录后，会显示在这里。",
-                            ),
-                    )
-                })
-                .child(div().flex().flex_wrap().gap(px(S_8)).children(
-                    projects.iter().enumerate().map(|(i, (name, path))| {
-                        let nav = on_navigate.clone();
-                        let target = path.clone();
-                        let color = fav_colors[i % fav_colors.len()];
-                        card(palette)
-                            .id(SharedString::from(format!("{id_prefix}-home-proj-{i}")))
-                            .w(px(240.0))
-                            .p(px(S_12))
-                            .flex()
-                            .items_center()
-                            .gap(px(S_12))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(move |_, w, cx| nav(target.clone(), w, cx))
-                            .child(
-                                div()
-                                    .size(px(36.0))
-                                    .rounded(px(R_8))
-                                    .bg(palette.wash())
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon(LucideIcon::FolderCode, 18.0, color)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(S_2))
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .text_size(px(FS_14))
-                                            .text_color(palette.text())
-                                            .truncate()
-                                            .child(name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(FS_12))
-                                            .text_color(palette.text_subtle())
-                                            .truncate()
-                                            .child(path.clone()),
-                                    ),
-                            )
-                    }),
-                )),
-        )
-        // 设备与驱动器
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(S_8))
-                .child(section_heading("此电脑", palette))
-                .child(div().flex().flex_wrap().gap(px(S_8)).child({
-                    let nav = on_navigate.clone();
-                    card(palette)
-                        .id(SharedString::from(format!("{id_prefix}-home-this-pc")))
-                        .w(px(280.0))
-                        .p(px(S_12))
-                        .flex()
-                        .items_center()
-                        .gap(px(S_12))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_click(move |_, w, cx| nav("此电脑".to_owned(), w, cx))
-                        .child(icon(LucideIcon::HardDrive, 20.0, palette.text_muted()))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(S_2))
-                                .child(
-                                    div()
-                                        .text_size(px(FS_14))
-                                        .text_color(palette.text())
-                                        .child("此电脑"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(FS_12))
-                                        .text_color(palette.text_subtle())
-                                        .child("浏览本机磁盘与本地目录"),
-                                ),
-                        )
-                })),
-        )
-        // Bot & WSL 快速入口
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(S_8))
-                .child(section_heading("bot 与 WSL", palette))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(S_8))
-                        .children(bots.into_iter().enumerate().map(|(i, (name, sub, color))| {
-                            let nav = on_navigate.clone();
-                            card(palette)
-                                .id(SharedString::from(format!("{id_prefix}-home-bot-{i}")))
-                                .w(px(196.0))
-                                .p(px(S_12))
-                                .flex()
-                                .items_center()
-                                .gap(px(S_12))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(hover_bg))
-                                .on_click(move |_, w, cx| nav("bot".to_owned(), w, cx))
-                                .child(icon(LucideIcon::Bot, 18.0, color))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(S_2))
-                                        .child(
-                                            div()
-                                                .text_size(px(FS_14))
-                                                .text_color(palette.text())
-                                                .child(name),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(FS_12))
-                                                .text_color(palette.text_subtle())
-                                                .child(sub),
-                                        ),
-                                )
-                        }))
-                        .child({
-                            let nav = on_navigate;
-                            card(palette)
-                                .id(SharedString::from(format!("{id_prefix}-home-wsl")))
-                                .w(px(196.0))
-                                .p(px(S_12))
-                                .flex()
-                                .items_center()
-                                .gap(px(S_12))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(hover_bg))
-                                .on_click(move |_, w, cx| nav("WSL".to_owned(), w, cx))
-                                .child(icon(LucideIcon::Terminal, 18.0, palette.text_muted()))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(S_2))
-                                        .child(
-                                            div()
-                                                .text_size(px(FS_14))
-                                                .text_color(palette.text())
-                                                .child("WSL"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(FS_12))
-                                                .text_color(palette.text_subtle())
-                                                .child("Ubuntu-24.04"),
-                                        ),
-                                )
-                        }),
-                ),
-        )
-}
-
-fn section_heading(title: &'static str, palette: &FmPalette) -> impl IntoElement {
-    div()
-        .text_size(px(FS_15))
-        .font_weight(FW_STRONG)
-        .text_color(palette.text())
-        .child(title)
-}
-
-/// 按需右侧辅助面板：快速预览（Arke 纸张卡片样式）。
-pub fn render_preview_panel(entry: Option<&MockEntry>, palette: &FmPalette) -> impl IntoElement {
-    div()
+/// 按需右侧辅助面板：只读快速预览（文本 / 图片 / 元数据）。
+pub fn render_preview_panel(entry: Option<&MockEntry>, palette: &FmPalette) -> AnyElement {
+    let mut panel = div()
+        .id("workspace-preview-scroll")
         .w(px(268.0))
         .h_full()
         .rounded(px(R_8))
@@ -922,22 +1010,36 @@ pub fn render_preview_panel(entry: Option<&MockEntry>, palette: &FmPalette) -> i
         .p(px(S_16))
         .flex()
         .flex_col()
-        .gap(px(S_16))
+        .gap(px(S_12))
+        .overflow_y_scroll()
         .child(
             div()
                 .text_size(px(FS_12))
                 .font_weight(FW_STRONG)
                 .text_color(palette.text_subtle())
                 .child("预览"),
-        )
-        .when_some(entry.cloned(), |el, item| {
-            el.child(
+        );
+    if let Some(item) = entry.cloned() {
+        let is_image = !item.is_dir
+            && item
+                .name
+                .rsplit_once('.')
+                .map(|(_, ext)| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+                    )
+                })
+                .unwrap_or(false);
+        let full_path = item.full_path();
+        panel = panel
+            .child(
                 card(palette)
-                    .py(px(S_24))
+                    .py(px(S_16))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(render_entry_icon(&item, palette, 56.0)),
+                    .child(render_entry_icon(&item, palette, 44.0)),
             )
             .child(
                 div()
@@ -957,27 +1059,76 @@ pub fn render_preview_panel(entry: Option<&MockEntry>, palette: &FmPalette) -> i
                             .text_color(palette.text_subtle())
                             .child(item.summary.clone()),
                     ),
-            )
-            .child(
+            );
+        if is_image {
+            panel = panel.child(
                 card(palette)
-                    .p(px(S_12))
+                    .w_full()
+                    .max_h(px(220.0))
+                    .p(px(S_8))
                     .flex()
-                    .flex_col()
-                    .gap(px(S_8))
-                    .child(meta_row("类型", &item.kind_label, palette))
-                    .child(meta_row("大小", &item.size_label, palette))
-                    .child(meta_row("修改", &item.modified, palette))
-                    .child(meta_row("位置", &item.parent_path, palette)),
-            )
-        })
-        .when(entry.is_none(), |el| {
-            el.child(
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(img(full_path.clone()).max_w(px(220.0)).max_h(px(200.0))),
+            );
+        } else if !item.is_dir {
+            if let Some(text) = crate::fm_state::read_text_preview(&full_path, 64 * 1024) {
+                panel = panel.child(
+                    card(palette).w_full().h(px(240.0)).p(px(S_8)).child(
+                        div()
+                            .id("workspace-preview-text")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .mono_font()
+                            .text_size(px(FS_12))
+                            .line_height(px(18.0))
+                            .text_color(palette.text())
+                            .child(text),
+                    ),
+                );
+            } else {
+                panel = panel.child(
+                    div()
+                        .p(px(S_8))
+                        .rounded(px(R_8))
+                        .bg(palette.wash())
+                        .text_size(px(FS_12))
+                        .text_color(palette.text_subtle())
+                        .child("二进制文件或超过 64KB，不提供文本预览；按 Space 可打开快速预览"),
+                );
+            }
+        } else {
+            panel = panel.child(
                 div()
-                    .text_size(px(FS_13))
+                    .p(px(S_8))
+                    .rounded(px(R_8))
+                    .bg(palette.wash())
+                    .text_size(px(FS_12))
                     .text_color(palette.text_subtle())
-                    .child("选中任意项目查看预览详情（按 Space 快速预览）"),
-            )
-        })
+                    .child("文件夹：双击进入目录"),
+            );
+        }
+        panel = panel.child(
+            card(palette)
+                .p(px(S_12))
+                .flex()
+                .flex_col()
+                .gap(px(S_8))
+                .child(meta_row("类型", &item.kind_label, palette))
+                .child(meta_row("大小", &item.size_label, palette))
+                .child(meta_row("修改", &item.modified, palette))
+                .child(meta_row("位置", &item.parent_path, palette)),
+        );
+    } else {
+        panel = panel.child(
+            div()
+                .text_size(px(FS_13))
+                .text_color(palette.text_subtle())
+                .child("选中任意项目查看预览详情（按 Space 快速预览）"),
+        );
+    }
+    panel.into_any_element()
 }
 
 fn meta_row(label: &'static str, value: &str, palette: &FmPalette) -> impl IntoElement {
@@ -994,74 +1145,4 @@ fn meta_row(label: &'static str, value: &str, palette: &FmPalette) -> impl IntoE
                 .truncate()
                 .child(value.to_owned()),
         )
-}
-
-/// 按需右侧辅助面板：操作中心（Arke 纸张卡片 + 日志条目）。
-pub fn render_operations_panel(fm: &FmState, palette: &FmPalette) -> impl IntoElement {
-    div()
-        .w(px(280.0))
-        .h_full()
-        .rounded(px(R_8))
-        .bg(palette.surface())
-        .border_1()
-        .border_color(palette.line())
-        .p(px(S_16))
-        .flex()
-        .flex_col()
-        .gap(px(S_12))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(FS_12))
-                        .font_weight(FW_STRONG)
-                        .text_color(palette.text_subtle())
-                        .child("操作中心"),
-                )
-                .child(
-                    div()
-                        .px(px(S_6))
-                        .py(px(1.0))
-                        .rounded(px(R_4))
-                        .bg(palette.wash())
-                        .text_size(px(FS_12))
-                        .text_color(palette.text_subtle())
-                        .child(format!("{}", fm.operations.len())),
-                ),
-        )
-        .children(fm.operations.iter().take(10).map(|op| {
-            card(palette)
-                .p(px(S_12))
-                .rounded(px(R_12))
-                .flex()
-                .flex_col()
-                .gap(px(S_4))
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .text_size(px(FS_13))
-                        .child(
-                            div()
-                                .font_weight(FW_STRONG)
-                                .text_color(palette.text())
-                                .child(op.label.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FS_12))
-                                .text_color(palette.text_subtle())
-                                .child(op.timestamp.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(FS_12))
-                        .text_color(palette.text_muted())
-                        .child(op.detail.clone()),
-                )
-        }))
 }
