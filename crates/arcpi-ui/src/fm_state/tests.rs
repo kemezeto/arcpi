@@ -816,6 +816,7 @@ fn subagent_events_render_as_trace_step_with_status_and_summary() {
             task_id: "task-1".to_owned(),
             description: "Explore codebase".to_owned(),
             subagent_type: Some("Explore".to_owned()),
+            background: false,
         },
     );
     let thread = state.ensure_chat_thread(&key);
@@ -831,6 +832,13 @@ fn subagent_events_render_as_trace_step_with_status_and_summary() {
     assert_eq!(step.status, TraceStatus::Running);
     assert_eq!(step.detail, "Explore codebase · Explore");
 
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::SubagentActivity {
+            task_id: "task-1".to_owned(),
+            summary: "运行工具 Bash".to_owned(),
+        },
+    );
     state.apply_agent_event(
         &key,
         &AgentEvent::SubagentFinished {
@@ -849,7 +857,10 @@ fn subagent_events_render_as_trace_step_with_status_and_summary() {
         })
         .expect("subagent step");
     assert_eq!(step.status, TraceStatus::Completed);
-    assert_eq!(step.output_text.as_deref(), Some("Found 3 files"));
+    assert_eq!(
+        step.output_text.as_deref(),
+        Some("运行工具 Bash\nFound 3 files")
+    );
     assert!(step.duration.is_some());
 }
 

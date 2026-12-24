@@ -294,7 +294,9 @@ impl ClaudeLiveStore {
             }
             AgentEvent::ProtocolWarning { .. } => {}
             AgentEvent::SessionConfig { .. } => {}
-            AgentEvent::SubagentStarted { .. } | AgentEvent::SubagentFinished { .. } => {}
+            AgentEvent::SubagentStarted { .. }
+            | AgentEvent::SubagentActivity { .. }
+            | AgentEvent::SubagentFinished { .. } => {}
             AgentEvent::ProcessExited {
                 exit_code,
                 stderr_summary,

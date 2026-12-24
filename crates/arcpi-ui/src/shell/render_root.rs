@@ -12,7 +12,6 @@ impl crate::outline_rail::OutlineRailHost for ArcPiShell {
     }
 
     fn on_outline_select(&mut self, scope: &str, item_idx: usize, target_idx: usize) {
-        self.fm.expand_chat_render_all(scope);
         self.fm.select_chat_nav_item(scope, item_idx);
         self.scroll_tab_to_item(scope, target_idx);
     }
@@ -89,6 +88,7 @@ impl Render for ArcPiShell {
         {
             let key = self.fm.active_tab().chat_key().to_owned();
             self.ensure_active_chat_scroll(&key);
+            self.reconcile_chat_scroll_anchor(&key);
             let max_y = f32::from(self.chat_scroll.max_offset().y).max(0.0);
             let cur_y = f32::from(self.chat_scroll.offset().y).clamp(-max_y, 0.0);
             if max_y <= 0.0 {

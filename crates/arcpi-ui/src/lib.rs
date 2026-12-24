@@ -4,8 +4,10 @@ pub use arcpi_kit::{
 
 pub mod active_chat_page;
 pub mod active_chat_popovers;
+pub mod background_dock;
 pub mod chat_export;
 pub mod chat_text;
+pub mod chat_window;
 pub mod composer_extras;
 pub mod decision_card;
 pub mod file_changes_view;

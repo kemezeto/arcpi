@@ -56,6 +56,7 @@ impl FmState {
             pending_agent_handoff: HashMap::new(),
             model_menu_highlight: None,
             model_menu_query: String::new(),
+            chat_item_heights: RefCell::new(HashMap::new()),
             project_rank_seq: 400,
             tabs,
             active_tab_idx: 0,
@@ -1105,6 +1106,7 @@ impl FmState {
                 task_id,
                 description,
                 subagent_type,
+                background,
             } => {
                 let kind = subagent_type
                     .as_deref()
@@ -1122,13 +1124,50 @@ impl FmState {
                     thread.live_phase = LivePhase::Processing;
                 }
                 thread.live_status_hint = format!("正在运行 · 子 Agent {detail}");
+                let label = if *background {
+                    "后台子 Agent"
+                } else {
+                    "子 Agent"
+                };
                 let mut step =
-                    TraceStep::simple(next_step_id, TraceKind::Subagent, "子 Agent", &detail, None);
+                    TraceStep::simple(next_step_id, TraceKind::Subagent, label, &detail, None);
                 step.mark_running();
                 step.command_text = Some(format!("[subagent:{task_id}] {detail}"));
                 let group = ensure_current_trace_group(thread, next_step_id);
                 group.steps.push(step);
                 refresh_trace_summary(group);
+            }
+            AgentEvent::SubagentActivity { task_id, summary } => {
+                let tag = format!("[subagent:{task_id}]");
+                for item in thread.items.iter_mut().rev() {
+                    if let ChatMessageItem::Trace(group) = item {
+                        if let Some(step) = group.steps.iter_mut().rev().find(|step| {
+                            step.command_text
+                                .as_deref()
+                                .is_some_and(|text| text.starts_with(&tag))
+                        }) {
+                            let activity = summary.trim();
+                            if !activity.is_empty() {
+                                let mut lines: Vec<String> = step
+                                    .output_text
+                                    .as_deref()
+                                    .unwrap_or("")
+                                    .lines()
+                                    .map(str::to_owned)
+                                    .collect();
+                                if lines.last().map(String::as_str) != Some(activity) {
+                                    lines.push(activity.to_owned());
+                                    if lines.len() > 40 {
+                                        let drop_n = lines.len() - 40;
+                                        lines.drain(0..drop_n);
+                                    }
+                                    step.output_text = Some(lines.join("\n"));
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
             }
             AgentEvent::SubagentFinished {
                 task_id,
@@ -1158,7 +1197,12 @@ impl FmState {
                                 .map(str::trim)
                                 .filter(|summary| !summary.is_empty())
                             {
-                                step.output_text = Some(summary.to_owned());
+                                let existing = step.output_text.clone().unwrap_or_default();
+                                if existing.trim().is_empty() {
+                                    step.output_text = Some(summary.to_owned());
+                                } else if !existing.lines().any(|line| line.trim() == summary) {
+                                    step.output_text = Some(format!("{existing}\n{summary}"));
+                                }
                                 if final_status == TraceStatus::Failed {
                                     step.extra_lines_note = Some("子 Agent 执行失败".to_owned());
                                 }
@@ -1625,6 +1669,12 @@ impl FmState {
             snap.apply_to_thread(thread);
             self.telemetry_snapshots.insert(key.to_owned(), snap);
         }
+    }
+
+    /// 取得（或创建）指定会话的真实高度探针表。
+    pub fn chat_height_probe(&self, key: &str) -> ChatHeightProbe {
+        let mut map = self.chat_item_heights.borrow_mut();
+        map.entry(key.to_owned()).or_default().clone()
     }
 
     pub fn grow_chat_render_limit(&mut self, key: &str, add: usize) {

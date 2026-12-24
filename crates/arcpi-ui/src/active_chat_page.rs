@@ -5,14 +5,16 @@ use gpui::{
 use std::time::Duration;
 
 use crate::chat_text::truncate_parts_for_display;
+use crate::chat_window::{
+    build_display_items, compute_window, estimate_display_heights, DisplayItem,
+};
 use crate::components::{
     animated_arc_spinner, blinking_caret, button, circular_progress_ring, icon, icon_button,
     ButtonSize, ButtonVariant, IconButtonSize,
 };
 use crate::file_changes_view::{render_file_changes_card, ChangeAnimState};
 use crate::fm_state::{
-    format_elapsed, ChatMessageItem, ComposerProbes, FmOverlay, FmState, HostKind, LivePhase,
-    ToastNotice,
+    format_elapsed, ComposerProbes, FmOverlay, FmState, HostKind, LivePhase, ToastNotice,
 };
 use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
@@ -68,7 +70,9 @@ pub fn render_active_chat_page(
     let changes_anim = anim.changes;
     let trace_anim = anim.traces;
     let tab_key = tab_key.to_owned();
+    let height_probe = fm.chat_height_probe(&tab_key);
     let thread = fm.ensure_chat_thread(&tab_key);
+    let background_dock = crate::background_dock::render_background_dock(&thread, &palette);
     let render_limit = thread.render_limit.max(40);
     let expanded_long = thread.expanded_long_messages.clone();
     let current_turn_plan = crate::plan_progress::extract_current_turn_plan(&thread.items);
@@ -165,24 +169,6 @@ pub fn render_active_chat_page(
             }))
         };
 
-    // 将连续的 (Trace, Assistant) 合并为同一显示块：执行过程 → 输出正文 → 文件改动 → 悬浮操作/元信息条
-    enum DisplayItem {
-        User {
-            mi: usize,
-            text: String,
-            source: String,
-            timestamp: String,
-        },
-        AssistantTurn {
-            trace: Option<crate::fm_state::TraceGroup>,
-            asst_mi: usize,
-            parts: Vec<(bool, String)>,
-            meta: String,
-            changes: Option<crate::fm_state::FileChangeSet>,
-        },
-        TraceOnly(crate::fm_state::TraceGroup),
-    }
-
     let find_active = pane_focused && anim.find.open;
     let find_matches = if find_active {
         crate::session_find::find_matches_in_thread(&thread.items, &anim.find.query)
@@ -194,71 +180,28 @@ pub fn render_active_chat_page(
     } else {
         Vec::new()
     };
-    let raw_count = thread.items.len();
-    let mut item_to_display_idx = vec![0usize; raw_count];
-    let mut display_items: Vec<DisplayItem> = Vec::with_capacity(raw_count);
-    let mut iter = thread.items.into_iter().enumerate().peekable();
-    while let Some((mi, item)) = iter.next() {
-        let disp_idx = display_items.len();
-        item_to_display_idx[mi] = disp_idx;
-        match item {
-            ChatMessageItem::User {
-                text,
-                source,
-                timestamp,
-            } => display_items.push(DisplayItem::User {
-                mi,
-                text,
-                source,
-                timestamp,
-            }),
-            ChatMessageItem::Trace(group) => {
-                if matches!(iter.peek(), Some((_, ChatMessageItem::Assistant { .. }))) {
-                    if let Some((
-                        asst_mi,
-                        ChatMessageItem::Assistant {
-                            parts,
-                            meta,
-                            changes,
-                        },
-                    )) = iter.next()
-                    {
-                        item_to_display_idx[asst_mi] = disp_idx;
-                        display_items.push(DisplayItem::AssistantTurn {
-                            trace: Some(group),
-                            asst_mi,
-                            parts,
-                            meta,
-                            changes,
-                        });
-                    }
-                } else {
-                    display_items.push(DisplayItem::TraceOnly(group));
-                }
-            }
-            ChatMessageItem::Assistant {
-                parts,
-                meta,
-                changes,
-            } => display_items.push(DisplayItem::AssistantTurn {
-                trace: None,
-                asst_mi: mi,
-                parts,
-                meta,
-                changes,
-            }),
-        }
-    }
-
+    let (display_items, item_to_display_idx) = build_display_items(thread.items);
     let nav_open = thread.nav_open;
     let nav_active = thread.nav_active_idx;
     let nav_hover = thread.nav_hover_tick;
     let nav_items = thread.nav_items.clone();
     let nav_item_count = nav_items.len();
     let total_display = display_items.len();
-    let visible_limit = render_limit.min(total_display).max(1);
-    let render_start = total_display.saturating_sub(visible_limit);
-    let hidden_display = render_start;
+    let estimated_heights = estimate_display_heights(&display_items);
+    let display_heights = {
+        let measured = height_probe.borrow();
+        crate::chat_window::effective_heights(&estimated_heights, &measured)
+    };
+    let viewport_h = f32::from(chat_scroll.bounds().size.height);
+    let scroll_offset = f32::from(chat_scroll.offset().y);
+    let chat_window = compute_window(
+        &display_heights,
+        scroll_offset,
+        viewport_h,
+        render_limit >= total_display,
+    );
+    let render_start = chat_window.start;
+    let render_end = chat_window.end;
     let last_msg_idx = total_display.saturating_sub(1);
     let last_rendered_idx = total_display.saturating_sub(render_start).saturating_sub(1);
     let git_branch_opt = thread.git_branch.clone();
@@ -313,35 +256,14 @@ pub fn render_active_chat_page(
                         snap, &palette,
                     ))
                 })
-                .when(hidden_display > 0, |el| {
-                    let key_load = tab_key.clone();
-                    el.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .justify_center()
-                            .pb(px(S_12))
-                            .child(
-                                button(
-                                    "chat-load-earlier",
-                                    format!("显示更早的 {hidden_display} 条消息"),
-                                    None,
-                                    ButtonVariant::Subtle,
-                                    ButtonSize::Small,
-                                    &palette,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.fm.grow_chat_render_limit(&key_load, 80);
-                                    cx.notify();
-                                })),
-                            ),
-                    )
+                .when(chat_window.windowed && chat_window.top_spacer > 0.0, |el| {
+                    el.child(div().w_full().h(px(chat_window.top_spacer)).flex_none())
                 })
                 .children(
                     display_items
                         .into_iter()
                         .enumerate()
-                        .filter(move |(idx, _)| *idx >= render_start)
+                        .filter(move |(idx, _)| *idx >= render_start && *idx < render_end)
                         .map(|(disp_idx, block)| {
                     let inner = match block {
                         // 图 6：用户气泡悬浮显示来源、时间、编辑与复制图标
@@ -618,14 +540,49 @@ pub fn render_active_chat_page(
                                 .into_any_element()
                         }
                     };
+                    let probe = height_probe.clone();
+                    let measured_idx = disp_idx;
                     div()
                         .w_full()
                         .min_w_0()
                         .flex()
                         .justify_center()
                         .pb(px(S_20))
-                        .child(div().w_full().min_w_0().max_w(px(chat_max_w)).child(inner))
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .min_w_0()
+                                .max_w(px(chat_max_w))
+                                .child(
+                                    canvas(
+                                        move |bounds, _w, _cx| {
+                                            probe.borrow_mut().insert(
+                                                measured_idx,
+                                                f32::from(bounds.size.height) + S_20,
+                                            );
+                                        },
+                                        |_bounds, (), _w, _cx| {},
+                                    )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
+                                )
+                                .child(inner),
+                        )
                 }))
+                .when(
+                    chat_window.windowed && chat_window.bottom_spacer > 0.0,
+                    |el| {
+                        el.child(
+                            div()
+                                .w_full()
+                                .h(px(chat_window.bottom_spacer))
+                                .flex_none(),
+                        )
+                    },
+                )
                 .when(
                     matches!(
                         live_phase,
@@ -806,6 +763,7 @@ pub fn render_active_chat_page(
                 cx,
             )
         })
+        .when_some(background_dock, |el, dock| el.child(dock))
         // 非聚焦分屏栏保留底部操作提示（输入草稿按会话线程键独立保存）
         .when(!pane_focused, |el| {
             el.child(

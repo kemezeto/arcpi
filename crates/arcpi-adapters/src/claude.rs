@@ -342,6 +342,38 @@ impl ClaudeAdapter {
             _ => Vec::new(),
         }
     }
+
+    fn subagent_activity_summary(val: &Value) -> Option<String> {
+        let content = val.pointer("/message/content").and_then(Value::as_array)?;
+        for block in content {
+            match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                "text" => {
+                    if let Some(text) = block
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                    {
+                        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let snippet: String = flat.chars().take(120).collect();
+                        return Some(snippet);
+                    }
+                }
+                "tool_use" => {
+                    if let Some(name) = block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                    {
+                        return Some(format!("调用工具 {name}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
 }
 
 impl ProtocolCodec for ClaudeAdapter {
@@ -605,12 +637,24 @@ impl ProtocolCodec for ClaudeAdapter {
             Ok(v) => v,
             Err(warn) => return vec![*warn],
         };
-        // 子 Agent 转发消息带 parent_tool_use_id；当前版本尚未提供子 Agent 独立会话卡片，避免混入主对话。
-        if val
+        // 子 Agent 转发消息带 parent_tool_use_id：不混入主对话，提取为子任务动态摘要。
+        if let Some(parent_tool_use_id) = val
             .get("parent_tool_use_id")
-            .is_some_and(|value| !value.is_null())
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
         {
-            return Vec::new();
+            let task_id = val
+                .get("agent_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .unwrap_or(parent_tool_use_id)
+                .to_owned();
+            let Some(summary) = Self::subagent_activity_summary(&val) else {
+                return Vec::new();
+            };
+            return vec![AgentEvent::SubagentActivity { task_id, summary }];
         }
 
         let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
@@ -662,10 +706,37 @@ impl ProtocolCodec for ClaudeAdapter {
                         .map(str::trim)
                         .filter(|kind| !kind.is_empty())
                         .map(str::to_owned);
+                    let background = val
+                        .get("is_backgrounded")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     vec![AgentEvent::SubagentStarted {
                         task_id: task_id.to_owned(),
                         description,
                         subagent_type,
+                        background,
+                    }]
+                }
+                "task_progress" => {
+                    let Some(task_id) = val
+                        .get("task_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|task_id| !task_id.is_empty())
+                    else {
+                        return Vec::new();
+                    };
+                    let Some(summary) = val
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|description| !description.is_empty())
+                    else {
+                        return Vec::new();
+                    };
+                    vec![AgentEvent::SubagentActivity {
+                        task_id: task_id.to_owned(),
+                        summary: summary.to_owned(),
                     }]
                 }
                 "task_notification" => {
@@ -1460,10 +1531,31 @@ mod tests {
         );
         assert!(matches!(
             &started[0],
-            AgentEvent::SubagentStarted { task_id, description, subagent_type }
-                if task_id == "task-1"
-                    && description == "Explore"
-                    && subagent_type.as_deref() == Some("Explore")
+            AgentEvent::SubagentStarted {
+                task_id,
+                description,
+                subagent_type,
+                background,
+            } if task_id == "task-1"
+                && description == "Explore"
+                && subagent_type.as_deref() == Some("Explore")
+                && !background
+        ));
+        let progress = adapter.parse_line(
+            r#"{"type":"system","subtype":"task_progress","task_id":"task-1","description":"Running ls","usage":{"total_tokens":120,"tool_uses":1,"duration_ms":800}}"#,
+        );
+        assert!(matches!(
+            &progress[0],
+            AgentEvent::SubagentActivity { task_id, summary }
+                if task_id == "task-1" && summary == "Running ls"
+        ));
+        let forwarded = adapter.parse_line(
+            r#"{"type":"assistant","parent_tool_use_id":"toolu_a","agent_id":"task-1","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_ls","name":"Bash","input":{}}]}}"#,
+        );
+        assert!(matches!(
+            &forwarded[0],
+            AgentEvent::SubagentActivity { task_id, summary }
+                if task_id == "task-1" && summary == "调用工具 Bash"
         ));
         let finished = adapter.parse_line(
             r#"{"type":"system","subtype":"task_notification","task_id":"task-1","status":"completed","summary":"Found it"}"#,

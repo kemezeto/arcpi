@@ -1879,6 +1879,8 @@ pub enum SessionConfirmAction {
 }
 
 /// 仿文件管理器 Mock 状态机（独立于 arcpi-core，方便后期替换为 Agent 会话数据源）。
+pub type ChatHeightProbe = Rc<RefCell<HashMap<usize, f32>>>;
+
 pub struct FmState {
     pub next_id: u64,
     pub sidebar_collapsed: bool,
@@ -1957,6 +1959,8 @@ pub struct FmState {
     pub model_menu_highlight: Option<usize>,
     /// 模型弹窗搜索筛选关键字。
     pub model_menu_query: String,
+    /// 各会话显示块的真实渲染高度探针（线程键 -> 显示块索引 -> 高度 px）。
+    pub chat_item_heights: RefCell<HashMap<String, ChatHeightProbe>>,
 }
 
 #[derive(Clone)]

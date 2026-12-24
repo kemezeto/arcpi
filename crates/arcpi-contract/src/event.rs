@@ -149,6 +149,12 @@ pub enum AgentEvent {
         task_id: String,
         description: String,
         subagent_type: Option<String>,
+        background: bool,
+    },
+    /// 子 Agent 过程动态摘要（如 Claude `task_progress` 或转发文本/工具调用）。
+    SubagentActivity {
+        task_id: String,
+        summary: String,
     },
     /// 子 Agent 任务结束（如 Claude `system/task_notification`）。
     SubagentFinished {

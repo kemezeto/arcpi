@@ -447,7 +447,6 @@ impl ArcPiShell {
                     let delta = if shift { -1 } else { 1 };
                     if let Some(idx) = self.session_find.step(delta, matches.len()) {
                         let target_item = matches[idx].item_idx;
-                        self.fm.expand_chat_render_all(&tab_key);
                         self.scroll_tab_to_item(&tab_key, target_item);
                     }
                 }

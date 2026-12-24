@@ -212,7 +212,6 @@ pub fn render_session_find_bar(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(idx) = this.session_find.step(-1, jump_prev_targets.len()) {
                         if let Some(&disp) = jump_prev_targets.get(idx) {
-                            this.fm.expand_chat_render_all(&key_prev);
                             this.scroll_tab_to_item(&key_prev, disp);
                         }
                     }
@@ -230,7 +229,6 @@ pub fn render_session_find_bar(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(idx) = this.session_find.step(1, jump_next_targets.len()) {
                         if let Some(&disp) = jump_next_targets.get(idx) {
-                            this.fm.expand_chat_render_all(&key_next);
                             this.scroll_tab_to_item(&key_next, disp);
                         }
                     }

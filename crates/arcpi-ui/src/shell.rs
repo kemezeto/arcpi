@@ -285,6 +285,8 @@ pub struct ArcPiShell {
     pub(crate) chat_snap_bottom_frames: u8,
     /// 非聚焦分屏会话各自的滚动句柄与弹簧状态。
     pub(crate) pane_scroll_handles: HashMap<String, ScrollHandle>,
+    /// 各会话窗口化滚动锚点状态（真实高度变化时保持视口顶部消息稳定）。
+    pub(crate) chat_window_anchors: HashMap<String, crate::chat_window::ChatAnchorState>,
     pub(crate) pane_scroll_springs: HashMap<String, SpringValue>,
     pub(crate) nav_wave_spring: SpringValue,
     pub(crate) nav_open_spring: SpringValue,
@@ -361,6 +363,7 @@ impl ArcPiShell {
             chat_scroll_bottom_frames: 0,
             chat_snap_bottom_frames: 3,
             pane_scroll_handles: HashMap::new(),
+            chat_window_anchors: HashMap::new(),
             pane_scroll_springs: HashMap::new(),
             nav_wave_spring: SpringValue::new(0.0, SpringSpec::SNAPPY),
             nav_open_spring: SpringValue::new(0.0, SpringSpec::SMOOTH),
@@ -1680,7 +1683,67 @@ impl ArcPiShell {
         }
     }
 
+    /// 根据真实测量高度校正当前会话的滚动锚点，避免上方内容高度变化导致视口漂移。
+    pub(crate) fn reconcile_chat_scroll_anchor(&mut self, key: &str) {
+        if self.chat_scroll_tab_key != key || self.chat_stick_to_bottom {
+            if let Some(state) = self.chat_window_anchors.get_mut(key) {
+                state.reset();
+            }
+            return;
+        }
+        let Some(thread) = self.fm.chat_threads.get(key) else {
+            return;
+        };
+        let probe = self.fm.chat_height_probe(key);
+        let measured = probe.borrow().clone();
+        let heights = crate::chat_window::effective_thread_display_heights(thread, &measured);
+        let current_offset = f32::from(self.chat_scroll.offset().y);
+        let correction = self
+            .chat_window_anchors
+            .entry(key.to_owned())
+            .or_default()
+            .reconcile(heights, current_offset);
+        if let Some(target) = correction {
+            let max_y = f32::from(self.chat_scroll.max_offset().y).max(0.0);
+            let target = target.clamp(-max_y, 0.0);
+            self.chat_scroll_spring.snap_to(target);
+            self.chat_scroll.set_offset(point(px(0.0), px(target)));
+        }
+    }
+
     pub(crate) fn scroll_tab_to_item(&mut self, key: &str, item_idx: usize) {
+        let probe = self.fm.chat_height_probe(key);
+        let measured = probe.borrow().clone();
+        let heights = self
+            .fm
+            .chat_threads
+            .get(key)
+            .map(|thread| crate::chat_window::effective_thread_display_heights(thread, &measured))
+            .unwrap_or_default();
+        if heights.len() > crate::chat_window::WINDOW_THRESHOLD {
+            let Some(raw_offset) = crate::chat_window::target_offset_for_item(&heights, item_idx)
+            else {
+                return;
+            };
+            let total: f32 = heights.iter().sum();
+            if self.chat_scroll_tab_key == key {
+                self.chat_stick_to_bottom = false;
+                self.chat_scroll_bottom_frames = 0;
+                self.chat_snap_bottom_frames = 0;
+                let viewport_h = f32::from(self.chat_scroll.bounds().size.height).max(120.0);
+                let max_scroll = (total - viewport_h).max(0.0);
+                let target = (raw_offset + 12.0).clamp(-max_scroll, 0.0);
+                self.chat_scroll_spring.snap_to(target);
+                self.chat_scroll_spring.set_target(target);
+                self.chat_scroll.set_offset(point(px(0.0), px(target)));
+            } else if let Some(handle) = self.pane_scroll_handles.get(key) {
+                let viewport_h = f32::from(handle.bounds().size.height).max(120.0);
+                let max_scroll = (total - viewport_h).max(0.0);
+                let target = (raw_offset + 12.0).clamp(-max_scroll, 0.0);
+                handle.set_offset(point(px(0.0), px(target)));
+            }
+            return;
+        }
         if self.chat_scroll_tab_key == key {
             self.chat_stick_to_bottom = false;
             self.chat_scroll_bottom_frames = 0;
