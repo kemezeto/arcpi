@@ -934,6 +934,9 @@ impl FmState {
                         last.push_str(text);
                     }
                     step.detail = summarize_inline(&step.thought_body.join(" "));
+                    if step.status != TraceStatus::Running {
+                        step.mark_running();
+                    }
                 } else {
                     let mut step = TraceStep::simple(
                         next_step_id,
@@ -943,6 +946,7 @@ impl FmState {
                         None,
                     );
                     step.thought_body = vec![text.clone()];
+                    step.mark_running();
                     group.steps.push(step);
                 }
                 refresh_trace_summary(group);
@@ -955,6 +959,17 @@ impl FmState {
                     .get_or_insert_with(Instant::now);
                 thread.live_phase = LivePhase::Replying;
                 thread.live_status_hint = "正在流式输出回复…".to_owned();
+                for item in thread.items.iter_mut() {
+                    if let ChatMessageItem::Trace(group) = item {
+                        for step in group.steps.iter_mut() {
+                            if step.kind == TraceKind::Thought
+                                && step.status == TraceStatus::Running
+                            {
+                                step.finish(TraceStatus::Completed);
+                            }
+                        }
+                    }
+                }
                 if let Some(ChatMessageItem::Assistant { parts, .. }) = thread.items.last_mut() {
                     if let Some((false, existing)) = parts.last_mut() {
                         existing.push_str(text);
@@ -982,6 +997,7 @@ impl FmState {
                 }
                 thread.live_status_hint = format!("正在执行 · {label} {detail}");
                 let mut step = TraceStep::simple(next_step_id, kind, label, &detail, None);
+                step.mark_running();
                 if !call_id.is_empty() {
                     step.command_text = Some(format!("[{call_id}] {detail}"));
                 }
@@ -1007,6 +1023,11 @@ impl FmState {
                             if *is_error {
                                 step.extra_lines_note = Some("执行返回错误".to_owned());
                             }
+                            step.finish(if *is_error {
+                                TraceStatus::Failed
+                            } else {
+                                TraceStatus::Completed
+                            });
                             if !output_text.trim().is_empty() {
                                 let truncated = output_text.len() > 50 * 1024;
                                 step.output_text = Some(output_text.to_string());
@@ -1080,6 +1101,73 @@ impl FmState {
                     });
                 }
             }
+            AgentEvent::SubagentStarted {
+                task_id,
+                description,
+                subagent_type,
+            } => {
+                let kind = subagent_type
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|kind| !kind.is_empty());
+                let detail = if description.trim().is_empty() {
+                    kind.unwrap_or("子任务").to_owned()
+                } else if let Some(kind) = kind {
+                    format!("{} · {kind}", description.trim())
+                } else {
+                    description.trim().to_owned()
+                };
+                thread.is_streaming = true;
+                if thread.live_phase != LivePhase::Replying {
+                    thread.live_phase = LivePhase::Processing;
+                }
+                thread.live_status_hint = format!("正在运行 · 子 Agent {detail}");
+                let mut step =
+                    TraceStep::simple(next_step_id, TraceKind::Subagent, "子 Agent", &detail, None);
+                step.mark_running();
+                step.command_text = Some(format!("[subagent:{task_id}] {detail}"));
+                let group = ensure_current_trace_group(thread, next_step_id);
+                group.steps.push(step);
+                refresh_trace_summary(group);
+            }
+            AgentEvent::SubagentFinished {
+                task_id,
+                status,
+                summary,
+            } => {
+                let tag = format!("[subagent:{task_id}]");
+                for item in thread.items.iter_mut().rev() {
+                    if let ChatMessageItem::Trace(group) = item {
+                        if let Some(step) = group.steps.iter_mut().rev().find(|step| {
+                            step.command_text
+                                .as_deref()
+                                .is_some_and(|text| text.starts_with(&tag))
+                        }) {
+                            let lower = status.to_ascii_lowercase();
+                            let final_status = if lower.contains("fail") || lower.contains("error")
+                            {
+                                TraceStatus::Failed
+                            } else if lower.contains("stop") || lower.contains("cancel") {
+                                TraceStatus::Cancelled
+                            } else {
+                                TraceStatus::Completed
+                            };
+                            step.finish(final_status);
+                            if let Some(summary) = summary
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|summary| !summary.is_empty())
+                            {
+                                step.output_text = Some(summary.to_owned());
+                                if final_status == TraceStatus::Failed {
+                                    step.extra_lines_note = Some("子 Agent 执行失败".to_owned());
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
             AgentEvent::TurnCompleted { usage } => {
                 let now = Instant::now();
                 let elapsed_ms = thread
@@ -1098,6 +1186,17 @@ impl FmState {
                 thread.live_status_hint.clear();
                 thread.stream_started_at = None;
                 thread.telemetry.first_token_at = None;
+                for item in thread.items.iter_mut() {
+                    if let ChatMessageItem::Trace(group) = item {
+                        for step in group.steps.iter_mut() {
+                            if step.kind == TraceKind::Thought
+                                && step.status == TraceStatus::Running
+                            {
+                                step.finish(TraceStatus::Completed);
+                            }
+                        }
+                    }
+                }
                 thread.telemetry.last_request_ms = elapsed_ms;
                 thread.telemetry.last_first_token_ms = first_token_ms;
                 let meta = match usage {
@@ -1192,7 +1291,11 @@ impl FmState {
                 permission_mode,
                 fast_mode_state,
                 claude_code_version,
+                commands,
             } => {
+                if !commands.is_empty() {
+                    thread.commands = commands.clone();
+                }
                 if !models.is_empty() {
                     thread.model_catalog = models.clone();
                     let agent_key = match thread.agent_label.to_ascii_lowercase().as_str() {
@@ -1242,6 +1345,15 @@ impl FmState {
                 thread.live_phase = LivePhase::Idle;
                 thread.live_status_hint.clear();
                 thread.stream_started_at = None;
+                for item in thread.items.iter_mut() {
+                    if let ChatMessageItem::Trace(group) = item {
+                        for step in group.steps.iter_mut() {
+                            if step.status == TraceStatus::Running {
+                                step.finish(TraceStatus::Cancelled);
+                            }
+                        }
+                    }
+                }
                 // 遵守 C4：进程退出时只清理未决审批，严禁自动放行
                 thread.pending_approvals.clear();
                 let raw_err = stderr_summary.as_deref().unwrap_or("").trim();

@@ -27,6 +27,11 @@ pub trait ProtocolCodec: Send {
     fn take_pending_frames(&mut self) -> Vec<String> {
         Vec::new()
     }
+
+    /// 子进程启动时需要注入的环境变量（如 Pi 权限门控扩展读取的会话模式文件路径）。
+    fn spawn_env(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 /// 统一 Agent 运行时会话接口。

@@ -327,6 +327,16 @@ pub enum TraceKind {
     EditFile,
     SearchFiles,
     WebFetch,
+    Subagent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TraceStatus {
+    #[default]
+    Completed,
+    Running,
+    Failed,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,6 +368,9 @@ pub struct TraceStep {
     pub output_truncated: bool,
     pub additions: usize,
     pub deletions: usize,
+    pub status: TraceStatus,
+    /// 步骤开始时间（仅实时运行期间存在，用于计算耗时）。
+    pub started_at: Option<Instant>,
 }
 
 impl TraceStep {
@@ -387,7 +400,31 @@ impl TraceStep {
             output_truncated: false,
             additions: 0,
             deletions: 0,
+            status: TraceStatus::Completed,
+            started_at: None,
         }
+    }
+
+    /// 标记步骤开始运行并记录起始时间（用于实时状态与耗时统计）。
+    pub(crate) fn mark_running(&mut self) {
+        self.status = TraceStatus::Running;
+        self.started_at = Some(Instant::now());
+    }
+
+    /// 结束运行并写入最终状态；若记录了起始时间则同步计算耗时文本。
+    pub(crate) fn finish(&mut self, status: TraceStatus) {
+        self.status = status;
+        if let Some(start) = self.started_at.take() {
+            self.duration = Some(format_step_duration(start.elapsed().as_millis() as u64));
+        }
+    }
+}
+
+fn format_step_duration(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else {
+        format!("{:.1}s", ms as f64 / 1000.0)
     }
 }
 
@@ -692,6 +729,8 @@ pub struct ChatThread {
     pub launch_ultracode: Option<bool>,
     /// Claude 会话实时配置（来自 initialize / control_response / system status）。
     pub model_catalog: Vec<arcpi_contract::AgentModelInfo>,
+    /// Agent 实时暴露的斜杠命令 / 模板 / 技能。
+    pub commands: Vec<arcpi_contract::AgentCommandInfo>,
     pub config_model: Option<String>,
     pub config_permission: Option<PermissionMode>,
     pub fast_mode_state: Option<String>,
@@ -1014,6 +1053,7 @@ impl ChatThread {
             launch_fast_mode: None,
             launch_ultracode: None,
             model_catalog: Vec::new(),
+            commands: Vec::new(),
             config_model: None,
             config_permission: None,
             fast_mode_state: None,
@@ -1069,6 +1109,7 @@ impl ChatThread {
             launch_fast_mode: None,
             launch_ultracode: None,
             model_catalog: Vec::new(),
+            commands: Vec::new(),
             config_model: None,
             config_permission: None,
             fast_mode_state: None,

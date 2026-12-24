@@ -280,6 +280,7 @@ impl CodexAdapter {
             permission_mode: Some(self.permission_mode),
             fast_mode_state: Some(if self.fast_mode { "on" } else { "off" }.to_owned()),
             claude_code_version: None,
+            commands: Vec::new(),
         }
     }
 

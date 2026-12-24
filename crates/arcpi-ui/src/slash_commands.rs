@@ -66,29 +66,86 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
 ];
 
-/// 当输入以单个 `/` 开头且不含后续路径分隔符时，返回匹配的命令补全列表。
-pub fn matching_slash_commands(input: &str) -> Vec<&'static SlashCommandSpec> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashMenuEntry {
+    pub command: String,
+    pub description: String,
+}
+
+fn slash_query(input: &str) -> Option<String> {
     let trimmed = input.trim_start();
     if !trimmed.starts_with('/') || trimmed.contains(' ') {
-        return Vec::new();
+        return None;
     }
     if trimmed[1..].contains('/') || trimmed[1..].contains('\\') {
-        return Vec::new();
+        return None;
     }
-    let lower = trimmed.to_ascii_lowercase();
+    Some(trimmed.to_ascii_lowercase())
+}
+
+/// 当输入以单个 `/` 开头且不含后续路径分隔符时，返回匹配的内置命令补全列表。
+pub fn matching_slash_commands(input: &str) -> Vec<&'static SlashCommandSpec> {
+    let Some(lower) = slash_query(input) else {
+        return Vec::new();
+    };
     SLASH_COMMANDS
         .iter()
         .filter(|spec| spec.command.starts_with(&lower))
         .collect()
 }
 
+/// 合并内置命令与 Agent 实时暴露的命令/模板/技能，按输入前缀过滤并去重。
+pub fn matching_slash_entries(
+    input: &str,
+    live_commands: &[arcpi_contract::AgentCommandInfo],
+) -> Vec<SlashMenuEntry> {
+    let Some(lower) = slash_query(input) else {
+        return Vec::new();
+    };
+    let mut out: Vec<SlashMenuEntry> = SLASH_COMMANDS
+        .iter()
+        .filter(|spec| spec.command.starts_with(&lower))
+        .map(|spec| SlashMenuEntry {
+            command: spec.command.to_owned(),
+            description: spec.description.to_owned(),
+        })
+        .collect();
+    for command in live_commands {
+        let name = command.name.trim().trim_start_matches('/');
+        if name.is_empty() {
+            continue;
+        }
+        let full = format!("/{name}");
+        if !full.to_ascii_lowercase().starts_with(&lower) {
+            continue;
+        }
+        if out
+            .iter()
+            .any(|entry| entry.command.eq_ignore_ascii_case(&full))
+        {
+            continue;
+        }
+        let description = if command.description.trim().is_empty() {
+            command.source.clone().unwrap_or_default()
+        } else {
+            command.description.clone()
+        };
+        out.push(SlashMenuEntry {
+            command: full,
+            description,
+        });
+    }
+    out
+}
+
 /// 渲染输入框上方紧凑的 `/` 斜杠命令补全菜单。
 pub fn render_slash_menu(
     input: &str,
+    live_commands: &[arcpi_contract::AgentCommandInfo],
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let items = matching_slash_commands(input);
+    let items = matching_slash_entries(input, live_commands);
     if items.is_empty() {
         return div().into_any_element();
     }
@@ -129,7 +186,7 @@ pub fn render_slash_menu(
                         .mono_font()
                         .text_size(px(FS_13))
                         .text_color(palette.text())
-                        .child(spec.command),
+                        .child(SharedString::from(spec.command.clone())),
                 )
                 .child(
                     div()
@@ -138,7 +195,7 @@ pub fn render_slash_menu(
                         .text_size(px(FS_12))
                         .text_color(palette.text_subtle())
                         .truncate()
-                        .child(spec.description),
+                        .child(SharedString::from(spec.description.clone())),
                 )
         }))
         .into_any_element()
@@ -161,5 +218,18 @@ mod tests {
         assert!(matching_slash_commands("/Users/dev/file.rs").is_empty());
         assert!(matching_slash_commands("/compact now").is_empty());
         assert!(matching_slash_commands("hello").is_empty());
+
+        let live = vec![arcpi_contract::AgentCommandInfo {
+            name: "fix-tests".to_owned(),
+            description: "Fix failing tests".to_owned(),
+            source: Some("prompt".to_owned()),
+        }];
+        let entries = matching_slash_entries("/fix", &live);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].command, "/fix-tests");
+        assert_eq!(entries[0].description, "Fix failing tests");
+        assert!(matching_slash_entries("/co", &live)
+            .iter()
+            .any(|entry| entry.command == "/compact"));
     }
 }

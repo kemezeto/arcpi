@@ -42,6 +42,15 @@ pub struct AgentModelInfo {
     pub supports_auto_mode: bool,
 }
 
+/// Agent 实时暴露的斜杠命令 / 模板 / 技能条目（来自 Claude `initialize.commands` 或 Pi `get_commands`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentCommandInfo {
+    pub name: String,
+    pub description: String,
+    pub source: Option<String>,
+}
+
 /// 单个模型的累计用量快照（对应 Claude Code `modelUsage[model]` / `cost-state`）。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -135,6 +144,18 @@ pub enum AgentEvent {
         details_json: String,
         options: Vec<ApprovalOption>,
     },
+    /// Claude/Codex/Pi 启动子 Agent 任务（如 Claude `system/task_started`）。
+    SubagentStarted {
+        task_id: String,
+        description: String,
+        subagent_type: Option<String>,
+    },
+    /// 子 Agent 任务结束（如 Claude `system/task_notification`）。
+    SubagentFinished {
+        task_id: String,
+        status: String,
+        summary: Option<String>,
+    },
     TurnCompleted {
         usage: Option<TurnUsage>,
     },
@@ -153,5 +174,8 @@ pub enum AgentEvent {
         permission_mode: Option<PermissionMode>,
         fast_mode_state: Option<String>,
         claude_code_version: Option<String>,
+        /// Agent 实时暴露的斜杠命令 / 模板 / 技能（可为空）。
+        #[serde(default)]
+        commands: Vec<AgentCommandInfo>,
     },
 }

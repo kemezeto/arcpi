@@ -73,6 +73,7 @@ pub fn render_active_chat_page(
     let expanded_long = thread.expanded_long_messages.clone();
     let current_turn_plan = crate::plan_progress::extract_current_turn_plan(&thread.items);
     let queued_prompts = thread.queued_prompts.clone();
+    let live_commands = thread.commands.clone();
     let draft = &fm.new_chat;
     let reply_value = &fm.chat_reply_input.value;
     let has_text = !reply_value.trim().is_empty();
@@ -1086,6 +1087,7 @@ pub fn render_active_chat_page(
                         .when(input_focused && reply_value.trim_start().starts_with('/'), |el| {
                             el.child(crate::slash_commands::render_slash_menu(
                                 reply_value,
+                                &live_commands,
                                 &palette,
                                 cx,
                             ))

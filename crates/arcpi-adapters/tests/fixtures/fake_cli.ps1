@@ -44,6 +44,10 @@ if ($Mode -eq 'pi') {
     if (-not $levelsLine) { exit 2 }
     $levelsReq = $levelsLine | ConvertFrom-Json
     Emit ('{"id":"' + $levelsReq.id + '","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":["low","high","max"]}}')
+    $commandsLine = [Console]::In.ReadLine()
+    if (-not $commandsLine) { exit 2 }
+    $commandsReq = $commandsLine | ConvertFrom-Json
+    Emit ('{"id":"' + $commandsReq.id + '","type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"fix-tests","description":"Fix failing tests","source":"prompt"}]}}')
     $prompt = [Console]::In.ReadLine()
     if (-not $prompt) { exit 2 }
     Emit '{"type":"thinking_delta","delta":"pi thinking"}'
