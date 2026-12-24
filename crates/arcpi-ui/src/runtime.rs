@@ -34,6 +34,11 @@ pub trait SessionRuntime: Send {
     fn send_command(&mut self, session_id: &SessionId, cmd: AgentCommand) -> AppResult<()>;
     fn drain_events(&mut self) -> Vec<AgentEventEnvelope>;
     fn stop_session(&mut self, session_id: &SessionId);
+    /// 查询某会话的子进程是否仍存活；默认返回 `true` 以兼容无进程运行时。
+    fn session_is_running(&mut self, session_id: &SessionId) -> bool {
+        let _ = session_id;
+        true
+    }
     /// 后台/适配器层检测可执行文件版本，UI 层不直接 spawn 子进程（P3）。
     fn probe_executable(&mut self, executable: &str) -> AppResult<String> {
         let _ = executable;

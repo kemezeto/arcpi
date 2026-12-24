@@ -55,6 +55,24 @@ impl ProcessRuntimeBridge {
             AgentKind::Pi => Box::new(PiAdapter::new()),
         }
     }
+
+    /// 把新会话放入运行时槽位；若槽位中是已退出的旧进程则先清理再替换。
+    fn spawn_into_slot(
+        &mut self,
+        session_id: SessionId,
+        codec: Box<dyn ProtocolCodec>,
+        start_cmd: &AgentCommand,
+    ) -> AppResult<()> {
+        if let Some(existing) = self.sessions.get_mut(&session_id) {
+            if existing.is_running() {
+                return Ok(());
+            }
+            self.sessions.remove(&session_id);
+        }
+        let session = ProcessSession::spawn(session_id.clone(), codec, start_cmd)?;
+        self.sessions.insert(session_id, session);
+        Ok(())
+    }
 }
 
 impl SessionRuntime for ProcessRuntimeBridge {
@@ -68,8 +86,11 @@ impl SessionRuntime for ProcessRuntimeBridge {
         else {
             return Ok(());
         };
-        if self.sessions.contains_key(session_id) {
-            return Ok(());
+        if let Some(existing) = self.sessions.get_mut(session_id) {
+            if existing.is_running() {
+                return Ok(());
+            }
+            self.sessions.remove(session_id);
         }
         let codec: Box<dyn ProtocolCodec> = match kind {
             AgentKind::Claude => {
@@ -91,12 +112,26 @@ impl SessionRuntime for ProcessRuntimeBridge {
             }
             _ => Self::make_codec(kind),
         };
-        let session = ProcessSession::spawn(session_id.clone(), codec, start_cmd)?;
-        self.sessions.insert(session_id.clone(), session);
-        Ok(())
+        self.spawn_into_slot(session_id.clone(), codec, start_cmd)
     }
 
     fn send_command(&mut self, session_id: &SessionId, cmd: AgentCommand) -> AppResult<()> {
+        let alive = match self.sessions.get_mut(session_id) {
+            Some(session) => session.is_running(),
+            None => {
+                return Err(AppError::new(
+                    AppErrorCode::AdapterProtocolError,
+                    format!("会话进程未启动或已退出：{session_id}"),
+                ));
+            }
+        };
+        if !alive {
+            self.sessions.remove(session_id);
+            return Err(AppError::new(
+                AppErrorCode::AdapterProtocolError,
+                format!("会话进程已退出：{session_id}"),
+            ));
+        }
         match self.sessions.get_mut(session_id) {
             Some(session) => session.send(cmd),
             None => Err(AppError::new(
@@ -118,6 +153,12 @@ impl SessionRuntime for ProcessRuntimeBridge {
         if let Some(mut session) = self.sessions.remove(session_id) {
             session.terminate();
         }
+    }
+
+    fn session_is_running(&mut self, session_id: &SessionId) -> bool {
+        self.sessions
+            .get_mut(session_id)
+            .is_some_and(ProcessSession::is_running)
     }
 
     fn probe_executable(&mut self, executable: &str) -> AppResult<String> {
@@ -311,5 +352,110 @@ mod tests {
             .expect_err("unknown session must error instead of silently succeeding");
         assert_eq!(err.code, AppErrorCode::AdapterProtocolError);
         assert!(bridge.drain_events().is_empty());
+    }
+
+    struct ShortLivedCodec {
+        spawns: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl ProtocolCodec for ShortLivedCodec {
+        fn kind(&self) -> AgentKind {
+            AgentKind::Claude
+        }
+
+        fn build_spawn_args(&self, _cmd: &AgentCommand) -> AppResult<(String, Vec<String>)> {
+            self.spawns
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            #[cfg(windows)]
+            {
+                Ok((
+                    "cmd".to_owned(),
+                    vec!["/C".to_owned(), "exit".to_owned(), "3".to_owned()],
+                ))
+            }
+            #[cfg(not(windows))]
+            {
+                Ok(("sh".to_owned(), vec!["-c".to_owned(), "exit 3".to_owned()]))
+            }
+        }
+
+        fn encode_command(&mut self, _cmd: &AgentCommand) -> AppResult<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        fn parse_line(&mut self, _line: &str) -> Vec<arcpi_contract::AgentEvent> {
+            Vec::new()
+        }
+    }
+
+    fn runtime_test_start_cmd(session_id: &SessionId) -> AgentCommand {
+        AgentCommand::StartSession {
+            session_id: session_id.clone(),
+            cwd: std::env::current_dir().expect("cwd"),
+            executable: "ignored".to_owned(),
+            model: None,
+            permission_mode: arcpi_contract::PermissionMode::Manual,
+            extra_args: Vec::new(),
+            resume_external_id: None,
+            fork_session: false,
+            effort: None,
+            fast_mode: None,
+            ultracode: None,
+        }
+    }
+
+    #[test]
+    fn dead_session_is_replaced_and_removed_from_runtime() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let mut bridge = ProcessRuntimeBridge::new();
+        let session_id = SessionId::new_v7();
+        let cmd = runtime_test_start_cmd(&session_id);
+        let spawns = Arc::new(AtomicUsize::new(0));
+
+        bridge
+            .spawn_into_slot(
+                session_id.clone(),
+                Box::new(ShortLivedCodec {
+                    spawns: Arc::clone(&spawns),
+                }),
+                &cmd,
+            )
+            .expect("first spawn");
+        assert_eq!(spawns.load(Ordering::SeqCst), 1);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && bridge.session_is_running(&session_id) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!bridge.session_is_running(&session_id));
+
+        bridge
+            .spawn_into_slot(
+                session_id.clone(),
+                Box::new(ShortLivedCodec {
+                    spawns: Arc::clone(&spawns),
+                }),
+                &cmd,
+            )
+            .expect("respawn dead session");
+        assert_eq!(spawns.load(Ordering::SeqCst), 2);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && bridge.session_is_running(&session_id) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let err = bridge
+            .send_command(
+                &session_id,
+                AgentCommand::InterruptTurn {
+                    session_id: session_id.clone(),
+                },
+            )
+            .expect_err("dead session must reject commands");
+        assert_eq!(err.code, AppErrorCode::AdapterProtocolError);
+        assert!(!bridge.sessions.contains_key(&session_id));
     }
 }

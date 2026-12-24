@@ -150,6 +150,8 @@ pub struct ProcessSession {
     stderr_buf: Arc<Mutex<String>>,
     stdout_closed: Arc<AtomicBool>,
     exit_emitted: bool,
+    /// 已观察到的子进程退出码（`None` 在外层表示尚未观察，`Some(None)` 表示无可读退出码）。
+    exit_status: Option<Option<i32>>,
     is_wsl: bool,
 }
 
@@ -291,6 +293,7 @@ impl ProcessSession {
             stderr_buf,
             stdout_closed,
             exit_emitted: false,
+            exit_status: None,
             is_wsl,
         };
 
@@ -323,39 +326,50 @@ impl ProcessSession {
             }
         }
         if !self.exit_emitted && self.stdout_closed.load(Ordering::SeqCst) {
-            match self.child.try_wait() {
-                Ok(Some(status)) => {
-                    let stderr_summary = self
-                        .stderr_buf
-                        .lock()
-                        .ok()
-                        .map(|s| s.trim().to_owned())
-                        .filter(|s| !s.is_empty());
-                    out.push(AgentEventEnvelope {
-                        session_id: self.session_id.clone(),
-                        received_at_ms: now_unix_ms(),
-                        event: AgentEvent::ProcessExited {
-                            exit_code: status.code(),
-                            stderr_summary,
-                        },
-                    });
-                    self.exit_emitted = true;
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    out.push(AgentEventEnvelope {
-                        session_id: self.session_id.clone(),
-                        received_at_ms: now_unix_ms(),
-                        event: AgentEvent::ProcessExited {
-                            exit_code: None,
-                            stderr_summary: None,
-                        },
-                    });
-                    self.exit_emitted = true;
-                }
+            if self.exit_status.is_none() {
+                self.exit_status = match self.child.try_wait() {
+                    Ok(Some(status)) => Some(status.code()),
+                    Ok(None) => None,
+                    Err(_) => Some(None),
+                };
+            }
+            if let Some(exit_code) = self.exit_status {
+                let stderr_summary = self
+                    .stderr_buf
+                    .lock()
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                out.push(AgentEventEnvelope {
+                    session_id: self.session_id.clone(),
+                    received_at_ms: now_unix_ms(),
+                    event: AgentEvent::ProcessExited {
+                        exit_code,
+                        stderr_summary,
+                    },
+                });
+                self.exit_emitted = true;
             }
         }
         out
+    }
+
+    /// 进程是否仍在运行；同时缓存观察到的退出码，供后续 `ProcessExited` 事件复用。
+    pub fn is_running(&mut self) -> bool {
+        if self.exit_emitted || self.exit_status.is_some() {
+            return false;
+        }
+        match self.child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(status)) => {
+                self.exit_status = Some(status.code());
+                false
+            }
+            Err(_) => {
+                self.exit_status = Some(None);
+                false
+            }
+        }
     }
 
     pub fn session_id(&self) -> &SessionId {
@@ -539,6 +553,51 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut exit_code = None;
+        while Instant::now() < deadline {
+            for envelope in session.try_recv_events() {
+                if let AgentEvent::ProcessExited {
+                    exit_code: code, ..
+                } = envelope.event
+                {
+                    exit_code = Some(code);
+                }
+            }
+            if exit_code.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(exit_code, Some(Some(3)));
+    }
+
+    #[test]
+    fn is_running_caches_exit_and_process_exited_still_reports_code() {
+        let cwd = std::env::current_dir().expect("cwd");
+        let session_id = SessionId::new_v7();
+        let start_cmd = AgentCommand::StartSession {
+            session_id: session_id.clone(),
+            cwd,
+            executable: "ignored".to_owned(),
+            model: None,
+            permission_mode: arcpi_contract::PermissionMode::Manual,
+            extra_args: Vec::new(),
+            resume_external_id: None,
+            fork_session: false,
+            effort: None,
+            fast_mode: None,
+            ultracode: None,
+        };
+        let mut session = ProcessSession::spawn(session_id, Box::new(ExitCodeCodec), &start_cmd)
+            .expect("spawn short-lived process");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && session.is_running() {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!session.is_running(), "process should have exited");
+
+        let mut exit_code = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             for envelope in session.try_recv_events() {
                 if let AgentEvent::ProcessExited {

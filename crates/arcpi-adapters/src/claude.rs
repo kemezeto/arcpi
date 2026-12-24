@@ -850,20 +850,30 @@ impl ProtocolCodec for ClaudeAdapter {
             "control_request" => self.parse_control_request(&val, trimmed),
             "control_response" => self.parse_control_response(&val, trimmed),
             "result" => {
-                let mut out = Vec::new();
+                self.saw_stream_text_delta = false;
                 if val.get("is_error").and_then(Value::as_bool) == Some(true) {
-                    if let Some(err_text) = val
+                    let reason = val
                         .get("result")
                         .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        out.push(AgentEvent::ProtocolWarning {
-                            reason: err_text.to_owned(),
-                            raw_snippet: trimmed.chars().take(256).collect(),
-                        });
-                    }
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            val.get("errors")
+                                .and_then(Value::as_array)
+                                .and_then(|errors| {
+                                    errors.iter().find_map(|item| {
+                                        item.as_str()
+                                            .map(str::trim)
+                                            .filter(|text| !text.is_empty())
+                                            .map(str::to_owned)
+                                    })
+                                })
+                        })
+                        .unwrap_or_else(|| "Claude 回合失败".to_owned());
+                    return vec![AgentEvent::TurnFailed { reason }];
                 }
-                self.saw_stream_text_delta = false;
+                let mut out = Vec::new();
                 let parsed_model_usage = val
                     .get("modelUsage")
                     .map(parse_model_usage_map)
@@ -1533,15 +1543,19 @@ mod tests {
             [AgentEvent::MessageDelta { text }] if text == "直接回复"
         ));
 
-        // result.is_error 保留可读错误信息并结束回合
+        // result.is_error 转为 TurnFailed 并保留可读错误信息
         let err_evs =
             adapter.parse_line(r#"{"type":"result","is_error":true,"result":"Not logged in"}"#);
-        assert_eq!(err_evs.len(), 2);
+        assert_eq!(err_evs.len(), 1);
         assert!(matches!(
             &err_evs[0],
-            AgentEvent::ProtocolWarning { reason, .. } if reason == "Not logged in"
+            AgentEvent::TurnFailed { reason } if reason == "Not logged in"
         ));
-        assert!(matches!(&err_evs[1], AgentEvent::TurnCompleted { .. }));
+        let fallback = adapter.parse_line(r#"{"type":"result","is_error":true}"#);
+        assert!(matches!(
+            fallback.as_slice(),
+            [AgentEvent::TurnFailed { reason }] if reason == "Claude 回合失败"
+        ));
     }
 
     #[test]

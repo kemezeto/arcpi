@@ -26,15 +26,9 @@ const EDIT_TOOLS = new Set([
 ])
 
 function toolKind(name) {
-  const lower = name.toLowerCase()
-  if (READ_TOOLS.has(lower) || lower.includes('read') || lower.includes('search') ||
-      lower.includes('glob') || lower.includes('grep') || lower.includes('list')) {
-    return 'read'
-  }
-  if (EDIT_TOOLS.has(lower) || lower.includes('edit') || lower.includes('write') ||
-      lower.includes('patch')) {
-    return 'edit'
-  }
+  const lower = name.trim().toLowerCase()
+  if (EDIT_TOOLS.has(lower)) return 'edit'
+  if (READ_TOOLS.has(lower)) return 'read'
   return 'exec'
 }
 
@@ -114,17 +108,40 @@ fn sanitize_session_file_part(raw: &str) -> String {
         .collect()
 }
 
-fn ensure_pi_permission_extension() -> std::io::Result<PathBuf> {
-    let dir = pi_extension_dir();
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("arcpi-permission-gate.mjs");
-    let needs_write = std::fs::read_to_string(&path)
+fn install_pi_permission_gate(
+    base_dir: &std::path::Path,
+    session_id: &str,
+    mode: PermissionMode,
+) -> AppResult<(PathBuf, PathBuf)> {
+    std::fs::create_dir_all(base_dir).map_err(|err| {
+        AppError::new(
+            AppErrorCode::AdapterProtocolError,
+            format!("创建 Pi 权限门控目录失败：{err}"),
+        )
+    })?;
+    let mode_file = base_dir.join(format!(
+        "mode-{}.txt",
+        sanitize_session_file_part(session_id)
+    ));
+    std::fs::write(&mode_file, pi_permission_mode_value(mode)).map_err(|err| {
+        AppError::new(
+            AppErrorCode::AdapterProtocolError,
+            format!("写入 Pi 权限模式文件失败：{err}"),
+        )
+    })?;
+    let extension = base_dir.join("arcpi-permission-gate.mjs");
+    let needs_write = std::fs::read_to_string(&extension)
         .map(|current| current != PI_PERMISSION_EXTENSION)
         .unwrap_or(true);
     if needs_write {
-        std::fs::write(&path, PI_PERMISSION_EXTENSION)?;
+        std::fs::write(&extension, PI_PERMISSION_EXTENSION).map_err(|err| {
+            AppError::new(
+                AppErrorCode::AdapterProtocolError,
+                format!("写入 Pi 权限门控扩展失败：{err}"),
+            )
+        })?;
     }
-    Ok(path)
+    Ok((mode_file, extension))
 }
 
 /// 当前等待用户回答的 Pi 扩展 UI 请求类型。
@@ -165,6 +182,10 @@ pub struct PiAdapter {
     permission_mode: PermissionMode,
     /// 当前本机会话的权限模式文件（由 Pi 扩展在每次 tool_call 时读取）。
     permission_mode_file: RefCell<Option<PathBuf>>,
+    /// 最近一次 assistant `message_end` 的失败原因（`stopReason == "error"`）。
+    turn_error: Option<String>,
+    /// 最近一次 `agent_settled` 是否为主动中止。
+    turn_aborted: bool,
 }
 
 impl PiAdapter {
@@ -289,6 +310,18 @@ impl PiAdapter {
             std::fs::write(path, pi_permission_mode_value(mode))?;
         }
         Ok(())
+    }
+
+    /// 结束当前 Pi 回合：未中止且存在回合错误时产出 `TurnFailed`，否则产出 `TurnCompleted`。
+    fn finish_turn_event(&mut self, usage: Option<TurnUsage>) -> AgentEvent {
+        let error = self.turn_error.take();
+        let aborted = std::mem::take(&mut self.turn_aborted);
+        if !aborted {
+            if let Some(reason) = error {
+                return AgentEvent::TurnFailed { reason };
+            }
+        }
+        AgentEvent::TurnCompleted { usage }
     }
 
     fn parse_extension_ui_request(&mut self, val: &Value) -> Vec<AgentEvent> {
@@ -427,8 +460,9 @@ impl PiAdapter {
                 reason: format!("Pi {command} 失败：{error}"),
                 raw_snippet: raw.chars().take(256).collect(),
             }];
-            if matches!(&pending, Some(PiPendingRequest::GetStats)) {
-                events.push(AgentEvent::TurnCompleted { usage: None });
+            if matches!(pending, Some(PiPendingRequest::GetStats)) {
+                let event = self.finish_turn_event(None);
+                events.push(event);
             }
             return events;
         }
@@ -611,7 +645,8 @@ impl PiAdapter {
                     total_cost_microusd: Some((cost_usd * 1_000_000.0).round() as u64),
                     model_usage: None,
                 };
-                vec![AgentEvent::TurnCompleted { usage: Some(usage) }]
+                let event = self.finish_turn_event(Some(usage));
+                vec![event]
             }
             Some(PiPendingRequest::SetThinkingLevel(level)) => {
                 if let Some(level) = level {
@@ -651,22 +686,22 @@ impl ProtocolCodec for PiAdapter {
         };
         let mut args = vec!["--mode".to_owned(), "rpc".to_owned()];
         let is_wsl = arcpi_contract::wsl_target_for_path(&cwd.to_string_lossy()).is_some();
-        if !is_wsl {
-            let mode_file = pi_extension_dir().join(format!(
-                "mode-{}.txt",
-                sanitize_session_file_part(session_id.as_str())
-            ));
-            if let Ok(()) = std::fs::create_dir_all(
-                mode_file.parent().unwrap_or(&pi_extension_dir()),
-            )
-            .and_then(|_| std::fs::write(&mode_file, pi_permission_mode_value(*permission_mode)))
-            {
-                *self.permission_mode_file.borrow_mut() = Some(mode_file);
-                if let Ok(extension) = ensure_pi_permission_extension() {
-                    args.push("-e".to_owned());
-                    args.push(extension.to_string_lossy().into_owned());
-                }
+        if is_wsl {
+            if *permission_mode != PermissionMode::FullAccess {
+                return Err(AppError::new(
+                    AppErrorCode::AdapterProtocolError,
+                    "Pi 在 WSL 中暂不支持工具审批门控；请显式选择「完全访问」或使用本机项目目录",
+                ));
             }
+        } else {
+            let (mode_file, extension) = install_pi_permission_gate(
+                &pi_extension_dir(),
+                session_id.as_str(),
+                *permission_mode,
+            )?;
+            *self.permission_mode_file.borrow_mut() = Some(mode_file);
+            args.push("-e".to_owned());
+            args.push(extension.to_string_lossy().into_owned());
         }
         if let Some(session) = resume_external_id
             .as_deref()
@@ -728,7 +763,15 @@ impl ProtocolCodec for PiAdapter {
                 self.cumulative_tokens = (0, 0, 0, 0);
                 self.context_window = None;
                 self.permission_mode = *permission_mode;
-                let _ = self.write_permission_mode_file(*permission_mode);
+                self.turn_error = None;
+                self.turn_aborted = false;
+                self.write_permission_mode_file(*permission_mode)
+                    .map_err(|err| {
+                        AppError::new(
+                            AppErrorCode::AdapterProtocolError,
+                            format!("更新 Pi 权限模式失败：{err}"),
+                        )
+                    })?;
                 let state =
                     self.request_frame(PiPendingRequest::GetState, json!({ "type": "get_state" }))?;
                 let models = self.request_frame(
@@ -1137,6 +1180,29 @@ impl ProtocolCodec for PiAdapter {
                     options: Vec::new(),
                 }]
             }
+            "message_end" => {
+                let message = val.get("message").unwrap_or(&val);
+                let is_assistant = message
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .is_some_and(|role| role.eq_ignore_ascii_case("assistant"));
+                if is_assistant
+                    && message
+                        .get("stopReason")
+                        .and_then(Value::as_str)
+                        .is_some_and(|reason| reason.eq_ignore_ascii_case("error"))
+                {
+                    let reason = message
+                        .get("errorMessage")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .unwrap_or("Pi 回合失败")
+                        .to_owned();
+                    self.turn_error = Some(reason);
+                }
+                Vec::new()
+            }
             "error" | "extension_error" => {
                 let reason = val
                     .get("error")
@@ -1152,6 +1218,7 @@ impl ProtocolCodec for PiAdapter {
                 }]
             }
             "agent_settled" => {
+                self.turn_aborted = val.get("aborted").and_then(Value::as_bool).unwrap_or(false);
                 // 以 agent_settled 作为整轮真正结束：再请求一次会话统计以换算单轮 usage。
                 match self.request_frame(
                     PiPendingRequest::GetStats,
@@ -1161,7 +1228,10 @@ impl ProtocolCodec for PiAdapter {
                         self.outgoing_frames.push(frame);
                         Vec::new()
                     }
-                    Err(_) => vec![AgentEvent::TurnCompleted { usage: None }],
+                    Err(_) => {
+                        let event = self.finish_turn_event(None);
+                        vec![event]
+                    }
                 }
             }
             "agent_end" | "turn_end" => Vec::new(),
@@ -1272,6 +1342,69 @@ mod tests {
             std::fs::read_to_string(&mode_file).unwrap_or_default(),
             "plan"
         );
+    }
+
+    #[test]
+    fn pi_wsl_requires_full_access_when_permission_gate_unavailable() {
+        let adapter = PiAdapter::new();
+        let mut cmd = start_cmd();
+        if let AgentCommand::StartSession {
+            cwd,
+            permission_mode,
+            ..
+        } = &mut cmd
+        {
+            *cwd = std::path::PathBuf::from(r"\\wsl.localhost\Ubuntu\home\me\repo");
+            *permission_mode = PermissionMode::Manual;
+        }
+        let err = adapter
+            .build_spawn_args(&cmd)
+            .expect_err("WSL Pi without permission gate must fail closed");
+        assert_eq!(err.code, AppErrorCode::AdapterProtocolError);
+        assert!(err.message.contains("WSL"));
+
+        let adapter = PiAdapter::new();
+        if let AgentCommand::StartSession {
+            permission_mode, ..
+        } = &mut cmd
+        {
+            *permission_mode = PermissionMode::FullAccess;
+        }
+        let (_, args) = adapter
+            .build_spawn_args(&cmd)
+            .expect("explicit full access allowed in WSL");
+        assert!(!args.iter().any(|arg| arg == "-e"));
+        assert!(adapter.spawn_env().is_empty());
+    }
+
+    #[test]
+    fn pi_gate_install_failure_returns_adapter_error() {
+        let base =
+            std::env::temp_dir().join(format!("arcpi-pi-gate-failure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::write(&base, b"not a directory").expect("create blocker file");
+        let err = install_pi_permission_gate(&base, "s1", PermissionMode::Manual)
+            .expect_err("gate install must fail closed");
+        assert_eq!(err.code, AppErrorCode::AdapterProtocolError);
+        let _ = std::fs::remove_file(&base);
+    }
+
+    #[test]
+    fn pi_gate_installs_exact_tool_whitelist() {
+        let dir =
+            std::env::temp_dir().join(format!("arcpi-pi-gate-whitelist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mode_file, extension) =
+            install_pi_permission_gate(&dir, "sess-1", PermissionMode::ReadOnly)
+                .expect("install gate");
+        assert_eq!(std::fs::read_to_string(&mode_file).expect("mode"), "plan");
+        let script = std::fs::read_to_string(&extension).expect("script");
+        assert!(script.contains("EDIT_TOOLS.has(lower)"));
+        assert!(script.contains("READ_TOOLS.has(lower)"));
+        assert!(!script.contains(".includes('search')"));
+        assert!(!script.contains(".includes('write')"));
+        assert!(!script.contains(".includes('read')"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1473,6 +1606,50 @@ mod tests {
                     && usage.cache_creation_tokens == Some(5)
                     && usage.context_window == Some(200000)
                     && usage.total_cost_microusd == Some(250_000)
+        ));
+    }
+
+    #[test]
+    fn pi_message_end_error_reports_turn_failed_after_settled() {
+        let mut adapter = PiAdapter::new();
+        let _ = adapter.encode_command(&start_cmd()).expect("handshake");
+        let _ = adapter.take_pending_frames();
+        let evs = adapter.parse_line(
+            r#"{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"quota exceeded"}}"#,
+        );
+        assert!(evs.is_empty());
+        let settled = adapter.parse_line(r#"{"type":"agent_settled"}"#);
+        assert!(settled.is_empty());
+        let frames = adapter.take_pending_frames();
+        let stats_req: Value = serde_json::from_str(&frames[0]).expect("stats req");
+        let stats_id = stats_req["id"].as_str().expect("stats id");
+        let finished = adapter.parse_line(&format!(
+            r#"{{"id":"{stats_id}","type":"response","command":"get_session_stats","success":true,"data":{{"tokens":{{"input":5,"output":2}},"cost":0.01,"contextUsage":{{"tokens":7,"contextWindow":1000,"percent":1}}}}}}"#
+        ));
+        assert!(matches!(
+            finished.as_slice(),
+            [AgentEvent::TurnFailed { reason }] if reason == "quota exceeded"
+        ));
+    }
+
+    #[test]
+    fn pi_aborted_settled_is_not_reported_as_turn_failed() {
+        let mut adapter = PiAdapter::new();
+        let _ = adapter.encode_command(&start_cmd()).expect("handshake");
+        let _ = adapter.take_pending_frames();
+        let _ = adapter.parse_line(
+            r#"{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"aborted"}}"#,
+        );
+        let _ = adapter.parse_line(r#"{"type":"agent_settled","aborted":true}"#);
+        let frames = adapter.take_pending_frames();
+        let stats_req: Value = serde_json::from_str(&frames[0]).expect("stats req");
+        let stats_id = stats_req["id"].as_str().expect("stats id");
+        let finished = adapter.parse_line(&format!(
+            r#"{{"id":"{stats_id}","type":"response","command":"get_session_stats","success":true,"data":{{"tokens":{{"input":1,"output":1}}}}}}"#
+        ));
+        assert!(matches!(
+            finished.as_slice(),
+            [AgentEvent::TurnCompleted { .. }]
         ));
     }
 

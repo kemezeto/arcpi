@@ -502,6 +502,7 @@ impl ArcPiShell {
                                     shell.idle_compact.on_turn_started(&tab_key);
                                     shell.live_sessions.remove(&tab_key);
                                     shell.session_to_tab.remove(&env.session_id);
+                                    shell.runtime.stop_session(&env.session_id);
                                 }
                                 if turn_done && !exited {
                                     if shell.fm.settings.ext.auto_collapse_after_turn {
@@ -1534,12 +1535,18 @@ impl ArcPiShell {
         mode: PermissionMode,
         cx: &mut Context<Self>,
     ) {
-        let mut snap = self
+        let previous_snapshot = self
             .fm
             .launch_snapshots
             .get(tab_key)
             .cloned()
             .unwrap_or_default();
+        let previous_config = self
+            .fm
+            .chat_threads
+            .get(tab_key)
+            .and_then(|thread| thread.config_permission);
+        let mut snap = previous_snapshot.clone();
         snap.permission = Some(mode);
         self.fm.set_session_launch_snapshot(tab_key, snap);
         if let Some(thread) = self.fm.chat_threads.get_mut(tab_key) {
@@ -1556,7 +1563,15 @@ impl ArcPiShell {
                     "已切换权限模式：{}",
                     crate::fm_state::permission_mode_label(mode)
                 ),
-                Err(err) => format!("权限模式切换失败：{}", err.message),
+                Err(err) => {
+                    // 回滚 UI 显示与启动快照，避免声称的模式与实际门控不一致。
+                    self.fm
+                        .set_session_launch_snapshot(tab_key, previous_snapshot);
+                    if let Some(thread) = self.fm.chat_threads.get_mut(tab_key) {
+                        thread.config_permission = previous_config;
+                    }
+                    format!("权限模式切换失败：{}", err.message)
+                }
             }
         } else {
             format!(
@@ -1583,6 +1598,15 @@ impl ArcPiShell {
                 .record_live_error(&tab_key, "缺少本地会话记录，无法发送".to_owned());
             return;
         };
+
+        // 运行时进程已退出但 UI 仍保留 live 映射时，先清理再走重新启动/resume 分支。
+        if let Some(sid) = self.live_sessions.get(&tab_key).cloned() {
+            if !self.runtime.session_is_running(&sid) {
+                self.runtime.stop_session(&sid);
+                self.live_sessions.remove(&tab_key);
+                self.session_to_tab.remove(&sid);
+            }
+        }
 
         let handoff_from = self.fm.pending_agent_handoff.get(&tab_key).cloned();
         let thread_has_external_id = self

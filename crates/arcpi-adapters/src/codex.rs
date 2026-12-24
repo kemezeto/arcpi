@@ -46,6 +46,8 @@ pub struct CodexAdapter {
     turn_usage: Option<CodexTurnUsage>,
     last_usage_signature: Option<(u64, u64, u64, u64, u64, u64)>,
     model_context_window: Option<u64>,
+    /// 最近一次 `error` 通知的文本，供 `turn/completed` 缺少原因时复用。
+    last_error_reason: Option<String>,
 }
 
 impl Default for CodexAdapter {
@@ -82,6 +84,7 @@ impl CodexAdapter {
             turn_usage: None,
             last_usage_signature: None,
             model_context_window: None,
+            last_error_reason: None,
         }
     }
 
@@ -623,6 +626,7 @@ impl ProtocolCodec for CodexAdapter {
                 self.turn_usage = None;
                 self.last_usage_signature = None;
                 self.model_context_window = None;
+                self.last_error_reason = None;
                 self.start_cwd = Some(cwd.to_string_lossy().into_owned());
                 self.start_resume_id = resume_external_id
                     .as_deref()
@@ -1161,6 +1165,30 @@ impl ProtocolCodec for CodexAdapter {
             }
             "turn/completed" => {
                 self.active_turn_id = None;
+                let turn = params.get("turn").unwrap_or(&Value::Null);
+                let status = turn
+                    .get("status")
+                    .or_else(|| params.get("status"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("completed");
+                let turn_error = turn.get("error").filter(|err| !err.is_null());
+                if status.eq_ignore_ascii_case("failed") || turn_error.is_some() {
+                    let reason = turn_error
+                        .and_then(|err| {
+                            err.get("message")
+                                .and_then(Value::as_str)
+                                .or_else(|| err.as_str())
+                        })
+                        .map(str::trim)
+                        .filter(|reason| !reason.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| self.last_error_reason.take())
+                        .unwrap_or_else(|| "Codex 回合失败".to_owned());
+                    self.turn_usage = None;
+                    self.last_error_reason = None;
+                    return vec![AgentEvent::TurnFailed { reason }];
+                }
+                self.last_error_reason = None;
                 let usage = self
                     .turn_usage
                     .take()
@@ -1189,6 +1217,7 @@ impl ProtocolCodec for CodexAdapter {
                     .and_then(Value::as_str)
                     .unwrap_or("Codex 返回错误")
                     .to_owned();
+                self.last_error_reason = Some(reason.clone());
                 vec![AgentEvent::ProtocolWarning {
                     raw_snippet: trimmed.chars().take(256).collect(),
                     reason,
@@ -1410,6 +1439,52 @@ mod tests {
             AgentEvent::ApprovalRequested { external_request_id, kind: ApprovalKind::CommandExec, .. } if external_request_id == "7"
         ));
         assert!(matches!(&events[5], AgentEvent::TurnCompleted { .. }));
+    }
+
+    #[test]
+    fn codex_failed_turn_reports_turn_failed_with_reason() {
+        let mut adapter = CodexAdapter::new();
+        let _ = complete_handshake(&mut adapter);
+        let events = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"t1","status":"failed","error":{"message":"rate limited","codexErrorInfo":null}}}}"#,
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::TurnFailed { reason }] if reason == "rate limited"
+        ));
+    }
+
+    #[test]
+    fn codex_failed_turn_reuses_last_error_notification_reason() {
+        let mut adapter = CodexAdapter::new();
+        let _ = complete_handshake(&mut adapter);
+        let warning = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","method":"error","params":{"message":"provider overloaded"}}"#,
+        );
+        assert!(matches!(
+            &warning[0],
+            AgentEvent::ProtocolWarning { reason, .. } if reason == "provider overloaded"
+        ));
+        let events = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"t1","status":"failed"}}}"#,
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::TurnFailed { reason }] if reason == "provider overloaded"
+        ));
+    }
+
+    #[test]
+    fn codex_interrupted_turn_still_completes_normally() {
+        let mut adapter = CodexAdapter::new();
+        let _ = complete_handshake(&mut adapter);
+        let events = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"t1","status":"interrupted"}}}"#,
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::TurnCompleted { .. }]
+        ));
     }
 
     #[test]

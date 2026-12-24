@@ -292,6 +292,23 @@ impl ClaudeLiveStore {
                     }
                 }
             }
+            AgentEvent::TurnFailed { reason } => {
+                self.finalize_draft(core, session_id, "error")?;
+                self.completed_pending.remove(session_id);
+                core.cancel_pending_for_session(session_id)?;
+                if let Some(session) = core.get_session(session_id)? {
+                    if matches!(
+                        session.status,
+                        SessionStatus::Running | SessionStatus::WaitingApproval
+                    ) {
+                        core.transition_session(
+                            session_id,
+                            Transition::ProcessFailed,
+                            Some(reason),
+                        )?;
+                    }
+                }
+            }
             AgentEvent::ProtocolWarning { .. } => {}
             AgentEvent::SessionConfig { .. } => {}
             AgentEvent::SubagentStarted { .. }
@@ -1558,5 +1575,91 @@ mod tests {
             .expect("profile exists");
         assert_eq!(saved.default_model.as_deref(), Some("model-b"));
         assert_eq!(saved.permission_mode, PermissionMode::AcceptEdits);
+    }
+
+    #[test]
+    fn turn_failed_marks_running_session_error_and_flushes_draft_with_error_status() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let mut store = ClaudeLiveStore::new();
+        let session = setup_session(&mut store, &mut core);
+        let now = Instant::now();
+        store
+            .prepare_turn(&mut core, &session.id, "client-turn-failed", "跑一下")
+            .expect("prepare turn");
+        store
+            .on_agent_event(
+                &mut core,
+                &session.id,
+                &AgentEvent::MessageDelta {
+                    text: "半截输出".to_owned(),
+                },
+                now,
+            )
+            .expect("delta");
+        store
+            .on_agent_event(
+                &mut core,
+                &session.id,
+                &AgentEvent::ApprovalRequested {
+                    external_request_id: "req-failed".to_owned(),
+                    kind: ApprovalKind::CommandExec,
+                    summary: "ls".to_owned(),
+                    details_json: "{}".to_owned(),
+                    options: Vec::new(),
+                },
+                now,
+            )
+            .expect("approval");
+        store
+            .on_agent_event(
+                &mut core,
+                &session.id,
+                &AgentEvent::TurnFailed {
+                    reason: "额度不足".to_owned(),
+                },
+                now,
+            )
+            .expect("turn failed");
+
+        let ended = core.get_session(&session.id).expect("get").expect("exists");
+        assert_eq!(ended.status, SessionStatus::Error);
+        assert_eq!(ended.last_error.as_deref(), Some("额度不足"));
+        assert!(core
+            .list_pending_approvals(&session.id, 10)
+            .expect("pending")
+            .is_empty());
+        let assistant = core
+            .list_messages_page(&session.id, None, 10)
+            .expect("messages")
+            .into_iter()
+            .find(|m| m.role == "assistant")
+            .expect("assistant");
+        assert_eq!(assistant.status, "error");
+        assert_eq!(assistant.content, "半截输出");
+    }
+
+    #[test]
+    fn turn_failed_after_user_interrupt_keeps_idle_status() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let mut store = ClaudeLiveStore::new();
+        let session = setup_session(&mut store, &mut core);
+        let now = Instant::now();
+        store
+            .prepare_turn(&mut core, &session.id, "client-turn-failed-idle", "跑")
+            .expect("prepare turn");
+        store.interrupt(&mut core, &session.id).expect("interrupt");
+        store
+            .on_agent_event(
+                &mut core,
+                &session.id,
+                &AgentEvent::TurnFailed {
+                    reason: "interrupted".to_owned(),
+                },
+                now,
+            )
+            .expect("turn failed");
+
+        let ended = core.get_session(&session.id).expect("get").expect("exists");
+        assert_eq!(ended.status, SessionStatus::Idle);
     }
 }

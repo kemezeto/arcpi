@@ -807,6 +807,45 @@ fn live_claude_events_stream_and_clear_approvals_on_exit() {
 }
 
 #[test]
+fn turn_failed_clears_streaming_and_appends_error_card() {
+    let mut state = FmState::new();
+    let key = "arcpi/turn-failed".to_owned();
+    state.start_live_user_turn(&key, "跑一下");
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::MessageDelta {
+            text: "半截输出".to_owned(),
+        },
+    );
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::ApprovalRequested {
+            external_request_id: "req-turn-failed".to_owned(),
+            kind: ApprovalKind::CommandExec,
+            summary: "请求调用工具 Bash".to_owned(),
+            details_json: r#"{"command":"ls"}"#.to_owned(),
+            options: vec![],
+        },
+    );
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::TurnFailed {
+            reason: "配额不足".to_owned(),
+        },
+    );
+    let thread = state.ensure_chat_thread(&key);
+    assert!(!thread.is_streaming);
+    assert_eq!(thread.live_phase, LivePhase::Idle);
+    assert!(thread.pending_approvals.is_empty());
+    assert_eq!(thread.last_error.as_deref(), Some("配额不足"));
+    assert!(matches!(
+        thread.items.last(),
+        Some(ChatMessageItem::Assistant { parts, meta, .. })
+            if parts[0].1.contains("配额不足") && meta.contains("回合失败")
+    ));
+}
+
+#[test]
 fn subagent_events_render_as_trace_step_with_status_and_summary() {
     let mut state = FmState::new();
     let key = "arcpi/subagent".to_owned();

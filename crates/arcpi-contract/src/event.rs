@@ -172,6 +172,10 @@ pub enum AgentEvent {
     TurnCompleted {
         usage: Option<TurnUsage>,
     },
+    /// 回合异常结束（Agent 返回失败/错误结果）；进程可能仍存活，后续回合可继续。
+    TurnFailed {
+        reason: String,
+    },
     ProtocolWarning {
         raw_snippet: String,
         reason: String,

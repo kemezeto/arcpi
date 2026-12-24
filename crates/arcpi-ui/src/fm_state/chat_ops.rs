@@ -1416,6 +1416,34 @@ impl FmState {
                     thread.claude_code_version = Some(version.to_owned());
                 }
             }
+            AgentEvent::TurnFailed { reason } => {
+                thread.is_streaming = false;
+                thread.live_phase = LivePhase::Idle;
+                thread.live_status_hint.clear();
+                thread.stream_started_at = None;
+                thread.telemetry.first_token_at = None;
+                for item in thread.items.iter_mut() {
+                    if let ChatMessageItem::Trace(group) = item {
+                        for step in group.steps.iter_mut() {
+                            if step.status == TraceStatus::Running {
+                                step.finish(TraceStatus::Cancelled);
+                            }
+                        }
+                    }
+                }
+                thread.pending_approvals.clear();
+                let reason = if reason.trim().is_empty() {
+                    "回合失败".to_owned()
+                } else {
+                    reason.trim().to_owned()
+                };
+                thread.last_error = Some(summarize_inline(&reason));
+                thread.items.push(ChatMessageItem::Assistant {
+                    parts: vec![(false, reason)],
+                    meta: format!("{} · 回合失败", thread.agent_label),
+                    changes: None,
+                });
+            }
             AgentEvent::ProtocolWarning { reason, .. } => {
                 thread.last_error = Some(summarize_inline(reason));
                 if !matches!(thread.items.last(), Some(ChatMessageItem::Assistant { .. })) {
