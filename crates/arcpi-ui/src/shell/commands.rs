@@ -1095,6 +1095,7 @@ impl ArcPiShell {
                     source: "引导".to_owned(),
                     timestamp: "刚刚".to_owned(),
                 });
+                thread.touch_view();
             }
             self.fm.toast = Some(ToastNotice {
                 message: "已作为立即引导发送".to_owned(),

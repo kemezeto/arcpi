@@ -415,16 +415,13 @@ impl TraceStep {
     pub(crate) fn finish(&mut self, status: TraceStatus) {
         self.status = status;
         if let Some(start) = self.started_at.take() {
-            self.duration = Some(format_step_duration(start.elapsed().as_millis() as u64));
+            let ms = start.elapsed().as_millis() as u64;
+            self.duration = Some(if ms < 1000 {
+                format!("{ms}ms")
+            } else {
+                format!("{:.1}s", ms as f64 / 1000.0)
+            });
         }
-    }
-}
-
-fn format_step_duration(ms: u64) -> String {
-    if ms < 1000 {
-        format!("{ms}ms")
-    } else {
-        format!("{:.1}s", ms as f64 / 1000.0)
     }
 }
 
@@ -687,6 +684,8 @@ pub struct ChatThread {
     /// 会话所属 Agent 的展示名（Claude Code / Codex / Pi），用于进程与事件文案。
     pub agent_label: String,
     pub items: Vec<ChatMessageItem>,
+    /// 消息/展开状态版本号，渲染缓存据此重建。
+    pub view_revision: u64,
     pub tok_per_sec: u32,
     pub context_pct: u8,
     pub context_used_label: String,
@@ -752,6 +751,10 @@ pub struct SessionLaunchSnapshot {
 }
 
 impl ChatThread {
+    pub fn touch_view(&mut self) {
+        self.view_revision = self.view_revision.wrapping_add(1);
+    }
+
     pub fn sample_for(prompt: &str) -> Self {
         let user_text = if prompt.trim().is_empty() {
             "开始实现吧".to_owned()
@@ -896,6 +899,7 @@ impl ChatThread {
 
         Self {
             agent_label: "Claude Code".to_owned(),
+            view_revision: 0,
             items: vec![
                 ChatMessageItem::User {
                     text: user_text,
@@ -1071,6 +1075,7 @@ impl ChatThread {
         let user_text = prompt.trim().to_owned();
         let mut thread = Self {
             agent_label: "Claude Code".to_owned(),
+            view_revision: 0,
             items: vec![ChatMessageItem::User {
                 text: user_text,
                 source: "本机".to_owned(),
@@ -1884,8 +1889,6 @@ pub enum SessionConfirmAction {
 }
 
 /// 仿文件管理器 Mock 状态机（独立于 arcpi-core，方便后期替换为 Agent 会话数据源）。
-pub type ChatHeightProbe = Rc<RefCell<HashMap<usize, f32>>>;
-
 pub struct FmState {
     pub next_id: u64,
     pub sidebar_collapsed: bool,
@@ -1965,7 +1968,14 @@ pub struct FmState {
     /// 模型弹窗搜索筛选关键字。
     pub model_menu_query: String,
     /// 各会话显示块的真实渲染高度探针（线程键 -> 显示块索引 -> 高度 px）。
-    pub chat_item_heights: RefCell<HashMap<String, ChatHeightProbe>>,
+    pub chat_item_heights: RefCell<HashMap<String, crate::chat_window::ChatHeightProbe>>,
+    /// 线程级渲染缓存（显示块、高度 Fenwick 前缀结构）。
+    pub chat_view_caches:
+        RefCell<HashMap<String, Rc<RefCell<crate::chat_window::ChatWindowIndex>>>>,
+    /// 助手正文文本块布局探针（块 ID -> 窗口矩形）。
+    pub chat_text_block_probes: RefCell<HashMap<String, crate::chat_window::ChatTextBlockProbe>>,
+    /// 当前正文文本选区（单块内字符级选择）。
+    pub chat_text_selection: Option<crate::text_selection::ChatTextSelection>,
 }
 
 #[derive(Clone)]

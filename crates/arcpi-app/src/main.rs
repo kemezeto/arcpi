@@ -430,11 +430,11 @@ mod tests {
             let svg = std::str::from_utf8(&bytes).expect("brand svg must be valid utf-8");
             assert!(svg.contains("<svg"), "{asset} missing <svg> root");
             assert!(
-                svg.contains("fill=\"#638C7D\""),
+                svg.contains("fill=\"#4E7B67\""),
                 "{asset} missing swift color"
             );
             assert!(
-                svg.contains("fill=\"#E6C47A\""),
+                svg.contains("fill=\"#E8BD58\""),
                 "{asset} missing moon color"
             );
             assert!(

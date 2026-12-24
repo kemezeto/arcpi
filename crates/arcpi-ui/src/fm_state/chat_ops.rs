@@ -57,6 +57,9 @@ impl FmState {
             model_menu_highlight: None,
             model_menu_query: String::new(),
             chat_item_heights: RefCell::new(HashMap::new()),
+            chat_view_caches: RefCell::new(HashMap::new()),
+            chat_text_block_probes: RefCell::new(HashMap::new()),
+            chat_text_selection: None,
             project_rank_seq: 400,
             tabs,
             active_tab_idx: 0,
@@ -1461,6 +1464,7 @@ impl FmState {
                 }
             }
         }
+        thread.touch_view();
         if let Some(tel) = sync_tel {
             self.telemetry_snapshots.insert(key.to_owned(), tel);
         }
@@ -1516,6 +1520,7 @@ impl FmState {
             meta: format!("{} · 启动失败", thread.agent_label),
             changes: None,
         });
+        thread.touch_view();
     }
 
     /// 零拷贝读取左侧导航条所需的标量指标，避免在 `render()` 每帧深拷贝整条对话。
@@ -1560,6 +1565,7 @@ impl FmState {
                 }
             }
         }
+        thread.touch_view();
     }
 
     pub fn toggle_trace_step(&mut self, key: &str, group_id: u64, step_id: u64) {
@@ -1576,6 +1582,7 @@ impl FmState {
                 }
             }
         }
+        thread.touch_view();
     }
 
     pub fn set_trace_step_translation(
@@ -1598,6 +1605,7 @@ impl FmState {
                 }
             }
         }
+        thread.touch_view();
     }
 
     pub fn toggle_trace_step_body(&mut self, key: &str, group_id: u64, step_id: u64) {
@@ -1614,6 +1622,7 @@ impl FmState {
                 }
             }
         }
+        thread.touch_view();
     }
 
     pub fn toggle_chat_nav(&mut self, key: &str) {
@@ -1702,8 +1711,33 @@ impl FmState {
         }
     }
 
+    /// 取得并同步线程级渲染缓存（版本未变时增量应用真实高度测量）。
+    pub fn ensure_chat_view_index(
+        &self,
+        key: &str,
+    ) -> Rc<RefCell<crate::chat_window::ChatWindowIndex>> {
+        let cache = self
+            .chat_view_caches
+            .borrow_mut()
+            .entry(key.to_owned())
+            .or_default()
+            .clone();
+        if let Some(thread) = self.chat_threads.get(key) {
+            let probe = self.chat_height_probe(key);
+            let measured = probe.borrow();
+            cache.borrow_mut().sync(thread, &measured);
+        }
+        cache
+    }
+
+    /// 取得（或创建）正文文本块的布局探针。
+    pub fn text_block_probe(&self, block_id: &str) -> crate::chat_window::ChatTextBlockProbe {
+        let mut map = self.chat_text_block_probes.borrow_mut();
+        map.entry(block_id.to_owned()).or_default().clone()
+    }
+
     /// 取得（或创建）指定会话的真实高度探针表。
-    pub fn chat_height_probe(&self, key: &str) -> ChatHeightProbe {
+    pub fn chat_height_probe(&self, key: &str) -> crate::chat_window::ChatHeightProbe {
         let mut map = self.chat_item_heights.borrow_mut();
         map.entry(key.to_owned()).or_default().clone()
     }
@@ -1725,6 +1759,7 @@ impl FmState {
             if !thread.expanded_long_messages.remove(&item_idx) {
                 thread.expanded_long_messages.insert(item_idx);
             }
+            thread.touch_view();
         }
     }
 
@@ -1756,6 +1791,7 @@ impl FmState {
         }) = thread.items.get_mut(msg_idx)
         {
             set.expanded = !set.expanded;
+            thread.touch_view();
         }
     }
 
@@ -1771,6 +1807,7 @@ impl FmState {
             if let Some(file) = set.files.iter_mut().find(|f| f.id == file_id) {
                 file.expanded = !file.expanded;
             }
+            thread.touch_view();
         }
     }
 
@@ -1794,6 +1831,7 @@ impl FmState {
                     f.expanded = true;
                 }
             }
+            thread.touch_view();
         }
     }
 
@@ -1807,6 +1845,7 @@ impl FmState {
         }) = thread.items.get_mut(msg_idx)
         {
             set.reverted = !set.reverted;
+            thread.touch_view();
         }
     }
 }

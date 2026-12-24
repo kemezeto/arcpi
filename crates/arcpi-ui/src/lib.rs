@@ -33,6 +33,7 @@ pub mod settings_wsl_ui;
 pub mod shell;
 pub mod slash_commands;
 pub mod terminal_text;
+pub mod text_selection;
 pub mod trace_util;
 pub mod trace_view;
 pub mod ui_store;

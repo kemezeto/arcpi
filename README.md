@@ -1,19 +1,12 @@
-<div align="center">
+<p align="center"><img src="./assets/arcpi-logo.png" alt="ArcPi" width="124"></p>
 
-<img src="./assets/arcpi-logo.png" alt="ArcPi" width="96" height="96" />
+<h1 align="center">ArcPi</h1>
 
-# ArcPi
+<p align="center"><strong>Windows 原生多 Agent 一站式专注工作台</strong></p>
 
-**Windows 原生多 Agent 一站式专注工作台**
+<p align="center">用 Rust + GPUI 原生 GUI 把 <strong>Claude Code</strong>、<strong>Codex</strong>、<strong>Pi</strong> 等编码 Agent 放进同一个窗口并排运行，通过结构化 JSON/RPC 协议直连，告别在多个命令行窗口间来回切换。</p>
 
-用 Rust + GPUI 原生 GUI 把 **Claude Code**、**Codex**、**Pi** 等编码 Agent 放进同一个窗口并排运行，通过结构化 JSON/RPC 协议直连，告别在多个命令行窗口间来回切换。
-
-![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square)
-![Rust](https://img.shields.io/badge/Rust-1.100.1-DEA584?style=flat-square)
-![UI](https://img.shields.io/badge/UI-GPUI%200.3.0-2F80ED?style=flat-square)
-![License](https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square)
-
-</div>
+<p align="center"><img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square" alt="Platform"> <img src="https://img.shields.io/badge/Rust-1.100.1-DEA584?style=flat-square" alt="Rust"> <img src="https://img.shields.io/badge/UI-GPUI%200.3.0-2F80ED?style=flat-square" alt="UI"> <img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square" alt="License"></p>
 
 ![ArcPi 主工作区：左侧项目与会话管理、中间结构化对话流与右侧文件面板](./assets/screenshots/01-hero-workspace.png)
 

@@ -1691,18 +1691,18 @@ impl ArcPiShell {
             }
             return;
         }
-        let Some(thread) = self.fm.chat_threads.get(key) else {
+        if !self.fm.chat_threads.contains_key(key) {
             return;
-        };
-        let probe = self.fm.chat_height_probe(key);
-        let measured = probe.borrow().clone();
-        let heights = crate::chat_window::effective_thread_display_heights(thread, &measured);
+        }
+        let view_index = self.fm.ensure_chat_view_index(key);
         let current_offset = f32::from(self.chat_scroll.offset().y);
-        let correction = self
-            .chat_window_anchors
-            .entry(key.to_owned())
-            .or_default()
-            .reconcile(heights, current_offset);
+        let correction = {
+            let index = view_index.borrow();
+            self.chat_window_anchors
+                .entry(key.to_owned())
+                .or_default()
+                .reconcile_index(&index, current_offset)
+        };
         if let Some(target) = correction {
             let max_y = f32::from(self.chat_scroll.max_offset().y).max(0.0);
             let target = target.clamp(-max_y, 0.0);
@@ -1712,20 +1712,14 @@ impl ArcPiShell {
     }
 
     pub(crate) fn scroll_tab_to_item(&mut self, key: &str, item_idx: usize) {
-        let probe = self.fm.chat_height_probe(key);
-        let measured = probe.borrow().clone();
-        let heights = self
-            .fm
-            .chat_threads
-            .get(key)
-            .map(|thread| crate::chat_window::effective_thread_display_heights(thread, &measured))
-            .unwrap_or_default();
-        if heights.len() > crate::chat_window::WINDOW_THRESHOLD {
-            let Some(raw_offset) = crate::chat_window::target_offset_for_item(&heights, item_idx)
-            else {
+        let view_index = self.fm.ensure_chat_view_index(key);
+        let index = view_index.borrow();
+        if index.item_count() > crate::chat_window::WINDOW_THRESHOLD {
+            let Some(raw_offset) = index.target_offset(item_idx) else {
                 return;
             };
-            let total: f32 = heights.iter().sum();
+            let total = index.total_height();
+            drop(index);
             if self.chat_scroll_tab_key == key {
                 self.chat_stick_to_bottom = false;
                 self.chat_scroll_bottom_frames = 0;

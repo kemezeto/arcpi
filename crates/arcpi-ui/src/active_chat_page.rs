@@ -5,9 +5,7 @@ use gpui::{
 use std::time::Duration;
 
 use crate::chat_text::truncate_parts_for_display;
-use crate::chat_window::{
-    build_display_items, compute_window, estimate_display_heights, DisplayItem,
-};
+use crate::chat_window::DisplayItem;
 use crate::components::{
     animated_arc_spinner, blinking_caret, button, circular_progress_ring, icon, icon_button,
     ButtonSize, ButtonVariant, IconButtonSize,
@@ -71,9 +69,16 @@ pub fn render_active_chat_page(
     let trace_anim = anim.traces;
     let tab_key = tab_key.to_owned();
     let height_probe = fm.chat_height_probe(&tab_key);
-    let thread = fm.ensure_chat_thread(&tab_key);
+    let fallback_thread;
+    let thread = match fm.chat_threads.get(&tab_key) {
+        Some(thread) => thread,
+        None => {
+            fallback_thread = crate::fm_state::ChatThread::live_for("");
+            &fallback_thread
+        }
+    };
     let background_dock =
-        crate::background_dock::render_background_dock(&tab_key, &thread, &palette, cx);
+        crate::background_dock::render_background_dock(&tab_key, thread, &palette, cx);
     let render_limit = thread.render_limit.max(40);
     let expanded_long = thread.expanded_long_messages.clone();
     let current_turn_plan = crate::plan_progress::extract_current_turn_plan(&thread.items);
@@ -94,9 +99,9 @@ pub fn render_active_chat_page(
     };
     let agent_color = palette.agent_color(active_agent_label);
     let default_model_label = draft.model_button_label();
-    let active_model_label = crate::chat_text::active_model_label(&thread, &default_model_label);
+    let active_model_label = crate::chat_text::active_model_label(thread, &default_model_label);
     let active_approval_label =
-        crate::chat_text::active_approval_label(&thread, draft.approval.label());
+        crate::chat_text::active_approval_label(thread, draft.approval.label());
 
     let (project_label, host_kind) = fm
         .active_thread_project_host(&tab_key)
@@ -181,30 +186,37 @@ pub fn render_active_chat_page(
     } else {
         Vec::new()
     };
-    let (display_items, item_to_display_idx) = build_display_items(thread.items);
     let nav_open = thread.nav_open;
     let nav_active = thread.nav_active_idx;
     let nav_hover = thread.nav_hover_tick;
     let nav_items = thread.nav_items.clone();
     let nav_item_count = nav_items.len();
-    let total_display = display_items.len();
-    let estimated_heights = estimate_display_heights(&display_items);
-    let display_heights = {
-        let measured = height_probe.borrow();
-        crate::chat_window::effective_heights(&estimated_heights, &measured)
-    };
+    let view_cache = fm.ensure_chat_view_index(&tab_key);
     let viewport_h = f32::from(chat_scroll.bounds().size.height);
     let scroll_offset = f32::from(chat_scroll.offset().y);
-    let chat_window = compute_window(
-        &display_heights,
-        scroll_offset,
-        viewport_h,
-        render_limit >= total_display,
-    );
-    let render_start = chat_window.start;
-    let render_end = chat_window.end;
+    let (chat_window, total_display, visible_items, item_to_display_idx) = {
+        let mut index = view_cache.borrow_mut();
+        let total_display = index.len();
+        let chat_window = index.window(scroll_offset, viewport_h, render_limit >= total_display);
+        let visible_items: Vec<(usize, DisplayItem)> = index.display_items
+            [chat_window.start..chat_window.end]
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(offset, item)| (chat_window.start + offset, item))
+            .collect();
+        let item_to_display_idx = index.item_to_display_idx.clone();
+        (
+            chat_window,
+            total_display,
+            visible_items,
+            item_to_display_idx,
+        )
+    };
     let last_msg_idx = total_display.saturating_sub(1);
-    let last_rendered_idx = total_display.saturating_sub(render_start).saturating_sub(1);
+    let last_rendered_idx = total_display
+        .saturating_sub(chat_window.start)
+        .saturating_sub(1);
     let git_branch_opt = thread.git_branch.clone();
     let git_ahead = thread.git_ahead;
     let is_streaming = thread.is_streaming;
@@ -213,7 +225,7 @@ pub fn render_active_chat_page(
     let live_elapsed_label = thread
         .stream_started_at
         .map(|t| format_elapsed(t.elapsed().as_secs_f32()));
-    let pending_approvals = thread.pending_approvals;
+    let pending_approvals = thread.pending_approvals.clone();
 
     let _ = nav_item_count;
     let outline_glide = anim.outline_glide;
@@ -260,12 +272,7 @@ pub fn render_active_chat_page(
                 .when(chat_window.windowed && chat_window.top_spacer > 0.0, |el| {
                     el.child(div().w_full().h(px(chat_window.top_spacer)).flex_none())
                 })
-                .children(
-                    display_items
-                        .into_iter()
-                        .enumerate()
-                        .filter(move |(idx, _)| *idx >= render_start && *idx < render_end)
-                        .map(|(disp_idx, block)| {
+                .children(visible_items.into_iter().map(|(disp_idx, block)| {
                     let inner = match block {
                         // 图 6：用户气泡悬浮显示来源、时间、编辑与复制图标
                         DisplayItem::User {
@@ -398,7 +405,8 @@ pub fn render_active_chat_page(
                             };
                             let assistant_body = if fm.settings.stream_markdown {
                                 render_assistant_markdown(
-                                    format!("md-{asst_mi}"),
+                                    fm,
+                                    format!("md-{tab_key}-{asst_mi}"),
                                     &render_parts,
                                     show_reply_dot,
                                     &md_prefs,

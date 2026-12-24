@@ -745,6 +745,7 @@ pub fn restore_thread_from_core(
     let mut thread = ChatThread {
         agent_label: agent_label.to_owned(),
         items,
+        view_revision: 0,
         tok_per_sec: 0,
         context_pct: 0,
         context_used_label: "历史会话".to_owned(),

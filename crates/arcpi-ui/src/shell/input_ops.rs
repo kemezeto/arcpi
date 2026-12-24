@@ -94,6 +94,21 @@ impl ArcPiShell {
         let ctrl = ev.keystroke.modifiers.control;
         let alt = ev.keystroke.modifiers.alt;
 
+        if ctrl && !alt && key == "c" {
+            if let Some(selection) = self.fm.chat_text_selection.as_ref() {
+                let text = selection.selected_text();
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.fm.toast = Some(ToastNotice {
+                        message: "已复制所选文本".to_owned(),
+                        can_undo: false,
+                    });
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
         if matches!(self.fm.overlay, Some(FmOverlay::NewChatModelMenu)) {
             match key {
                 "escape" => {
