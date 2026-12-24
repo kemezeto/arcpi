@@ -34,8 +34,24 @@ impl ArcPiShell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.right_panel_drag = Some((f32::from(ev.position.x), cur_panel_w));
                     cx.stop_propagation();
+                    if ev.click_count >= 2 {
+                        this.right_panel_drag = None;
+                        this.fm.toggle_right_panel_expand();
+                        cx.notify();
+                        return;
+                    }
+                    this.right_panel_drag = Some((f32::from(ev.position.x), cur_panel_w));
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.right_panel_drag = None;
+                    this.fm.right_panel.expanded = false;
+                    this.fm.right_panel.custom_width = None;
                     cx.notify();
                 }),
             )

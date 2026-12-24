@@ -1313,6 +1313,8 @@ impl FmState {
                                     output_tokens: out,
                                     cache_read_tokens: cache_r,
                                     cache_creation_tokens: cache_w,
+                                    duration_ms: (elapsed_ms > 0).then_some(elapsed_ms),
+                                    first_token_ms,
                                 },
                             );
                             tel.recent_requests.truncate(50);

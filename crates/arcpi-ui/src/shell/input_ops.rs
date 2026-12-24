@@ -171,8 +171,76 @@ impl ArcPiShell {
             }
         }
 
+        if matches!(self.fm.overlay, Some(FmOverlay::RightPanelTabMenu { .. }))
+            || matches!(self.fm.overlay, Some(FmOverlay::RightPanelTabListMenu))
+            || matches!(self.fm.overlay, Some(FmOverlay::RightPanelFileMenu { .. }))
+            || matches!(
+                self.fm.overlay,
+                Some(FmOverlay::RightPanelTerminalShellMenu { .. })
+            )
+        {
+            if key == "escape" {
+                self.fm.overlay = None;
+                self.fm.menu_anchor = None;
+                cx.notify();
+            }
+            return;
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::RightPanelNewTabMenu)) {
+            if key == "escape" {
+                self.fm.overlay = None;
+                self.fm.menu_anchor = None;
+                cx.notify();
+                return;
+            }
+            if !ctrl && !alt && !shift {
+                let mode = match key {
+                    "t" => Some(RightPanelMode::Terminal),
+                    "p" => Some(RightPanelMode::Web),
+                    "f" => Some(RightPanelMode::Files),
+                    "g" => Some(RightPanelMode::Git),
+                    "r" => Some(RightPanelMode::Requests),
+                    _ => None,
+                };
+                if let Some(mode) = mode {
+                    self.open_right_panel_launcher_mode(mode, cx);
+                    return;
+                }
+            }
+        }
+
+        if self.fm.overlay.is_none()
+            && self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Launcher
+            && !self.fm.settings_open
+            && !self.fm.chat_reply_focused
+            && !self.fm.new_chat.focused
+            && !self.fm.settings.search_focused
+            && !self.fm.search_focused
+            && !self.fm.path_input_focused
+            && !self.fm.right_terminal_focused
+            && !ctrl
+            && !alt
+            && !shift
+        {
+            let mode = match key {
+                "t" => Some(RightPanelMode::Terminal),
+                "p" => Some(RightPanelMode::Web),
+                "f" => Some(RightPanelMode::Files),
+                "g" => Some(RightPanelMode::Git),
+                "r" => Some(RightPanelMode::Requests),
+                _ => None,
+            };
+            if let Some(mode) = mode {
+                self.open_right_panel_launcher_mode(mode, cx);
+                return;
+            }
+        }
+
         if !self.fm.sidebar_collapsed
             && self.fm.overlay.is_none()
+            && !self.right_panel_list_focused()
             && !self.fm.chat_reply_focused
             && !self.fm.new_chat.focused
             && !self.fm.settings_open
@@ -883,6 +951,50 @@ impl ArcPiShell {
                 .fm
                 .right_panel
                 .active_tab()
+                .is_some_and(|tab| tab.file_path_focused)
+        {
+            if key == "escape" {
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    tab.file_path_focused = false;
+                    let cur = tab.browse_path.clone().unwrap_or_default();
+                    tab.file_path_input.set_value(cur);
+                }
+            } else if key == "enter" {
+                let target = self
+                    .fm
+                    .right_panel
+                    .active_tab()
+                    .map(|tab| tab.file_path_input.value.trim().to_owned())
+                    .unwrap_or_default();
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    tab.file_path_focused = false;
+                }
+                if target.is_empty() {
+                    // 保持当前目录不变
+                } else if std::path::Path::new(&target).is_dir() {
+                    self.fm.refresh_right_panel_files(Some(target));
+                    if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                        tab.list_focused = true;
+                    }
+                } else {
+                    self.fm.toast = Some(ToastNotice {
+                        message: format!("目录不存在：{target}"),
+                        can_undo: false,
+                    });
+                }
+            } else if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                Self::handle_text_key(&mut tab.file_path_input, key, shift, ctrl, alt, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Files
+            && self
+                .fm
+                .right_panel
+                .active_tab()
                 .is_some_and(|tab| tab.file_search_focused)
         {
             if key == "escape" {
@@ -893,9 +1005,143 @@ impl ArcPiShell {
             } else if key == "enter" {
                 if let Some(tab) = self.fm.right_panel.active_tab_mut() {
                     tab.file_search_focused = false;
+                    tab.list_focused = !tab.entries.is_empty();
                 }
             } else if let Some(tab) = self.fm.right_panel.active_tab_mut() {
                 Self::handle_text_key(&mut tab.file_search, key, shift, ctrl, alt, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.fm.overlay.is_none()
+            && self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Files
+            && !self.fm.settings_open
+            && !self.fm.chat_reply_focused
+            && !self.fm.new_chat.focused
+            && !self.fm.search_focused
+            && !self.fm.path_input_focused
+            && !self.fm.right_terminal_focused
+            && self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.list_focused)
+        {
+            if ctrl && !alt && key == "f" {
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    tab.file_search_focused = true;
+                    tab.list_focused = false;
+                    tab.file_search.select_all();
+                }
+                cx.notify();
+                return;
+            }
+            let entries = self
+                .fm
+                .right_panel
+                .active_tab()
+                .map(crate::fm_files::visible_right_panel_entries)
+                .unwrap_or_default();
+            match key {
+                "up" | "down" if !ctrl && !alt && !entries.is_empty() => {
+                    let current = self
+                        .fm
+                        .right_panel
+                        .active_tab()
+                        .and_then(|tab| tab.selected_path.clone());
+                    let cur_idx = current
+                        .as_deref()
+                        .and_then(|p| entries.iter().position(|e| e.path == p));
+                    let next = match (key, cur_idx) {
+                        ("down", None) => 0,
+                        ("up", None) => entries.len() - 1,
+                        ("down", Some(i)) => (i + 1).min(entries.len() - 1),
+                        ("up", Some(i)) => i.saturating_sub(1),
+                        _ => 0,
+                    };
+                    let path = entries[next].path.clone();
+                    if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                        tab.selected_path = Some(path);
+                    }
+                    cx.notify();
+                    return;
+                }
+                "enter" if !ctrl && !alt => {
+                    let selected = self
+                        .fm
+                        .right_panel
+                        .active_tab()
+                        .and_then(|tab| tab.selected_path.clone());
+                    if let Some(path) = selected {
+                        self.open_right_panel_file_preview(path, cx);
+                    }
+                    return;
+                }
+                "backspace" if !ctrl && !alt => {
+                    self.fm.navigate_right_panel_parent();
+                    cx.notify();
+                    return;
+                }
+                "escape" => {
+                    if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                        tab.list_focused = false;
+                        tab.selected_path = None;
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        if self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Git
+            && self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.git_search_focused)
+        {
+            if key == "escape" {
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    tab.git_search_focused = false;
+                    tab.git_search.clear();
+                }
+            } else if key == "enter" {
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    tab.git_search_focused = false;
+                }
+            } else if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                Self::handle_text_key(&mut tab.git_search, key, shift, ctrl, alt, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Web
+            && self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.web_focused)
+        {
+            if key == "escape" {
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    tab.web_focused = false;
+                    tab.web_error = None;
+                }
+            } else if key == "enter" {
+                if let Some(tab_id) = self.fm.right_panel.active_tab().map(|tab| tab.id) {
+                    self.submit_right_panel_web_url(tab_id, cx);
+                }
+            } else {
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    tab.web_error = None;
+                    Self::handle_text_key(&mut tab.web_input, key, shift, ctrl, alt, window, cx);
+                }
             }
             cx.notify();
             return;
@@ -944,6 +1190,36 @@ impl ArcPiShell {
             && self.fm.right_panel.open
             && self.fm.right_panel.active_mode() == RightPanelMode::Terminal
         {
+            if key == "escape" && !shift && !ctrl && !alt {
+                self.fm.right_terminal_focused = false;
+                cx.notify();
+                return;
+            }
+            if ctrl && !alt && !shift && key == "l" {
+                self.clear_active_right_terminal(cx);
+                return;
+            }
+            if ctrl && !alt && !shift && key == "f" {
+                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    tab.term_search_open = true;
+                    tab.term_search_focused = true;
+                    tab.term_search.select_all();
+                }
+                self.fm.right_terminal_focused = false;
+                cx.notify();
+                return;
+            }
+            if ctrl && !alt && !shift && key == "c" {
+                let running = self
+                    .fm
+                    .right_panel
+                    .active_tab()
+                    .is_some_and(|tab| tab.term_running);
+                if running {
+                    self.stop_active_right_terminal(cx);
+                    return;
+                }
+            }
             if key == "enter" {
                 self.run_right_terminal_command(cx);
             } else if (key == "up" || key == "down") && !shift && !ctrl && !alt {

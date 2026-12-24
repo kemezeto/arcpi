@@ -45,8 +45,8 @@ use crate::new_chat_popovers::{
     render_profile_menu, render_project_menu,
 };
 use crate::right_panel::{
-    clamp_right_panel_width, render_new_tab_menu, render_right_panel, MAIN_MIN_WIDTH,
-    RIGHT_PANEL_MIN_WIDTH, RIGHT_PANEL_WIDTH, RIGHT_PANEL_WIDTH_WIDE, SPLITTER_W,
+    clamp_right_panel_width, render_new_tab_menu, MAIN_MIN_WIDTH, RIGHT_PANEL_MIN_WIDTH,
+    RIGHT_PANEL_WIDTH, RIGHT_PANEL_WIDTH_WIDE, SPLITTER_W,
 };
 use crate::runtime::{PlatformEvent, PlatformSettings, SessionRuntime, SystemNotification};
 use crate::settings_page::{render_settings_page, render_tab_strip_layout_choices};
@@ -268,6 +268,13 @@ fn agent_display_label(kind: AgentKind) -> &'static str {
 /// 1:1 复刻 Arke 设计系统与「框架 + 圆角纸面」布局壳（保留用户定制的标题栏精简与侧栏命名）。
 pub(crate) type SidebarRectProbe = Rc<Cell<Option<[f32; 4]>>>;
 
+/// 右侧终端输出滚动句柄及贴底状态缓存。
+pub(crate) struct RightTerminalScrollState {
+    pub handle: ScrollHandle,
+    pub last_len: usize,
+    pub was_bottom: bool,
+}
+
 pub struct ArcPiShell {
     core: AppCore,
     pub(crate) runtime: Box<dyn SessionRuntime>,
@@ -306,6 +313,11 @@ pub struct ArcPiShell {
     pub(crate) sidebar_glide: crate::glide_fill::GlideFillState,
     pub(crate) sidebar_root_probe: Rc<Cell<Option<[f32; 4]>>>,
     pub(crate) sidebar_row_probes: RefCell<HashMap<String, SidebarRectProbe>>,
+    pub(crate) right_panel_glide: crate::glide_fill::GlideFillState,
+    pub(crate) right_panel_glide_frame: Cell<(f32, f32, f32)>,
+    pub(crate) right_panel_root_probe: SidebarRectProbe,
+    pub(crate) right_panel_row_probes: RefCell<HashMap<String, SidebarRectProbe>>,
+    pub(crate) right_terminal_scrolls: RefCell<HashMap<u64, RightTerminalScrollState>>,
     pub(crate) outline_rail: crate::outline_rail::OutlineRailState,
     pub(crate) idle_compact: crate::idle_compact::IdleCompactTracker,
     pub(crate) session_find: crate::session_find::SessionFindState,
@@ -386,6 +398,11 @@ impl ArcPiShell {
             sidebar_glide: crate::glide_fill::GlideFillState::new(),
             sidebar_root_probe: Rc::new(Cell::new(None)),
             sidebar_row_probes: RefCell::new(HashMap::new()),
+            right_panel_glide: crate::glide_fill::GlideFillState::new(),
+            right_panel_glide_frame: Cell::new((0.0, 0.0, 0.0)),
+            right_panel_root_probe: Rc::new(Cell::new(None)),
+            right_panel_row_probes: RefCell::new(HashMap::new()),
+            right_terminal_scrolls: RefCell::new(HashMap::new()),
             outline_rail: crate::outline_rail::OutlineRailState::new(),
             idle_compact: crate::idle_compact::IdleCompactTracker::default(),
             session_find: crate::session_find::SessionFindState::default(),
@@ -1354,8 +1371,25 @@ impl ArcPiShell {
         }
         if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Files {
             if let Some(tab) = self.fm.right_panel.active_tab() {
+                if tab.file_path_focused {
+                    return Some(&tab.file_path_input);
+                }
                 if tab.file_search_focused {
                     return Some(&tab.file_search);
+                }
+            }
+        }
+        if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Git {
+            if let Some(tab) = self.fm.right_panel.active_tab() {
+                if tab.git_search_focused {
+                    return Some(&tab.git_search);
+                }
+            }
+        }
+        if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Web {
+            if let Some(tab) = self.fm.right_panel.active_tab() {
+                if tab.web_focused {
+                    return Some(&tab.web_input);
                 }
             }
         }
@@ -1449,6 +1483,19 @@ impl ArcPiShell {
         }
         let files_panel =
             self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Files;
+        let file_path_focused = files_panel
+            && self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.file_path_focused);
+        if file_path_focused {
+            return self
+                .fm
+                .right_panel
+                .active_tab_mut()
+                .map(|tab| &mut tab.file_path_input);
+        }
         let file_search_focused = files_panel
             && self
                 .fm
@@ -1461,6 +1508,34 @@ impl ArcPiShell {
                 .right_panel
                 .active_tab_mut()
                 .map(|tab| &mut tab.file_search);
+        }
+        if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Git {
+            let focused = self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.git_search_focused);
+            if focused {
+                return self
+                    .fm
+                    .right_panel
+                    .active_tab_mut()
+                    .map(|tab| &mut tab.git_search);
+            }
+        }
+        if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Web {
+            let focused = self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.web_focused);
+            if focused {
+                return self
+                    .fm
+                    .right_panel
+                    .active_tab_mut()
+                    .map(|tab| &mut tab.web_input);
+            }
         }
         let terminal_panel = self.fm.right_panel.open
             && self.fm.right_panel.active_mode() == RightPanelMode::Terminal;

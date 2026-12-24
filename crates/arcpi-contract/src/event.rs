@@ -74,6 +74,8 @@ pub struct RequestMetric {
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_creation_tokens: u64,
+    pub duration_ms: Option<u64>,
+    pub first_token_ms: Option<u64>,
 }
 
 /// 从本地 Agent 会话日志（如 Claude `.jsonl`）恢复的真实累计计量与请求历史。

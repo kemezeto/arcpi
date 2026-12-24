@@ -47,6 +47,8 @@ impl Render for ArcPiShell {
         crate::motion::set_reduce_motion(self.fm.settings.reduce_motion);
         let palette = FmPalette::for_arke_theme(self.theme);
         let sidebar_glide = self.sidebar_glide.tick(window);
+        self.right_panel_glide_frame
+            .set(self.right_panel_glide.tick(window));
         let in_chat_view = !self.fm.settings_open
             && (self.fm.active_tab().kind == TabKind::NewChat
                 || (self.fm.active_tab().kind == TabKind::Workspace
@@ -384,7 +386,11 @@ impl Render for ArcPiShell {
                             this.fm.path_input_focused = false;
                             if let Some(tab) = this.fm.right_panel.active_tab_mut() {
                                 tab.file_search_focused = false;
+                                tab.file_path_focused = false;
+                                tab.list_focused = false;
                                 tab.term_search_focused = false;
+                                tab.git_search_focused = false;
+                                tab.web_focused = false;
                             }
                             for thread in this.fm.chat_threads.values_mut() {
                                 thread.git_search_focused = false;
@@ -606,8 +612,7 @@ impl Render for ArcPiShell {
                                                     &palette,
                                                     cx,
                                                 ))
-                                                .child(render_right_panel(
-                                                    &self.fm,
+                                                .child(self.render_right_panel(
                                                     right_panel_w,
                                                     rp_fixed_inner_w,
                                                     crate::git_panel_ext::GitPanelView {
@@ -674,8 +679,7 @@ impl Render for ArcPiShell {
                                                     &palette,
                                                     cx,
                                                 ))
-                                                .child(render_right_panel(
-                                                    &self.fm,
+                                                .child(self.render_right_panel(
                                                     right_panel_w,
                                                     rp_fixed_inner_w,
                                                     crate::git_panel_ext::GitPanelView {

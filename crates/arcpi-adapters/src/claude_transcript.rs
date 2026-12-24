@@ -261,6 +261,8 @@ pub fn parse_claude_transcript_reader(
                         output_tokens,
                         cache_read_tokens,
                         cache_creation_tokens,
+                        duration_ms: None,
+                        first_token_ms: None,
                     },
                 );
             }

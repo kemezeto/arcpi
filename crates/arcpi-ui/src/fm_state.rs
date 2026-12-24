@@ -9,8 +9,9 @@ use arcpi_contract::{
 use arcpi_core::{AgentProfileRecord, AppCore};
 
 pub use crate::fm_files::{
-    format_file_size, read_local_dir, read_text_preview, AuxiliaryPanel, GroupMode, LocalDirEntry,
-    MockEntry, RightPanelMode, RightPanelState, RightPanelTab, SortDir, SortField, ViewMode,
+    format_file_size, read_local_dir, read_local_dir_limited, read_text_preview, AuxiliaryPanel,
+    FileSortField, GroupMode, LocalDirEntry, MockEntry, RightPanelMode, RightPanelState,
+    RightPanelTab, SortDir, SortField, ViewMode,
 };
 use crate::fm_files::{real_entries_for_path, recursive_search_entries};
 use crate::fm_mock::{default_host_projects, same_host_path};
@@ -40,14 +41,12 @@ impl SidebarSectionId {
         }
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct SidebarSectionConfig {
     pub id: SidebarSectionId,
     pub visible: bool,
     pub expanded: bool,
 }
-
 #[derive(Debug, Clone)]
 pub struct FolderPrefs {
     pub view: ViewMode,
@@ -71,7 +70,6 @@ impl Default for FolderPrefs {
         }
     }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TabStripPlace {
     /// 标签栏在标题栏下方独立成一行。
@@ -97,7 +95,6 @@ impl TabStripPlace {
         }
     }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TabKind {
     #[default]
@@ -105,7 +102,6 @@ pub enum TabKind {
     NewChat,
     Settings,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ApprovalMode {
     /// 默认手动审批（遵守 P8：严禁默认跳过审批）。
@@ -192,7 +188,6 @@ impl ApprovalMode {
 pub fn permission_mode_label(mode: PermissionMode) -> &'static str {
     ApprovalMode::from_permission(mode).label()
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EffortLevel {
     Low,
@@ -236,7 +231,6 @@ impl EffortLevel {
         }
     }
 }
-
 #[derive(Debug, Clone, Copy)]
 pub struct ModelPreset {
     pub agent: &'static str,
@@ -323,7 +317,6 @@ pub enum TraceKind {
     WebFetch,
     Subagent,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TraceStatus {
     #[default]
@@ -332,14 +325,12 @@ pub enum TraceStatus {
     Failed,
     Cancelled,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffLineKind {
     Context,
     Removed,
     Added,
 }
-
 #[derive(Debug, Clone)]
 pub struct TraceStep {
     pub id: u64,
@@ -417,7 +408,6 @@ impl TraceStep {
         }
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct TraceGroup {
     pub id: u64,
@@ -455,7 +445,6 @@ impl FileChangeSet {
         self.files.iter().map(|f| f.deletions).sum()
     }
 }
-
 #[derive(Debug, Clone)]
 pub enum ChatMessageItem {
     User {
@@ -470,7 +459,6 @@ pub enum ChatMessageItem {
         changes: Option<FileChangeSet>,
     },
 }
-
 #[derive(Debug, Clone)]
 pub struct NavCheckpoint {
     pub label: String,
@@ -501,7 +489,6 @@ impl LivePhase {
         }
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct PendingApproval {
     pub external_request_id: String,
@@ -670,7 +657,6 @@ pub fn format_compact_tokens(n: u64) -> String {
         n.to_string()
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct ChatThread {
     /// 会话所属 Agent 的展示名（Claude Code / Codex / Pi），用于进程与事件文案。
@@ -730,7 +716,6 @@ pub struct ChatThread {
     pub claude_code_version: Option<String>,
     pub telemetry: SessionTelemetry,
 }
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionLaunchSnapshot {
     pub profile_id: Option<ProfileId>,
@@ -1801,6 +1786,18 @@ pub enum FmOverlay {
     ChatSpeedMenu,
     ChatContextMenu,
     RightPanelNewTabMenu,
+    RightPanelTabMenu {
+        idx: usize,
+    },
+    RightPanelTabListMenu,
+    RightPanelFileMenu {
+        path: String,
+        name: String,
+        is_dir: bool,
+    },
+    RightPanelTerminalShellMenu {
+        tab_id: u64,
+    },
     HostSortMenu {
         host: HostKind,
     },

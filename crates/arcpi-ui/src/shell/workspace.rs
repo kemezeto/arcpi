@@ -364,8 +364,7 @@ impl ArcPiShell {
         if show_right_panel {
             row = row
                 .child(self.render_right_splitter(splitter_w, right_panel_w, &palette, cx))
-                .child(render_right_panel(
-                    &self.fm,
+                .child(self.render_right_panel(
                     right_panel_w,
                     rp_fixed_inner_w,
                     crate::git_panel_ext::GitPanelView {

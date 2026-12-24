@@ -85,7 +85,7 @@ impl RightPanelMode {
             Self::Files => "文件",
             Self::Apps => "看板",
             Self::Terminal => "终端",
-            Self::Web => "网页",
+            Self::Web => "外链",
             Self::Git => "Git",
             Self::Artifacts => "产物",
             Self::SideChat => "侧聊",
@@ -99,12 +99,49 @@ impl RightPanelMode {
     }
 }
 
+/// 右侧文件面板排序字段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FileSortField {
+    #[default]
+    Name,
+    Size,
+    Modified,
+}
+
+impl FileSortField {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "名称",
+            Self::Size => "大小",
+            Self::Modified => "修改时间",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Size => "size",
+            Self::Modified => "modified",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "size" => Self::Size,
+            "modified" => Self::Modified,
+            _ => Self::Name,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalDirEntry {
     pub name: String,
     pub path: String,
     pub is_dir: bool,
     pub size_bytes: u64,
+    pub hidden: bool,
+    pub modified_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -131,6 +168,29 @@ pub struct RightPanelTab {
     pub term_search: TextFieldState,
     pub term_search_open: bool,
     pub term_search_focused: bool,
+    /// 每标签终端 Shell（`None` 跟随全局设置）与自动贴底开关。
+    pub term_shell: Option<String>,
+    pub term_follow: bool,
+    /// 右侧文件面板排序/隐藏文件/截断/选中与路径编辑状态。
+    pub file_sort: FileSortField,
+    pub file_sort_desc: bool,
+    pub show_hidden: bool,
+    pub file_truncated: bool,
+    pub selected_path: Option<String>,
+    pub list_focused: bool,
+    pub file_path_input: TextFieldState,
+    pub file_path_focused: bool,
+    /// 右侧 Git 面板变更搜索与 Worktree 折叠状态。
+    pub git_search: TextFieldState,
+    pub git_search_focused: bool,
+    pub worktrees_collapsed: bool,
+    /// 右侧网页外链面板：地址输入、最近打开与错误。
+    pub web_input: TextFieldState,
+    pub web_focused: bool,
+    pub web_history: Vec<String>,
+    pub web_error: Option<String>,
+    /// 右侧请求计量：当前展开的请求 ID。
+    pub requests_expanded: Option<String>,
 }
 
 impl RightPanelTab {
@@ -154,6 +214,24 @@ impl RightPanelTab {
             term_search: TextFieldState::new("查找终端输出…"),
             term_search_open: false,
             term_search_focused: false,
+            term_shell: None,
+            term_follow: true,
+            file_sort: FileSortField::default(),
+            file_sort_desc: false,
+            show_hidden: false,
+            file_truncated: false,
+            selected_path: None,
+            list_focused: false,
+            file_path_input: TextFieldState::new("输入目录路径后按 Enter 前往…"),
+            file_path_focused: false,
+            git_search: TextFieldState::new("搜索变更文件…"),
+            git_search_focused: false,
+            worktrees_collapsed: false,
+            web_input: TextFieldState::new("输入 http(s) 地址后按 Enter 打开…"),
+            web_focused: false,
+            web_history: Vec::new(),
+            web_error: None,
+            requests_expanded: None,
         }
     }
 
@@ -240,8 +318,9 @@ impl RightPanelState {
     }
 }
 
-/// 只读扫描指定本地目录（文件夹在前、名称不区分大小写排序，最多返回 250 项防卡顿）。
-pub fn read_local_dir(dir: &std::path::Path) -> Result<Vec<LocalDirEntry>, String> {
+/// 只读扫描指定本地目录（文件夹在前、名称不区分大小写排序，最多返回 250 项防卡顿），
+/// 第二个返回值表示目录项数超过上限而被截断。
+pub fn read_local_dir_limited(dir: &std::path::Path) -> Result<(Vec<LocalDirEntry>, bool), String> {
     if !dir.exists() {
         return Err(format!("目录不存在：{}", dir.display()));
     }
@@ -257,11 +336,19 @@ pub fn read_local_dir(dir: &std::path::Path) -> Result<Vec<LocalDirEntry>, Strin
         } else {
             meta.as_ref().map_or(0, |m| m.len())
         };
+        let hidden = name.starts_with('.') || windows_hidden(meta.as_ref());
+        let modified_secs = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
         items.push(LocalDirEntry {
             name,
             path: path.to_string_lossy().to_string(),
             is_dir,
             size_bytes,
+            hidden,
+            modified_secs,
         });
     }
     items.sort_by(|a, b| {
@@ -269,8 +356,44 @@ pub fn read_local_dir(dir: &std::path::Path) -> Result<Vec<LocalDirEntry>, Strin
             .cmp(&a.is_dir)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
+    let truncated = items.len() > 250;
     items.truncate(250);
-    Ok(items)
+    Ok((items, truncated))
+}
+
+/// 只读扫描指定本地目录（兼容旧调用，不返回截断标记）。
+pub fn read_local_dir(dir: &std::path::Path) -> Result<Vec<LocalDirEntry>, String> {
+    read_local_dir_limited(dir).map(|(items, _)| items)
+}
+
+/// 按右侧文件面板的搜索、隐藏文件与排序设置生成可见条目。
+pub fn visible_right_panel_entries(tab: &RightPanelTab) -> Vec<LocalDirEntry> {
+    let query = tab.file_search.value.trim().to_lowercase();
+    let mut entries: Vec<LocalDirEntry> = tab
+        .entries
+        .iter()
+        .filter(|entry| tab.show_hidden || !entry.hidden)
+        .filter(|entry| query.is_empty() || entry.name.to_lowercase().contains(&query))
+        .cloned()
+        .collect();
+    entries.sort_by(|a, b| {
+        let dir_order = b.is_dir.cmp(&a.is_dir);
+        if dir_order != std::cmp::Ordering::Equal {
+            return dir_order;
+        }
+        let field_order = match tab.file_sort {
+            FileSortField::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            FileSortField::Size => a.size_bytes.cmp(&b.size_bytes),
+            FileSortField::Modified => a.modified_secs.cmp(&b.modified_secs),
+        };
+        let field_order = if tab.file_sort_desc {
+            field_order.reverse()
+        } else {
+            field_order
+        };
+        field_order.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    entries
 }
 
 pub fn format_file_size(bytes: u64) -> String {
@@ -486,4 +609,112 @@ pub(crate) fn real_entries_for_path(path: &str) -> Option<Vec<MockEntry>> {
             })
             .collect(),
     )
+}
+
+/// 为右侧文件面板中的任意本地文件构建快速预览条目（仅用于只读预览）。
+pub fn preview_entry_for_path(path: &str) -> Option<MockEntry> {
+    let file_path = std::path::Path::new(path);
+    let meta = std::fs::metadata(file_path).ok()?;
+    let name = file_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())?;
+    let parent = file_path
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let is_dir = meta.is_dir();
+    let (modified, modified_rank) = format_modified_label(meta.modified().ok());
+    let hidden = name.starts_with('.') || windows_hidden(Some(&meta));
+    let kind_label = if is_dir {
+        "文件夹".to_owned()
+    } else {
+        file_path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| format!("{} 文件", ext.to_ascii_uppercase()))
+            .unwrap_or_else(|| "文件".to_owned())
+    };
+    let size_bytes = if is_dir { 0 } else { meta.len() };
+    let size_label = format_file_size(size_bytes);
+    let summary = if is_dir {
+        format!("文件夹 · {path}")
+    } else {
+        format!("{} · {path}", size_label)
+    };
+    Some(MockEntry {
+        name,
+        is_dir,
+        modified,
+        modified_rank,
+        kind_label,
+        size_bytes,
+        size_label,
+        hidden,
+        parent_path: parent,
+        summary,
+    })
+}
+
+#[cfg(test)]
+mod right_panel_entries_tests {
+    use super::*;
+
+    fn entry(name: &str, is_dir: bool, size: u64, hidden: bool, modified: u64) -> LocalDirEntry {
+        LocalDirEntry {
+            name: name.to_owned(),
+            path: format!("C:/demo/{name}"),
+            is_dir,
+            size_bytes: size,
+            hidden,
+            modified_secs: Some(modified),
+        }
+    }
+
+    #[test]
+    fn visible_entries_filter_sort_and_hide_dotfiles() {
+        let mut tab = RightPanelTab::new(1, RightPanelMode::Files);
+        tab.entries = vec![
+            entry("zeta.txt", false, 10, false, 300),
+            entry(".env", false, 1, true, 100),
+            entry("src", true, 0, false, 200),
+            entry("alpha.txt", false, 30, false, 200),
+        ];
+        let names = |entries: Vec<LocalDirEntry>| -> Vec<String> {
+            entries.into_iter().map(|e| e.name).collect()
+        };
+        assert_eq!(
+            names(visible_right_panel_entries(&tab)),
+            vec!["src", "alpha.txt", "zeta.txt"]
+        );
+        tab.show_hidden = true;
+        assert!(names(visible_right_panel_entries(&tab)).contains(&".env".to_owned()));
+        tab.show_hidden = false;
+        tab.file_sort = FileSortField::Size;
+        tab.file_sort_desc = true;
+        assert_eq!(
+            names(visible_right_panel_entries(&tab)),
+            vec!["src", "alpha.txt", "zeta.txt"]
+        );
+        tab.file_sort = FileSortField::Modified;
+        tab.file_sort_desc = true;
+        assert_eq!(
+            names(visible_right_panel_entries(&tab)),
+            vec!["src", "zeta.txt", "alpha.txt"]
+        );
+        tab.file_search.set_value("ALP");
+        assert_eq!(names(visible_right_panel_entries(&tab)), vec!["alpha.txt"]);
+    }
+
+    #[test]
+    fn file_sort_field_roundtrips_through_str() {
+        for field in [
+            FileSortField::Name,
+            FileSortField::Size,
+            FileSortField::Modified,
+        ] {
+            assert_eq!(FileSortField::parse(field.as_str()), field);
+        }
+        assert_eq!(FileSortField::parse("unknown"), FileSortField::Name);
+    }
 }

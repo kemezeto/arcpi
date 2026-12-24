@@ -519,6 +519,18 @@ impl ArcPiShell {
             FmOverlay::ChatSpeedMenu => render_speed_menu(&self.fm, &palette),
             FmOverlay::ChatContextMenu => render_context_menu(&self.fm, &palette, cx),
             FmOverlay::RightPanelNewTabMenu => render_new_tab_menu(&palette, cx),
+            FmOverlay::RightPanelTabMenu { idx } => {
+                crate::right_panel::render_right_panel_tab_menu(&self.fm, *idx, &palette, cx)
+            }
+            FmOverlay::RightPanelTabListMenu => {
+                crate::right_panel::render_right_panel_tab_list_menu(&self.fm, &palette, cx)
+            }
+            FmOverlay::RightPanelFileMenu { path, name, is_dir } => {
+                crate::right_panel::render_right_panel_file_menu(path, name, *is_dir, &palette, cx)
+            }
+            FmOverlay::RightPanelTerminalShellMenu { tab_id } => {
+                crate::right_panel::render_terminal_shell_menu(&self.fm, *tab_id, &palette, cx)
+            }
             FmOverlay::LayoutMenu => menu_surface(204.0, &palette)
                 .child(
                     div()
@@ -1554,6 +1566,10 @@ impl ArcPiShell {
             FmOverlay::ChatGitMenu => Some((300.0, 290.0)),
             FmOverlay::ChatSpeedMenu => Some((308.0, 314.0)),
             FmOverlay::RightPanelNewTabMenu => Some((252.0, 356.0)),
+            FmOverlay::RightPanelTabMenu { .. } => Some((176.0, 208.0)),
+            FmOverlay::RightPanelTabListMenu => Some((236.0, 240.0)),
+            FmOverlay::RightPanelFileMenu { .. } => Some((224.0, 184.0)),
+            FmOverlay::RightPanelTerminalShellMenu { .. } => Some((236.0, 132.0)),
             FmOverlay::ChatContextMenu => {
                 let key = self.fm.active_tab().chat_key().to_owned();
                 let detail_open = self

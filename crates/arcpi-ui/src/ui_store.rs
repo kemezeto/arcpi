@@ -165,6 +165,12 @@ impl Default for ProjectUiPrefs {
 pub struct PersistedRightPanelTab {
     pub mode: String,
     pub browse_path: Option<String>,
+    pub file_sort: String,
+    pub file_sort_desc: bool,
+    pub show_hidden: bool,
+    pub worktrees_collapsed: bool,
+    pub web_history: Vec<String>,
+    pub term_shell: Option<String>,
 }
 
 impl Default for PersistedRightPanelTab {
@@ -172,6 +178,12 @@ impl Default for PersistedRightPanelTab {
         Self {
             mode: right_panel_mode_str(RightPanelMode::Launcher).to_owned(),
             browse_path: None,
+            file_sort: "name".to_owned(),
+            file_sort_desc: false,
+            show_hidden: false,
+            worktrees_collapsed: false,
+            web_history: Vec::new(),
+            term_shell: None,
         }
     }
 }
@@ -270,6 +282,7 @@ pub struct PersistedUiState {
     pub sidebar_width: Option<f32>,
     pub dual_pane_enabled: bool,
     pub right_panel_open: bool,
+    pub right_panel_expanded: bool,
     pub right_panel_width: Option<f32>,
     pub right_panel_tabs: Vec<PersistedRightPanelTab>,
     pub right_panel_active_tab: usize,
@@ -300,6 +313,7 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
         sidebar_width: Some(sidebar_width),
         dual_pane_enabled: fm.dual_pane_enabled,
         right_panel_open: fm.right_panel.open,
+        right_panel_expanded: fm.right_panel.expanded,
         right_panel_width: fm.right_panel.custom_width,
         right_panel_tabs: fm
             .right_panel
@@ -308,6 +322,12 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
             .map(|tab| PersistedRightPanelTab {
                 mode: right_panel_mode_str(tab.mode).to_owned(),
                 browse_path: tab.browse_path.clone(),
+                file_sort: tab.file_sort.as_str().to_owned(),
+                file_sort_desc: tab.file_sort_desc,
+                show_hidden: tab.show_hidden,
+                worktrees_collapsed: tab.worktrees_collapsed,
+                web_history: tab.web_history.clone(),
+                term_shell: tab.term_shell.clone(),
             })
             .collect(),
         right_panel_active_tab: fm.right_panel.active_tab_idx,
@@ -502,6 +522,7 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
     apply_settings(&mut fm.settings, &loaded.ui.settings);
     fm.dual_pane_enabled = loaded.ui.dual_pane_enabled;
     fm.right_panel.open = loaded.ui.right_panel_open;
+    fm.right_panel.expanded = loaded.ui.right_panel_expanded;
     fm.right_panel.custom_width = loaded.ui.right_panel_width;
     fm.sidebar_collapsed = loaded.layout.sidebar_collapsed;
 
@@ -606,6 +627,12 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
             }
             let mut tab = RightPanelTab::new(tabs.len() as u64 + 1, mode);
             tab.browse_path = persisted.browse_path.clone();
+            tab.file_sort = crate::fm_state::FileSortField::parse(&persisted.file_sort);
+            tab.file_sort_desc = persisted.file_sort_desc;
+            tab.show_hidden = persisted.show_hidden;
+            tab.worktrees_collapsed = persisted.worktrees_collapsed;
+            tab.web_history = persisted.web_history.clone();
+            tab.term_shell = persisted.term_shell.clone();
             tabs.push(tab);
         }
         if !tabs.is_empty() {
@@ -886,6 +913,7 @@ pub fn apply_undo(core: &mut AppCore, fm: &FmState, action: &UndoAction) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fm_state::FileSortField;
     use crate::live_session::ClaudeLiveStore;
 
     fn cwd_string() -> String {
@@ -938,11 +966,18 @@ mod tests {
         fm.dual_pane_enabled = true;
         fm.sidebar_collapsed = true;
         fm.right_panel.open = true;
+        fm.right_panel.expanded = true;
         fm.right_panel.custom_width = Some(512.0);
-        fm.right_panel.tabs = vec![
-            RightPanelTab::new(1, RightPanelMode::Files),
-            RightPanelTab::new(2, RightPanelMode::Git),
-        ];
+        let mut files_tab = RightPanelTab::new(1, RightPanelMode::Files);
+        files_tab.file_sort = FileSortField::Modified;
+        files_tab.file_sort_desc = true;
+        files_tab.show_hidden = true;
+        let mut git_tab = RightPanelTab::new(2, RightPanelMode::Git);
+        git_tab.worktrees_collapsed = true;
+        let mut web_tab = RightPanelTab::new(3, RightPanelMode::Web);
+        web_tab.web_history = vec!["https://example.com".to_owned()];
+        web_tab.term_shell = Some("powershell".to_owned());
+        fm.right_panel.tabs = vec![files_tab, git_tab, web_tab];
         fm.right_panel.active_tab_idx = 1;
         if let Some(project) = fm.host_projects.iter_mut().find(|p| p.id == pid) {
             project.archived = true;
@@ -968,8 +1003,28 @@ mod tests {
         assert!(fm2.right_panel.open);
         assert_eq!(fm2.right_panel.custom_width, Some(512.0));
         let modes: Vec<RightPanelMode> = fm2.right_panel.tabs.iter().map(|tab| tab.mode).collect();
-        assert_eq!(modes, vec![RightPanelMode::Files, RightPanelMode::Git]);
+        assert_eq!(
+            modes,
+            vec![
+                RightPanelMode::Files,
+                RightPanelMode::Git,
+                RightPanelMode::Web
+            ]
+        );
+        assert!(fm2.right_panel.expanded);
         assert_eq!(fm2.right_panel.active_tab_idx, 1);
+        assert_eq!(fm2.right_panel.tabs[0].file_sort, FileSortField::Modified);
+        assert!(fm2.right_panel.tabs[0].file_sort_desc);
+        assert!(fm2.right_panel.tabs[0].show_hidden);
+        assert!(fm2.right_panel.tabs[1].worktrees_collapsed);
+        assert_eq!(
+            fm2.right_panel.tabs[2].web_history,
+            vec!["https://example.com".to_owned()]
+        );
+        assert_eq!(
+            fm2.right_panel.tabs[2].term_shell.as_deref(),
+            Some("powershell")
+        );
         // 文件标签页从会话所属项目目录恢复并重新列出内容
         let files_tab = &fm2.right_panel.tabs[0];
         assert_eq!(files_tab.browse_path.as_deref(), Some(cwd.as_str()));

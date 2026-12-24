@@ -1386,3 +1386,39 @@ fn telemetry_computes_real_context_pct_model_and_filters_short_speed_samples() {
     assert_eq!(t2.telemetry.speed_readings.len(), 1);
     assert!(t2.tok_per_sec > 0);
 }
+
+#[test]
+fn right_panel_tab_reorder_and_close_helpers_preserve_active_tab() {
+    let mut state = FmState::new();
+    state.right_panel.open = true;
+    state.right_panel.tabs = vec![
+        RightPanelTab::new(1, RightPanelMode::Terminal),
+        RightPanelTab::new(2, RightPanelMode::Files),
+        RightPanelTab::new(3, RightPanelMode::Git),
+    ];
+    state.right_panel.active_tab_idx = 2;
+    state.reorder_right_panel_tab(0, 2);
+    let modes: Vec<RightPanelMode> = state.right_panel.tabs.iter().map(|t| t.mode).collect();
+    assert_eq!(
+        modes,
+        vec![
+            RightPanelMode::Files,
+            RightPanelMode::Git,
+            RightPanelMode::Terminal
+        ]
+    );
+    assert_eq!(state.right_panel.active_mode(), RightPanelMode::Git);
+
+    state.close_right_panel_tabs_to_right(0);
+    assert_eq!(state.right_panel.tabs.len(), 1);
+    assert_eq!(state.right_panel.active_mode(), RightPanelMode::Files);
+
+    state
+        .right_panel
+        .tabs
+        .push(RightPanelTab::new(4, RightPanelMode::Git));
+    state.close_right_panel_other_tabs(1);
+    assert_eq!(state.right_panel.tabs.len(), 1);
+    assert_eq!(state.right_panel.active_tab_idx, 0);
+    assert_eq!(state.right_panel.active_mode(), RightPanelMode::Git);
+}

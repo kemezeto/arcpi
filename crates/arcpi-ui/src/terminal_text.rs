@@ -80,6 +80,17 @@ pub fn filter_terminal_output(output: &str, query: &str) -> String {
     }
 }
 
+/// 终端输出显示窗口：仅保留末尾 `max_lines` 行，返回 `(显示文本, 隐藏行数)`。
+pub fn terminal_display_window(output: &str, max_lines: usize) -> (String, usize) {
+    let max_lines = max_lines.max(1);
+    let lines: Vec<&str> = output.lines().collect();
+    if lines.len() <= max_lines {
+        return (output.to_owned(), 0);
+    }
+    let hidden = lines.len() - max_lines;
+    (lines[hidden..].join("\n"), hidden)
+}
+
 fn normalize_lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {
@@ -180,5 +191,21 @@ mod tests {
         assert!(resolve_cd_command(Some(&root_str), "cd").is_none());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod tail_window_tests {
+    use super::terminal_display_window;
+
+    #[test]
+    fn display_window_keeps_tail_and_reports_hidden_lines() {
+        let output = "l1\nl2\nl3\nl4\nl5";
+        let (shown, hidden) = terminal_display_window(output, 2);
+        assert_eq!(shown, "l4\nl5");
+        assert_eq!(hidden, 3);
+        let (shown_all, hidden_none) = terminal_display_window(output, 10);
+        assert_eq!(shown_all, output);
+        assert_eq!(hidden_none, 0);
     }
 }

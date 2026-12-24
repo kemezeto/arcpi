@@ -117,6 +117,48 @@ impl FmState {
         }
     }
 
+    /// 拖拽重排右侧拓展栏标签，并保持当前激活标签不丢失。
+    pub fn reorder_right_panel_tab(&mut self, from: usize, to: usize) {
+        let len = self.right_panel.tabs.len();
+        if from >= len || to >= len || from == to {
+            return;
+        }
+        let active_id = self
+            .right_panel
+            .tabs
+            .get(self.right_panel.active_tab_idx)
+            .map(|t| t.id);
+        let tab = self.right_panel.tabs.remove(from);
+        self.right_panel.tabs.insert(to, tab);
+        if let Some(active_id) = active_id {
+            if let Some(idx) = self.right_panel.tabs.iter().position(|t| t.id == active_id) {
+                self.right_panel.active_tab_idx = idx;
+            }
+        }
+    }
+
+    /// 关闭除 `keep_idx` 外的其他右侧标签（调用方负责先停止相关终端进程）。
+    pub fn close_right_panel_other_tabs(&mut self, keep_idx: usize) {
+        if keep_idx >= self.right_panel.tabs.len() {
+            return;
+        }
+        let kept = self.right_panel.tabs.remove(keep_idx);
+        self.right_panel.tabs.clear();
+        self.right_panel.tabs.push(kept);
+        self.right_panel.active_tab_idx = 0;
+    }
+
+    /// 关闭 `idx` 右侧的所有标签（调用方负责先停止相关终端进程）。
+    pub fn close_right_panel_tabs_to_right(&mut self, idx: usize) {
+        if idx + 1 >= self.right_panel.tabs.len() {
+            return;
+        }
+        self.right_panel.tabs.truncate(idx + 1);
+        if self.right_panel.active_tab_idx > idx {
+            self.right_panel.active_tab_idx = idx;
+        }
+    }
+
     /// 关闭指定拓展栏标签；关闭最后一个标签时自动收起面板。
     pub fn close_right_panel_tab(&mut self, idx: usize) {
         if idx >= self.right_panel.tabs.len() {
@@ -160,17 +202,25 @@ impl FmState {
             return;
         };
         let path = std::path::Path::new(&dir_str);
-        let result = read_local_dir(path);
+        let result = read_local_dir_limited(path);
         if let Some(tab) = self.right_panel.active_tab_mut() {
             match result {
-                Ok(entries) => {
+                Ok((entries, truncated)) => {
                     tab.browse_path = Some(dir_str);
                     tab.entries = entries;
+                    tab.file_truncated = truncated;
                     tab.load_error = None;
+                    if let Some(selected) = &tab.selected_path {
+                        if !tab.entries.iter().any(|entry| entry.path == *selected) {
+                            tab.selected_path = None;
+                        }
+                    }
                 }
                 Err(err) => {
                     tab.browse_path = Some(dir_str);
                     tab.entries.clear();
+                    tab.file_truncated = false;
+                    tab.selected_path = None;
                     tab.load_error = Some(err);
                 }
             }
