@@ -1,7 +1,7 @@
 use gpui::{div, prelude::*, px, rgb, rgba, ClipboardItem, Context, Rgba, SharedString};
 
-use crate::components::{animated_chevron, icon, icon_button, IconButtonSize};
-use crate::fm_state::{DiffLineKind, ToastNotice, TraceGroup, TraceKind, TraceStep};
+use crate::components::{animated_chevron, animated_pulse_dot, icon, icon_button, IconButtonSize};
+use crate::fm_state::{DiffLineKind, ToastNotice, TraceGroup, TraceKind, TraceStatus, TraceStep};
 use crate::icons::LucideIcon;
 use crate::shell::ArcPiShell;
 use crate::theme::{
@@ -111,7 +111,10 @@ fn est_step_drawer_height(step: &TraceStep) -> f32 {
                 + 32.0
         }
         TraceKind::EditFile => (step.lines.len() as f32 * 23.0) + 18.0,
-        TraceKind::CallTool | TraceKind::SearchFiles | TraceKind::WebFetch => {
+        TraceKind::CallTool
+        | TraceKind::SearchFiles
+        | TraceKind::WebFetch
+        | TraceKind::Subagent => {
             if step.output_text.is_some() {
                 72.0 + (output_preview_lines(step).len() as f32 * 20.0)
                     + if step.extra_lines_note.is_some() {
@@ -202,6 +205,16 @@ fn kind_style(kind: TraceKind, palette: &FmPalette) -> KindStyle {
                 rgba(0x0d948814)
             },
         ),
+        TraceKind::Subagent => (
+            LucideIcon::Bot,
+            "子 Agent",
+            if dark { rgb(0xf472b6) } else { rgb(0xdb2777) },
+            if dark {
+                rgba(0xf472b620)
+            } else {
+                rgba(0xdb277714)
+            },
+        ),
     };
     KindStyle {
         glyph,
@@ -288,7 +301,11 @@ fn render_trace_step(
     let sid = step.id;
     let clamped_t = step_t.clamp(0.0, 1.0);
     let expanded = clamped_t > 0.005;
-    let st = kind_style(step.kind, palette);
+    let mut st = kind_style(step.kind, palette);
+    if step.status == TraceStatus::Failed {
+        st.accent = palette.danger;
+        st.tint = palette.danger_wash(false);
+    }
     let is_mono_hdr = !matches!(step.kind, TraceKind::Thought | TraceKind::CallTool);
     let row_group: SharedString = format!("arcpi-tstep-{group_id}-{sid}").into();
 
@@ -393,6 +410,39 @@ fn render_trace_step(
                 .flex_none()
                 .items_center()
                 .gap(px(S_6))
+                .when(step.status == TraceStatus::Running, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(S_4))
+                            .text_size(px(FS_12))
+                            .text_color(st.accent)
+                            .child(animated_pulse_dot(
+                                format!("trace-run-{group_id}-{sid}"),
+                                6.0,
+                                st.accent,
+                            ))
+                            .child("进行中"),
+                    )
+                })
+                .when(step.status == TraceStatus::Failed, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(FS_12))
+                            .font_weight(FW_STRONG)
+                            .text_color(palette.danger)
+                            .child("失败"),
+                    )
+                })
+                .when(step.status == TraceStatus::Cancelled, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_subtle())
+                            .child("已取消"),
+                    )
+                })
                 .when_some(step.duration.clone(), |el, dur| {
                     el.child(
                         div()
@@ -845,7 +895,10 @@ fn render_trace_step(
                     }))
                     .into_any_element()
             }
-            TraceKind::CallTool | TraceKind::SearchFiles | TraceKind::WebFetch => {
+            TraceKind::CallTool
+            | TraceKind::SearchFiles
+            | TraceKind::WebFetch
+            | TraceKind::Subagent => {
                 let preview = output_preview_lines(&step);
                 let copy_text = step
                     .output_text
@@ -1015,6 +1068,16 @@ pub fn render_trace_group(
     let expanded = group_t > 0.005;
     let step_count = group.steps.len();
     let total_duration = format_total_duration(&group.steps);
+    let running_steps = group
+        .steps
+        .iter()
+        .filter(|step| step.status == TraceStatus::Running)
+        .count();
+    let failed_steps = group
+        .steps
+        .iter()
+        .filter(|step| step.status == TraceStatus::Failed)
+        .count();
     let toggle_key_top = thread_key.clone();
     let toggle_key_bottom = thread_key.clone();
 
@@ -1154,7 +1217,32 @@ pub fn render_trace_group(
                             pills
                                 .into_iter()
                                 .map(|(k, n)| render_stat_pill(k, n, palette)),
-                        ),
+                        )
+                        .when(running_steps > 0, |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(S_4))
+                                    .text_size(px(FS_12))
+                                    .text_color(palette.signal())
+                                    .child(animated_pulse_dot(
+                                        format!("trace-grp-run-{gid}"),
+                                        6.0,
+                                        palette.signal(),
+                                    ))
+                                    .child(format!("运行中 {running_steps}")),
+                            )
+                        })
+                        .when(failed_steps > 0, |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(FS_12))
+                                    .font_weight(FW_STRONG)
+                                    .text_color(palette.danger)
+                                    .child(format!("失败 {failed_steps}")),
+                            )
+                        }),
                 )
                 .child(
                     div()

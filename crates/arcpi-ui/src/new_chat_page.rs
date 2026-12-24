@@ -572,6 +572,8 @@ pub fn render_new_chat_page(
                                                                             Some(FmOverlay::NewChatModelMenu) => None,
                                                                             _ => Some(FmOverlay::NewChatModelMenu),
                                                                         };
+                                                                        this.fm.model_menu_highlight = None;
+                                                                        this.fm.model_menu_query.clear();
                                                                         cx.notify();
                                                                     },
                                                                 ))

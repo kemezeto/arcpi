@@ -5,8 +5,8 @@ use gpui::{div, prelude::*, px, AnyElement, Div, Rgba, SharedString, Stateful};
 use crate::components::{check_mark, icon, keycap};
 use crate::icons::LucideIcon;
 use crate::theme::{
-    FmPalette, UiFont as _, FS_11, FS_13, FS_14, FW_STRONG, R_12, R_4, R_8, R_FULL, S_12, S_2, S_4,
-    S_6, S_8,
+    FmPalette, UiFont as _, FS_11, FS_12, FS_13, FS_14, FW_STRONG, R_12, R_4, R_8, R_FULL, S_12,
+    S_2, S_4, S_6, S_8,
 };
 
 /// 5 段紧凑评级条（速度 / 质量 / 成本）。
@@ -93,6 +93,7 @@ pub struct ModelSwitcherModel {
     pub icon_path: &'static str,
     pub accent: Rgba,
     pub selected: bool,
+    pub highlighted: bool,
     pub running: bool,
     pub chips: Vec<ModelChip>,
     pub rating: Option<ModelRating>,
@@ -151,6 +152,7 @@ pub fn model_switcher_row(spec: ModelSwitcherModel, palette: &FmPalette) -> Stat
         icon_path,
         accent,
         selected,
+        highlighted,
         running,
         chips,
         rating,
@@ -168,12 +170,16 @@ pub fn model_switcher_row(spec: ModelSwitcherModel, palette: &FmPalette) -> Stat
         .rounded(px(R_12))
         .bg(if selected {
             selected_bg
+        } else if highlighted {
+            palette.wash()
         } else {
             palette.clear().into()
         })
         .border_1()
         .border_color(if selected {
             accent.alpha(0.42)
+        } else if highlighted {
+            palette.line_strong()
         } else {
             palette.clear().into()
         })
@@ -356,9 +362,13 @@ pub fn model_switcher_settings_button(palette: &FmPalette) -> Stateful<Div> {
 pub struct ModelSwitcherLayout {
     pub width: f32,
     pub header: ModelSwitcherHeader,
+    /// 模型搜索/筛选框内容；`None` 时不显示筛选行。
+    pub filter: Option<SharedString>,
     pub rail_tabs: Vec<AnyElement>,
     pub settings_btn: AnyElement,
     pub rows: Vec<AnyElement>,
+    /// 筛选无结果时的空态内容。
+    pub empty: Option<AnyElement>,
     pub controls: Vec<AnyElement>,
     pub footer: AnyElement,
     pub max_list_height: f32,
@@ -366,6 +376,9 @@ pub struct ModelSwitcherLayout {
 
 pub fn model_switcher_card(layout: ModelSwitcherLayout, palette: &FmPalette) -> AnyElement {
     let header = layout.header;
+    let filter = layout.filter;
+    let empty = layout.empty;
+    let has_rows = !layout.rows.is_empty();
     div()
         .w(px(layout.width))
         .rounded(px(R_12))
@@ -475,6 +488,48 @@ pub fn model_switcher_card(layout: ModelSwitcherLayout, palette: &FmPalette) -> 
                             )
                         }),
                 )
+                .when_some(filter, |el, query| {
+                    let is_empty = query.trim().is_empty();
+                    el.child(
+                        div()
+                            .px(px(14.0))
+                            .py(px(S_6))
+                            .border_b_1()
+                            .border_color(palette.line())
+                            .flex()
+                            .items_center()
+                            .gap(px(S_6))
+                            .child(icon(LucideIcon::Search, 13.0, palette.text_subtle()))
+                            .when(is_empty, |el| {
+                                el.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text_subtle())
+                                        .child("输入名称筛选模型…"),
+                                )
+                            })
+                            .when(!is_empty, |el| {
+                                el.child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .truncate()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text())
+                                        .child(query.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(FS_11))
+                                        .text_color(palette.text_subtle())
+                                        .child("Backspace 删除"),
+                                )
+                            }),
+                    )
+                })
                 // 模型列表
                 .child(
                     div()
@@ -487,7 +542,21 @@ pub fn model_switcher_card(layout: ModelSwitcherLayout, palette: &FmPalette) -> 
                         .flex()
                         .flex_col()
                         .gap(px(S_4))
-                        .children(layout.rows),
+                        .when(!has_rows, |el| {
+                            el.when_some(empty, |el, empty| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .flex_1()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text_subtle())
+                                        .child(empty),
+                                )
+                            })
+                        })
+                        .when(has_rows, |el| el.children(layout.rows)),
                 )
                 // 参数区
                 .when(!layout.controls.is_empty(), |el| {

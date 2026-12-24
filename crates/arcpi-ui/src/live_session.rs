@@ -11,7 +11,7 @@ use arcpi_core::{AppCore, MessageRecord, SessionRecord, ToolCallRecord};
 use crate::fm_state::{
     map_tool_kind_and_label, refresh_trace_summary, summarize_inline, summarize_tool_input,
     ChatMessageItem, ChatThread, DiffLineKind, LivePhase, PendingApproval, TraceGroup, TraceKind,
-    TraceStep,
+    TraceStatus, TraceStep,
 };
 use crate::input::TextFieldState;
 
@@ -294,6 +294,10 @@ impl ClaudeLiveStore {
             }
             AgentEvent::ProtocolWarning { .. } => {}
             AgentEvent::SessionConfig { .. } => {}
+            AgentEvent::SubagentStarted { .. }
+            | AgentEvent::SubagentActivity { .. }
+            | AgentEvent::SubagentFinished { .. }
+            | AgentEvent::ContextCompaction { .. } => {}
             AgentEvent::ProcessExited {
                 exit_code,
                 stderr_summary,
@@ -538,6 +542,16 @@ fn step_from_tool_call(call: ToolCallRecord, next_id: &mut u64) -> TraceStep {
         duration.as_deref(),
     );
     step.command_text = Some(format!("[{}] {detail}", call.call_id));
+    step.status = if call.is_error {
+        TraceStatus::Failed
+    } else if matches!(
+        call.status,
+        ToolCallStatus::Cancelled | ToolCallStatus::Running
+    ) {
+        TraceStatus::Cancelled
+    } else {
+        TraceStatus::Completed
+    };
     if call.is_error {
         step.extra_lines_note = Some("执行返回错误".to_owned());
     } else if call.status == ToolCallStatus::Cancelled {
@@ -731,6 +745,7 @@ pub fn restore_thread_from_core(
     let mut thread = ChatThread {
         agent_label: agent_label.to_owned(),
         items,
+        view_revision: 0,
         tok_per_sec: 0,
         context_pct: 0,
         context_used_label: "历史会话".to_owned(),
@@ -767,7 +782,9 @@ pub fn restore_thread_from_core(
         launch_effort: None,
         launch_fast_mode: None,
         launch_ultracode: None,
+        launch_fork_session: false,
         model_catalog: Vec::new(),
+        commands: Vec::new(),
         config_model: None,
         config_permission: None,
         fast_mode_state: None,

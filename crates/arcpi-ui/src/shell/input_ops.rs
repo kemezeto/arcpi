@@ -94,6 +94,90 @@ impl ArcPiShell {
         let ctrl = ev.keystroke.modifiers.control;
         let alt = ev.keystroke.modifiers.alt;
 
+        if ctrl && !alt && key == "c" {
+            if let Some(selection) = self.fm.chat_text_selection.as_ref() {
+                let text = selection.selected_text();
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.fm.toast = Some(ToastNotice {
+                        message: "已复制所选文本".to_owned(),
+                        can_undo: false,
+                    });
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::NewChatModelMenu)) {
+            match key {
+                "escape" => {
+                    self.fm.overlay = None;
+                    self.fm.menu_anchor = None;
+                    self.fm.model_menu_highlight = None;
+                    self.fm.model_menu_query.clear();
+                    cx.notify();
+                    return;
+                }
+                "backspace" => {
+                    self.fm.model_menu_query.pop();
+                    self.fm.model_menu_highlight = None;
+                    cx.notify();
+                    return;
+                }
+                "down" | "up" => {
+                    let catalog = crate::new_chat_popovers::model_menu_catalog(&self.fm);
+                    if !catalog.is_empty() {
+                        let fallback =
+                            crate::new_chat_popovers::model_menu_selected_index(&self.fm, &catalog)
+                                .unwrap_or(0);
+                        let current = self
+                            .fm
+                            .model_menu_highlight
+                            .unwrap_or(fallback)
+                            .min(catalog.len() - 1);
+                        let next = if key == "down" {
+                            (current + 1).min(catalog.len() - 1)
+                        } else {
+                            current.saturating_sub(1)
+                        };
+                        self.fm.model_menu_highlight = Some(next);
+                        cx.notify();
+                    }
+                    return;
+                }
+                "enter" => {
+                    let catalog = crate::new_chat_popovers::model_menu_catalog(&self.fm);
+                    if !catalog.is_empty() {
+                        let fallback =
+                            crate::new_chat_popovers::model_menu_selected_index(&self.fm, &catalog)
+                                .unwrap_or(0);
+                        let index = self
+                            .fm
+                            .model_menu_highlight
+                            .unwrap_or(fallback)
+                            .min(catalog.len() - 1);
+                        if let Some(info) = catalog.get(index).cloned() {
+                            self.apply_model_menu_choice(&info, cx);
+                        }
+                    }
+                    return;
+                }
+                _ => {
+                    if !ctrl && !alt {
+                        if let Some(kc) = ev.keystroke.key_char.as_deref() {
+                            if !kc.is_empty() && !kc.chars().any(char::is_control) {
+                                self.fm.model_menu_query.push_str(kc);
+                                self.fm.model_menu_highlight = None;
+                                cx.notify();
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+
         if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
             if let Some(FmOverlay::PathMentionMenu {
                 target,
@@ -378,7 +462,6 @@ impl ArcPiShell {
                     let delta = if shift { -1 } else { 1 };
                     if let Some(idx) = self.session_find.step(delta, matches.len()) {
                         let target_item = matches[idx].item_idx;
-                        self.fm.expand_chat_render_all(&tab_key);
                         self.scroll_tab_to_item(&tab_key, target_item);
                     }
                 }

@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Instant;
@@ -327,6 +327,16 @@ pub enum TraceKind {
     EditFile,
     SearchFiles,
     WebFetch,
+    Subagent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TraceStatus {
+    #[default]
+    Completed,
+    Running,
+    Failed,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,6 +368,9 @@ pub struct TraceStep {
     pub output_truncated: bool,
     pub additions: usize,
     pub deletions: usize,
+    pub status: TraceStatus,
+    /// 步骤开始时间（仅实时运行期间存在，用于计算耗时）。
+    pub started_at: Option<Instant>,
 }
 
 impl TraceStep {
@@ -387,6 +400,27 @@ impl TraceStep {
             output_truncated: false,
             additions: 0,
             deletions: 0,
+            status: TraceStatus::Completed,
+            started_at: None,
+        }
+    }
+
+    /// 标记步骤开始运行并记录起始时间（用于实时状态与耗时统计）。
+    pub(crate) fn mark_running(&mut self) {
+        self.status = TraceStatus::Running;
+        self.started_at = Some(Instant::now());
+    }
+
+    /// 结束运行并写入最终状态；若记录了起始时间则同步计算耗时文本。
+    pub(crate) fn finish(&mut self, status: TraceStatus) {
+        self.status = status;
+        if let Some(start) = self.started_at.take() {
+            let ms = start.elapsed().as_millis() as u64;
+            self.duration = Some(if ms < 1000 {
+                format!("{ms}ms")
+            } else {
+                format!("{:.1}s", ms as f64 / 1000.0)
+            });
         }
     }
 }
@@ -650,6 +684,8 @@ pub struct ChatThread {
     /// 会话所属 Agent 的展示名（Claude Code / Codex / Pi），用于进程与事件文案。
     pub agent_label: String,
     pub items: Vec<ChatMessageItem>,
+    /// 消息/展开状态版本号，渲染缓存据此重建。
+    pub view_revision: u64,
     pub tok_per_sec: u32,
     pub context_pct: u8,
     pub context_used_label: String,
@@ -690,8 +726,12 @@ pub struct ChatThread {
     pub launch_effort: Option<String>,
     pub launch_fast_mode: Option<bool>,
     pub launch_ultracode: Option<bool>,
+    /// 下一次启动是否以 resume_external_id 为源执行原生 fork。
+    pub launch_fork_session: bool,
     /// Claude 会话实时配置（来自 initialize / control_response / system status）。
     pub model_catalog: Vec<arcpi_contract::AgentModelInfo>,
+    /// Agent 实时暴露的斜杠命令 / 模板 / 技能。
+    pub commands: Vec<arcpi_contract::AgentCommandInfo>,
     pub config_model: Option<String>,
     pub config_permission: Option<PermissionMode>,
     pub fast_mode_state: Option<String>,
@@ -707,9 +747,14 @@ pub struct SessionLaunchSnapshot {
     pub effort: Option<String>,
     pub fast_mode: Option<bool>,
     pub ultracode: Option<bool>,
+    pub fork_session: bool,
 }
 
 impl ChatThread {
+    pub fn touch_view(&mut self) {
+        self.view_revision = self.view_revision.wrapping_add(1);
+    }
+
     pub fn sample_for(prompt: &str) -> Self {
         let user_text = if prompt.trim().is_empty() {
             "开始实现吧".to_owned()
@@ -854,6 +899,7 @@ impl ChatThread {
 
         Self {
             agent_label: "Claude Code".to_owned(),
+            view_revision: 0,
             items: vec![
                 ChatMessageItem::User {
                     text: user_text,
@@ -1013,7 +1059,9 @@ impl ChatThread {
             launch_effort: None,
             launch_fast_mode: None,
             launch_ultracode: None,
+            launch_fork_session: false,
             model_catalog: Vec::new(),
+            commands: Vec::new(),
             config_model: None,
             config_permission: None,
             fast_mode_state: None,
@@ -1027,6 +1075,7 @@ impl ChatThread {
         let user_text = prompt.trim().to_owned();
         let mut thread = Self {
             agent_label: "Claude Code".to_owned(),
+            view_revision: 0,
             items: vec![ChatMessageItem::User {
                 text: user_text,
                 source: "本机".to_owned(),
@@ -1068,7 +1117,9 @@ impl ChatThread {
             launch_effort: None,
             launch_fast_mode: None,
             launch_ultracode: None,
+            launch_fork_session: false,
             model_catalog: Vec::new(),
+            commands: Vec::new(),
             config_model: None,
             config_permission: None,
             fast_mode_state: None,
@@ -1912,6 +1963,19 @@ pub struct FmState {
     pub telemetry_snapshots: HashMap<String, SessionTelemetry>,
     /// 会话内切换 Agent 后待继承的上一 Agent 显示名（线程键 -> 来源 Agent），下一次发送时注入交接上下文。
     pub pending_agent_handoff: HashMap<String, String>,
+    /// 模型弹窗键盘导航高亮索引（`↑↓` 移动，`Enter` 选择）。
+    pub model_menu_highlight: Option<usize>,
+    /// 模型弹窗搜索筛选关键字。
+    pub model_menu_query: String,
+    /// 各会话显示块的真实渲染高度探针（线程键 -> 显示块索引 -> 高度 px）。
+    pub chat_item_heights: RefCell<HashMap<String, crate::chat_window::ChatHeightProbe>>,
+    /// 线程级渲染缓存（显示块、高度 Fenwick 前缀结构）。
+    pub chat_view_caches:
+        RefCell<HashMap<String, Rc<RefCell<crate::chat_window::ChatWindowIndex>>>>,
+    /// 助手正文文本块布局探针（块 ID -> 窗口矩形）。
+    pub chat_text_block_probes: RefCell<HashMap<String, crate::chat_window::ChatTextBlockProbe>>,
+    /// 当前正文文本选区（单块内字符级选择）。
+    pub chat_text_selection: Option<crate::text_selection::ChatTextSelection>,
 }
 
 #[derive(Clone)]
@@ -1929,128 +1993,9 @@ impl Default for FmState {
 }
 
 mod chat_ops;
+mod popover;
 mod workspace_ops;
-
-/// 计算弹出菜单相对于触发按钮的窗口坐标，并在靠近边缘时自动内收/翻转。
-pub fn clamp_menu_pos(
-    anchor: (f32, f32),
-    menu_size: (f32, f32),
-    viewport: (f32, f32),
-) -> (f32, f32) {
-    let margin = 8.0;
-    let mut x = anchor.0 + 4.0;
-    let mut y = anchor.1 + 10.0;
-    if x + menu_size.0 > viewport.0 - margin {
-        x = (anchor.0 - menu_size.0 - 4.0).max(margin);
-    }
-    if y + menu_size.1 > viewport.1 - margin {
-        y = (anchor.1 - menu_size.1 - 8.0).max(margin);
-    }
-    (
-        x.clamp(margin, (viewport.0 - menu_size.0 - margin).max(margin)),
-        y.clamp(margin, (viewport.1 - menu_size.1 - margin).max(margin)),
-    )
-}
-
-/// 优先在锚点上方弹出菜单（贴近底部输入卡片按钮，参考图 1~5），空间不足时自动翻向下方。
-pub fn clamp_menu_pos_above(
-    anchor: (f32, f32),
-    menu_size: (f32, f32),
-    viewport: (f32, f32),
-) -> (f32, f32) {
-    let margin = 8.0;
-    let mut x = anchor.0 - 8.0;
-    if x + menu_size.0 + margin > viewport.0 {
-        x = (anchor.0 - menu_size.0 + 16.0).max(margin);
-    }
-    let mut y = anchor.1 - menu_size.1 - 14.0;
-    if y < margin {
-        y = (anchor.1 + 14.0).min((viewport.1 - menu_size.1 - margin).max(margin));
-    }
-    (
-        x.clamp(margin, (viewport.0 - menu_size.0 - margin).max(margin)),
-        y.clamp(margin, (viewport.1 - menu_size.1 - margin).max(margin)),
-    )
-}
-
-/// 优先在锚点上方弹出菜单并右对齐锚点（贴近底部右侧模型/速度/上下文按钮），空间不足时自动翻向下方。
-pub fn clamp_menu_pos_above_right(
-    anchor: (f32, f32),
-    menu_size: (f32, f32),
-    viewport: (f32, f32),
-) -> (f32, f32) {
-    let margin = 10.0;
-    let x = anchor.0 - menu_size.0 + 28.0;
-    let mut y = anchor.1 - menu_size.1 - 14.0;
-    if y < margin {
-        y = (anchor.1 + 14.0).min((viewport.1 - menu_size.1 - margin).max(margin));
-    }
-    (
-        x.clamp(margin, (viewport.0 - menu_size.0 - margin).max(margin)),
-        y.clamp(margin, (viewport.1 - menu_size.1 - margin).max(margin)),
-    )
-}
-
-/// 输入框托盘与内部按钮行的实时窗口坐标探测句柄（零开销、无跨帧滞后）。
-#[derive(Clone, Debug, Default)]
-pub struct ComposerProbes {
-    pub tray: Rc<Cell<Option<[f32; 4]>>>,
-    pub card_bottom: Rc<Cell<Option<f32>>>,
-    pub inner_bar_top: Rc<Cell<Option<f32>>>,
-    /// 活跃对话回复输入区域（文本起点）窗口坐标，用于鼠标点击定位光标。
-    pub reply_input: Rc<Cell<Option<[f32; 4]>>>,
-    /// 新建对话输入区域窗口坐标，用于鼠标点击定位光标。
-    pub new_chat_input: Rc<Cell<Option<[f32; 4]>>>,
-}
-
-/// 底部输入框弹窗水平对齐策略。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PopoverAlign {
-    /// 左边缘对齐输入框左侧（如 `+`、主机）。
-    Left,
-    /// 右边缘对齐输入框右侧（如模型、输出速度、上下文）。
-    Right,
-    /// 以点击位置为基准并在输入框宽度内夹紧（如权限、项目、Git 分支）。
-    AnchorClamped,
-}
-
-/// 底部输入框弹窗垂直锚定基准线。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PopoverBaseline {
-    /// 输入框内部按钮行顶边上方一点点（用于 `+`、权限、模型，留出 6px 净空）。
-    InnerBarTop,
-    /// 输入框下边框上方一点点（用于托盘底栏按钮：本机、项目、Git、速度、上下文，留出 6px 净空）。
-    CardBottom,
-}
-
-/// 基于输入框托盘真实边界计算「底部向上弹出」坐标 `(left, bottom)`。
-/// 通过 GPUI `.bottom(px(bottom))` 锚定，`baseline_y` 取对应基准线 Y 坐标，弹窗底边永远停在其上方 `6px`。
-pub fn composer_popover_pos(
-    composer: [f32; 4],
-    baseline_y: f32,
-    anchor_x: f32,
-    menu_w: f32,
-    viewport: (f32, f32),
-    align: PopoverAlign,
-) -> (f32, f32) {
-    let [comp_left, _comp_top, comp_right, _comp_bottom] = composer;
-    let margin = 10.0;
-    let gap = 6.0;
-
-    let raw_x = match align {
-        PopoverAlign::Left => comp_left,
-        PopoverAlign::Right => comp_right - menu_w,
-        PopoverAlign::AnchorClamped => {
-            (anchor_x - 36.0).clamp(comp_left, (comp_right - menu_w).max(comp_left))
-        }
-    };
-    let left = raw_x.clamp(margin, (viewport.0 - menu_w - margin).max(margin));
-
-    let min_bottom = 16.0;
-    let max_bottom = (viewport.1 - 80.0).max(min_bottom);
-    let bottom = (viewport.1 - baseline_y + gap).clamp(min_bottom, max_bottom);
-    (left, bottom)
-}
+pub use popover::*;
 
 #[cfg(test)]
 mod tests;

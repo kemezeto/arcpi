@@ -13,13 +13,14 @@ use std::ops::Range;
 use std::sync::{Mutex, OnceLock};
 
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, ClipboardItem, Context, FontStyle, FontWeight,
-    HighlightStyle, SharedString, StyledText,
+    canvas, div, prelude::*, px, rgb, AnyElement, ClipboardItem, Context, FontStyle, FontWeight,
+    HighlightStyle, MouseButton, MouseDownEvent, Rgba, SharedString, StyledText,
 };
 
 use crate::components::animated_typing_cursor;
-use crate::fm_state::ToastNotice;
+use crate::fm_state::{FmState, ToastNotice};
 use crate::shell::ArcPiShell;
+use crate::text_selection::ChatTextSelection;
 use crate::theme::{
     FmPalette, UiFont as _, FS_12, FS_13, FS_14, FW_STRONG, R_4, R_8, S_12, S_16, S_4, S_6, S_8,
 };
@@ -29,6 +30,7 @@ pub enum InlineKind {
     Bold,
     Italic,
     Code,
+    Math,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +74,177 @@ pub enum MdBlock {
         rows: Vec<Vec<String>>,
     },
     Rule,
+    Math {
+        tex: String,
+    },
     FooterNotes(Vec<(String, String)>),
+}
+
+/// 将常见 LaTeX 记号转换为可读 Unicode 预览，不引入额外公式渲染依赖。
+#[allow(clippy::collapsible_if)]
+pub(crate) fn latex_to_unicode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '\\' {
+            // 读取命令名
+            let mut j = i + 1;
+            let mut cmd = String::new();
+            while j < chars.len() && chars[j].is_ascii_alphabetic() {
+                cmd.push(chars[j]);
+                j += 1;
+            }
+            if cmd.is_empty() {
+                if let Some(&next) = chars.get(j) {
+                    match next {
+                        ',' | ';' | ':' | '!' | ' ' => {
+                            out.push(' ');
+                            i = j + 1;
+                            continue;
+                        }
+                        '{' | '}' | '%' | '$' | '#' | '&' | '_' => {
+                            out.push(next);
+                            i = j + 1;
+                            continue;
+                        }
+                        '\\' => {
+                            out.push('\n');
+                            i = j + 1;
+                            continue;
+                        }
+                        _ => {
+                            out.push(next);
+                            i = j + 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    out.push('\\');
+                    i += 1;
+                    continue;
+                }
+            }
+            let mapped = match cmd.as_str() {
+                "times" => "×",
+                "cdot" => "·",
+                "pm" => "±",
+                "mp" => "∓",
+                "le" | "leq" => "≤",
+                "ge" | "geq" => "≥",
+                "neq" | "ne" => "≠",
+                "approx" => "≈",
+                "equiv" => "≡",
+                "infty" => "∞",
+                "sum" => "∑",
+                "prod" => "∏",
+                "int" => "∫",
+                "to" | "rightarrow" => "→",
+                "leftarrow" => "←",
+                "leftrightarrow" => "↔",
+                "Rightarrow" => "⇒",
+                "in" => "∈",
+                "notin" => "∉",
+                "subset" => "⊂",
+                "subseteq" => "⊆",
+                "cup" => "∪",
+                "cap" => "∩",
+                "alpha" => "α",
+                "beta" => "β",
+                "gamma" => "γ",
+                "delta" => "δ",
+                "epsilon" => "ε",
+                "theta" => "θ",
+                "lambda" => "λ",
+                "mu" => "μ",
+                "pi" => "π",
+                "rho" => "ρ",
+                "sigma" => "σ",
+                "tau" => "τ",
+                "phi" => "φ",
+                "omega" => "ω",
+                "Delta" => "Δ",
+                "Sigma" => "Σ",
+                "Omega" => "Ω",
+                "left" | "right" | "big" | "Big" | "bigg" | "Bigg" => "",
+                "text" | "mathrm" | "mathbf" | "mathcal" | "operatorname" => "__IDENT__",
+                "frac" | "sqrt" => "__PENDING__",
+                _ => {
+                    out.push('\\');
+                    out.push_str(&cmd);
+                    i = j;
+                    continue;
+                }
+            };
+            if mapped == "__IDENT__" {
+                // 透传 {...} 内部文本
+                if chars.get(j) == Some(&'{') {
+                    if let Some(end) = matching_brace(&chars, j) {
+                        let inner: String = chars[j + 1..end].iter().collect();
+                        out.push_str(&latex_to_unicode(&inner));
+                        i = end + 1;
+                        continue;
+                    }
+                }
+                i = j;
+                continue;
+            }
+            if mapped == "__PENDING__" {
+                if chars.get(j) == Some(&'{') {
+                    if let Some(end1) = matching_brace(&chars, j) {
+                        let a: String = chars[j + 1..end1].iter().collect();
+                        let a_pretty = latex_to_unicode(&a);
+                        if cmd == "sqrt" {
+                            out.push_str(&format!("√({a_pretty})"));
+                            i = end1 + 1;
+                            continue;
+                        }
+                        let mut k = end1 + 1;
+                        while k < chars.len() && chars[k].is_whitespace() {
+                            k += 1;
+                        }
+                        if chars.get(k) == Some(&'{') {
+                            if let Some(end2) = matching_brace(&chars, k) {
+                                let b: String = chars[k + 1..end2].iter().collect();
+                                let b_pretty = latex_to_unicode(&b);
+                                out.push_str(&format!("{a_pretty}/{b_pretty}"));
+                                i = end2 + 1;
+                                continue;
+                            }
+                        }
+                        out.push_str(&a_pretty);
+                        i = end1 + 1;
+                        continue;
+                    }
+                }
+            }
+            if mapped != "__PENDING__" {
+                out.push_str(mapped);
+            }
+            i = j;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out.replace("__IDENT__", "")
+}
+
+fn matching_brace(chars: &[char], open_idx: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for (idx, ch) in chars.iter().enumerate().skip(open_idx) {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// 将行内 `**粗体**`、`*斜体*`、`` `代码` `` 解析为纯文本 + 有序不重叠 UTF-8 高亮区间。
@@ -95,6 +267,43 @@ pub fn parse_inline_spans(raw: &str) -> (String, Vec<InlineRun>) {
                         kind: InlineKind::Code,
                     });
                     i = i + 1 + rel_end + 1;
+                    continue;
+                }
+            }
+        }
+        // 行内公式：$...$ 或 \(...\)，避免内部 * _ \ 被后续 Markdown 规则破坏。
+        if bytes[i] == b'$' && bytes.get(i + 1) != Some(&b'$') {
+            if let Some(rel_end) = raw[i + 1..].find('$') {
+                let inner = &raw[i + 1..i + 1 + rel_end];
+                if !inner.is_empty()
+                    && !inner.starts_with(char::is_whitespace)
+                    && !inner.ends_with(char::is_whitespace)
+                    && !inner.contains('\n')
+                {
+                    let start = out.len();
+                    out.push_str(&latex_to_unicode(inner));
+                    let end = out.len();
+                    runs.push(InlineRun {
+                        range: start..end,
+                        kind: InlineKind::Math,
+                    });
+                    i = i + 1 + rel_end + 1;
+                    continue;
+                }
+            }
+        }
+        if bytes[i] == b'\\' && bytes.get(i + 1) == Some(&b'(') {
+            if let Some(rel_end) = raw[i + 2..].find("\\)") {
+                let inner = &raw[i + 2..i + 2 + rel_end];
+                if !inner.is_empty() {
+                    let start = out.len();
+                    out.push_str(&latex_to_unicode(inner));
+                    let end = out.len();
+                    runs.push(InlineRun {
+                        range: start..end,
+                        kind: InlineKind::Math,
+                    });
+                    i = i + 2 + rel_end + 2;
                     continue;
                 }
             }
@@ -320,6 +529,47 @@ pub fn parse_markdown_blocks(parts: &[(bool, String)]) -> Vec<MdBlock> {
             continue;
         }
         flush_footer(&mut blocks, &mut footer_buf);
+
+        // 独立公式块：$$ ... $$ 或 \[ ... \]
+        let math_delim = if trimmed.starts_with("$$") {
+            Some(("$$", "$$"))
+        } else if trimmed.starts_with("\\[") {
+            Some(("\\[", "\\]"))
+        } else {
+            None
+        };
+        if let Some((open, close)) = math_delim {
+            flush_para(&mut blocks, &mut para_buf);
+            flush_list(&mut blocks, &mut list_buf);
+            let rest = trimmed.strip_prefix(open).unwrap_or(trimmed).trim();
+            if let Some(inner) = rest.strip_suffix(close) {
+                if !inner.trim().is_empty() {
+                    blocks.push(MdBlock::Math {
+                        tex: inner.trim().to_owned(),
+                    });
+                    continue;
+                }
+            }
+            let mut parts = Vec::new();
+            if !rest.is_empty() {
+                parts.push(rest.to_owned());
+            }
+            while let Some(next_line) = lines.get(i) {
+                let next_trimmed = next_line.trim();
+                i += 1;
+                if let Some(before_close) = next_trimmed.strip_suffix(close) {
+                    if !before_close.trim().is_empty() {
+                        parts.push(before_close.trim().to_owned());
+                    }
+                    break;
+                }
+                parts.push(next_trimmed.to_owned());
+            }
+            blocks.push(MdBlock::Math {
+                tex: parts.join("\n"),
+            });
+            continue;
+        }
 
         // Markdown 表格：至少有表头行 + 分隔行
         if is_table_line(trimmed)
@@ -715,33 +965,176 @@ fn code_styled_text(code: &str, lang: &str, palette: &FmPalette) -> StyledText {
     }
 }
 
-fn build_styled_text(raw: &str, palette: &FmPalette) -> StyledText {
+fn inline_highlight(kind: InlineKind, palette: &FmPalette, selected: bool) -> HighlightStyle {
+    let code_fg = palette.inline_code();
+    let mut style = match kind {
+        InlineKind::Bold => HighlightStyle {
+            font_weight: Some(FontWeight::SEMIBOLD),
+            color: Some(palette.text().into()),
+            ..Default::default()
+        },
+        InlineKind::Italic => HighlightStyle {
+            font_style: Some(FontStyle::Italic),
+            ..Default::default()
+        },
+        InlineKind::Code => HighlightStyle {
+            // GPUI HighlightStyle::background_color 仅支持全行高直角底色，移除以避免正文出现硬边矩形阴影
+            color: Some(code_fg.into()),
+            font_weight: Some(FontWeight::MEDIUM),
+            ..Default::default()
+        },
+        InlineKind::Math => HighlightStyle {
+            color: Some(palette.text().into()),
+            font_style: Some(FontStyle::Italic),
+            font_weight: Some(FontWeight::MEDIUM),
+            ..Default::default()
+        },
+    };
+    if selected {
+        style.background_color = Some(palette.selection().into());
+    }
+    style
+}
+
+fn build_styled_text_selected(
+    raw: &str,
+    palette: &FmPalette,
+    selection: Option<Range<usize>>,
+) -> StyledText {
     let (plain, runs) = parse_inline_spans(raw);
-    if runs.is_empty() {
+    let selection = selection.and_then(|range| {
+        let len = plain.len();
+        let start = range.start.min(len);
+        let end = range.end.min(len);
+        (start < end).then_some(start..end)
+    });
+    if runs.is_empty() && selection.is_none() {
         return StyledText::new(plain);
     }
-    let code_fg = palette.inline_code();
-    let highlights = runs.into_iter().map(|run| {
-        let style = match run.kind {
-            InlineKind::Bold => HighlightStyle {
-                font_weight: Some(FontWeight::SEMIBOLD),
-                color: Some(palette.text().into()),
-                ..Default::default()
-            },
-            InlineKind::Italic => HighlightStyle {
-                font_style: Some(FontStyle::Italic),
-                ..Default::default()
-            },
-            InlineKind::Code => HighlightStyle {
-                // GPUI HighlightStyle::background_color 仅支持全行高直角底色，移除以避免正文出现硬边矩形阴影
-                color: Some(code_fg.into()),
-                font_weight: Some(FontWeight::MEDIUM),
+    let mut boundaries = vec![0usize, plain.len()];
+    for run in &runs {
+        boundaries.push(run.range.start);
+        boundaries.push(run.range.end);
+    }
+    if let Some(range) = &selection {
+        boundaries.push(range.start);
+        boundaries.push(range.end);
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    let mut highlights = Vec::new();
+    for pair in boundaries.windows(2) {
+        let start = pair[0];
+        let end = pair[1];
+        if start >= end {
+            continue;
+        }
+        let kind = runs
+            .iter()
+            .find(|run| run.range.start <= start && start < run.range.end)
+            .map(|run| run.kind);
+        let selected = selection
+            .as_ref()
+            .is_some_and(|range| start >= range.start && end <= range.end);
+        if kind.is_none() && !selected {
+            continue;
+        }
+        let style = match kind {
+            Some(kind) => inline_highlight(kind, palette, selected),
+            None => HighlightStyle {
+                background_color: Some(palette.selection().into()),
                 ..Default::default()
             },
         };
-        (run.range, style)
-    });
-    StyledText::new(plain).with_highlights(highlights)
+        highlights.push((start..end, style));
+    }
+    if highlights.is_empty() {
+        StyledText::new(plain)
+    } else {
+        StyledText::new(plain).with_highlights(highlights)
+    }
+}
+
+fn build_styled_text(raw: &str, palette: &FmPalette) -> StyledText {
+    build_styled_text_selected(raw, palette, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn selectable_text_block(
+    fm: &FmState,
+    block_id: &str,
+    raw: &str,
+    font_size: f32,
+    line_height: f32,
+    color: Rgba,
+    palette: &FmPalette,
+    cx: &mut Context<ArcPiShell>,
+) -> AnyElement {
+    let (plain, _) = parse_inline_spans(raw);
+    let selection_range = fm
+        .chat_text_selection
+        .as_ref()
+        .filter(|selection| selection.block_id == block_id)
+        .map(ChatTextSelection::range);
+    let styled = build_styled_text_selected(raw, palette, selection_range);
+    let probe = fm.text_block_probe(block_id);
+    let probe_paint = probe.clone();
+    let probe_down = probe;
+    let id_down = block_id.to_owned();
+    let plain_down = plain;
+    div()
+        .relative()
+        .w_full()
+        .min_w_0()
+        .text_size(px(font_size))
+        .line_height(px(line_height))
+        .text_color(color)
+        .child(
+            canvas(
+                move |bounds, _w, _cx| {
+                    let left = f32::from(bounds.origin.x);
+                    let top = f32::from(bounds.origin.y);
+                    let width = f32::from(bounds.size.width);
+                    let height = f32::from(bounds.size.height);
+                    probe_paint.set(Some([left, top, width, height]));
+                },
+                |_bounds, (), _w, _cx| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                let Some(rect) = probe_down.get() else {
+                    return;
+                };
+                let mut selection = ChatTextSelection {
+                    block_id: id_down.clone(),
+                    text: plain_down.clone(),
+                    anchor: 0,
+                    focus: 0,
+                    dragging: true,
+                    rect,
+                    font_size,
+                    line_height,
+                };
+                let byte = selection.byte_at_point(
+                    window,
+                    f32::from(ev.position.x),
+                    f32::from(ev.position.y),
+                );
+                selection.anchor = byte;
+                selection.focus = byte;
+                this.fm.chat_text_selection = Some(selection);
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        )
+        .child(styled)
+        .into_any_element()
 }
 
 fn footer_tag_color(tag: &str, palette: &FmPalette) -> gpui::Rgba {
@@ -863,6 +1256,7 @@ impl Default for MarkdownPrefs {
 
 /// 方案 A（Codex 桌面端风）：克制字号、柔化正文、组内紧组间松、真实表格、可复制代码块与安静脚注。
 pub fn render_assistant_markdown(
+    fm: &FmState,
     id_prefix: String,
     parts: &[(bool, String)],
     show_reply_dot: bool,
@@ -890,6 +1284,7 @@ pub fn render_assistant_markdown(
                 MdBlock::CodeBlock { .. } | MdBlock::Table { .. } => 11.0,
                 MdBlock::Quote { .. } => 10.0,
                 MdBlock::Rule => 10.0,
+                MdBlock::Math { .. } => 11.0,
                 MdBlock::FooterNotes(_) => 6.0,
             }
         };
@@ -910,7 +1305,16 @@ pub fn render_assistant_markdown(
                     .line_height(px(lh))
                     .font_weight(FW_STRONG)
                     .text_color(heading_fg)
-                    .child(build_styled_text(&text, palette))
+                    .child(selectable_text_block(
+                        fm,
+                        &format!("{id_prefix}-h{bi}"),
+                        &text,
+                        sz,
+                        lh,
+                        heading_fg,
+                        palette,
+                        cx,
+                    ))
                     .into_any_element()
             }
             MdBlock::Paragraph { text } => div()
@@ -920,7 +1324,16 @@ pub fn render_assistant_markdown(
                 .text_size(px(FS_14))
                 .line_height(px(22.5))
                 .text_color(body_fg)
-                .child(build_styled_text(&text, palette))
+                .child(selectable_text_block(
+                    fm,
+                    &format!("{id_prefix}-p{bi}"),
+                    &text,
+                    FS_14,
+                    22.5,
+                    body_fg,
+                    palette,
+                    cx,
+                ))
                 .into_any_element(),
             MdBlock::List(items) => div()
                 .w_full()
@@ -929,7 +1342,7 @@ pub fn render_assistant_markdown(
                 .flex()
                 .flex_col()
                 .gap(px(5.0))
-                .children(items.into_iter().map(|entry| {
+                .children(items.into_iter().enumerate().map(|(li, entry)| {
                     let indent = 6.0 + f32::from(entry.depth) * 18.0;
                     let marker = match entry.kind {
                         ListItemKind::Bullet => {
@@ -965,7 +1378,16 @@ pub fn render_assistant_markdown(
                                 .text_size(px(FS_14))
                                 .line_height(px(22.0))
                                 .text_color(body_fg)
-                                .child(build_styled_text(&entry.text, palette)),
+                                .child(selectable_text_block(
+                                    fm,
+                                    &format!("{id_prefix}-l{bi}-{li}"),
+                                    &entry.text,
+                                    FS_14,
+                                    22.0,
+                                    body_fg,
+                                    palette,
+                                    cx,
+                                )),
                         )
                 }))
                 .into_any_element(),
@@ -984,9 +1406,88 @@ pub fn render_assistant_markdown(
                         .text_size(px(FS_14))
                         .line_height(px(22.0))
                         .text_color(palette.text_muted())
-                        .child(build_styled_text(&text, palette)),
+                        .child(selectable_text_block(
+                            fm,
+                            &format!("{id_prefix}-q{bi}"),
+                            &text,
+                            FS_14,
+                            22.0,
+                            palette.text_muted(),
+                            palette,
+                            cx,
+                        )),
                 )
                 .into_any_element(),
+            MdBlock::Math { tex } => {
+                let pretty = latex_to_unicode(&tex);
+                let copy_text = pretty.clone();
+                let copy_key = format!("{id_prefix}-math-copy-{bi}");
+                let copy_id = SharedString::from(copy_key.clone());
+                let is_copied = prefs.copied_id.as_deref() == Some(copy_key.as_str());
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .pb(px(bottom_gap))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(S_12))
+                            .py(px(S_8))
+                            .rounded(px(R_8))
+                            .bg(palette.wash())
+                            .border_1()
+                            .border_color(palette.line())
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(S_8))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .mono_font()
+                                    .text_size(px(FS_14))
+                                    .line_height(px(22.5))
+                                    .text_color(palette.text())
+                                    .child(SharedString::from(pretty)),
+                            )
+                            .child(
+                                div()
+                                    .id(copy_id)
+                                    .flex_none()
+                                    .px(px(S_6))
+                                    .py(px(2.0))
+                                    .rounded(px(R_4))
+                                    .text_size(px(FS_12))
+                                    .text_color(if is_copied {
+                                        palette.success
+                                    } else {
+                                        palette.text_muted()
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| {
+                                        s.bg(palette.wash_strong()).text_color(palette.text())
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_text.clone(),
+                                        ));
+                                        this.fm.settings.copied_feedback =
+                                            Some((copy_key.clone(), std::time::Instant::now()));
+                                        this.fm.toast = Some(ToastNotice {
+                                            message: "已复制公式".to_owned(),
+                                            can_undo: false,
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .child(if is_copied { "✓ 已复制" } else { "复制" }),
+                            ),
+                    )
+                    .into_any_element()
+            }
             MdBlock::CodeBlock { lang, code } => {
                 let copy_text = code.clone();
                 let copy_key = format!("{id_prefix}-copy-{bi}");
@@ -1235,6 +1736,25 @@ pub fn render_assistant_markdown(
 mod tests {
     use super::*;
     use crate::theme::ArkeTheme;
+
+    #[test]
+    fn math_blocks_and_inline_formulas_are_parsed_without_markdown_mangling() {
+        let blocks = parse_markdown_blocks(&[(
+            false,
+            "结果 $a * b + \\frac{1}{2}$ 如下：\n\n$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$"
+                .to_owned(),
+        )]);
+        assert!(blocks
+            .iter()
+            .any(|block| matches!(block, MdBlock::Paragraph { text } if text.contains("a * b"))));
+        assert!(blocks
+            .iter()
+            .any(|block| matches!(block, MdBlock::Math { tex } if tex.contains("\\frac"))));
+        assert_eq!(
+            latex_to_unicode("\\alpha + \\beta \\times \\frac{1}{2}"),
+            "α + β × 1/2"
+        );
+    }
 
     #[test]
     fn inline_parser_handles_bold_code_italic_and_cjk_safely() {

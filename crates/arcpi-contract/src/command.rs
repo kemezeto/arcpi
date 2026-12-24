@@ -35,6 +35,14 @@ pub enum StreamingBehavior {
     FollowUp,
 }
 
+/// 用户消息携带的结构化附件（图片可由协议转为多模态块，其他文件保持路径提示）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentAttachment {
+    pub path: String,
+    pub is_image: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentCommand {
@@ -52,12 +60,17 @@ pub enum AgentCommand {
         fast_mode: Option<bool>,
         #[serde(default)]
         ultracode: Option<bool>,
+        /// 为 true 时以 resume_external_id 为源创建原生 fork 会话（Claude --fork-session / Codex thread/fork / Pi --fork）。
+        #[serde(default)]
+        fork_session: bool,
     },
     SendUserMessage {
         session_id: SessionId,
         client_msg_id: String,
         text: String,
         streaming_behavior: Option<StreamingBehavior>,
+        #[serde(default)]
+        attachments: Vec<AgentAttachment>,
     },
     RespondApproval {
         session_id: SessionId,
@@ -67,6 +80,11 @@ pub enum AgentCommand {
     },
     InterruptTurn {
         session_id: SessionId,
+    },
+    /// 停止运行中的子 Agent 任务（如 Claude `stop_task` 控制请求）。
+    StopSubagent {
+        session_id: SessionId,
+        task_id: String,
     },
     SetModel {
         session_id: SessionId,

@@ -54,6 +54,7 @@ pub(crate) fn refresh_trace_summary(group: &mut TraceGroup) {
     let mut cmds = 0usize;
     let mut edits = 0usize;
     let mut tools = 0usize;
+    let mut subagents = 0usize;
     for s in &group.steps {
         match s.kind {
             TraceKind::Thought => thoughts += 1,
@@ -61,6 +62,7 @@ pub(crate) fn refresh_trace_summary(group: &mut TraceGroup) {
             TraceKind::RunCommand => cmds += 1,
             TraceKind::EditFile => edits += 1,
             TraceKind::CallTool | TraceKind::SearchFiles | TraceKind::WebFetch => tools += 1,
+            TraceKind::Subagent => subagents += 1,
         }
     }
     let mut parts = Vec::new();
@@ -79,6 +81,9 @@ pub(crate) fn refresh_trace_summary(group: &mut TraceGroup) {
     if tools > 0 {
         parts.push(format!("调用 {tools} 次工具"));
     }
+    if subagents > 0 {
+        parts.push(format!("子 Agent {subagents} 个"));
+    }
     group.summary = if parts.is_empty() {
         "执行中…".to_owned()
     } else {
@@ -87,12 +92,18 @@ pub(crate) fn refresh_trace_summary(group: &mut TraceGroup) {
 }
 
 pub(crate) fn map_tool_kind_and_label(name: &str) -> (TraceKind, &'static str) {
+    if name.starts_with("mcp__") {
+        return (TraceKind::CallTool, "调用 MCP");
+    }
     match name {
         "Read" | "read_file" => (TraceKind::ReadFile, "读取了"),
         "Bash" | "PowerShell" | "run_command" => (TraceKind::RunCommand, "运行了"),
-        "Edit" | "Write" | "MultiEdit" => (TraceKind::EditFile, "编辑了"),
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => (TraceKind::EditFile, "编辑了"),
         "Grep" | "Glob" | "LS" => (TraceKind::SearchFiles, "搜索了"),
         "WebFetch" | "WebSearch" => (TraceKind::WebFetch, "联网检索"),
+        "Task" | "Agent" => (TraceKind::CallTool, "调用子 Agent"),
+        "TodoWrite" | "TodoRead" => (TraceKind::CallTool, "更新计划"),
+        "TaskStop" | "KillShell" => (TraceKind::RunCommand, "停止任务"),
         _ => (TraceKind::CallTool, "调用工具"),
     }
 }
@@ -131,7 +142,17 @@ fn extract_json_string_field(json: &str, key: &str) -> Option<String> {
 }
 
 pub(crate) fn summarize_tool_input(name: &str, input_json: &str) -> String {
-    for key in ["file_path", "path", "command", "pattern", "url", "query"] {
+    for key in [
+        "file_path",
+        "path",
+        "command",
+        "pattern",
+        "url",
+        "query",
+        "description",
+        "subagent_type",
+        "prompt",
+    ] {
         if let Some(s) = extract_json_string_field(input_json, key) {
             return summarize_inline(&s);
         }

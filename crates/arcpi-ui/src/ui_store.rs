@@ -554,6 +554,7 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
             effort: persisted.effort.clone(),
             fast_mode: persisted.fast_mode,
             ultracode: persisted.ultracode,
+            fork_session: false,
         };
         fm.launch_snapshots.insert(key.clone(), snapshot);
         fm.apply_launch_snapshot_to_thread(key);
@@ -1310,6 +1311,7 @@ mod tests {
                 effort: Some("high".to_owned()),
                 fast_mode: Some(true),
                 ultracode: Some(false),
+                fork_session: false,
             },
         );
         let ui = snapshot_ui_state(&fm, 300.0);

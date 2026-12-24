@@ -180,6 +180,7 @@ impl ProcessSession {
 
         let kind = codec.kind();
         let (raw_exec, args) = codec.build_spawn_args(start_cmd)?;
+        let spawn_env = codec.spawn_env();
         let is_wsl = wsl_target.is_some();
         let (executable, mut command) = if let Some((distro, posix_cwd)) = wsl_target {
             let default_bin = match kind {
@@ -208,6 +209,9 @@ impl ProcessSession {
                 .stderr(Stdio::piped());
             (program, cmd)
         };
+        for (key, value) in spawn_env {
+            command.env(key, value);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt as _;
@@ -525,6 +529,7 @@ mod tests {
             permission_mode: arcpi_contract::PermissionMode::Manual,
             extra_args: Vec::new(),
             resume_external_id: None,
+            fork_session: false,
             effort: None,
             fast_mode: None,
             ultracode: None,

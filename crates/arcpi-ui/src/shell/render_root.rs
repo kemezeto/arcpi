@@ -12,7 +12,6 @@ impl crate::outline_rail::OutlineRailHost for ArcPiShell {
     }
 
     fn on_outline_select(&mut self, scope: &str, item_idx: usize, target_idx: usize) {
-        self.fm.expand_chat_render_all(scope);
         self.fm.select_chat_nav_item(scope, item_idx);
         self.scroll_tab_to_item(scope, target_idx);
     }
@@ -89,6 +88,7 @@ impl Render for ArcPiShell {
         {
             let key = self.fm.active_tab().chat_key().to_owned();
             self.ensure_active_chat_scroll(&key);
+            self.reconcile_chat_scroll_anchor(&key);
             let max_y = f32::from(self.chat_scroll.max_offset().y).max(0.0);
             let cur_y = f32::from(self.chat_scroll.offset().y).clamp(-max_y, 0.0);
             if max_y <= 0.0 {
@@ -166,6 +166,20 @@ impl Render for ArcPiShell {
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if ev.pressed_button == Some(MouseButton::Left) {
+                    if let Some(selection) = this.fm.chat_text_selection.as_mut() {
+                        if selection.dragging {
+                            let byte = selection.byte_at_point(
+                                window,
+                                f32::from(ev.position.x),
+                                f32::from(ev.position.y),
+                            );
+                            if selection.focus != byte {
+                                selection.focus = byte;
+                                cx.notify();
+                            }
+                            return;
+                        }
+                    }
                     let mut dragged = false;
                     if let Some(field) = this.active_text_field_mut() {
                         if field.dragging {
@@ -269,6 +283,15 @@ impl Render for ArcPiShell {
                     let cleared_sb = this.sidebar_drag.take().is_some();
                     let cleared_pane = this.pane_drag.take().is_some();
                     let cleared_comp = this.fm.composer_drag.take().is_some();
+                    let cleared_selection =
+                        this.fm
+                            .chat_text_selection
+                            .as_mut()
+                            .is_some_and(|selection| {
+                                let was = selection.dragging;
+                                selection.dragging = false;
+                                was
+                            });
                     let cleared_text = if let Some(field) = this.active_text_field_mut() {
                         let was = field.dragging;
                         field.dragging = false;
@@ -276,7 +299,13 @@ impl Render for ArcPiShell {
                     } else {
                         false
                     };
-                    if cleared_rp || cleared_sb || cleared_pane || cleared_comp || cleared_text {
+                    if cleared_rp
+                        || cleared_sb
+                        || cleared_pane
+                        || cleared_comp
+                        || cleared_selection
+                        || cleared_text
+                    {
                         cx.notify();
                     }
                 }),
@@ -288,6 +317,15 @@ impl Render for ArcPiShell {
                     let cleared_sb = this.sidebar_drag.take().is_some();
                     let cleared_pane = this.pane_drag.take().is_some();
                     let cleared_comp = this.fm.composer_drag.take().is_some();
+                    let cleared_selection =
+                        this.fm
+                            .chat_text_selection
+                            .as_mut()
+                            .is_some_and(|selection| {
+                                let was = selection.dragging;
+                                selection.dragging = false;
+                                was
+                            });
                     let cleared_text = if let Some(field) = this.active_text_field_mut() {
                         let was = field.dragging;
                         field.dragging = false;
@@ -295,7 +333,13 @@ impl Render for ArcPiShell {
                     } else {
                         false
                     };
-                    if cleared_rp || cleared_sb || cleared_pane || cleared_comp || cleared_text {
+                    if cleared_rp
+                        || cleared_sb
+                        || cleared_pane
+                        || cleared_comp
+                        || cleared_selection
+                        || cleared_text
+                    {
                         cx.notify();
                     }
                 }),
@@ -304,6 +348,9 @@ impl Render for ArcPiShell {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     let mut changed = this.text_menu.take().is_some();
+                    if this.fm.chat_text_selection.take().is_some() {
+                        changed = true;
+                    }
                     let modal_overlay = matches!(
                         this.fm.overlay,
                         Some(

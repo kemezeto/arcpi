@@ -44,6 +44,10 @@ if ($Mode -eq 'pi') {
     if (-not $levelsLine) { exit 2 }
     $levelsReq = $levelsLine | ConvertFrom-Json
     Emit ('{"id":"' + $levelsReq.id + '","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":["low","high","max"]}}')
+    $commandsLine = [Console]::In.ReadLine()
+    if (-not $commandsLine) { exit 2 }
+    $commandsReq = $commandsLine | ConvertFrom-Json
+    Emit ('{"id":"' + $commandsReq.id + '","type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"fix-tests","description":"Fix failing tests","source":"prompt"}]}}')
     $prompt = [Console]::In.ReadLine()
     if (-not $prompt) { exit 2 }
     Emit '{"type":"thinking_delta","delta":"pi thinking"}'
@@ -52,6 +56,11 @@ if ($Mode -eq 'pi') {
     Emit '{"type":"tool_execution_end","toolCallId":"pi-tool-1","result":"hi","isError":false}'
     Emit '{"type":"approval_request","id":"pi-req-1","summary":"run bash"}'
     Emit '{"type":"agent_settled"}'
+    $statsLine = [Console]::In.ReadLine()
+    if ($statsLine) {
+        $statsReq = $statsLine | ConvertFrom-Json
+        Emit ('{"id":"' + $statsReq.id + '","type":"response","command":"get_session_stats","success":true,"data":{"tokens":{"input":12,"output":8,"cacheRead":4,"cacheWrite":0},"cost":0.01,"contextUsage":{"tokens":16,"contextWindow":200000,"percent":1}}}')
+    }
     Start-Sleep -Milliseconds 60
     exit 0
 }

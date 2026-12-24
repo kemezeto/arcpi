@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use arcpi_contract::{
-    AgentCommand, AgentEvent, AgentKind, AgentModelInfo, AppError, AppErrorCode, AppResult,
-    ApprovalDecision, ApprovalKind, ApprovalOption, ModelUsageSnapshot, PermissionMode, TurnUsage,
+    AgentCommand, AgentCommandInfo, AgentEvent, AgentKind, AgentModelInfo, AppError, AppErrorCode,
+    AppResult, ApprovalDecision, ApprovalKind, ApprovalOption, ModelUsageSnapshot, PermissionMode,
+    TurnUsage,
 };
 use serde_json::{json, Value};
 
@@ -17,6 +18,7 @@ enum ClaudePendingRequest {
     SetPermissionMode,
     ApplyFlags,
     Interrupt,
+    StopSubagent,
 }
 
 /// Claude Code `stream-json` 双向协议编解码器。
@@ -32,6 +34,7 @@ pub struct ClaudeAdapter {
     pending_requests: HashMap<String, ClaudePendingRequest>,
     /// `initialize` / `list_models` 返回的实时模型目录。
     models: Vec<AgentModelInfo>,
+    commands: Vec<AgentCommandInfo>,
     current_model: Option<String>,
     permission_mode: Option<PermissionMode>,
     fast_mode_state: Option<String>,
@@ -142,6 +145,50 @@ impl ClaudeAdapter {
             .unwrap_or_default()
     }
 
+    fn parse_commands(payload: &Value) -> Vec<AgentCommandInfo> {
+        payload
+            .get("commands")
+            .and_then(Value::as_array)
+            .map(|commands| {
+                commands
+                    .iter()
+                    .filter_map(|entry| {
+                        let name = entry
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|name| !name.is_empty())?
+                            .trim_start_matches('/')
+                            .to_owned();
+                        let description = entry
+                            .get("description")
+                            .or_else(|| entry.get("menuDescription"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or("")
+                            .to_owned();
+                        let source = entry
+                            .get("source")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .or_else(|| {
+                                entry
+                                    .get("builtin")
+                                    .and_then(Value::as_bool)
+                                    .filter(|builtin| *builtin)
+                                    .map(|_| "builtin".to_owned())
+                            });
+                        Some(AgentCommandInfo {
+                            name,
+                            description,
+                            source,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn session_config_event(&self) -> AgentEvent {
         AgentEvent::SessionConfig {
             models: self.models.clone(),
@@ -149,6 +196,7 @@ impl ClaudeAdapter {
             permission_mode: self.permission_mode,
             fast_mode_state: self.fast_mode_state.clone(),
             claude_code_version: self.claude_code_version.clone(),
+            commands: self.commands.clone(),
         }
     }
 
@@ -160,6 +208,7 @@ impl ClaudeAdapter {
             ClaudePendingRequest::SetPermissionMode => "mode",
             ClaudePendingRequest::ApplyFlags => "flags",
             ClaudePendingRequest::Interrupt => "interrupt",
+            ClaudePendingRequest::StopSubagent => "stop",
         };
         let id = format!("arcpi-{prefix}-{}", self.next_request_id);
         self.pending_requests.insert(id.clone(), kind);
@@ -222,6 +271,9 @@ impl ClaudeAdapter {
                 Some(ClaudePendingRequest::Initialize) => {
                     format!("初始化 Claude 会话失败：{error_text}")
                 }
+                Some(ClaudePendingRequest::StopSubagent) => {
+                    format!("停止子任务失败：{error_text}")
+                }
                 _ => error_text.to_owned(),
             };
             return vec![AgentEvent::ProtocolWarning {
@@ -235,6 +287,10 @@ impl ClaudeAdapter {
                 let models = Self::parse_models(&payload);
                 if !models.is_empty() {
                     self.models = models;
+                }
+                let commands = Self::parse_commands(&payload);
+                if !commands.is_empty() {
+                    self.commands = commands;
                 }
                 if let Some(mode) = payload
                     .get("current_permission_mode")
@@ -291,6 +347,38 @@ impl ClaudeAdapter {
             _ => Vec::new(),
         }
     }
+
+    fn subagent_activity_summary(val: &Value) -> Option<String> {
+        let content = val.pointer("/message/content").and_then(Value::as_array)?;
+        for block in content {
+            match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                "text" => {
+                    if let Some(text) = block
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                    {
+                        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let snippet: String = flat.chars().take(120).collect();
+                        return Some(snippet);
+                    }
+                }
+                "tool_use" => {
+                    if let Some(name) = block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                    {
+                        return Some(format!("调用工具 {name}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
 }
 
 impl ProtocolCodec for ClaudeAdapter {
@@ -305,6 +393,7 @@ impl ProtocolCodec for ClaudeAdapter {
             permission_mode,
             extra_args,
             resume_external_id,
+            fork_session,
             effort,
             ..
         } = cmd
@@ -353,6 +442,9 @@ impl ProtocolCodec for ClaudeAdapter {
         {
             args.push("--resume".to_owned());
             args.push(resume_id.to_owned());
+            if *fork_session {
+                args.push("--fork-session".to_owned());
+            }
         }
         for arg in extra_args {
             let trimmed = arg.trim();
@@ -373,12 +465,29 @@ impl ProtocolCodec for ClaudeAdapter {
 
     fn encode_command(&mut self, cmd: &AgentCommand) -> AppResult<Vec<String>> {
         match cmd {
-            AgentCommand::SendUserMessage { text, .. } => {
+            AgentCommand::SendUserMessage {
+                text, attachments, ..
+            } => {
+                let mut content = vec![json!({ "type": "text", "text": text })];
+                for attachment in attachments {
+                    if let Some((mime_type, data)) =
+                        crate::attachments::read_image_attachment(attachment)
+                    {
+                        content.push(json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": mime_type,
+                                "data": data,
+                            }
+                        }));
+                    }
+                }
                 let frame = json!({
                     "type": "user",
                     "message": {
                         "role": "user",
-                        "content": [{ "type": "text", "text": text }]
+                        "content": content
                     }
                 });
                 let encoded = serde_json::to_string(&frame).map_err(|err| {
@@ -444,6 +553,13 @@ impl ProtocolCodec for ClaudeAdapter {
                 let frame = self.control_request_frame(
                     ClaudePendingRequest::Interrupt,
                     json!({ "subtype": "interrupt" }),
+                )?;
+                Ok(vec![frame])
+            }
+            AgentCommand::StopSubagent { task_id, .. } => {
+                let frame = self.control_request_frame(
+                    ClaudePendingRequest::StopSubagent,
+                    json!({ "subtype": "stop_task", "task_id": task_id }),
                 )?;
                 Ok(vec![frame])
             }
@@ -554,12 +670,24 @@ impl ProtocolCodec for ClaudeAdapter {
             Ok(v) => v,
             Err(warn) => return vec![*warn],
         };
-        // 子 Agent 转发消息带 parent_tool_use_id；当前版本尚未提供子 Agent 独立会话卡片，避免混入主对话。
-        if val
+        // 子 Agent 转发消息带 parent_tool_use_id：不混入主对话，提取为子任务动态摘要。
+        if let Some(parent_tool_use_id) = val
             .get("parent_tool_use_id")
-            .is_some_and(|value| !value.is_null())
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
         {
-            return Vec::new();
+            let task_id = val
+                .get("agent_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .unwrap_or(parent_tool_use_id)
+                .to_owned();
+            let Some(summary) = Self::subagent_activity_summary(&val) else {
+                return Vec::new();
+            };
+            return vec![AgentEvent::SubagentActivity { task_id, summary }];
         }
 
         let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
@@ -588,6 +716,96 @@ impl ProtocolCodec for ClaudeAdapter {
                         out.push(self.session_config_event());
                     }
                     out
+                }
+                // 子 Agent 任务生命周期（Claude Code `system/task_started` / `task_notification`）
+                "task_started" => {
+                    let Some(task_id) = val
+                        .get("task_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|task_id| !task_id.is_empty())
+                    else {
+                        return Vec::new();
+                    };
+                    let description = val
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .to_owned();
+                    let subagent_type = val
+                        .get("subagent_type")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|kind| !kind.is_empty())
+                        .map(str::to_owned);
+                    let background = val
+                        .get("is_backgrounded")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    vec![AgentEvent::SubagentStarted {
+                        task_id: task_id.to_owned(),
+                        description,
+                        subagent_type,
+                        background,
+                    }]
+                }
+                "compact_boundary" => vec![AgentEvent::ContextCompaction {
+                    phase: "completed".to_owned(),
+                    detail: val
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .map(|text| text.chars().take(160).collect::<String>()),
+                }],
+                "task_progress" => {
+                    let Some(task_id) = val
+                        .get("task_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|task_id| !task_id.is_empty())
+                    else {
+                        return Vec::new();
+                    };
+                    let Some(summary) = val
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|description| !description.is_empty())
+                    else {
+                        return Vec::new();
+                    };
+                    vec![AgentEvent::SubagentActivity {
+                        task_id: task_id.to_owned(),
+                        summary: summary.to_owned(),
+                    }]
+                }
+                "task_notification" => {
+                    let Some(task_id) = val
+                        .get("task_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|task_id| !task_id.is_empty())
+                    else {
+                        return Vec::new();
+                    };
+                    let status = val
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|status| !status.is_empty())
+                        .unwrap_or("completed")
+                        .to_owned();
+                    let summary = val
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|summary| !summary.is_empty())
+                        .map(str::to_owned);
+                    vec![AgentEvent::SubagentFinished {
+                        task_id: task_id.to_owned(),
+                        status,
+                        summary,
+                    }]
                 }
                 // CLI 在 /plan、审批切换等场景主动回报当前权限模式（如 system/status permissionMode=plan）
                 "status" => {
@@ -878,6 +1096,7 @@ mod tests {
             permission_mode: PermissionMode::Manual,
             extra_args: vec![],
             resume_external_id: None,
+            fork_session: false,
             effort: None,
             fast_mode: None,
             ultracode: None,
@@ -905,6 +1124,7 @@ mod tests {
             permission_mode: PermissionMode::FullAccess,
             extra_args: vec![],
             resume_external_id: None,
+            fork_session: false,
             effort: Some("high".to_owned()),
             fast_mode: None,
             ultracode: None,
@@ -926,6 +1146,7 @@ mod tests {
             permission_mode: PermissionMode::Manual,
             extra_args: vec!["--dangerously-skip-permissions".to_owned()],
             resume_external_id: None,
+            fork_session: false,
             effort: None,
             fast_mode: None,
             ultracode: None,
@@ -948,6 +1169,7 @@ mod tests {
                 permission_mode: PermissionMode::Manual,
                 extra_args: vec![],
                 resume_external_id: None,
+                fork_session: false,
                 effort: Some("medium".to_owned()),
                 fast_mode: Some(true),
                 ultracode: Some(false),
@@ -977,6 +1199,7 @@ mod tests {
                 permission_mode: PermissionMode::Manual,
                 extra_args: vec![],
                 resume_external_id: None,
+                fork_session: false,
                 effort: None,
                 fast_mode: None,
                 ultracode: None,
@@ -1342,6 +1565,52 @@ mod tests {
                     ..
                 })
             }]
+        ));
+    }
+
+    #[test]
+    fn claude_parses_subagent_task_started_and_notification() {
+        let mut adapter = ClaudeAdapter::new();
+        let started = adapter.parse_line(
+            r#"{"type":"system","subtype":"task_started","task_id":"task-1","tool_use_id":"toolu_a","description":"Explore","subagent_type":"Explore","task_type":"local_agent","prompt":"Find it"}"#,
+        );
+        assert!(matches!(
+            &started[0],
+            AgentEvent::SubagentStarted {
+                task_id,
+                description,
+                subagent_type,
+                background,
+            } if task_id == "task-1"
+                && description == "Explore"
+                && subagent_type.as_deref() == Some("Explore")
+                && !background
+        ));
+        let progress = adapter.parse_line(
+            r#"{"type":"system","subtype":"task_progress","task_id":"task-1","description":"Running ls","usage":{"total_tokens":120,"tool_uses":1,"duration_ms":800}}"#,
+        );
+        assert!(matches!(
+            &progress[0],
+            AgentEvent::SubagentActivity { task_id, summary }
+                if task_id == "task-1" && summary == "Running ls"
+        ));
+        let forwarded = adapter.parse_line(
+            r#"{"type":"assistant","parent_tool_use_id":"toolu_a","agent_id":"task-1","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_ls","name":"Bash","input":{}}]}}"#,
+        );
+        assert!(matches!(
+            &forwarded[0],
+            AgentEvent::SubagentActivity { task_id, summary }
+                if task_id == "task-1" && summary == "调用工具 Bash"
+        ));
+        let finished = adapter.parse_line(
+            r#"{"type":"system","subtype":"task_notification","task_id":"task-1","status":"completed","summary":"Found it"}"#,
+        );
+        assert!(matches!(
+            &finished[0],
+            AgentEvent::SubagentFinished { task_id, status, summary }
+                if task_id == "task-1"
+                    && status == "completed"
+                    && summary.as_deref() == Some("Found it")
         ));
     }
 }

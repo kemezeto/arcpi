@@ -135,6 +135,13 @@ impl ArcPiShell {
                 return;
             };
             let attachments = std::mem::take(&mut self.fm.composer_attachments);
+            let agent_attachments: Vec<arcpi_contract::AgentAttachment> = attachments
+                .iter()
+                .map(|attachment| arcpi_contract::AgentAttachment {
+                    path: attachment.path.to_string_lossy().into_owned(),
+                    is_image: attachment.is_image,
+                })
+                .collect();
             let prompt =
                 crate::composer_extras::format_prompt_with_attachments(&raw_prompt, &attachments);
             let title: String = if raw_prompt.is_empty() {
@@ -215,11 +222,18 @@ impl ArcPiShell {
                     effort: Some(self.fm.new_chat.effort.label().to_ascii_lowercase()),
                     fast_mode: Some(self.fm.new_chat.fast_mode),
                     ultracode: Some(self.fm.new_chat.ultracode),
+                    fork_session: false,
                 },
             );
             self.nav_open_spring.snap_to(0.0);
             self.spawn_git_probe_if_needed(cx);
-            self.dispatch_live_agent_message(tab_key, PathBuf::from(&proj.path), prompt, cx);
+            self.dispatch_live_agent_message(
+                tab_key,
+                PathBuf::from(&proj.path),
+                prompt,
+                agent_attachments,
+                cx,
+            );
             cx.notify();
             return;
         }
@@ -235,6 +249,7 @@ impl ArcPiShell {
         &mut self,
         tab_key: &str,
         prompt: &str,
+        attachments: &[arcpi_contract::AgentAttachment],
         cx: &mut Context<Self>,
     ) {
         let Some(session_id) = self.fm.active_thread_db_session(tab_key) else {
@@ -255,7 +270,13 @@ impl ArcPiShell {
             })
             .or_else(|| self.fm.active_project_path().map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
-        self.dispatch_live_agent_message(tab_key.to_owned(), proj_dir, prompt.to_owned(), cx);
+        self.dispatch_live_agent_message(
+            tab_key.to_owned(),
+            proj_dir,
+            prompt.to_owned(),
+            attachments.to_vec(),
+            cx,
+        );
     }
     /// 提交当前对话页追加回复；`broadcast` 为真且处于分屏时，将同一指令分发到所有分屏会话。
     /// 无论当前滚动位置在哪，发送新消息后强制重新贴底并平滑滚向最新消息（对齐 Kettu `MessageScroller`）。
@@ -283,6 +304,13 @@ impl ArcPiShell {
         }
         self.fm.chat_input_history.push_sent(&raw_prompt);
         let attachments = std::mem::take(&mut self.fm.composer_attachments);
+        let agent_attachments: Vec<arcpi_contract::AgentAttachment> = attachments
+            .iter()
+            .map(|attachment| arcpi_contract::AgentAttachment {
+                path: attachment.path.to_string_lossy().into_owned(),
+                is_image: attachment.is_image,
+            })
+            .collect();
         let prompt =
             crate::composer_extras::format_prompt_with_attachments(&raw_prompt, &attachments);
         // 流式生成期间自动转为排队发送（不打断当前回合）
@@ -318,7 +346,7 @@ impl ArcPiShell {
             let mut sent = 0usize;
             for key in keys {
                 if self.fm.active_thread_db_session(&key).is_some() {
-                    self.submit_live_prompt_for_tab(&key, &prompt, cx);
+                    self.submit_live_prompt_for_tab(&key, &prompt, &agent_attachments, cx);
                     sent += 1;
                 }
             }
@@ -340,7 +368,7 @@ impl ArcPiShell {
             return;
         }
         self.fm.chat_reply_input.clear();
-        self.submit_live_prompt_for_tab(&tab_key, &prompt, cx);
+        self.submit_live_prompt_for_tab(&tab_key, &prompt, &agent_attachments, cx);
         self.request_scroll_to_bottom();
         cx.notify();
     }
@@ -495,6 +523,7 @@ impl ArcPiShell {
                                         shell.submit_live_prompt_for_tab(
                                             &tab_key,
                                             &next_q.text,
+                                            &[],
                                             cx,
                                         );
                                     } else {
@@ -676,7 +705,7 @@ impl ArcPiShell {
                                     .get(&key)
                                     .is_some_and(|thread| !thread.is_streaming);
                             if ready && shell.fm.active_thread_db_session(&key).is_some() {
-                                shell.submit_live_prompt_for_tab(&key, "/compact", cx);
+                                shell.submit_live_prompt_for_tab(&key, "/compact", &[], cx);
                             }
                         }
                         let tick_due = any_streaming
@@ -1001,9 +1030,18 @@ impl ArcPiShell {
             cx.notify();
             return false;
         };
+        let parent_external_id = self
+            .fm
+            .chat_threads
+            .get(tab_key)
+            .and_then(|thread| thread.external_session_id.clone());
         if let Some(forked) = self.fm.chat_threads.get_mut(&new_key) {
             forked.db_session_id = Some(forked_session.id.clone());
-            forked.external_session_id = None;
+            forked.external_session_id = parent_external_id.clone();
+            forked.launch_fork_session = parent_external_id.is_some();
+        }
+        if let Some(snapshot) = self.fm.launch_snapshots.get_mut(&new_key) {
+            snapshot.fork_session = parent_external_id.is_some();
         }
         // 同步侧栏中的新会话条目（与 SQLite 新会话一致）。
         self.fm.restore_sessions_from_core(&self.core);
@@ -1045,6 +1083,7 @@ impl ArcPiShell {
             client_msg_id,
             text: removed.text.clone(),
             streaming_behavior: Some(arcpi_contract::StreamingBehavior::Steer),
+            attachments: Vec::new(),
         };
         if let Err(err) = self.runtime.send_command(&session_id, cmd) {
             self.fm
@@ -1056,6 +1095,7 @@ impl ArcPiShell {
                     source: "引导".to_owned(),
                     timestamp: "刚刚".to_owned(),
                 });
+                thread.touch_view();
             }
             self.fm.toast = Some(ToastNotice {
                 message: "已作为立即引导发送".to_owned(),
@@ -1203,6 +1243,7 @@ impl ArcPiShell {
                 effort: None,
                 fast_mode: Some(false),
                 ultracode: Some(false),
+                fork_session: false,
             },
         );
         let active_idx = self
@@ -1227,10 +1268,63 @@ impl ArcPiShell {
         self.fm
             .pending_agent_handoff
             .insert(tab_key, old_label.clone());
+        self.fm.model_menu_highlight = None;
+        self.fm.model_menu_query.clear();
         self.fm.toast = Some(ToastNotice {
             message: format!("已将会话切换到 {agent_key}，保留现有对话并继承上下文"),
             can_undo: false,
         });
+        cx.notify();
+    }
+
+    /// 请求停止指定运行中的子 Agent 任务。
+    pub(crate) fn stop_subagent(&mut self, tab_key: &str, task_id: &str, cx: &mut Context<Self>) {
+        let Some(sid) = self.live_sessions.get(tab_key).cloned() else {
+            self.fm.toast = Some(ToastNotice {
+                message: "当前会话未运行，无法停止子任务".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        };
+        let message = match self.runtime.send_command(
+            &sid,
+            AgentCommand::StopSubagent {
+                session_id: sid.clone(),
+                task_id: task_id.to_owned(),
+            },
+        ) {
+            Ok(()) => format!("已请求停止子任务：{task_id}"),
+            Err(err) => format!("停止子任务失败：{}", err.message),
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
+    /// 模型弹窗键盘 `Enter`：将高亮模型应用到当前会话或新会话草稿并关闭弹窗。
+    pub(crate) fn apply_model_menu_choice(
+        &mut self,
+        info: &arcpi_contract::AgentModelInfo,
+        cx: &mut Context<Self>,
+    ) {
+        let is_chat = self.fm.active_tab().kind == crate::fm_state::TabKind::Workspace
+            && self.fm.active_tab().agent.is_some();
+        if is_chat {
+            let key = self.fm.active_tab().chat_key().to_owned();
+            self.switch_active_chat_model(&key, &info.value, cx);
+        } else {
+            self.fm.new_chat.model_name = info.value.clone();
+            self.fm.new_chat.model_explicit = true;
+            self.fm.new_chat.effort =
+                crate::new_chat_popovers::clamp_effort_to_info(info, self.fm.new_chat.effort);
+        }
+        self.fm.overlay = None;
+        self.fm.menu_anchor = None;
+        self.fm.model_menu_highlight = None;
+        self.fm.model_menu_query.clear();
         cx.notify();
     }
 
@@ -1476,6 +1570,7 @@ impl ArcPiShell {
         tab_key: String,
         project_dir: PathBuf,
         prompt: String,
+        attachments: Vec<arcpi_contract::AgentAttachment>,
         cx: &mut Context<Self>,
     ) {
         let Some(session_id) = self.fm.active_thread_db_session(&tab_key) else {
@@ -1652,6 +1747,14 @@ impl ArcPiShell {
                 .as_ref()
                 .map(|p| p.extra_args.clone())
                 .unwrap_or_default();
+            let fork_session = self
+                .fm
+                .chat_threads
+                .get(&tab_key)
+                .is_some_and(|thread| thread.launch_fork_session)
+                || persisted_snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.fork_session);
             let start_cmd = AgentCommand::StartSession {
                 session_id: session_id.clone(),
                 cwd: project_dir,
@@ -1660,6 +1763,7 @@ impl ArcPiShell {
                 permission_mode,
                 extra_args,
                 resume_external_id: resume_id,
+                fork_session,
                 effort,
                 fast_mode,
                 ultracode,
@@ -1692,6 +1796,7 @@ impl ArcPiShell {
             client_msg_id,
             text: outgoing_text,
             streaming_behavior: None,
+            attachments,
         };
         if let Err(err) = self.runtime.send_command(&session_id, msg_cmd) {
             let message = format!("发送消息给 Agent 失败：{}", err.message);

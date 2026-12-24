@@ -1,7 +1,8 @@
+pub mod attachments;
 pub mod claude;
 pub mod claude_transcript;
 pub mod codex;
-pub mod common;
+mod common;
 pub mod pi;
 pub mod probe;
 pub mod process;
@@ -25,6 +26,11 @@ pub trait ProtocolCodec: Send {
     fn parse_line(&mut self, line: &str) -> Vec<AgentEvent>;
     /// 适配器在收到异步握手响应后延迟发送的帧（如 Codex 等待 thread 建立后再发送 turn/start）。
     fn take_pending_frames(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// 子进程启动时需要注入的环境变量（如 Pi 权限门控扩展读取的会话模式文件路径）。
+    fn spawn_env(&self) -> Vec<(String, String)> {
         Vec::new()
     }
 }

@@ -95,6 +95,17 @@ impl ArcPiShell {
                 tab.display_title()
             };
             let tab_key = tab.chat_key().to_owned();
+            let pane_status = self.fm.chat_threads.get(&tab_key).and_then(|thread| {
+                if !thread.pending_approvals.is_empty() {
+                    Some(("待审批", palette.danger))
+                } else if thread.is_streaming {
+                    Some(("运行中", palette.signal()))
+                } else if thread.last_error.is_some() {
+                    Some(("错误", palette.danger))
+                } else {
+                    None
+                }
+            });
             let changes: &[(usize, ChangeAnimState)] = if focused { changes_anim } else { &[] };
             let traces: &[(u64, TraceAnimState)] = if focused { trace_anim } else { &[] };
             let wave = if focused { nav_wave_center } else { 12.0 };
@@ -212,6 +223,19 @@ impl ArcPiShell {
                                         .child(tab_title),
                                 ),
                         )
+                        .when_some(pane_status, |el, (label, color)| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(S_6))
+                                    .py(px(1.0))
+                                    .rounded(px(R_FULL))
+                                    .bg(color.alpha(0.14))
+                                    .text_size(px(11.0))
+                                    .text_color(color)
+                                    .child(label),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()

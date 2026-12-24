@@ -648,6 +648,11 @@ fn session_config_event_updates_model_catalog_permission_and_fast_state() {
             permission_mode: Some(PermissionMode::ReadOnly),
             fast_mode_state: Some("off".to_owned()),
             claude_code_version: Some("2.1.332".to_owned()),
+            commands: vec![arcpi_contract::AgentCommandInfo {
+                name: "compact".to_owned(),
+                description: "压缩上下文".to_owned(),
+                source: Some("builtin".to_owned()),
+            }],
         },
     );
     assert_eq!(state.claude_models.len(), 1);
@@ -659,6 +664,8 @@ fn session_config_event_updates_model_catalog_permission_and_fast_state() {
     assert_eq!(thread.launch_permission, Some(PermissionMode::ReadOnly));
     assert_eq!(thread.fast_mode_state.as_deref(), Some("off"));
     assert_eq!(thread.claude_code_version.as_deref(), Some("2.1.332"));
+    assert_eq!(thread.commands.len(), 1);
+    assert_eq!(thread.commands[0].name, "compact");
 }
 
 #[test]
@@ -797,6 +804,110 @@ fn live_claude_events_stream_and_clear_approvals_on_exit() {
         .as_deref()
         .is_some_and(|e| e.contains("登录")));
     assert!(exited.stream_started_at.is_none());
+}
+
+#[test]
+fn subagent_events_render_as_trace_step_with_status_and_summary() {
+    let mut state = FmState::new();
+    let key = "arcpi/subagent".to_owned();
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::SubagentStarted {
+            task_id: "task-1".to_owned(),
+            description: "Explore codebase".to_owned(),
+            subagent_type: Some("Explore".to_owned()),
+            background: false,
+        },
+    );
+    let thread = state.ensure_chat_thread(&key);
+    let step = thread
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ChatMessageItem::Trace(group) => group.steps.first(),
+            _ => None,
+        })
+        .expect("subagent step");
+    assert_eq!(step.kind, TraceKind::Subagent);
+    assert_eq!(step.status, TraceStatus::Running);
+    assert_eq!(step.detail, "Explore codebase · Explore");
+
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::SubagentActivity {
+            task_id: "task-1".to_owned(),
+            summary: "运行工具 Bash".to_owned(),
+        },
+    );
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::SubagentFinished {
+            task_id: "task-1".to_owned(),
+            status: "completed".to_owned(),
+            summary: Some("Found 3 files".to_owned()),
+        },
+    );
+    let thread = state.ensure_chat_thread(&key);
+    let step = thread
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ChatMessageItem::Trace(group) => group.steps.first(),
+            _ => None,
+        })
+        .expect("subagent step");
+    assert_eq!(step.status, TraceStatus::Completed);
+    assert_eq!(
+        step.output_text.as_deref(),
+        Some("运行工具 Bash\nFound 3 files")
+    );
+    assert!(step.duration.is_some());
+}
+
+#[test]
+fn trace_tool_step_tracks_running_then_failed_status_and_duration() {
+    let mut state = FmState::new();
+    let key = "arcpi/trace-status".to_owned();
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::ToolCallStarted {
+            call_id: "call-status".to_owned(),
+            name: "Task".to_owned(),
+            input_json: r#"{"description":"Explore codebase"}"#.to_owned(),
+        },
+    );
+    let thread = state.ensure_chat_thread(&key);
+    let step = thread
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ChatMessageItem::Trace(group) => group.steps.first(),
+            _ => None,
+        })
+        .expect("trace step");
+    assert_eq!(step.status, TraceStatus::Running);
+    assert_eq!(step.detail, "Explore codebase");
+
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::ToolCallFinished {
+            call_id: "call-status".to_owned(),
+            output_text: "failed".to_owned(),
+            is_error: true,
+            inline_diff: None,
+        },
+    );
+    let thread = state.ensure_chat_thread(&key);
+    let step = thread
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ChatMessageItem::Trace(group) => group.steps.first(),
+            _ => None,
+        })
+        .expect("trace step");
+    assert_eq!(step.status, TraceStatus::Failed);
+    assert!(step.duration.is_some());
 }
 
 #[test]

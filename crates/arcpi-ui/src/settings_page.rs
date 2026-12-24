@@ -61,7 +61,13 @@ pub fn render_settings_page(
     let show_nav_search = fm.settings.tab_strip_place == TabStripPlace::TitleBar;
     let search_active = fm.settings.search_focused;
     let (glide_y, glide_h, glide_a) = glide;
-    let nav_search_offset = if show_nav_search { 40.0 } else { 8.0 };
+    // 绝对定位滑块以滚动容器内边缘（padding 外沿）为原点：
+    // 首个分组行顶部 = 容器 padding-top(8) + 搜索框(30) + 下边距(6) + flex gap(2)。
+    let nav_search_offset = if show_nav_search {
+        S_8 + 30.0 + S_6 + S_2
+    } else {
+        S_8
+    };
     let mut flat_nav_top = nav_search_offset;
     fm.settings.search.prepare_layout(13.0);
     let search_layout_paint = fm.settings.search.layout_cell();
@@ -129,6 +135,12 @@ pub fn render_settings_page(
                                     .items_center()
                                     .gap(px(S_6))
                                     .cursor_pointer()
+                                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                        if *hovered {
+                                            this.settings_glide.clear();
+                                            cx.notify();
+                                        }
+                                    }))
                                     .on_mouse_down(
                                         gpui::MouseButton::Left,
                                         cx.listener(
@@ -345,20 +357,24 @@ pub fn render_settings_page(
                                             palette.text_muted()
                                         })
                                         .cursor_pointer()
-                                        .when(!is_active, |el| {
-                                            el.on_hover(cx.listener(
-                                                move |this, hovered: &bool, _, cx| {
-                                                    if *hovered {
+                                        .on_hover(cx.listener(
+                                            move |this, hovered: &bool, _, cx| {
+                                                if *hovered {
+                                                    if is_active {
+                                                        this.settings_glide.clear();
+                                                    } else {
                                                         this.settings_glide.point_at(
                                                             glide_key.clone(),
                                                             row_top,
                                                             H_ROW_SIDE,
                                                         );
-                                                        cx.notify();
                                                     }
-                                                },
-                                            ))
-                                            .hover(move |s| s.text_color(text_hi))
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                        .when(!is_active, |el| {
+                                            el.hover(move |s| s.text_color(text_hi))
                                         })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.fm.settings.active = cat;

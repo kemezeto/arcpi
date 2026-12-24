@@ -54,6 +54,12 @@ impl FmState {
             codex_models: Vec::new(),
             pi_models: Vec::new(),
             pending_agent_handoff: HashMap::new(),
+            model_menu_highlight: None,
+            model_menu_query: String::new(),
+            chat_item_heights: RefCell::new(HashMap::new()),
+            chat_view_caches: RefCell::new(HashMap::new()),
+            chat_text_block_probes: RefCell::new(HashMap::new()),
+            chat_text_selection: None,
             project_rank_seq: 400,
             tabs,
             active_tab_idx: 0,
@@ -898,6 +904,10 @@ impl FmState {
                 model,
             } => {
                 thread.external_session_id = Some(external_session_id.clone());
+                thread.launch_fork_session = false;
+                if let Some(snapshot) = self.launch_snapshots.get_mut(key) {
+                    snapshot.fork_session = false;
+                }
                 if let Some(m) = model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     thread.telemetry.live_model = Some(m.to_owned());
                     sync_tel = Some(thread.telemetry.clone());
@@ -932,6 +942,9 @@ impl FmState {
                         last.push_str(text);
                     }
                     step.detail = summarize_inline(&step.thought_body.join(" "));
+                    if step.status != TraceStatus::Running {
+                        step.mark_running();
+                    }
                 } else {
                     let mut step = TraceStep::simple(
                         next_step_id,
@@ -941,6 +954,7 @@ impl FmState {
                         None,
                     );
                     step.thought_body = vec![text.clone()];
+                    step.mark_running();
                     group.steps.push(step);
                 }
                 refresh_trace_summary(group);
@@ -953,6 +967,17 @@ impl FmState {
                     .get_or_insert_with(Instant::now);
                 thread.live_phase = LivePhase::Replying;
                 thread.live_status_hint = "正在流式输出回复…".to_owned();
+                for item in thread.items.iter_mut() {
+                    if let ChatMessageItem::Trace(group) = item {
+                        for step in group.steps.iter_mut() {
+                            if step.kind == TraceKind::Thought
+                                && step.status == TraceStatus::Running
+                            {
+                                step.finish(TraceStatus::Completed);
+                            }
+                        }
+                    }
+                }
                 if let Some(ChatMessageItem::Assistant { parts, .. }) = thread.items.last_mut() {
                     if let Some((false, existing)) = parts.last_mut() {
                         existing.push_str(text);
@@ -980,6 +1005,7 @@ impl FmState {
                 }
                 thread.live_status_hint = format!("正在执行 · {label} {detail}");
                 let mut step = TraceStep::simple(next_step_id, kind, label, &detail, None);
+                step.mark_running();
                 if !call_id.is_empty() {
                     step.command_text = Some(format!("[{call_id}] {detail}"));
                 }
@@ -1005,6 +1031,11 @@ impl FmState {
                             if *is_error {
                                 step.extra_lines_note = Some("执行返回错误".to_owned());
                             }
+                            step.finish(if *is_error {
+                                TraceStatus::Failed
+                            } else {
+                                TraceStatus::Completed
+                            });
                             if !output_text.trim().is_empty() {
                                 let truncated = output_text.len() > 50 * 1024;
                                 step.output_text = Some(output_text.to_string());
@@ -1078,6 +1109,141 @@ impl FmState {
                     });
                 }
             }
+            AgentEvent::SubagentStarted {
+                task_id,
+                description,
+                subagent_type,
+                background,
+            } => {
+                let kind = subagent_type
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|kind| !kind.is_empty());
+                let detail = if description.trim().is_empty() {
+                    kind.unwrap_or("子任务").to_owned()
+                } else if let Some(kind) = kind {
+                    format!("{} · {kind}", description.trim())
+                } else {
+                    description.trim().to_owned()
+                };
+                thread.is_streaming = true;
+                if thread.live_phase != LivePhase::Replying {
+                    thread.live_phase = LivePhase::Processing;
+                }
+                thread.live_status_hint = format!("正在运行 · 子 Agent {detail}");
+                let label = if *background {
+                    "后台子 Agent"
+                } else {
+                    "子 Agent"
+                };
+                let mut step =
+                    TraceStep::simple(next_step_id, TraceKind::Subagent, label, &detail, None);
+                step.mark_running();
+                step.command_text = Some(format!("[subagent:{task_id}] {detail}"));
+                let group = ensure_current_trace_group(thread, next_step_id);
+                group.steps.push(step);
+                refresh_trace_summary(group);
+            }
+            AgentEvent::SubagentActivity { task_id, summary } => {
+                let tag = format!("[subagent:{task_id}]");
+                for item in thread.items.iter_mut().rev() {
+                    if let ChatMessageItem::Trace(group) = item {
+                        if let Some(step) = group.steps.iter_mut().rev().find(|step| {
+                            step.command_text
+                                .as_deref()
+                                .is_some_and(|text| text.starts_with(&tag))
+                        }) {
+                            let activity = summary.trim();
+                            if !activity.is_empty() {
+                                let mut lines: Vec<String> = step
+                                    .output_text
+                                    .as_deref()
+                                    .unwrap_or("")
+                                    .lines()
+                                    .map(str::to_owned)
+                                    .collect();
+                                if lines.last().map(String::as_str) != Some(activity) {
+                                    lines.push(activity.to_owned());
+                                    if lines.len() > 40 {
+                                        let drop_n = lines.len() - 40;
+                                        lines.drain(0..drop_n);
+                                    }
+                                    step.output_text = Some(lines.join("\n"));
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            AgentEvent::SubagentFinished {
+                task_id,
+                status,
+                summary,
+            } => {
+                let tag = format!("[subagent:{task_id}]");
+                for item in thread.items.iter_mut().rev() {
+                    if let ChatMessageItem::Trace(group) = item {
+                        if let Some(step) = group.steps.iter_mut().rev().find(|step| {
+                            step.command_text
+                                .as_deref()
+                                .is_some_and(|text| text.starts_with(&tag))
+                        }) {
+                            let lower = status.to_ascii_lowercase();
+                            let final_status = if lower.contains("fail") || lower.contains("error")
+                            {
+                                TraceStatus::Failed
+                            } else if lower.contains("stop") || lower.contains("cancel") {
+                                TraceStatus::Cancelled
+                            } else {
+                                TraceStatus::Completed
+                            };
+                            step.finish(final_status);
+                            if let Some(summary) = summary
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|summary| !summary.is_empty())
+                            {
+                                let existing = step.output_text.clone().unwrap_or_default();
+                                if existing.trim().is_empty() {
+                                    step.output_text = Some(summary.to_owned());
+                                } else if !existing.lines().any(|line| line.trim() == summary) {
+                                    step.output_text = Some(format!("{existing}\n{summary}"));
+                                }
+                                if final_status == TraceStatus::Failed {
+                                    step.extra_lines_note = Some("子 Agent 执行失败".to_owned());
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            AgentEvent::ContextCompaction { phase, detail } => match phase.as_str() {
+                "started" => {
+                    thread.live_status_hint = "正在压缩上下文…".to_owned();
+                }
+                "aborted" => {
+                    thread.items.push(ChatMessageItem::Assistant {
+                        parts: vec![(false, "上下文压缩已中止".to_owned())],
+                        meta: format!("{} · 上下文", thread.agent_label),
+                        changes: None,
+                    });
+                }
+                _ => {
+                    let text = detail
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .map(|text| format!("上下文已压缩：{text}"))
+                        .unwrap_or_else(|| "上下文已压缩".to_owned());
+                    thread.items.push(ChatMessageItem::Assistant {
+                        parts: vec![(false, text)],
+                        meta: format!("{} · 上下文", thread.agent_label),
+                        changes: None,
+                    });
+                }
+            },
             AgentEvent::TurnCompleted { usage } => {
                 let now = Instant::now();
                 let elapsed_ms = thread
@@ -1096,6 +1262,17 @@ impl FmState {
                 thread.live_status_hint.clear();
                 thread.stream_started_at = None;
                 thread.telemetry.first_token_at = None;
+                for item in thread.items.iter_mut() {
+                    if let ChatMessageItem::Trace(group) = item {
+                        for step in group.steps.iter_mut() {
+                            if step.kind == TraceKind::Thought
+                                && step.status == TraceStatus::Running
+                            {
+                                step.finish(TraceStatus::Completed);
+                            }
+                        }
+                    }
+                }
                 thread.telemetry.last_request_ms = elapsed_ms;
                 thread.telemetry.last_first_token_ms = first_token_ms;
                 let meta = match usage {
@@ -1190,7 +1367,11 @@ impl FmState {
                 permission_mode,
                 fast_mode_state,
                 claude_code_version,
+                commands,
             } => {
+                if !commands.is_empty() {
+                    thread.commands = commands.clone();
+                }
                 if !models.is_empty() {
                     thread.model_catalog = models.clone();
                     let agent_key = match thread.agent_label.to_ascii_lowercase().as_str() {
@@ -1240,6 +1421,15 @@ impl FmState {
                 thread.live_phase = LivePhase::Idle;
                 thread.live_status_hint.clear();
                 thread.stream_started_at = None;
+                for item in thread.items.iter_mut() {
+                    if let ChatMessageItem::Trace(group) = item {
+                        for step in group.steps.iter_mut() {
+                            if step.status == TraceStatus::Running {
+                                step.finish(TraceStatus::Cancelled);
+                            }
+                        }
+                    }
+                }
                 // 遵守 C4：进程退出时只清理未决审批，严禁自动放行
                 thread.pending_approvals.clear();
                 let raw_err = stderr_summary.as_deref().unwrap_or("").trim();
@@ -1274,6 +1464,7 @@ impl FmState {
                 }
             }
         }
+        thread.touch_view();
         if let Some(tel) = sync_tel {
             self.telemetry_snapshots.insert(key.to_owned(), tel);
         }
@@ -1329,6 +1520,7 @@ impl FmState {
             meta: format!("{} · 启动失败", thread.agent_label),
             changes: None,
         });
+        thread.touch_view();
     }
 
     /// 零拷贝读取左侧导航条所需的标量指标，避免在 `render()` 每帧深拷贝整条对话。
@@ -1373,6 +1565,7 @@ impl FmState {
                 }
             }
         }
+        thread.touch_view();
     }
 
     pub fn toggle_trace_step(&mut self, key: &str, group_id: u64, step_id: u64) {
@@ -1389,6 +1582,7 @@ impl FmState {
                 }
             }
         }
+        thread.touch_view();
     }
 
     pub fn set_trace_step_translation(
@@ -1411,6 +1605,7 @@ impl FmState {
                 }
             }
         }
+        thread.touch_view();
     }
 
     pub fn toggle_trace_step_body(&mut self, key: &str, group_id: u64, step_id: u64) {
@@ -1427,6 +1622,7 @@ impl FmState {
                 }
             }
         }
+        thread.touch_view();
     }
 
     pub fn toggle_chat_nav(&mut self, key: &str) {
@@ -1467,6 +1663,7 @@ impl FmState {
             thread.launch_effort = snapshot.effort.clone();
             thread.launch_fast_mode = snapshot.fast_mode;
             thread.launch_ultracode = snapshot.ultracode;
+            thread.launch_fork_session = snapshot.fork_session;
         }
         self.launch_snapshots.insert(key.to_owned(), snapshot);
     }
@@ -1482,6 +1679,7 @@ impl FmState {
             thread.launch_effort = snapshot.effort;
             thread.launch_fast_mode = snapshot.fast_mode;
             thread.launch_ultracode = snapshot.ultracode;
+            thread.launch_fork_session = snapshot.fork_session;
         }
     }
 
@@ -1513,6 +1711,37 @@ impl FmState {
         }
     }
 
+    /// 取得并同步线程级渲染缓存（版本未变时增量应用真实高度测量）。
+    pub fn ensure_chat_view_index(
+        &self,
+        key: &str,
+    ) -> Rc<RefCell<crate::chat_window::ChatWindowIndex>> {
+        let cache = self
+            .chat_view_caches
+            .borrow_mut()
+            .entry(key.to_owned())
+            .or_default()
+            .clone();
+        if let Some(thread) = self.chat_threads.get(key) {
+            let probe = self.chat_height_probe(key);
+            let measured = probe.borrow();
+            cache.borrow_mut().sync(thread, &measured);
+        }
+        cache
+    }
+
+    /// 取得（或创建）正文文本块的布局探针。
+    pub fn text_block_probe(&self, block_id: &str) -> crate::chat_window::ChatTextBlockProbe {
+        let mut map = self.chat_text_block_probes.borrow_mut();
+        map.entry(block_id.to_owned()).or_default().clone()
+    }
+
+    /// 取得（或创建）指定会话的真实高度探针表。
+    pub fn chat_height_probe(&self, key: &str) -> crate::chat_window::ChatHeightProbe {
+        let mut map = self.chat_item_heights.borrow_mut();
+        map.entry(key.to_owned()).or_default().clone()
+    }
+
     pub fn grow_chat_render_limit(&mut self, key: &str, add: usize) {
         if let Some(thread) = self.chat_threads.get_mut(key) {
             thread.render_limit = thread.render_limit.saturating_add(add).max(80);
@@ -1530,6 +1759,7 @@ impl FmState {
             if !thread.expanded_long_messages.remove(&item_idx) {
                 thread.expanded_long_messages.insert(item_idx);
             }
+            thread.touch_view();
         }
     }
 
@@ -1561,6 +1791,7 @@ impl FmState {
         }) = thread.items.get_mut(msg_idx)
         {
             set.expanded = !set.expanded;
+            thread.touch_view();
         }
     }
 
@@ -1576,6 +1807,7 @@ impl FmState {
             if let Some(file) = set.files.iter_mut().find(|f| f.id == file_id) {
                 file.expanded = !file.expanded;
             }
+            thread.touch_view();
         }
     }
 
@@ -1599,6 +1831,7 @@ impl FmState {
                     f.expanded = true;
                 }
             }
+            thread.touch_view();
         }
     }
 
@@ -1612,6 +1845,7 @@ impl FmState {
         }) = thread.items.get_mut(msg_idx)
         {
             set.reverted = !set.reverted;
+            thread.touch_view();
         }
     }
 }
