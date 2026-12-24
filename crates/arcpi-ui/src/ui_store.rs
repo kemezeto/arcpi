@@ -8,8 +8,9 @@ use arcpi_core::{AppCore, LayoutStateRecord};
 use serde::{Deserialize, Serialize};
 
 use crate::fm_state::{
-    FmState, HostKind, RightPanelMode, RightPanelTab, SessionLaunchSnapshot, SessionSortMode,
-    SettingsState, TabKind, TabStripPlace, UndoAction,
+    FmState, FolderPrefs, GroupMode, HostKind, RightPanelMode, RightPanelTab,
+    SessionLaunchSnapshot, SessionSortMode, SettingsState, SortDir, SortField, TabKind,
+    TabStripPlace, UndoAction, ViewMode,
 };
 use crate::live_session::ensure_space_and_profile;
 
@@ -275,12 +276,109 @@ pub struct PersistedSessionTelemetry {
     pub recent_requests: Vec<arcpi_contract::RequestMetric>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PersistedFolderPrefs {
+    pub view: String,
+    pub sort_field: String,
+    pub sort_dir: String,
+    pub group_mode: String,
+    pub show_modified_col: bool,
+    pub show_kind_col: bool,
+    pub show_size_col: bool,
+    pub modified_col_w: f32,
+    pub kind_col_w: f32,
+    pub size_col_w: f32,
+}
+
+impl Default for PersistedFolderPrefs {
+    fn default() -> Self {
+        Self::from_prefs(&FolderPrefs::default())
+    }
+}
+
+impl PersistedFolderPrefs {
+    pub fn from_prefs(prefs: &FolderPrefs) -> Self {
+        Self {
+            view: match prefs.view {
+                ViewMode::Details => "details",
+                ViewMode::Compact => "compact",
+                ViewMode::Grid => "grid",
+                ViewMode::Columns => "columns",
+                ViewMode::Tiles => "tiles",
+                ViewMode::Architecture => "architecture",
+            }
+            .to_owned(),
+            sort_field: match prefs.sort_field {
+                SortField::Name => "name",
+                SortField::Modified => "modified",
+                SortField::Kind => "kind",
+                SortField::Size => "size",
+            }
+            .to_owned(),
+            sort_dir: match prefs.sort_dir {
+                SortDir::Asc => "asc",
+                SortDir::Desc => "desc",
+            }
+            .to_owned(),
+            group_mode: match prefs.group_mode {
+                GroupMode::None => "none",
+                GroupMode::Kind => "kind",
+            }
+            .to_owned(),
+            show_modified_col: prefs.show_modified_col,
+            show_kind_col: prefs.show_kind_col,
+            show_size_col: prefs.show_size_col,
+            modified_col_w: prefs.modified_col_w,
+            kind_col_w: prefs.kind_col_w,
+            size_col_w: prefs.size_col_w,
+        }
+    }
+
+    pub fn to_prefs(&self) -> FolderPrefs {
+        FolderPrefs {
+            view: match self.view.as_str() {
+                "compact" => ViewMode::Compact,
+                "grid" => ViewMode::Grid,
+                "columns" => ViewMode::Columns,
+                "tiles" => ViewMode::Tiles,
+                "architecture" => ViewMode::Architecture,
+                _ => ViewMode::Details,
+            },
+            sort_field: match self.sort_field.as_str() {
+                "modified" => SortField::Modified,
+                "kind" => SortField::Kind,
+                "size" => SortField::Size,
+                _ => SortField::Name,
+            },
+            sort_dir: match self.sort_dir.as_str() {
+                "desc" => SortDir::Desc,
+                _ => SortDir::Asc,
+            },
+            group_mode: match self.group_mode.as_str() {
+                "kind" => GroupMode::Kind,
+                _ => GroupMode::None,
+            },
+            show_modified_col: self.show_modified_col,
+            show_kind_col: self.show_kind_col,
+            show_size_col: self.show_size_col,
+            modified_col_w: self.modified_col_w.clamp(90.0, 240.0),
+            kind_col_w: self.kind_col_w.clamp(80.0, 220.0),
+            size_col_w: self.size_col_w.clamp(64.0, 160.0),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PersistedUiState {
     pub settings: PersistedSettings,
     pub sidebar_width: Option<f32>,
     pub dual_pane_enabled: bool,
+    pub secondary_path: String,
+    pub secondary_history: Vec<String>,
+    pub secondary_history_idx: usize,
+    pub folder_prefs: HashMap<String, PersistedFolderPrefs>,
     pub right_panel_open: bool,
     pub right_panel_expanded: bool,
     pub right_panel_width: Option<f32>,
@@ -312,6 +410,14 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
         settings: snapshot_settings(&fm.settings),
         sidebar_width: Some(sidebar_width),
         dual_pane_enabled: fm.dual_pane_enabled,
+        secondary_path: fm.secondary_path.clone(),
+        secondary_history: fm.secondary_history.clone(),
+        secondary_history_idx: fm.secondary_history_idx,
+        folder_prefs: fm
+            .folder_prefs
+            .iter()
+            .map(|(path, prefs)| (path.clone(), PersistedFolderPrefs::from_prefs(prefs)))
+            .collect(),
         right_panel_open: fm.right_panel.open,
         right_panel_expanded: fm.right_panel.expanded,
         right_panel_width: fm.right_panel.custom_width,
@@ -521,6 +627,19 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
     let loaded = load_persisted(core);
     apply_settings(&mut fm.settings, &loaded.ui.settings);
     fm.dual_pane_enabled = loaded.ui.dual_pane_enabled;
+    if !loaded.ui.secondary_path.is_empty() {
+        fm.secondary_path = loaded.ui.secondary_path.clone();
+    }
+    if !loaded.ui.secondary_history.is_empty() {
+        fm.secondary_history = loaded.ui.secondary_history.clone();
+        fm.secondary_history_idx = loaded
+            .ui
+            .secondary_history_idx
+            .min(fm.secondary_history.len() - 1);
+    }
+    for (path, prefs) in &loaded.ui.folder_prefs {
+        fm.folder_prefs.insert(path.clone(), prefs.to_prefs());
+    }
     fm.right_panel.open = loaded.ui.right_panel_open;
     fm.right_panel.expanded = loaded.ui.right_panel_expanded;
     fm.right_panel.custom_width = loaded.ui.right_panel_width;
@@ -985,6 +1104,19 @@ mod tests {
             project.session_sort = SessionSortMode::Name;
         }
 
+        fm.secondary_path = cwd.clone();
+        fm.secondary_history = vec![cwd.clone(), "C:\\".to_owned()];
+        fm.secondary_history_idx = 1;
+        let prefs = FolderPrefs {
+            view: ViewMode::Grid,
+            sort_field: SortField::Size,
+            sort_dir: SortDir::Desc,
+            modified_col_w: 182.0,
+            kind_col_w: 155.0,
+            size_col_w: 120.0,
+            ..FolderPrefs::default()
+        };
+        fm.folder_prefs.insert(cwd.clone(), prefs);
         let ui = snapshot_ui_state(&fm, 321.0);
         let layout = build_layout_record(&fm, 321.0);
         assert!(layout.panes.contains(&session_id));

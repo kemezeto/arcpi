@@ -1422,3 +1422,92 @@ fn right_panel_tab_reorder_and_close_helpers_preserve_active_tab() {
     assert_eq!(state.right_panel.active_tab_idx, 0);
     assert_eq!(state.right_panel.active_mode(), RightPanelMode::Git);
 }
+
+#[test]
+fn workspace_secondary_history_and_display_cache_behave() {
+    let mut state = FmState::new();
+    state.dual_pane_enabled = true;
+    state.focused_secondary = true;
+    state.navigate_current("C:\\alpha");
+    state.navigate_current("C:\\beta");
+    assert_eq!(state.secondary_path, "C:\\beta");
+    assert!(state.workspace_go_back(true));
+    assert_eq!(state.secondary_path, "C:\\alpha");
+    assert!(state.workspace_go_forward(true));
+    assert_eq!(state.secondary_path, "C:\\beta");
+    assert!(state.workspace_go_up(true));
+    assert_eq!(state.secondary_path, "C:\\");
+    assert!(state.workspace_can_back(true));
+    assert!(state.workspace_go_back(true));
+    assert_eq!(state.secondary_path, "C:\\beta");
+
+    let demo = std::env::temp_dir()
+        .join(format!("arcpi-ws-test-{}", std::process::id()))
+        .to_string_lossy()
+        .into_owned();
+    std::fs::create_dir_all(&demo).expect("create demo dir");
+    let entry = |name: &str, is_dir: bool, size: u64| MockEntry {
+        name: name.to_owned(),
+        is_dir,
+        modified: "刚刚".to_owned(),
+        modified_rank: 10,
+        kind_label: if is_dir { "文件夹" } else { "文件" }.to_owned(),
+        size_bytes: size,
+        size_label: format!("{size} B"),
+        hidden: false,
+        parent_path: demo.clone(),
+        summary: String::new(),
+    };
+    state.finish_dir_load(
+        &demo,
+        Ok((
+            vec![
+                entry("zeta.txt", false, 20),
+                entry("src", true, 0),
+                entry("alpha.txt", false, 10),
+            ],
+            true,
+        )),
+    );
+    assert!(state.dir_ui_state(&demo).truncated);
+    let names =
+        |entries: Vec<MockEntry>| -> Vec<String> { entries.into_iter().map(|e| e.name).collect() };
+    assert_eq!(
+        names(state.visible_entries_for_display(&demo, "", false)),
+        vec!["src", "alpha.txt", "zeta.txt"]
+    );
+    let prefs = state.prefs_mut(&demo);
+    prefs.sort_field = SortField::Size;
+    prefs.sort_dir = SortDir::Desc;
+    assert_eq!(
+        names(state.visible_entries_for_display(&demo, "", false)),
+        vec!["src", "zeta.txt", "alpha.txt"]
+    );
+    assert_eq!(
+        names(state.visible_entries_for_display(&demo, "ALP", false)),
+        vec!["alpha.txt"]
+    );
+
+    let key = FmState::workspace_search_key(&demo, "txt", true, false, false);
+    assert!(state.begin_workspace_search(&key));
+    assert!(state.workspace_search_pending(&key));
+    assert!(state
+        .visible_entries_for_display(&demo, "txt", true)
+        .is_empty());
+    state.finish_workspace_search(&demo, &key, vec![entry("nested.txt", false, 5)]);
+    assert!(!state.workspace_search_pending(&key));
+    assert_eq!(
+        names(state.visible_entries_for_display(&demo, "txt", true)),
+        vec!["nested.txt"]
+    );
+
+    state.finish_dir_load("C:\\missing", Err("目录不存在".to_owned()));
+    assert_eq!(
+        state.dir_ui_state("C:\\missing").error.as_deref(),
+        Some("目录不存在")
+    );
+    assert!(state
+        .visible_entries_for_display("C:\\missing", "", false)
+        .is_empty());
+    let _ = std::fs::remove_dir_all(&demo);
+}

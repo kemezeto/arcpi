@@ -395,7 +395,13 @@ impl FmState {
         self.new_chat.focused = false;
         let cache_key = t.clone();
         if self.dual_pane_enabled && self.focused_secondary {
-            self.secondary_path = t;
+            if self.secondary_path != t {
+                self.secondary_history
+                    .truncate(self.secondary_history_idx + 1);
+                self.secondary_history.push(t.clone());
+                self.secondary_history_idx = self.secondary_history.len() - 1;
+                self.secondary_path = t;
+            }
             self.secondary_selected = None;
         } else {
             let tab = self.active_tab_mut();
@@ -854,6 +860,266 @@ impl FmState {
         }
     }
 
+    /// 仅从内存缓存读取目录条目（渲染路径禁止同步扫描磁盘）。
+    pub fn cached_entries_for_display(&self, path: &str) -> Option<Vec<MockEntry>> {
+        self.dir_cache
+            .borrow()
+            .get(path)
+            .map(|cached| cached.entries.clone())
+    }
+
+    pub fn dir_ui_state(&self, path: &str) -> DirUiState {
+        self.dir_ui.borrow().get(path).cloned().unwrap_or_default()
+    }
+
+    pub fn is_dir_cache_fresh(&self, path: &str) -> bool {
+        self.dir_cache
+            .borrow()
+            .get(path)
+            .is_some_and(|cached| cached.loaded_at.elapsed() < DIR_CACHE_TTL)
+    }
+
+    pub fn begin_dir_load(&mut self, path: &str) -> bool {
+        let mut ui = self.dir_ui.borrow_mut();
+        let state = ui.entry(path.to_owned()).or_default();
+        if state.loading {
+            return false;
+        }
+        state.loading = true;
+        state.error = None;
+        true
+    }
+
+    pub fn finish_dir_load(&mut self, path: &str, result: Result<(Vec<MockEntry>, bool), String>) {
+        let mut ui = self.dir_ui.borrow_mut();
+        let state = ui.entry(path.to_owned()).or_default();
+        state.loading = false;
+        match result {
+            Ok((entries, truncated)) => {
+                state.error = None;
+                state.truncated = truncated;
+                self.dir_cache.borrow_mut().insert(
+                    path.to_owned(),
+                    CachedDir {
+                        entries,
+                        loaded_at: Instant::now(),
+                    },
+                );
+            }
+            Err(err) => {
+                state.error = Some(err);
+                state.truncated = false;
+                self.dir_cache.borrow_mut().remove(path);
+            }
+        }
+    }
+
+    pub fn workspace_search_key(
+        path: &str,
+        query: &str,
+        include_subfolders: bool,
+        folders_only: bool,
+        show_hidden: bool,
+    ) -> String {
+        format!(
+            "{path}|{}|{include_subfolders}|{folders_only}|{show_hidden}",
+            query.trim().to_lowercase()
+        )
+    }
+
+    pub fn workspace_search_pending(&self, key: &str) -> bool {
+        self.search_pending.borrow().contains(key)
+    }
+
+    pub fn begin_workspace_search(&mut self, key: &str) -> bool {
+        let mut pending = self.search_pending.borrow_mut();
+        if pending.contains(key) {
+            return false;
+        }
+        pending.insert(key.to_owned());
+        true
+    }
+
+    pub fn finish_workspace_search(&mut self, path: &str, key: &str, results: Vec<MockEntry>) {
+        self.search_pending.borrow_mut().remove(key);
+        self.search_cache
+            .borrow_mut()
+            .insert(path.to_owned(), (key.to_owned(), results));
+    }
+
+    /// 渲染路径使用的只读条目视图：目录与递归搜索均来自异步缓存，不阻塞 UI。
+    pub fn visible_entries_for_display(
+        &self,
+        path: &str,
+        query: &str,
+        include_subfolders: bool,
+    ) -> Vec<MockEntry> {
+        let prefs = self.prefs_for(path);
+        let q = query.trim().to_lowercase();
+        if !q.is_empty() && include_subfolders && std::path::Path::new(path).is_dir() {
+            let key = Self::workspace_search_key(
+                path,
+                query,
+                include_subfolders,
+                self.search_folders_only,
+                self.show_hidden,
+            );
+            if let Some((cached_key, results)) = self.search_cache.borrow().get(path) {
+                if cached_key == &key {
+                    return results.clone();
+                }
+            }
+            return Vec::new();
+        }
+        let base = self.cached_entries_for_display(path).unwrap_or_default();
+        let mut out: Vec<MockEntry> = base
+            .into_iter()
+            .filter(|entry| {
+                if !self.show_hidden && entry.hidden {
+                    return false;
+                }
+                if self.search_folders_only && !entry.is_dir {
+                    return false;
+                }
+                q.is_empty() || entry.name.to_lowercase().contains(&q)
+            })
+            .collect();
+        Self::sort_workspace_entries(&mut out, &prefs);
+        out
+    }
+
+    pub fn sort_workspace_entries(entries: &mut [MockEntry], prefs: &FolderPrefs) {
+        entries.sort_by(|a, b| {
+            let dir_ord = b.is_dir.cmp(&a.is_dir);
+            if dir_ord != std::cmp::Ordering::Equal {
+                return dir_ord;
+            }
+            let ord = match prefs.sort_field {
+                SortField::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SortField::Modified => a.modified_rank.cmp(&b.modified_rank),
+                SortField::Kind => a.kind_label.cmp(&b.kind_label),
+                SortField::Size => a.size_bytes.cmp(&b.size_bytes),
+            };
+            match prefs.sort_dir {
+                SortDir::Asc => ord,
+                SortDir::Desc => ord.reverse(),
+            }
+        });
+    }
+
+    pub fn hidden_count_for_display(&self, path: &str) -> usize {
+        self.cached_entries_for_display(path)
+            .map(|entries| entries.iter().filter(|e| e.hidden).count())
+            .unwrap_or(0)
+    }
+
+    pub fn focused_workspace_path(&self) -> String {
+        if self.dual_pane_enabled && self.focused_secondary {
+            self.secondary_path.clone()
+        } else {
+            self.active_tab().path.clone()
+        }
+    }
+
+    pub fn workspace_selected_name(&self) -> Option<String> {
+        if self.dual_pane_enabled && self.focused_secondary {
+            self.secondary_selected.clone()
+        } else {
+            self.active_tab().selected.clone()
+        }
+    }
+
+    pub fn set_workspace_selected(&mut self, name: Option<String>) {
+        if self.dual_pane_enabled && self.focused_secondary {
+            self.secondary_selected = name;
+        } else {
+            self.active_tab_mut().selected = name;
+        }
+    }
+
+    fn navigate_secondary(&mut self, target: String) {
+        if self.secondary_path == target {
+            return;
+        }
+        self.secondary_history
+            .truncate(self.secondary_history_idx + 1);
+        self.secondary_history.push(target.clone());
+        self.secondary_history_idx = self.secondary_history.len() - 1;
+        self.secondary_path = target;
+        self.secondary_selected = None;
+    }
+
+    pub fn workspace_can_back(&self, secondary: bool) -> bool {
+        if secondary {
+            self.secondary_history_idx > 0
+        } else {
+            self.active_tab().can_back()
+        }
+    }
+
+    pub fn workspace_can_forward(&self, secondary: bool) -> bool {
+        if secondary {
+            self.secondary_history_idx + 1 < self.secondary_history.len()
+        } else {
+            self.active_tab().can_forward()
+        }
+    }
+
+    pub fn workspace_go_back(&mut self, secondary: bool) -> bool {
+        if secondary {
+            if self.secondary_history_idx == 0 {
+                return false;
+            }
+            self.secondary_history_idx -= 1;
+            self.secondary_path = self.secondary_history[self.secondary_history_idx].clone();
+            self.secondary_selected = None;
+            self.search_query.clear();
+            true
+        } else {
+            let moved = self.active_tab_mut().go_back();
+            if moved {
+                self.search_query.clear();
+            }
+            moved
+        }
+    }
+
+    pub fn workspace_go_forward(&mut self, secondary: bool) -> bool {
+        if secondary {
+            if self.secondary_history_idx + 1 >= self.secondary_history.len() {
+                return false;
+            }
+            self.secondary_history_idx += 1;
+            self.secondary_path = self.secondary_history[self.secondary_history_idx].clone();
+            self.secondary_selected = None;
+            self.search_query.clear();
+            true
+        } else {
+            let moved = self.active_tab_mut().go_forward();
+            if moved {
+                self.search_query.clear();
+            }
+            moved
+        }
+    }
+
+    pub fn workspace_go_up(&mut self, secondary: bool) -> bool {
+        if secondary {
+            if let Some(parent) = parent_of(&self.secondary_path) {
+                self.navigate_secondary(parent);
+                self.search_query.clear();
+                return true;
+            }
+            false
+        } else {
+            let moved = self.active_tab_mut().go_up();
+            if moved {
+                self.search_query.clear();
+            }
+            moved
+        }
+    }
+
     pub fn visible_entries_for(&self, path: &str) -> Vec<MockEntry> {
         let prefs = self.prefs_for(path);
         let q = self.search_query.value.trim().to_lowercase();
@@ -947,7 +1213,8 @@ impl FmState {
             let tab = self.active_tab();
             (&tab.path, tab.selected.as_deref()?)
         };
-        self.cached_real_entries(path)
+        self.cached_entries_for_display(path)
+            .or_else(|| self.cached_real_entries(path))
             .unwrap_or_default()
             .into_iter()
             .find(|e| e.name == sel)

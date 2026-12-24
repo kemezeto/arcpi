@@ -56,6 +56,9 @@ pub struct FolderPrefs {
     pub show_modified_col: bool,
     pub show_kind_col: bool,
     pub show_size_col: bool,
+    pub modified_col_w: f32,
+    pub kind_col_w: f32,
+    pub size_col_w: f32,
 }
 impl Default for FolderPrefs {
     fn default() -> Self {
@@ -67,8 +70,19 @@ impl Default for FolderPrefs {
             show_modified_col: true,
             show_kind_col: true,
             show_size_col: true,
+            modified_col_w: 140.0,
+            kind_col_w: 130.0,
+            size_col_w: 88.0,
         }
     }
+}
+
+/// 工作区目录的异步加载/错误/截断状态。
+#[derive(Debug, Clone, Default)]
+pub struct DirUiState {
+    pub loading: bool,
+    pub error: Option<String>,
+    pub truncated: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TabStripPlace {
@@ -240,13 +254,11 @@ pub struct ModelPreset {
     pub quality: u8,
     pub cost: u8,
 }
-
 pub const AGENT_TABS: [(&str, &str); 3] = [
     ("Claude", "Claude Code"),
     ("Codex", "Codex CLI"),
     ("Pi", "Pi Agent"),
 ];
-
 pub const MODEL_PRESETS: [ModelPreset; 7] = [
     ModelPreset {
         agent: "Claude",
@@ -305,7 +317,6 @@ pub const MODEL_PRESETS: [ModelPreset; 7] = [
         cost: 4,
     },
 ];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TraceKind {
     Thought,
@@ -478,7 +489,6 @@ pub enum LivePhase {
     /// 正在流式输出正文回复
     Replying,
 }
-
 impl LivePhase {
     pub fn label(self) -> &'static str {
         match self {
@@ -568,7 +578,6 @@ pub struct SessionTelemetry {
     pub recent_requests: Vec<arcpi_contract::RequestMetric>,
     pub requests_drawer_open: bool,
 }
-
 impl SessionTelemetry {
     /// 用本地 `.jsonl` 会话日志回填历史计量与请求明细（保留已有的实时 `speed_readings`）。
     pub fn hydrate_from_transcript(&mut self, src: &arcpi_contract::TranscriptTelemetry) {
@@ -726,7 +735,6 @@ pub struct SessionLaunchSnapshot {
     pub ultracode: Option<bool>,
     pub fork_session: bool,
 }
-
 impl ChatThread {
     pub fn touch_view(&mut self) {
         self.view_revision = self.view_revision.wrapping_add(1);
@@ -1183,7 +1191,6 @@ impl ChatThread {
         }
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct NewChatDraft {
     pub input: TextFieldState,
@@ -1203,7 +1210,6 @@ pub struct NewChatDraft {
     pub fast_mode: bool,
     pub ultracode: bool,
 }
-
 impl Default for NewChatDraft {
     fn default() -> Self {
         Self {
@@ -1224,7 +1230,6 @@ impl Default for NewChatDraft {
         }
     }
 }
-
 impl NewChatDraft {
     pub fn model_button_label(&self) -> String {
         if self.model_name == "default" {
@@ -1245,7 +1250,6 @@ impl NewChatDraft {
             .unwrap_or("CLI 实时模型")
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct PaneTab {
     pub id: u64,
@@ -1258,7 +1262,6 @@ pub struct PaneTab {
     /// 对话线程键：真实 Claude 会话使用 `SessionId` 字符串避免同名标题碰撞；Mock/文件标签回退 `path`。
     pub thread_key: Option<String>,
 }
-
 impl PaneTab {
     pub fn new(id: u64, path: impl Into<String>) -> Self {
         let p = path.into();
@@ -1407,7 +1410,6 @@ impl PaneTab {
         false
     }
 }
-
 pub fn parent_of(path: &str) -> Option<String> {
     let trimmed = path.trim_end_matches('\\');
     if !trimmed.contains('\\') {
@@ -1420,7 +1422,6 @@ pub fn parent_of(path: &str) -> Option<String> {
         Some(parent.to_owned())
     }
 }
-
 #[derive(Debug, Clone)]
 pub enum UndoAction {
     RestoreArchivedProject {
@@ -1438,7 +1439,6 @@ pub enum UndoAction {
         session: ProjectSession,
     },
 }
-
 #[derive(Debug, Clone)]
 pub struct OperationLog {
     pub id: u64,
@@ -1446,13 +1446,11 @@ pub struct OperationLog {
     pub detail: String,
     pub timestamp: String,
 }
-
 #[derive(Debug, Clone)]
 pub struct ToastNotice {
     pub message: String,
     pub can_undo: bool,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteTarget {
     Navigate(String),
@@ -1460,20 +1458,17 @@ pub enum PaletteTarget {
     OpenSession { project_id: u64, session_id: u64 },
     NewChatInProject { project_id: u64 },
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaletteCandidate {
     pub label: String,
     pub hint: &'static str,
     pub target: PaletteTarget,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostKind {
     ThisPc,
     Wsl,
 }
-
 impl HostKind {
     /// 根据项目根路径推断宿主类型：本机 WSL UNC 路径归入 `Wsl`，其余归入 `ThisPc`。
     pub fn for_project_path(path: &str) -> Self {
@@ -1498,7 +1493,6 @@ impl HostKind {
         }
     }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProjectSortMode {
     Recent,
@@ -1909,6 +1903,8 @@ pub struct FmState {
     pub maximized_pane: Option<u64>,
     pub dual_pane_enabled: bool,
     pub secondary_path: String,
+    pub secondary_history: Vec<String>,
+    pub secondary_history_idx: usize,
     pub secondary_selected: Option<String>,
     pub focused_secondary: bool,
     pub aux_panel: AuxiliaryPanel,
@@ -1944,6 +1940,9 @@ pub struct FmState {
     /// 分屏/会话切换时按会话线程键保存的输入草稿。
     pub chat_drafts: HashMap<String, TextFieldState>,
     dir_cache: Rc<RefCell<HashMap<String, CachedDir>>>,
+    pub dir_ui: RefCell<HashMap<String, DirUiState>>,
+    pub search_cache: RefCell<HashMap<String, (String, Vec<MockEntry>)>>,
+    pub search_pending: RefCell<HashSet<String>>,
     pub new_folder_counter: usize,
     /// 从 SQLite `agent_profiles` 恢复的真实 Agent 模板。
     pub profiles: Vec<AgentProfileRecord>,

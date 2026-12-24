@@ -8,6 +8,7 @@ pub mod background_dock;
 pub mod chat_export;
 pub mod chat_text;
 pub mod chat_window;
+pub mod code_architecture;
 pub mod composer_extras;
 pub mod decision_card;
 pub mod file_changes_view;
@@ -40,6 +41,8 @@ pub mod trace_util;
 pub mod trace_view;
 pub mod ui_store;
 pub mod usage_dashboard;
+pub mod workspace_architecture;
+pub mod workspace_places;
 pub mod wsl_browser_ui;
 
 pub use icons::{

@@ -9,6 +9,7 @@ pub enum ViewMode {
     Grid,
     Columns,
     Tiles,
+    Architecture,
 }
 
 impl ViewMode {
@@ -19,6 +20,7 @@ impl ViewMode {
             Self::Grid => "网格",
             Self::Columns => "分栏",
             Self::Tiles => "平铺",
+            Self::Architecture => "架构",
         }
     }
 }
@@ -321,6 +323,14 @@ impl RightPanelState {
 /// 只读扫描指定本地目录（文件夹在前、名称不区分大小写排序，最多返回 250 项防卡顿），
 /// 第二个返回值表示目录项数超过上限而被截断。
 pub fn read_local_dir_limited(dir: &std::path::Path) -> Result<(Vec<LocalDirEntry>, bool), String> {
+    read_local_dir_with_limit(dir, 250)
+}
+
+/// 按指定上限只读扫描本地目录。
+pub fn read_local_dir_with_limit(
+    dir: &std::path::Path,
+    max_entries: usize,
+) -> Result<(Vec<LocalDirEntry>, bool), String> {
     if !dir.exists() {
         return Err(format!("目录不存在：{}", dir.display()));
     }
@@ -356,8 +366,9 @@ pub fn read_local_dir_limited(dir: &std::path::Path) -> Result<(Vec<LocalDirEntr
             .cmp(&a.is_dir)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    let truncated = items.len() > 250;
-    items.truncate(250);
+    let max_entries = max_entries.max(1);
+    let truncated = items.len() > max_entries;
+    items.truncate(max_entries);
     Ok((items, truncated))
 }
 
@@ -394,6 +405,37 @@ pub fn visible_right_panel_entries(tab: &RightPanelTab) -> Vec<LocalDirEntry> {
         field_order.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     entries
+}
+
+/// 将目录路径拆为可点击面包屑 `(完整路径, 展示标签)`。
+pub fn path_crumbs(path: &str) -> Vec<(String, String)> {
+    use std::path::{Component, Path, PathBuf};
+    let p = Path::new(path);
+    let mut acc = PathBuf::new();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for comp in p.components() {
+        acc.push(comp.as_os_str());
+        let label = match comp {
+            Component::Prefix(prefix) => prefix.as_os_str().to_string_lossy().into_owned(),
+            Component::RootDir => std::path::MAIN_SEPARATOR.to_string(),
+            Component::CurDir => ".".to_owned(),
+            Component::ParentDir => "..".to_owned(),
+            Component::Normal(part) => part.to_string_lossy().into_owned(),
+        };
+        if matches!(comp, Component::RootDir) {
+            if let Some(last) = out.last_mut() {
+                if last.1.ends_with(':') {
+                    last.0 = acc.to_string_lossy().into_owned();
+                    continue;
+                }
+            }
+        }
+        out.push((acc.to_string_lossy().into_owned(), label));
+    }
+    if out.is_empty() {
+        out.push((path.to_owned(), path.to_owned()));
+    }
+    out
 }
 
 pub fn format_file_size(bytes: u64) -> String {
@@ -563,52 +605,61 @@ pub fn read_text_preview(path: &str, max_bytes: usize) -> Option<String> {
     Some(text)
 }
 
+/// 读取真实本地目录并转换为工作区展示条目（目录不存在/不可读时返回错误）。返回 `(条目, 是否截断)`。
+pub(crate) fn real_entries_for_path_limited(path: &str) -> Result<(Vec<MockEntry>, bool), String> {
+    let dir = std::path::Path::new(path);
+    if !dir.exists() {
+        return Err("目录不存在或已被移除".to_owned());
+    }
+    if !dir.is_dir() {
+        return Err("目标不是目录".to_owned());
+    }
+    let (local_entries, truncated) = read_local_dir_with_limit(dir, 1000)?;
+    let entries = local_entries
+        .into_iter()
+        .map(|local| {
+            let entry_path = std::path::Path::new(&local.path);
+            let meta = std::fs::metadata(entry_path).ok();
+            let (modified, modified_rank) =
+                format_modified_label(meta.as_ref().and_then(|m| m.modified().ok()));
+            let hidden = local.name.starts_with('.') || windows_hidden(meta.as_ref());
+            let kind_label = if local.is_dir {
+                "文件夹".to_owned()
+            } else {
+                entry_path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(|ext| format!("{} 文件", ext.to_ascii_uppercase()))
+                    .unwrap_or_else(|| "文件".to_owned())
+            };
+            let size_label = format_file_size(local.size_bytes);
+            let summary = if local.is_dir {
+                format!("文件夹 · {}", local.path)
+            } else {
+                format!("{} · {}", size_label, local.path)
+            };
+            MockEntry {
+                name: local.name,
+                is_dir: local.is_dir,
+                modified,
+                modified_rank,
+                kind_label,
+                size_bytes: local.size_bytes,
+                size_label,
+                hidden,
+                parent_path: path.to_owned(),
+                summary,
+            }
+        })
+        .collect();
+    Ok((entries, truncated))
+}
+
 /// 读取真实本地目录并转换为工作区展示条目（目录不存在/不可读时返回 None）。
 pub(crate) fn real_entries_for_path(path: &str) -> Option<Vec<MockEntry>> {
-    let dir = std::path::Path::new(path);
-    if !dir.is_dir() {
-        return None;
-    }
-    let local_entries = read_local_dir(dir).ok()?;
-    Some(
-        local_entries
-            .into_iter()
-            .map(|local| {
-                let entry_path = std::path::Path::new(&local.path);
-                let meta = std::fs::metadata(entry_path).ok();
-                let (modified, modified_rank) =
-                    format_modified_label(meta.as_ref().and_then(|m| m.modified().ok()));
-                let hidden = local.name.starts_with('.') || windows_hidden(meta.as_ref());
-                let kind_label = if local.is_dir {
-                    "文件夹".to_owned()
-                } else {
-                    entry_path
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .map(|ext| format!("{} 文件", ext.to_ascii_uppercase()))
-                        .unwrap_or_else(|| "文件".to_owned())
-                };
-                let size_label = format_file_size(local.size_bytes);
-                let summary = if local.is_dir {
-                    format!("文件夹 · {}", local.path)
-                } else {
-                    format!("{} · {}", size_label, local.path)
-                };
-                MockEntry {
-                    name: local.name,
-                    is_dir: local.is_dir,
-                    modified,
-                    modified_rank,
-                    kind_label,
-                    size_bytes: local.size_bytes,
-                    size_label,
-                    hidden,
-                    parent_path: path.to_owned(),
-                    summary,
-                }
-            })
-            .collect(),
-    )
+    real_entries_for_path_limited(path)
+        .ok()
+        .map(|(entries, _)| entries)
 }
 
 /// 为右侧文件面板中的任意本地文件构建快速预览条目（仅用于只读预览）。

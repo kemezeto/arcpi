@@ -97,18 +97,31 @@ impl ArcPiShell {
             )
             .child(pill)
     }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_status_bar(
         &self,
         visible_count: usize,
         hidden_count: usize,
+        selected_label: Option<&str>,
+        truncated: bool,
+        search_active: bool,
         palette: FmPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let hidden_text = if hidden_count > 0 && !self.fm.show_hidden {
-            format!("{visible_count} 个项目 · 另有 {hidden_count} 个隐藏项 (Ctrl+H 显示)")
+        let mut hidden_text = if search_active {
+            format!("匹配 {visible_count} 项")
         } else {
             format!("{visible_count} 个项目")
         };
+        if hidden_count > 0 && !self.fm.show_hidden {
+            hidden_text.push_str(&format!(" · 另有 {hidden_count} 个隐藏项 (Ctrl+H 显示)"));
+        }
+        if truncated {
+            hidden_text.push_str(" · 仅显示前 1000 项，可搜索缩小范围");
+        }
+        if let Some(selected) = selected_label {
+            hidden_text.push_str(&format!(" · 已选：{selected}"));
+        }
 
         div()
             .h(px(28.0))

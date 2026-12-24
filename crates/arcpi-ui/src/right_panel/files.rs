@@ -1,37 +1,8 @@
 use super::*;
 use crate::components::menu_row;
-use crate::fm_files::{preview_entry_for_path, visible_right_panel_entries, FileSortField};
-
-/// 将目录路径拆为可点击面包屑 `(完整路径, 展示标签)`。
-pub(super) fn path_crumbs(path: &str) -> Vec<(String, String)> {
-    use std::path::{Component, Path, PathBuf};
-    let p = Path::new(path);
-    let mut acc = PathBuf::new();
-    let mut out: Vec<(String, String)> = Vec::new();
-    for comp in p.components() {
-        acc.push(comp.as_os_str());
-        let label = match comp {
-            Component::Prefix(prefix) => prefix.as_os_str().to_string_lossy().into_owned(),
-            Component::RootDir => std::path::MAIN_SEPARATOR.to_string(),
-            Component::CurDir => ".".to_owned(),
-            Component::ParentDir => "..".to_owned(),
-            Component::Normal(part) => part.to_string_lossy().into_owned(),
-        };
-        if matches!(comp, Component::RootDir) {
-            if let Some(last) = out.last_mut() {
-                if last.1.ends_with(':') {
-                    last.0 = acc.to_string_lossy().into_owned();
-                    continue;
-                }
-            }
-        }
-        out.push((acc.to_string_lossy().into_owned(), label));
-    }
-    if out.is_empty() {
-        out.push((path.to_owned(), path.to_owned()));
-    }
-    out
-}
+use crate::fm_files::{
+    path_crumbs, preview_entry_for_path, visible_right_panel_entries, FileSortField,
+};
 
 impl ArcPiShell {
     /// 打开右侧文件面板的只读快速预览（文本/图片复用全局 QuickPreview 浮层）。
@@ -1187,7 +1158,7 @@ pub fn render_right_panel_file_menu(
 
 #[cfg(test)]
 mod tests {
-    use super::path_crumbs;
+    use crate::fm_files::path_crumbs;
 
     #[test]
     fn path_crumbs_build_cumulative_paths() {

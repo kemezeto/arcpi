@@ -1151,33 +1151,90 @@ impl ArcPiShell {
                     }),
                 )
                 .into_any_element(),
-            FmOverlay::ViewMenu => menu_surface(216.0, &palette)
-                .children(
-                    [
-                        (ViewMode::Details, LucideIcon::List),
-                        (ViewMode::Compact, LucideIcon::TextAlignJustify),
-                        (ViewMode::Grid, LucideIcon::LayoutGrid),
-                        (ViewMode::Columns, LucideIcon::Columns3),
-                        (ViewMode::Tiles, LucideIcon::LayoutList),
-                    ]
-                    .into_iter()
-                    .map(|(m, glyph)| {
-                        menu_row(
-                            format!("vm-{}", m.label()),
-                            m.label(),
-                            Some(glyph),
-                            prefs.view == m,
-                            None,
-                            &palette,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_view(m, cx);
-                            this.fm.overlay = None;
-                            cx.notify();
-                        }))
-                    }),
-                )
-                .into_any_element(),
+            FmOverlay::ViewMenu => {
+                let path_for_cols = cur_path.clone();
+                let col_toggle = |id: &'static str,
+                                  label: &'static str,
+                                  checked: bool,
+                                  which: u8,
+                                  cx: &mut Context<ArcPiShell>| {
+                    let path = path_for_cols.clone();
+                    menu_row(
+                        id,
+                        label,
+                        Some(if checked {
+                            LucideIcon::SquareCheck
+                        } else {
+                            LucideIcon::Square
+                        }),
+                        checked,
+                        None,
+                        &palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let prefs = this.fm.prefs_mut(&path);
+                        match which {
+                            0 => prefs.show_modified_col = !prefs.show_modified_col,
+                            1 => prefs.show_kind_col = !prefs.show_kind_col,
+                            _ => prefs.show_size_col = !prefs.show_size_col,
+                        }
+                        this.fm.overlay = None;
+                        cx.notify();
+                    }))
+                    .into_any_element()
+                };
+                menu_surface(216.0, &palette)
+                    .children(
+                        [
+                            (ViewMode::Details, LucideIcon::List),
+                            (ViewMode::Compact, LucideIcon::TextAlignJustify),
+                            (ViewMode::Grid, LucideIcon::LayoutGrid),
+                            (ViewMode::Columns, LucideIcon::Columns3),
+                            (ViewMode::Tiles, LucideIcon::LayoutList),
+                            (ViewMode::Architecture, LucideIcon::WorkflowGraph),
+                        ]
+                        .into_iter()
+                        .map(|(m, glyph)| {
+                            menu_row(
+                                format!("vm-{}", m.label()),
+                                m.label(),
+                                Some(glyph),
+                                prefs.view == m,
+                                None,
+                                &palette,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_view(m, cx);
+                                this.fm.overlay = None;
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                        }),
+                    )
+                    .child(div().h(px(1.0)).mx(px(S_6)).my(px(S_4)).bg(palette.line()))
+                    .child(col_toggle(
+                        "vm-col-modified",
+                        "显示修改日期列",
+                        prefs.show_modified_col,
+                        0,
+                        cx,
+                    ))
+                    .child(col_toggle(
+                        "vm-col-kind",
+                        "显示类型列",
+                        prefs.show_kind_col,
+                        1,
+                        cx,
+                    ))
+                    .child(col_toggle(
+                        "vm-col-size",
+                        "显示大小列",
+                        prefs.show_size_col,
+                        2,
+                        cx,
+                    ))
+                    .into_any_element()
+            }
             FmOverlay::SearchOptions => menu_surface(256.0, &palette)
                 .child(
                     div()
@@ -1551,7 +1608,7 @@ impl ArcPiShell {
             FmOverlay::ProjectMenu { .. } => Some((208.0, 264.0)),
             FmOverlay::SessionMenu { .. } => Some((196.0, 168.0)),
             FmOverlay::SortMenu => Some((216.0, 132.0)),
-            FmOverlay::ViewMenu => Some((216.0, 162.0)),
+            FmOverlay::ViewMenu => Some((216.0, 296.0)),
             FmOverlay::LayoutMenu => Some((204.0, 128.0)),
             FmOverlay::NewChatAttachMenu => Some((356.0, 224.0)),
             FmOverlay::PathMentionMenu { entries, .. } => {

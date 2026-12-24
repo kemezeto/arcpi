@@ -266,9 +266,166 @@ impl ArcPiShell {
             }
         }
 
+        if self.workspace_file_list_active()
+            && self.fm.overlay.is_none()
+            && self.active_text_field().is_none()
+            && !self.fm.settings_open
+        {
+            let is_secondary = self.fm.dual_pane_enabled && self.fm.focused_secondary;
+            let path = self.fm.focused_workspace_path();
+            let is_place = matches!(path.as_str(), "主页" | "此电脑" | "WSL" | "bot");
+            if !is_place {
+                let query = self.fm.search_query.value.clone();
+                let entries = self.fm.visible_entries_for_display(
+                    &path,
+                    &query,
+                    self.fm.search_include_subfolders,
+                );
+                let prefs = self.fm.prefs_for(&path);
+                let selected = self.fm.workspace_selected_name();
+                let cur_idx = selected
+                    .as_deref()
+                    .and_then(|name| entries.iter().position(|e| e.name == name));
+                let page = 10usize;
+                let grid_cols = || -> usize {
+                    let pane = if is_secondary { 1 } else { 0 };
+                    let width = self.fm_width_for(pane);
+                    let (tile, gap) = match prefs.view {
+                        ViewMode::Grid => (116.0, 8.0),
+                        ViewMode::Tiles => (232.0, 8.0),
+                        _ => return 1,
+                    };
+                    let inner = (width - LIST_INSET * 2.0).max(tile);
+                    (((inner + gap) / (tile + gap)).floor() as usize).max(1)
+                };
+                let mut next_idx: Option<usize> = None;
+                match key {
+                    "up" if !ctrl && !alt && !entries.is_empty() => {
+                        if prefs.view == ViewMode::Grid || prefs.view == ViewMode::Tiles {
+                            let cols = grid_cols();
+                            next_idx = Some(match cur_idx {
+                                Some(i) if i >= cols => i - cols,
+                                Some(i) => i,
+                                None => 0,
+                            });
+                        } else {
+                            next_idx = Some(match cur_idx {
+                                Some(i) => i.saturating_sub(1),
+                                None => entries.len() - 1,
+                            });
+                        }
+                    }
+                    "down" if !ctrl && !alt && !entries.is_empty() => {
+                        if prefs.view == ViewMode::Grid || prefs.view == ViewMode::Tiles {
+                            let cols = grid_cols();
+                            next_idx = Some(match cur_idx {
+                                Some(i) => (i + cols).min(entries.len() - 1),
+                                None => 0,
+                            });
+                        } else {
+                            next_idx = Some(match cur_idx {
+                                Some(i) => (i + 1).min(entries.len() - 1),
+                                None => 0,
+                            });
+                        }
+                    }
+                    "left" if !ctrl && !alt && !entries.is_empty() => {
+                        if matches!(prefs.view, ViewMode::Grid | ViewMode::Tiles) {
+                            if let Some(i) = cur_idx {
+                                if i > 0 {
+                                    next_idx = Some(i - 1);
+                                }
+                            }
+                        }
+                    }
+                    "right" if !ctrl && !alt && !entries.is_empty() => {
+                        if matches!(prefs.view, ViewMode::Grid | ViewMode::Tiles) {
+                            let next = match cur_idx {
+                                Some(i) => (i + 1).min(entries.len() - 1),
+                                None => 0,
+                            };
+                            next_idx = Some(next);
+                        }
+                    }
+                    "home" if !ctrl && !alt && !entries.is_empty() => {
+                        next_idx = Some(0);
+                    }
+                    "end" if !ctrl && !alt && !entries.is_empty() => {
+                        next_idx = Some(entries.len() - 1);
+                    }
+                    "pageup" if !ctrl && !alt && !entries.is_empty() => {
+                        next_idx = Some(match cur_idx {
+                            Some(i) => i.saturating_sub(page),
+                            None => 0,
+                        });
+                    }
+                    "pagedown" if !ctrl && !alt && !entries.is_empty() => {
+                        next_idx = Some(match cur_idx {
+                            Some(i) => (i + page).min(entries.len() - 1),
+                            None => 0,
+                        });
+                    }
+                    "enter" if !ctrl && !alt => {
+                        if let Some(entry) = self.fm.selected_entry() {
+                            self.open_entry(entry, cx);
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    "backspace" if !ctrl && !alt => {
+                        if self.fm.workspace_go_up(is_secondary) {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    "left" if alt && !ctrl && !shift => {
+                        if self.fm.workspace_go_up(is_secondary) {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    "right" if alt && !ctrl && !shift => {
+                        if self.fm.workspace_go_forward(is_secondary) {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    "c" if ctrl && !alt && !shift => {
+                        if let Some(entry) = self.fm.selected_entry() {
+                            let path = entry.full_path();
+                            self.copy_path_to_clipboard(path, cx);
+                        }
+                        return;
+                    }
+                    "escape" if !ctrl && !alt => {
+                        self.fm.focused_secondary = is_secondary;
+                        self.fm.set_workspace_selected(None);
+                        cx.notify();
+                        return;
+                    }
+                    _ => {}
+                }
+                if let Some(idx) = next_idx {
+                    let name = entries[idx].name.clone();
+                    self.fm.focused_secondary = is_secondary;
+                    self.fm.set_workspace_selected(Some(name));
+                    self.scroll_workspace_selection_into_view(
+                        is_secondary,
+                        &path,
+                        &prefs,
+                        idx,
+                        entries.len(),
+                    );
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
         if !self.fm.sidebar_collapsed
             && self.fm.overlay.is_none()
             && !self.right_panel_list_focused()
+            && !self.workspace_file_list_active()
             && !self.fm.chat_reply_focused
             && !self.fm.new_chat.focused
             && !self.fm.settings_open
@@ -934,10 +1091,23 @@ impl ArcPiShell {
         }
 
         if self.fm.search_focused {
-            if key == "enter" {
+            if key == "escape" {
+                self.fm.search_focused = false;
+                self.fm.search_query.clear();
+            } else if key == "enter" {
                 self.fm.search_focused = false;
             } else {
                 Self::handle_text_key(&mut self.fm.search_query, key, shift, ctrl, alt, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.ops_filter_focused {
+            if key == "escape" || key == "enter" {
+                self.ops_filter_focused = false;
+            } else {
+                Self::handle_text_key(&mut self.ops_filter, key, shift, ctrl, alt, window, cx);
             }
             cx.notify();
             return;

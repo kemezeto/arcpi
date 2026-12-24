@@ -746,6 +746,11 @@ impl ArcPiShell {
                 self.fm.dual_pane_enabled = !self.fm.dual_pane_enabled;
                 if !self.fm.dual_pane_enabled {
                     self.fm.focused_secondary = false;
+                } else if !std::path::Path::new(&self.fm.secondary_path).is_dir() {
+                    let active = self.fm.active_tab().path.clone();
+                    self.fm.secondary_path = active.clone();
+                    self.fm.secondary_history = vec![active];
+                    self.fm.secondary_history_idx = 0;
                 }
             }
             PaletteTarget::Command("toggle_preview") => {
