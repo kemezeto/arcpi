@@ -484,7 +484,11 @@ fn render_page_header(
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.fm.settings.reset_category(cat);
-                cx.notify();
+                if cat == SettingsCategory::Remote {
+                    this.remote_apply_preferences(cx);
+                } else {
+                    cx.notify();
+                }
             })),
         )
 }
@@ -707,6 +711,7 @@ fn render_category_body(
                                     this.fm.settings.confirm_reset_all = false;
                                     this.fm.settings.reset_all();
                                     this.sync_platform_settings();
+                                    this.remote_apply_preferences(cx);
                                     this.fm.toast = Some(crate::fm_state::ToastNotice {
                                         message: "已将全部已接入设置恢复为默认值".to_owned(),
                                         can_undo: false,
@@ -1300,7 +1305,7 @@ fn render_category_body(
             palette,
         )
         .into_any_element(),
-        SettingsCategory::Remote => crate::settings_wsl_ui::render_wsl_settings(fm, palette, cx),
+        SettingsCategory::Remote => crate::settings_remote_ui::render_remote_settings(fm, palette, cx),
         SettingsCategory::Agents => div()
             .flex()
             .flex_col()

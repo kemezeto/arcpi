@@ -316,7 +316,11 @@ impl SettingsState {
                 self.ext.notify_on_error = def.ext.notify_on_error;
             }
             SettingsCategory::Browser => self.browser_open_external = def.browser_open_external,
-            SettingsCategory::Remote => self.remote_wsl_auto_detect = def.remote_wsl_auto_detect,
+            SettingsCategory::Remote => {
+                self.remote_wsl_auto_detect = def.remote_wsl_auto_detect;
+                self.remote_enabled = def.remote_enabled;
+                self.remote_allow_lan = def.remote_allow_lan;
+            }
             SettingsCategory::Memory => {
                 self.remember_memory_across_sessions = def.remember_memory_across_sessions;
             }
@@ -343,6 +347,8 @@ impl SettingsState {
         self.notify_on_complete = def.notify_on_complete;
         self.browser_open_external = def.browser_open_external;
         self.remote_wsl_auto_detect = def.remote_wsl_auto_detect;
+        self.remote_enabled = def.remote_enabled;
+        self.remote_allow_lan = def.remote_allow_lan;
         self.remember_memory_across_sessions = def.remember_memory_across_sessions;
         self.auto_check_updates = def.auto_check_updates;
         self.reduce_motion = def.reduce_motion;

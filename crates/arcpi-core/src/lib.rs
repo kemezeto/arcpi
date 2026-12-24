@@ -10,8 +10,8 @@ pub use command_safety::{
 pub use db::migrator::{apply_migrations, recover_orphans, RecoverySummary};
 pub use db::open_database;
 pub use models::{
-    AgentProfileRecord, ApprovalRecord, LayoutStateRecord, MessageRecord, SessionRecord,
-    SpaceRecord, ThemeMode, ToolCallRecord,
+    AgentProfileRecord, ApprovalRecord, LayoutStateRecord, MessageRecord, PairedDeviceRecord,
+    RemoteIdentityRecord, SessionRecord, SpaceRecord, ThemeMode, ToolCallRecord,
 };
 pub use services::git_service::{
     checkout_or_create_branch, create_worktree, detect_git_repo, file_diff, list_worktrees,

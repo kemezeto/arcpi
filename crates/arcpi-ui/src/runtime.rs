@@ -171,10 +171,42 @@ pub trait SessionRuntime: Send {
     }
 }
 
+/// 把 UI 的 `SessionRuntime` 适配为宿主编排（`arcpi_host::AgentRuntime`）所需的最小接口。
+pub struct AgentRuntimeAdapter<'a> {
+    runtime: &'a mut dyn SessionRuntime,
+}
+
+impl<'a> AgentRuntimeAdapter<'a> {
+    pub fn new(runtime: &'a mut dyn SessionRuntime) -> Self {
+        Self { runtime }
+    }
+}
+
+impl arcpi_host::AgentRuntime for AgentRuntimeAdapter<'_> {
+    fn ensure_started(&mut self, kind: AgentKind, start_cmd: &AgentCommand) -> AppResult<()> {
+        self.runtime.ensure_started(kind, start_cmd)
+    }
+
+    fn send_command(&mut self, session_id: &SessionId, cmd: AgentCommand) -> AppResult<()> {
+        self.runtime.send_command(session_id, cmd)
+    }
+
+    fn drain_events(&mut self) -> Vec<AgentEventEnvelope> {
+        self.runtime.drain_events()
+    }
+
+    fn stop_session(&mut self, session_id: &SessionId) {
+        self.runtime.stop_session(session_id);
+    }
+
+    fn session_is_running(&mut self, session_id: &SessionId) -> bool {
+        self.runtime.session_is_running(session_id)
+    }
+}
+
 /// 测试/离线占位运行时。
 #[derive(Default)]
 pub struct NoopRuntime;
-
 impl SessionRuntime for NoopRuntime {
     fn ensure_started(&mut self, _kind: AgentKind, _start_cmd: &AgentCommand) -> AppResult<()> {
         Ok(())

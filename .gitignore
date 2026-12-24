@@ -31,3 +31,9 @@ Kettu-main/
 # Installer build artifacts
 /dist/
 /installer/runtime/
+
+# Android Gradle (ADR-019)
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties
+/android/**/build/

@@ -1,0 +1,12 @@
+[package]
+name = "arcpi-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+arcpi-contract = { workspace = true }
+arcpi-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }

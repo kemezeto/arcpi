@@ -7,8 +7,10 @@ license.workspace = true
 [dependencies]
 arcpi-contract = { workspace = true }
 arcpi-core = { workspace = true }
+arcpi-host = { workspace = true }
 arcpi-kit = { workspace = true }
 gpui = { workspace = true }
+qrcode = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

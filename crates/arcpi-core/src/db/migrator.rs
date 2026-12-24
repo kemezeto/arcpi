@@ -10,10 +10,16 @@ use crate::state_machine::{
     ToolCallTransitionEvent,
 };
 
-const MIGRATIONS: &[(&str, &str)] = &[(
-    "V001__init",
-    include_str!("../../migrations/V001__init.sql"),
-)];
+const MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "V001__init",
+        include_str!("../../migrations/V001__init.sql"),
+    ),
+    (
+        "V002__remote",
+        include_str!("../../migrations/V002__remote.sql"),
+    ),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoverySummary {
@@ -242,7 +248,7 @@ mod tests {
     fn v001_migration_creates_all_9_tables() {
         let mut conn = open_in_memory().expect("open in-memory db");
         let applied = apply_migrations(&mut conn).expect("apply migrations");
-        assert_eq!(applied, 1);
+        assert_eq!(applied, 2);
 
         let expected = [
             "agent_profiles",
@@ -250,6 +256,8 @@ mod tests {
             "approvals",
             "layout_state",
             "messages",
+            "paired_devices",
+            "remote_identity",
             "schema_migrations",
             "sessions",
             "spaces",
@@ -271,7 +279,7 @@ mod tests {
     #[test]
     fn v001_migration_is_idempotent() {
         let mut conn = open_in_memory().expect("open in-memory db");
-        assert_eq!(apply_migrations(&mut conn).expect("first run"), 1);
+        assert_eq!(apply_migrations(&mut conn).expect("first run"), 2);
         assert_eq!(apply_migrations(&mut conn).expect("second run"), 0);
 
         let count: i64 = conn
@@ -279,7 +287,7 @@ mod tests {
                 row.get(0)
             })
             .expect("count migrations");
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
     }
 
     #[test]

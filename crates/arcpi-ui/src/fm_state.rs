@@ -1644,7 +1644,7 @@ impl SettingsCategory {
             Self::Shortcuts => "快捷键 键位 ctrl",
             Self::Account => "账号 登录 同步",
             Self::Browser => "浏览器 链接 预览",
-            Self::Remote => "远程控制 wsl ssh 主机",
+            Self::Remote => "远程控制 安卓 android 配对 手机 remote wsl ssh 主机",
             Self::Agents => "智能体 claude codex pi cli",
             Self::ModelApi => "模型 api key 端点",
             Self::Memory => "记忆 上下文 知识",
@@ -1677,6 +1677,12 @@ pub struct SettingsState {
     pub notify_on_complete: bool,
     pub browser_open_external: bool,
     pub remote_wsl_auto_detect: bool,
+    /// 是否启用 Android 远程访问（持久化偏好；启动时按此尝试启动远程服务）。
+    pub remote_enabled: bool,
+    /// 是否允许远程服务监听局域网/虚拟网卡地址（默认仅 127.0.0.1）。
+    pub remote_allow_lan: bool,
+    /// 远程访问服务/配对/设备的瞬态展示状态（不持久化）。
+    pub remote: crate::remote_ui::RemoteAccessUiState,
     pub remember_memory_across_sessions: bool,
     pub auto_check_updates: bool,
     pub reduce_motion: bool,
@@ -1713,6 +1719,9 @@ impl Default for SettingsState {
             notify_on_complete: true,
             browser_open_external: true,
             remote_wsl_auto_detect: true,
+            remote_enabled: false,
+            remote_allow_lan: false,
+            remote: crate::remote_ui::RemoteAccessUiState::default(),
             remember_memory_across_sessions: true,
             auto_check_updates: true,
             reduce_motion: false,

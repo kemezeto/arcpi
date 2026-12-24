@@ -30,6 +30,8 @@ pub struct PersistedSettings {
     pub notify_on_complete: bool,
     pub browser_open_external: bool,
     pub remote_wsl_auto_detect: bool,
+    pub remote_enabled: bool,
+    pub remote_allow_lan: bool,
     pub remember_memory_across_sessions: bool,
     pub auto_check_updates: bool,
     pub reduce_motion: bool,
@@ -89,6 +91,8 @@ pub fn snapshot_settings(settings: &SettingsState) -> PersistedSettings {
         notify_on_complete: settings.notify_on_complete,
         browser_open_external: settings.browser_open_external,
         remote_wsl_auto_detect: settings.remote_wsl_auto_detect,
+        remote_enabled: settings.remote_enabled,
+        remote_allow_lan: settings.remote_allow_lan,
         remember_memory_across_sessions: settings.remember_memory_across_sessions,
         auto_check_updates: settings.auto_check_updates,
         reduce_motion: settings.reduce_motion,
@@ -128,6 +132,8 @@ pub fn apply_settings(settings: &mut SettingsState, persisted: &PersistedSetting
     settings.notify_on_complete = persisted.notify_on_complete;
     settings.browser_open_external = persisted.browser_open_external;
     settings.remote_wsl_auto_detect = persisted.remote_wsl_auto_detect;
+    settings.remote_enabled = persisted.remote_enabled;
+    settings.remote_allow_lan = persisted.remote_allow_lan && persisted.remote_enabled;
     settings.remember_memory_across_sessions = persisted.remember_memory_across_sessions;
     settings.auto_check_updates = persisted.auto_check_updates;
     settings.reduce_motion = persisted.reduce_motion;
@@ -1647,5 +1653,34 @@ mod tests {
         assert!(restored.enter_to_send);
         assert!(!restored.ext.code_block_wrap);
         assert!(restored.ext.notify_on_error);
+    }
+
+    #[test]
+    fn remote_access_settings_roundtrip_and_lan_requires_enabled() {
+        let mut settings = SettingsState::default();
+        assert!(!settings.remote_enabled);
+        assert!(!settings.remote_allow_lan);
+        settings.remote_enabled = true;
+        settings.remote_allow_lan = true;
+        let json = export_settings_json(&settings).expect("export settings");
+        let mut restored = SettingsState::default();
+        import_settings_json(&json, &mut restored).expect("import settings");
+        assert!(restored.remote_enabled);
+        assert!(restored.remote_allow_lan);
+
+        let mut legacy: PersistedSettings = serde_json::from_str("{}").expect("legacy defaults");
+        assert!(!legacy.remote_enabled);
+        assert!(!legacy.remote_allow_lan);
+        legacy.remote_enabled = false;
+        legacy.remote_allow_lan = true;
+        apply_settings(&mut restored, &legacy);
+        assert!(!restored.remote_enabled);
+        assert!(!restored.remote_allow_lan);
+
+        restored.remote_enabled = true;
+        restored.remote_allow_lan = true;
+        restored.reset_all();
+        assert!(!restored.remote_enabled);
+        assert!(!restored.remote_allow_lan);
     }
 }

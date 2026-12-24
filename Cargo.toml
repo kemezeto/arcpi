@@ -5,6 +5,8 @@ members = [
   "crates/arcpi-core",
   "crates/arcpi-adapters",
   "crates/arcpi-kit",
+  "crates/arcpi-host",
+  "crates/arcpi-remote",
   "crates/arcpi-ui",
   "crates/arcpi-app",
 ]
@@ -19,6 +21,8 @@ arcpi-contract = { path = "crates/arcpi-contract" }
 arcpi-core = { path = "crates/arcpi-core" }
 arcpi-adapters = { path = "crates/arcpi-adapters" }
 arcpi-kit = { path = "crates/arcpi-kit" }
+arcpi-host = { path = "crates/arcpi-host" }
+arcpi-remote = { path = "crates/arcpi-remote" }
 arcpi-ui = { path = "crates/arcpi-ui" }
 
 serde = { version = "1.0", features = ["derive"] }
@@ -30,3 +34,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "json", "env-filter"] }
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
+snow = { version = "=0.10.3", default-features = false, features = ["default-resolver", "use-aes-gcm", "use-curve25519", "use-sha2", "use-getrandom", "std"] }
+base64 = "=0.22.1"
+getrandom = "=0.3.4"
+qrcode = { version = "=0.14.1", default-features = false }

@@ -1,0 +1,78 @@
+{
+  "about": "ArcPi Noise channel vectors (ADR-019). All byte strings are lowercase hex. prologue is the ASCII string arcpi-channel/1. Noise_IK is used for paired devices; Noise_IKpsk1 is used while pairing with the PSK at index 1. Static keys are RFC 7748 X25519 key pairs; fixed ephemeral keys are only for deterministic test vectors and must never be used at runtime.",
+  "prologue": "61726370692d6368616e6e656c2f31",
+  "vectors": [
+    {
+      "handshake_hash": "1f5db22a653d0e9ba3c812fd48dbd26c5cf82290c5aa32a2820125477d87bbd4",
+      "init_ephemeral": "1111111111111111111111111111111111111111111111111111111111111111",
+      "init_static": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "init_static_public": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+      "messages": [
+        {
+          "ciphertext": "7b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13001baa328a6d4de9ac18f5ebfde429231e6f238ce0069de1d04388b59a0002d3cb20e582472b3fc287f7441d9add742298ac4d1ddbfb56bfd7a47ffae685fdc5",
+          "payload": "",
+          "sender": "initiator"
+        },
+        {
+          "ciphertext": "0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20ac2be1dd2030d728885328b384232bc0",
+          "payload": "",
+          "sender": "responder"
+        }
+      ],
+      "prologue": "61726370692d6368616e6e656c2f31",
+      "protocol_name": "Noise_IK_25519_AESGCM_SHA256",
+      "psk": null,
+      "resp_ephemeral": "2222222222222222222222222222222222222222222222222222222222222222",
+      "resp_static": "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",
+      "resp_static_public": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "transport": [
+        {
+          "ciphertext": "627a4f02df0e2bf3eb4e725b2fc61ea5949e69b4d10bdf4d5fcf8b",
+          "payload": "68656c6c6f206172637069",
+          "sender": "initiator"
+        },
+        {
+          "ciphertext": "c383d4763f53f67e98ce6dfd7d402c349cdc3a739c52b7",
+          "payload": "77656c636f6d65",
+          "sender": "responder"
+        }
+      ]
+    },
+    {
+      "handshake_hash": "c7aefceec38646740997fb406b4c877921401479c91a7b333a096fca783060d4",
+      "init_ephemeral": "1111111111111111111111111111111111111111111111111111111111111111",
+      "init_static": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "init_static_public": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+      "messages": [
+        {
+          "ciphertext": "7b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13d22b94790280f5d2b5048c54fb91159647e3058c81557ece2cce539a0eeaafb85a1ed8fd735c18c791df42c6a36ab3cf9868d23b6bef6f154d019977ca79d131",
+          "payload": "",
+          "sender": "initiator"
+        },
+        {
+          "ciphertext": "0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20655493d7e163143420433b6cbbe9d443",
+          "payload": "",
+          "sender": "responder"
+        }
+      ],
+      "prologue": "61726370692d6368616e6e656c2f31",
+      "protocol_name": "Noise_IKpsk1_25519_AESGCM_SHA256",
+      "psk": "4242424242424242424242424242424242424242424242424242424242424242",
+      "resp_ephemeral": "2222222222222222222222222222222222222222222222222222222222222222",
+      "resp_static": "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",
+      "resp_static_public": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "transport": [
+        {
+          "ciphertext": "00079e72477d4266c80d650d7c8eed8b38097ac919e961b652d54f",
+          "payload": "68656c6c6f206172637069",
+          "sender": "initiator"
+        },
+        {
+          "ciphertext": "692e1b6ccba21a5f2621a0959406a444458cc27dcb55a2",
+          "payload": "77656c636f6d65",
+          "sender": "responder"
+        }
+      ]
+    }
+  ]
+}
