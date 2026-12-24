@@ -337,7 +337,6 @@ impl ArcPiShell {
                                     "搜索终端输出",
                                     palette,
                                 )
-                                .aria_label("搜索终端输出")
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         if let Some(tab) = this.fm.right_panel.active_tab_mut() {
@@ -357,80 +356,37 @@ impl ArcPiShell {
                             .child(
                                 with_tooltip(
                                     icon_button(
-                                        format!("rp-term-copy-{tab_id}"),
-                                        LucideIcon::Copy,
+                                        format!("rp-term-menu-{tab_id}"),
+                                        LucideIcon::Ellipsis,
                                         IconButtonSize::Compact,
-                                        false,
+                                        matches!(
+                                            fm.overlay,
+                                            Some(FmOverlay::RightPanelTerminalMenu { tab_id: id }) if id == tab_id
+                                        ),
                                         true,
                                         palette,
                                     ),
-                                    "复制全部终端输出",
+                                    "更多终端操作",
                                     palette,
                                 )
-                                .aria_label("复制全部终端输出")
                                 .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.copy_active_right_terminal_output(cx);
-                                    },
-                                )),
-                            )
-                            .child(
-                                with_tooltip(
-                                    icon_button(
-                                        format!("rp-term-restart-{tab_id}"),
-                                        LucideIcon::RefreshCw,
-                                        IconButtonSize::Compact,
-                                        false,
-                                        true,
-                                        palette,
-                                    ),
-                                    "重启终端",
-                                    palette,
-                                )
-                                .aria_label("重启终端")
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.restart_active_right_terminal(cx);
-                                    },
-                                )),
-                            )
-                            .child(
-                                with_tooltip(
-                                    icon_button(
-                                        format!("rp-term-clear-{tab_id}"),
-                                        LucideIcon::Trash,
-                                        IconButtonSize::Compact,
-                                        false,
-                                        true,
-                                        palette,
-                                    ),
-                                    "清空终端输出",
-                                    palette,
-                                )
-                                .aria_label("清空终端输出")
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.clear_active_right_terminal(cx);
-                                    },
-                                )),
-                            )
-                            .child(
-                                with_tooltip(
-                                    icon_button(
-                                        format!("rp-term-stop-{tab_id}"),
-                                        LucideIcon::Square,
-                                        IconButtonSize::Compact,
-                                        running,
-                                        true,
-                                        palette,
-                                    ),
-                                    "停止终端",
-                                    palette,
-                                )
-                                .aria_label("停止终端")
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.stop_active_right_terminal(cx);
+                                    move |this, ev: &gpui::ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        let pos = ev.position();
+                                        if matches!(
+                                            this.fm.overlay,
+                                            Some(FmOverlay::RightPanelTerminalMenu { tab_id: id }) if id == tab_id
+                                        ) {
+                                            this.fm.overlay = None;
+                                            this.fm.menu_anchor = None;
+                                        } else {
+                                            this.fm.menu_anchor =
+                                                Some((f32::from(pos.x), f32::from(pos.y)));
+                                            this.fm.overlay = Some(
+                                                FmOverlay::RightPanelTerminalMenu { tab_id },
+                                            );
+                                        }
+                                        cx.notify();
                                     },
                                 )),
                             ),
@@ -916,5 +872,105 @@ pub fn render_terminal_shell_menu(
                 .child("终端 Shell（切换后下一次命令生效）"),
         )
         .children(rows)
+        .into_any_element()
+}
+
+/// 右侧终端「更多」菜单：复制输出、重启、清空与停止。
+pub fn render_terminal_menu(
+    fm: &FmState,
+    tab_id: u64,
+    palette: &FmPalette,
+    cx: &mut Context<ArcPiShell>,
+) -> AnyElement {
+    let Some(tab) = fm.right_panel.tabs.iter().find(|tab| tab.id == tab_id) else {
+        return div().into_any_element();
+    };
+    let started = tab.term_started;
+    let running = tab.term_running;
+    let output_empty = tab.term_output.trim().is_empty();
+    menu_surface(220.0, palette)
+        .child(
+            div()
+                .px(px(S_8))
+                .py(px(S_4))
+                .text_size(px(FS_12))
+                .text_color(palette.text_subtle())
+                .child("终端操作"),
+        )
+        .child({
+            let mut row = menu_row(
+                "rp-term-menu-copy",
+                "复制全部输出",
+                Some(LucideIcon::Copy),
+                false,
+                None,
+                palette,
+            );
+            if output_empty {
+                row = row.opacity(0.45);
+            } else {
+                row = row.on_click(cx.listener(|this, _, _, cx| {
+                    this.fm.overlay = None;
+                    this.fm.menu_anchor = None;
+                    this.copy_active_right_terminal_output(cx);
+                }));
+            }
+            row
+        })
+        .child(
+            menu_row(
+                "rp-term-menu-restart",
+                "重启终端",
+                Some(LucideIcon::RefreshCw),
+                false,
+                None,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.fm.overlay = None;
+                this.fm.menu_anchor = None;
+                this.restart_active_right_terminal(cx);
+            })),
+        )
+        .child({
+            let mut row = menu_row(
+                "rp-term-menu-clear",
+                "清空输出",
+                Some(LucideIcon::Trash),
+                false,
+                None,
+                palette,
+            );
+            if output_empty {
+                row = row.opacity(0.45);
+            } else {
+                row = row.on_click(cx.listener(|this, _, _, cx| {
+                    this.fm.overlay = None;
+                    this.fm.menu_anchor = None;
+                    this.clear_active_right_terminal(cx);
+                }));
+            }
+            row
+        })
+        .child({
+            let mut row = menu_row(
+                "rp-term-menu-stop",
+                "停止终端",
+                Some(LucideIcon::Square),
+                running,
+                None,
+                palette,
+            );
+            if started || running {
+                row = row.on_click(cx.listener(|this, _, _, cx| {
+                    this.fm.overlay = None;
+                    this.fm.menu_anchor = None;
+                    this.stop_active_right_terminal(cx);
+                }));
+            } else {
+                row = row.opacity(0.45);
+            }
+            row
+        })
         .into_any_element()
 }

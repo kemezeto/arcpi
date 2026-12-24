@@ -224,13 +224,16 @@ fn module_card(
 }
 
 /// 渲染只读项目架构视图。
+#[allow(clippy::too_many_arguments)]
 pub fn render_architecture_view(
     id_prefix: &str,
     overview: &ArchitectureOverview,
+    active_tab: usize,
     palette: &FmPalette,
     on_navigate: impl Fn(String, &mut Window, &mut gpui::App) + 'static + Clone,
     on_open_file: impl Fn(String, &mut Window, &mut gpui::App) + 'static + Clone,
     on_open_details: impl Fn(&mut Window, &mut gpui::App) + 'static + Clone,
+    on_tab: impl Fn(usize, &mut Window, &mut gpui::App) + 'static + Clone,
 ) -> AnyElement {
     let details = on_open_details.clone();
     let nav_for_modules = on_navigate.clone();
@@ -265,6 +268,44 @@ pub fn render_architecture_view(
             overview.languages.len().to_string(),
             palette,
         ));
+
+    let tab_titles = [
+        format!("概览 · {}", overview.modules.len()),
+        format!(
+            "清单与依赖 · {}",
+            overview.manifests.len() + overview.dependencies.len()
+        ),
+        format!("入口文件 · {}", overview.entries.len()),
+    ];
+    let tabs: Vec<AnyElement> = tab_titles
+        .into_iter()
+        .enumerate()
+        .map(|(idx, title)| {
+            let on_tab = on_tab.clone();
+            let selected = idx == active_tab;
+            div()
+                .id(SharedString::from(format!("{id_prefix}-arch-tab-{idx}")))
+                .px(px(S_8))
+                .py(px(S_4))
+                .rounded(px(R_8))
+                .bg(if selected {
+                    palette.wash_strong()
+                } else {
+                    palette.clear().into()
+                })
+                .text_size(px(FS_12))
+                .text_color(if selected {
+                    palette.text()
+                } else {
+                    palette.text_muted()
+                })
+                .cursor_pointer()
+                .hover(|s| s.text_color(palette.text()))
+                .on_click(move |_, w, cx| on_tab(idx, w, cx))
+                .child(title)
+                .into_any_element()
+        })
+        .collect();
 
     let mut root = div()
         .id(SharedString::from(format!(
@@ -318,6 +359,14 @@ pub fn render_architecture_view(
                 ),
         )
         .child(stat_chips)
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(S_4))
+                .children(tabs),
+        )
         .when(overview.truncated, |el| {
             el.child(
                 div()
@@ -342,7 +391,7 @@ pub fn render_architecture_view(
             .into_any_element();
     }
 
-    if !overview.manifests.is_empty() {
+    if active_tab == 1 && !overview.manifests.is_empty() {
         root = root.child(
             div()
                 .flex()
@@ -362,7 +411,7 @@ pub fn render_architecture_view(
         );
     }
 
-    if !overview.languages.is_empty() {
+    if active_tab == 0 && !overview.languages.is_empty() {
         let lang_rows: Vec<AnyElement> = overview
             .languages
             .iter()
@@ -425,7 +474,7 @@ pub fn render_architecture_view(
         );
     }
 
-    if !overview.modules.is_empty() {
+    if active_tab == 0 && !overview.modules.is_empty() {
         let modules: Vec<AnyElement> = overview
             .modules
             .iter()
@@ -444,7 +493,7 @@ pub fn render_architecture_view(
         );
     }
 
-    if !overview.dependencies.is_empty() {
+    if active_tab == 1 && !overview.dependencies.is_empty() {
         let deps: Vec<AnyElement> = overview
             .dependencies
             .iter()
@@ -476,7 +525,7 @@ pub fn render_architecture_view(
         );
     }
 
-    if !overview.entries.is_empty() {
+    if active_tab == 2 && !overview.entries.is_empty() {
         let rows: Vec<AnyElement> = overview
             .entries
             .iter()
@@ -539,5 +588,21 @@ pub fn render_architecture_view(
         );
     }
 
+    if active_tab == 1 && overview.manifests.is_empty() && overview.dependencies.is_empty() {
+        root = root.child(
+            div()
+                .text_size(px(FS_13))
+                .text_color(palette.text_subtle())
+                .child("未发现 Cargo.toml / package.json / pyproject.toml 清单或依赖信息"),
+        );
+    }
+    if active_tab == 2 && overview.entries.is_empty() {
+        root = root.child(
+            div()
+                .text_size(px(FS_13))
+                .text_color(palette.text_subtle())
+                .child("未发现常见入口或配置文件"),
+        );
+    }
     root.into_any_element()
 }

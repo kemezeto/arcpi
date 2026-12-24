@@ -39,6 +39,7 @@ pub fn render_git_panel(
     let git_query = active_tab
         .map(|tab| tab.git_search.value.trim().to_lowercase())
         .unwrap_or_default();
+    let show_search_bar = git_search_focused || !git_search_empty;
     let worktrees_collapsed = active_tab.is_some_and(|tab| tab.worktrees_collapsed);
     let tab_key = fm.active_tab().chat_key().to_owned();
     let thread = fm.chat_threads.get(&tab_key);
@@ -92,21 +93,54 @@ pub fn render_git_panel(
                 }),
         )
         .child(
-            with_tooltip(
-                icon_button(
-                    "rp-git-refresh",
-                    LucideIcon::RefreshCw,
-                    IconButtonSize::Compact,
-                    false,
-                    true,
-                    palette,
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(S_2))
+                .child(
+                    with_tooltip(
+                        icon_button(
+                            "rp-git-search-btn",
+                            LucideIcon::Search,
+                            IconButtonSize::Compact,
+                            show_search_bar,
+                            true,
+                            palette,
+                        ),
+                        "搜索变更文件",
+                        palette,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.fm.right_terminal_focused = false;
+                        this.fm.chat_reply_focused = false;
+                        this.fm.new_chat.focused = false;
+                        this.fm.search_focused = false;
+                        this.fm.overlay = None;
+                        if let Some(tab) = this.fm.right_panel.active_tab_mut() {
+                            tab.git_search_focused = true;
+                            tab.git_search.select_all();
+                        }
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    with_tooltip(
+                        icon_button(
+                            "rp-git-refresh",
+                            LucideIcon::RefreshCw,
+                            IconButtonSize::Compact,
+                            false,
+                            true,
+                            palette,
+                        ),
+                        "刷新 Git 状态",
+                        palette,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_active_git_panel(cx);
+                    })),
                 ),
-                "刷新 Git 状态",
-                palette,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.refresh_active_git_panel(cx);
-            })),
         );
 
     let sync_badges = div()
@@ -134,7 +168,7 @@ pub fn render_git_panel(
                 .child(format!("↓{behind}")),
         );
 
-    let search_bar: AnyElement = if branch.is_some() {
+    let search_bar: AnyElement = if branch.is_some() && show_search_bar {
         if let Some(tab) = active_tab {
             tab.git_search.prepare_layout(13.0);
         }

@@ -46,13 +46,9 @@ impl ArcPiShell {
         let has_error = error.is_some();
         let truncated = tab.file_truncated;
         let query = tab.file_search.value.trim().to_lowercase();
-        let total_entries = tab.entries.len();
         let entries = visible_right_panel_entries(tab);
         let selected_path = tab.selected_path.clone();
         let list_focused = tab.list_focused;
-        let sort_field = tab.file_sort;
-        let sort_desc = tab.file_sort_desc;
-        let show_hidden = tab.show_hidden;
         let search_focused = tab.file_search_focused;
         let path_focused = tab.file_path_focused;
         let search_empty = tab.file_search.value.is_empty();
@@ -111,9 +107,6 @@ impl ArcPiShell {
             .into_any_element()
         };
 
-        let path_for_copy = browse_label.clone();
-        let path_for_main = browse_label.clone();
-        let path_for_term = browse_label.clone();
         let crumbs = browse_path.as_deref().map(path_crumbs).unwrap_or_default();
 
         let glide_root = self.right_panel_root_probe.clone();
@@ -612,6 +605,40 @@ impl ArcPiShell {
                             });
                             cx.notify();
                         })),
+                    )
+                    .child(
+                        with_tooltip(
+                            icon_button(
+                                format!("rp-files-menu-{tab_id}"),
+                                LucideIcon::Ellipsis,
+                                IconButtonSize::Compact,
+                                matches!(
+                                    fm.overlay,
+                                    Some(FmOverlay::RightPanelFilesMenu { tab_id: id }) if id == tab_id
+                                ),
+                                true,
+                                palette,
+                            ),
+                            "更多文件操作",
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            let pos = ev.position();
+                            if matches!(
+                                this.fm.overlay,
+                                Some(FmOverlay::RightPanelFilesMenu { tab_id: id }) if id == tab_id
+                            ) {
+                                this.fm.overlay = None;
+                                this.fm.menu_anchor = None;
+                            } else {
+                                this.fm.menu_anchor =
+                                    Some((f32::from(pos.x), f32::from(pos.y)));
+                                this.fm.overlay =
+                                    Some(FmOverlay::RightPanelFilesMenu { tab_id });
+                            }
+                            cx.notify();
+                        })),
                     ),
             )
             .child(
@@ -770,186 +797,6 @@ impl ArcPiShell {
                                 }),
                             ),
                     )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(S_4))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(S_4))
-                                    .child(
-                                        button(
-                                            format!("rp-files-sort-{tab_id}"),
-                                            format!(
-                                                "{} {}",
-                                                sort_field.label(),
-                                                if sort_desc { "↓" } else { "↑" }
-                                            ),
-                                            None,
-                                            ButtonVariant::Quiet,
-                                            ButtonSize::Small,
-                                            palette,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                if let Some(tab) = this
-                                                    .fm
-                                                    .right_panel
-                                                    .tabs
-                                                    .iter_mut()
-                                                    .find(|tab| tab.id == tab_id)
-                                                {
-                                                    tab.file_sort = match tab.file_sort {
-                                                        FileSortField::Name => FileSortField::Size,
-                                                        FileSortField::Size => {
-                                                            FileSortField::Modified
-                                                        }
-                                                        FileSortField::Modified => {
-                                                            FileSortField::Name
-                                                        }
-                                                    };
-                                                }
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        with_tooltip(
-                                            icon_button(
-                                                format!("rp-files-sort-dir-{tab_id}"),
-                                                LucideIcon::ArrowUpDown,
-                                                IconButtonSize::Compact,
-                                                sort_desc,
-                                                true,
-                                                palette,
-                                            ),
-                                            "切换排序方向",
-                                            palette,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                if let Some(tab) = this
-                                                    .fm
-                                                    .right_panel
-                                                    .tabs
-                                                    .iter_mut()
-                                                    .find(|tab| tab.id == tab_id)
-                                                {
-                                                    tab.file_sort_desc = !tab.file_sort_desc;
-                                                }
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        button(
-                                            format!("rp-files-hidden-{tab_id}"),
-                                            "隐藏文件",
-                                            None,
-                                            if show_hidden {
-                                                ButtonVariant::Standard
-                                            } else {
-                                                ButtonVariant::Quiet
-                                            },
-                                            ButtonSize::Small,
-                                            palette,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                if let Some(tab) = this
-                                                    .fm
-                                                    .right_panel
-                                                    .tabs
-                                                    .iter_mut()
-                                                    .find(|tab| tab.id == tab_id)
-                                                {
-                                                    tab.show_hidden = !tab.show_hidden;
-                                                }
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    ),
-                            )
-                            .when(search_dirty && has_dir, |el| {
-                                el.child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(FS_11))
-                                        .text_color(palette.text_subtle())
-                                        .child(format!("{}/{}", entries.len(), total_entries)),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(S_4))
-                            .when(has_dir, |el| {
-                                el.child(
-                                    button(
-                                        "rp-files-copy",
-                                        "复制路径",
-                                        None,
-                                        ButtonVariant::Quiet,
-                                        ButtonSize::Small,
-                                        palette,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.copy_path_to_clipboard(path_for_copy.clone(), cx);
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    button(
-                                        "rp-files-open-main",
-                                        "主区打开",
-                                        None,
-                                        ButtonVariant::Quiet,
-                                        ButtonSize::Small,
-                                        palette,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            let target = path_for_main.clone();
-                                            this.fm.open_folder_tab(target.clone());
-                                            this.fm.toast = Some(ToastNotice {
-                                                message: format!("已在主工作区打开：{target}"),
-                                                can_undo: false,
-                                            });
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    button(
-                                        "rp-files-open-term",
-                                        "终端打开",
-                                        None,
-                                        ButtonVariant::Quiet,
-                                        ButtonSize::Small,
-                                        palette,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.open_path_in_right_terminal(
-                                                path_for_term.clone(),
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                                )
-                            }),
-                    ),
             )
             .child(
                 div()
@@ -1154,6 +1001,211 @@ pub fn render_right_panel_file_menu(
             })),
         )
         .into_any_element()
+}
+
+/// 右侧文件面板「更多」菜单：排序、隐藏文件、路径操作与刷新。
+pub fn render_right_panel_files_menu(
+    fm: &FmState,
+    tab_id: u64,
+    palette: &FmPalette,
+    cx: &mut Context<ArcPiShell>,
+) -> AnyElement {
+    let Some(tab) = fm.right_panel.tabs.iter().find(|tab| tab.id == tab_id) else {
+        return div().into_any_element();
+    };
+    let current_sort = tab.file_sort;
+    let sort_desc = tab.file_sort_desc;
+    let show_hidden = tab.show_hidden;
+    let browse_path = tab.browse_path.clone();
+    let can_path = browse_path.is_some();
+    let sort_row = |id: &'static str, field: FileSortField, cx: &mut Context<ArcPiShell>| {
+        let active = current_sort == field;
+        let glyph = if active && sort_desc {
+            LucideIcon::ChevronDown
+        } else if active {
+            LucideIcon::ChevronUp
+        } else {
+            LucideIcon::ArrowUpDown
+        };
+        menu_row(
+            id,
+            format!("按{}排序", field.label()),
+            Some(glyph),
+            active,
+            None,
+            palette,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(tab) = this.fm.right_panel.tabs.iter_mut().find(|t| t.id == tab_id) {
+                if tab.file_sort == field {
+                    tab.file_sort_desc = !tab.file_sort_desc;
+                } else {
+                    tab.file_sort = field;
+                    tab.file_sort_desc = false;
+                }
+            }
+            this.fm.overlay = None;
+            this.fm.menu_anchor = None;
+            cx.notify();
+        }))
+        .into_any_element()
+    };
+    let path_copy = browse_path.clone();
+    let path_main = browse_path.clone();
+    let path_term = browse_path.clone();
+    let menu = menu_surface(232.0, palette)
+        .child(
+            div()
+                .px(px(S_8))
+                .py(px(S_4))
+                .text_size(px(FS_12))
+                .text_color(palette.text_subtle())
+                .child("排序"),
+        )
+        .child(sort_row("rp-files-sort-name", FileSortField::Name, cx))
+        .child(sort_row("rp-files-sort-size", FileSortField::Size, cx))
+        .child(sort_row(
+            "rp-files-sort-modified",
+            FileSortField::Modified,
+            cx,
+        ))
+        .child(
+            menu_row(
+                "rp-files-sort-dir",
+                if sort_desc {
+                    "切换为升序"
+                } else {
+                    "切换为降序"
+                },
+                Some(LucideIcon::ArrowUpDown),
+                sort_desc,
+                None,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(tab) = this.fm.right_panel.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    tab.file_sort_desc = !tab.file_sort_desc;
+                }
+                this.fm.overlay = None;
+                this.fm.menu_anchor = None;
+                cx.notify();
+            })),
+        )
+        .child(
+            menu_row(
+                "rp-files-hidden-toggle",
+                if show_hidden {
+                    "隐藏隐藏文件"
+                } else {
+                    "显示隐藏文件"
+                },
+                Some(if show_hidden {
+                    LucideIcon::SquareCheck
+                } else {
+                    LucideIcon::Square
+                }),
+                show_hidden,
+                None,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(tab) = this.fm.right_panel.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    tab.show_hidden = !tab.show_hidden;
+                }
+                this.fm.overlay = None;
+                this.fm.menu_anchor = None;
+                cx.notify();
+            })),
+        )
+        .child(div().h(px(1.0)).mx(px(S_6)).my(px(S_4)).bg(palette.line()))
+        .child({
+            let mut row = menu_row(
+                "rp-files-menu-copy",
+                "复制路径",
+                Some(LucideIcon::Copy),
+                false,
+                None,
+                palette,
+            );
+            if can_path {
+                row = row.on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(path) = path_copy.clone() {
+                        this.fm.overlay = None;
+                        this.fm.menu_anchor = None;
+                        this.copy_path_to_clipboard(path, cx);
+                    }
+                }));
+            } else {
+                row = row.opacity(0.45);
+            }
+            row
+        })
+        .child({
+            let mut row = menu_row(
+                "rp-files-menu-main",
+                "在主工作区打开",
+                Some(LucideIcon::FolderInput),
+                false,
+                None,
+                palette,
+            );
+            if can_path {
+                row = row.on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(path) = path_main.clone() {
+                        this.fm.overlay = None;
+                        this.fm.menu_anchor = None;
+                        this.fm.open_folder_tab(path.clone());
+                        this.fm.toast = Some(ToastNotice {
+                            message: format!("已在主工作区打开：{path}"),
+                            can_undo: false,
+                        });
+                        cx.notify();
+                    }
+                }));
+            } else {
+                row = row.opacity(0.45);
+            }
+            row
+        })
+        .child({
+            let mut row = menu_row(
+                "rp-files-menu-term",
+                "在右侧终端打开",
+                Some(LucideIcon::Terminal),
+                false,
+                None,
+                palette,
+            );
+            if can_path {
+                row = row.on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(path) = path_term.clone() {
+                        this.fm.overlay = None;
+                        this.fm.menu_anchor = None;
+                        this.open_path_in_right_terminal(path, cx);
+                    }
+                }));
+            } else {
+                row = row.opacity(0.45);
+            }
+            row
+        })
+        .child(
+            menu_row(
+                "rp-files-menu-refresh",
+                "刷新文件列表",
+                Some(LucideIcon::RefreshCw),
+                false,
+                None,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.fm.overlay = None;
+                this.fm.menu_anchor = None;
+                this.fm.refresh_right_panel_files(None);
+                cx.notify();
+            })),
+        );
+    menu.into_any_element()
 }
 
 #[cfg(test)]

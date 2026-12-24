@@ -518,6 +518,9 @@ impl ArcPiShell {
             FmOverlay::ChatGitMenu => render_git_menu(&self.fm, window, &palette, cx),
             FmOverlay::ChatSpeedMenu => render_speed_menu(&self.fm, &palette),
             FmOverlay::ChatContextMenu => render_context_menu(&self.fm, &palette, cx),
+            FmOverlay::ChatMoreMenu => {
+                crate::active_chat_popovers::render_chat_more_menu(&self.fm, &palette, cx)
+            }
             FmOverlay::RightPanelNewTabMenu => render_new_tab_menu(&palette, cx),
             FmOverlay::RightPanelTabMenu { idx } => {
                 crate::right_panel::render_right_panel_tab_menu(&self.fm, *idx, &palette, cx)
@@ -528,8 +531,14 @@ impl ArcPiShell {
             FmOverlay::RightPanelFileMenu { path, name, is_dir } => {
                 crate::right_panel::render_right_panel_file_menu(path, name, *is_dir, &palette, cx)
             }
+            FmOverlay::RightPanelFilesMenu { tab_id } => {
+                crate::right_panel::render_right_panel_files_menu(&self.fm, *tab_id, &palette, cx)
+            }
             FmOverlay::RightPanelTerminalShellMenu { tab_id } => {
                 crate::right_panel::render_terminal_shell_menu(&self.fm, *tab_id, &palette, cx)
+            }
+            FmOverlay::RightPanelTerminalMenu { tab_id } => {
+                crate::right_panel::render_terminal_menu(&self.fm, *tab_id, &palette, cx)
             }
             FmOverlay::LayoutMenu => menu_surface(204.0, &palette)
                 .child(
@@ -1235,6 +1244,116 @@ impl ArcPiShell {
                     ))
                     .into_any_element()
             }
+            FmOverlay::WorkspaceMenu => {
+                let secondary_now = self.fm.dual_pane_enabled && self.fm.focused_secondary;
+                let prefs_now = prefs.clone();
+                let sort_row =
+                    |id: &'static str, field: SortField, cx: &mut Context<ArcPiShell>| {
+                        let active = prefs_now.sort_field == field;
+                        let dir_glyph = if active && prefs_now.sort_dir == SortDir::Desc {
+                            LucideIcon::ChevronDown
+                        } else if active {
+                            LucideIcon::ChevronUp
+                        } else {
+                            LucideIcon::ArrowUpDown
+                        };
+                        menu_row(
+                            id,
+                            format!("按{}排序", field.label()),
+                            Some(dir_glyph),
+                            active,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_sort(field, cx);
+                            this.fm.overlay = None;
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                    };
+                let menu = menu_surface(232.0, &palette)
+                    .child(
+                        menu_row(
+                            "wm-new-folder",
+                            "新建文件夹",
+                            Some(LucideIcon::FolderPlus),
+                            false,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.overlay = None;
+                            this.fm.create_folder(None);
+                            let secondary = this.fm.dual_pane_enabled && this.fm.focused_secondary;
+                            this.refresh_workspace_dir(secondary, cx);
+                        })),
+                    )
+                    .child(
+                        menu_row(
+                            "wm-paste-readonly",
+                            "粘贴（只读模式不可用）",
+                            Some(LucideIcon::ClipboardPaste),
+                            false,
+                            None,
+                            &palette,
+                        )
+                        .opacity(0.45),
+                    )
+                    .child(div().h(px(1.0)).mx(px(S_6)).my(px(S_4)).bg(palette.line()))
+                    .child(
+                        div()
+                            .px(px(S_8))
+                            .py(px(S_4))
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_subtle())
+                            .child("排序"),
+                    )
+                    .child(sort_row("wm-sort-name", SortField::Name, cx))
+                    .child(sort_row("wm-sort-modified", SortField::Modified, cx))
+                    .child(sort_row("wm-sort-kind", SortField::Kind, cx))
+                    .child(sort_row("wm-sort-size", SortField::Size, cx))
+                    .child(div().h(px(1.0)).mx(px(S_6)).my(px(S_4)).bg(palette.line()))
+                    .child(
+                        menu_row(
+                            "wm-toggle-hidden",
+                            if self.fm.show_hidden {
+                                "隐藏隐藏项"
+                            } else {
+                                "显示隐藏项"
+                            },
+                            Some(if self.fm.show_hidden {
+                                LucideIcon::SquareCheck
+                            } else {
+                                LucideIcon::Square
+                            }),
+                            self.fm.show_hidden,
+                            Some("Ctrl+H"),
+                            &palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.show_hidden = !this.fm.show_hidden;
+                            this.fm.overlay = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        menu_row(
+                            "wm-refresh",
+                            "刷新目录",
+                            Some(LucideIcon::RefreshCw),
+                            false,
+                            Some("F5"),
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.overlay = None;
+                            this.fm.focused_secondary = secondary_now;
+                            this.refresh_workspace_dir(secondary_now, cx);
+                        })),
+                    );
+                menu.into_any_element()
+            }
             FmOverlay::SearchOptions => menu_surface(256.0, &palette)
                 .child(
                     div()
@@ -1609,6 +1728,7 @@ impl ArcPiShell {
             FmOverlay::SessionMenu { .. } => Some((196.0, 168.0)),
             FmOverlay::SortMenu => Some((216.0, 132.0)),
             FmOverlay::ViewMenu => Some((216.0, 296.0)),
+            FmOverlay::WorkspaceMenu => Some((232.0, 328.0)),
             FmOverlay::LayoutMenu => Some((204.0, 128.0)),
             FmOverlay::NewChatAttachMenu => Some((356.0, 224.0)),
             FmOverlay::PathMentionMenu { entries, .. } => {
@@ -1622,11 +1742,14 @@ impl ArcPiShell {
             FmOverlay::NewChatProjectMenu => Some((296.0, 260.0)),
             FmOverlay::ChatGitMenu => Some((300.0, 290.0)),
             FmOverlay::ChatSpeedMenu => Some((308.0, 314.0)),
+            FmOverlay::ChatMoreMenu => Some((220.0, 142.0)),
             FmOverlay::RightPanelNewTabMenu => Some((252.0, 356.0)),
             FmOverlay::RightPanelTabMenu { .. } => Some((176.0, 208.0)),
             FmOverlay::RightPanelTabListMenu => Some((236.0, 240.0)),
             FmOverlay::RightPanelFileMenu { .. } => Some((224.0, 184.0)),
+            FmOverlay::RightPanelFilesMenu { .. } => Some((232.0, 326.0)),
             FmOverlay::RightPanelTerminalShellMenu { .. } => Some((236.0, 132.0)),
+            FmOverlay::RightPanelTerminalMenu { .. } => Some((220.0, 164.0)),
             FmOverlay::ChatContextMenu => {
                 let key = self.fm.active_tab().chat_key().to_owned();
                 let detail_open = self
@@ -1658,7 +1781,7 @@ impl ArcPiShell {
                 FmOverlay::NewChatHostMenu => {
                     Some((PopoverAlign::Left, PopoverBaseline::CardBottom))
                 }
-                FmOverlay::ChatSpeedMenu | FmOverlay::ChatContextMenu => {
+                FmOverlay::ChatSpeedMenu | FmOverlay::ChatContextMenu | FmOverlay::ChatMoreMenu => {
                     Some((PopoverAlign::Right, PopoverBaseline::CardBottom))
                 }
                 FmOverlay::ChatGitMenu => {
@@ -1713,6 +1836,7 @@ impl ArcPiShell {
                     FmOverlay::NewChatModelMenu
                         | FmOverlay::ChatSpeedMenu
                         | FmOverlay::ChatContextMenu
+                        | FmOverlay::ChatMoreMenu
                 );
                 let prefer_above = matches!(
                     overlay,

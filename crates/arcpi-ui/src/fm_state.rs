@@ -1499,7 +1499,6 @@ pub enum ProjectSortMode {
     #[default]
     Manual,
 }
-
 impl ProjectSortMode {
     pub fn label(self) -> &'static str {
         match self {
@@ -1508,7 +1507,6 @@ impl ProjectSortMode {
         }
     }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SessionSortMode {
     #[default]
@@ -1517,7 +1515,6 @@ pub enum SessionSortMode {
     Name,
     Custom,
 }
-
 impl SessionSortMode {
     pub const ALL: [Self; 4] = [
         Self::RecentActive,
@@ -1535,7 +1532,6 @@ impl SessionSortMode {
         }
     }
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSession {
     pub id: u64,
@@ -1548,7 +1544,6 @@ pub struct ProjectSession {
     /// 对应 SQLite `sessions.id`；`None` 表示仅存在于 UI Mock 数据。
     pub db_session_id: Option<SessionId>,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostProject {
     pub id: u64,
@@ -1566,7 +1561,6 @@ pub struct HostProject {
     pub db_space_id: Option<SpaceId>,
     pub sessions: Vec<ProjectSession>,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsCategory {
     #[default]
@@ -1589,7 +1583,6 @@ pub enum SettingsCategory {
     Updates,
     About,
 }
-
 impl SettingsCategory {
     pub const GROUPS: [&'static [Self]; 3] = [
         &[
@@ -1665,7 +1658,6 @@ impl SettingsCategory {
         Self::GROUPS.into_iter().flatten().copied().collect()
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct SettingsState {
     pub active: SettingsCategory,
@@ -1701,7 +1693,6 @@ pub struct SettingsState {
     /// 最近一次点击复制的控件 ID 与时间，用于 1.5s 对勾态反馈（瞬态）。
     pub copied_feedback: Option<(String, Instant)>,
 }
-
 impl Default for SettingsState {
     fn default() -> Self {
         Self {
@@ -1732,7 +1723,6 @@ impl Default for SettingsState {
         }
     }
 }
-
 impl SettingsState {
     pub fn matches_query(&self, cat: SettingsCategory) -> bool {
         let q = self.search.value.trim().to_lowercase();
@@ -1767,6 +1757,7 @@ pub enum MentionTarget {
 pub enum FmOverlay {
     SortMenu,
     ViewMenu,
+    WorkspaceMenu,
     SearchOptions,
     LayoutMenu,
     NewChatAttachMenu,
@@ -1779,6 +1770,7 @@ pub enum FmOverlay {
     ChatGitMenu,
     ChatSpeedMenu,
     ChatContextMenu,
+    ChatMoreMenu,
     RightPanelNewTabMenu,
     RightPanelTabMenu {
         idx: usize,
@@ -1789,7 +1781,13 @@ pub enum FmOverlay {
         name: String,
         is_dir: bool,
     },
+    RightPanelFilesMenu {
+        tab_id: u64,
+    },
     RightPanelTerminalShellMenu {
+        tab_id: u64,
+    },
+    RightPanelTerminalMenu {
         tab_id: u64,
     },
     HostSortMenu {

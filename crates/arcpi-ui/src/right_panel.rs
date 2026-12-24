@@ -7,10 +7,10 @@ mod tabs;
 mod terminal;
 mod web;
 
-pub use files::render_right_panel_file_menu;
+pub use files::{render_right_panel_file_menu, render_right_panel_files_menu};
 pub use launcher::render_new_tab_menu;
 pub use tabs::{render_right_panel_tab_list_menu, render_right_panel_tab_menu};
-pub use terminal::render_terminal_shell_menu;
+pub use terminal::{render_terminal_menu, render_terminal_shell_menu};
 
 use launcher::render_launcher;
 use requests::render_requests_panel;

@@ -244,63 +244,6 @@ pub fn render_home_view(
         None => "尚未探测发行版，点击查看".to_owned(),
     };
 
-    let profile_cards: Vec<AnyElement> = profiles
-        .iter()
-        .enumerate()
-        .take(6)
-        .map(|(i, profile)| {
-            let version = profile
-                .detected_version
-                .clone()
-                .unwrap_or_else(|| "未检测".to_owned());
-            let sub = format!(
-                "{} · {} · {}",
-                agent_kind_label(profile.kind),
-                permission_mode_label(profile.permission_mode),
-                version
-            );
-            card(palette)
-                .id(SharedString::from(format!("{id_prefix}-home-bot-{i}")))
-                .w(px(220.0))
-                .p(px(S_12))
-                .flex()
-                .items_center()
-                .gap(px(S_12))
-                .child(icon(
-                    LucideIcon::Bot,
-                    18.0,
-                    match profile.kind {
-                        arcpi_contract::AgentKind::Claude => palette.signal(),
-                        arcpi_contract::AgentKind::Codex => palette.diff_unique(),
-                        arcpi_contract::AgentKind::Pi => palette.success,
-                    },
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(S_2))
-                        .child(
-                            div()
-                                .text_size(px(FS_14))
-                                .text_color(palette.text())
-                                .truncate()
-                                .child(profile.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FS_12))
-                                .text_color(palette.text_subtle())
-                                .truncate()
-                                .child(sub),
-                        ),
-                )
-                .into_any_element()
-        })
-        .collect();
-
     let nav_this_pc = on_navigate.clone();
     let nav_wsl = on_navigate.clone();
     let nav_bot = on_navigate;
@@ -332,7 +275,9 @@ pub fn render_home_view(
                         div()
                             .text_size(px(FS_13))
                             .text_color(palette.text_subtle())
-                            .child("还没有项目：在左侧“此电脑”或“WSL”中添加项目目录后会显示在这里。"),
+                            .child(
+                                "还没有项目：在左侧“此电脑”或“WSL”中添加项目目录后会显示在这里。",
+                            ),
                     )
                 })
                 .child(
@@ -350,13 +295,7 @@ pub fn render_home_view(
                     .flex_col()
                     .gap(px(S_8))
                     .child(section_title("最近会话", palette))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(S_8))
-                            .children(recent_cards),
-                    ),
+                    .child(div().flex().flex_wrap().gap(px(S_8)).children(recent_cards)),
             )
         })
         .child(
@@ -364,117 +303,76 @@ pub fn render_home_view(
                 .flex()
                 .flex_col()
                 .gap(px(S_8))
-                .child(section_title("此电脑与 WSL", palette))
+                .child(section_title("快速入口", palette))
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
+                        .items_center()
                         .gap(px(S_8))
                         .child(
-                            card(palette)
+                            div()
                                 .id(SharedString::from(format!("{id_prefix}-home-this-pc")))
-                                .w(px(240.0))
-                                .p(px(S_12))
+                                .px(px(S_12))
+                                .py(px(S_8))
+                                .rounded(px(R_8))
+                                .bg(palette.wash())
                                 .flex()
                                 .items_center()
-                                .gap(px(S_12))
+                                .gap(px(S_6))
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(hover_bg))
-                                .on_click(move |_, w, cx| {
-                                    nav_this_pc("此电脑".to_owned(), w, cx)
-                                })
-                                .child(icon(LucideIcon::HardDrive, 20.0, palette.text_muted()))
+                                .on_click(move |_, w, cx| nav_this_pc("此电脑".to_owned(), w, cx))
+                                .child(icon(LucideIcon::HardDrive, 15.0, palette.text_muted()))
                                 .child(
                                     div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(S_2))
-                                        .child(
-                                            div()
-                                                .text_size(px(FS_14))
-                                                .text_color(palette.text())
-                                                .child("此电脑"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(FS_12))
-                                                .text_color(palette.text_subtle())
-                                                .child("浏览本机磁盘与本地目录"),
-                                        ),
+                                        .text_size(px(FS_13))
+                                        .text_color(palette.text_muted())
+                                        .child("此电脑"),
                                 ),
                         )
                         .child(
-                            card(palette)
+                            div()
                                 .id(SharedString::from(format!("{id_prefix}-home-wsl")))
-                                .w(px(260.0))
-                                .p(px(S_12))
+                                .px(px(S_12))
+                                .py(px(S_8))
+                                .rounded(px(R_8))
+                                .bg(palette.wash())
                                 .flex()
                                 .items_center()
-                                .gap(px(S_12))
+                                .gap(px(S_6))
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(hover_bg))
                                 .on_click(move |_, w, cx| nav_wsl("WSL".to_owned(), w, cx))
-                                .child(icon(LucideIcon::Terminal, 20.0, palette.text_muted()))
+                                .child(icon(LucideIcon::Terminal, 15.0, palette.text_muted()))
                                 .child(
                                     div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(S_2))
-                                        .child(
-                                            div()
-                                                .text_size(px(FS_14))
-                                                .text_color(palette.text())
-                                                .child("WSL"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(FS_12))
-                                                .text_color(palette.text_subtle())
-                                                .child(wsl_subtitle),
-                                        ),
+                                        .text_size(px(FS_13))
+                                        .text_color(palette.text_muted())
+                                        .child(format!("WSL · {wsl_subtitle}")),
                                 ),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(S_8))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(section_title("Agent 模板", palette))
+                        )
                         .child(
                             div()
-                                .id(SharedString::from(format!("{id_prefix}-home-bot-open")))
-                                .px(px(S_6))
-                                .py(px(S_2))
+                                .id(SharedString::from(format!("{id_prefix}-home-bot")))
+                                .px(px(S_12))
+                                .py(px(S_8))
                                 .rounded(px(R_8))
-                                .text_size(px(FS_12))
-                                .text_color(palette.text_muted())
+                                .bg(palette.wash())
+                                .flex()
+                                .items_center()
+                                .gap(px(S_6))
                                 .cursor_pointer()
-                                .hover(|s| s.bg(palette.wash_strong()))
+                                .hover(move |s| s.bg(hover_bg))
                                 .on_click(move |_, w, cx| nav_bot("bot".to_owned(), w, cx))
-                                .child("查看全部"),
+                                .child(icon(LucideIcon::Bot, 15.0, palette.text_muted()))
+                                .child(
+                                    div()
+                                        .text_size(px(FS_13))
+                                        .text_color(palette.text_muted())
+                                        .child(format!("Agent 模板 · {}", profiles.len())),
+                                ),
                         ),
-                )
-                .when(profile_cards.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_size(px(FS_13))
-                            .text_color(palette.text_subtle())
-                            .child("尚未配置 Agent 模板；可在设置 → Agent 中新增 Claude Code / Codex / Pi 模板。"),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(S_8))
-                        .children(profile_cards),
                 ),
         )
         .into_any_element()

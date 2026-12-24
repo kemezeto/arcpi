@@ -21,7 +21,7 @@ use crate::active_chat_page::{render_active_chat_page, ChatAnimFrame};
 use crate::active_chat_popovers::{render_context_menu, render_git_menu, render_speed_menu};
 use crate::components::{
     blinking_caret, button, dialog_surface, icon, icon_button, keycap, menu_row, menu_surface,
-    segment_item, segmented_track, side_rule, ButtonSize, ButtonVariant, IconButtonSize,
+    side_rule, ButtonSize, ButtonVariant, IconButtonSize,
 };
 use crate::file_changes_view::ChangeAnimState;
 use crate::fm_state::{
@@ -325,6 +325,7 @@ pub struct ArcPiShell {
     pub(crate) architecture_cache:
         RefCell<HashMap<String, crate::code_architecture::ArchitectureOverview>>,
     pub(crate) architecture_pending: RefCell<HashSet<String>>,
+    pub(crate) architecture_tab: usize,
     pub(crate) outline_rail: crate::outline_rail::OutlineRailState,
     pub(crate) idle_compact: crate::idle_compact::IdleCompactTracker,
     pub(crate) session_find: crate::session_find::SessionFindState,
@@ -424,6 +425,7 @@ impl ArcPiShell {
             ops_filter_focused: false,
             architecture_cache: RefCell::new(HashMap::new()),
             architecture_pending: RefCell::new(HashSet::new()),
+            architecture_tab: 0,
             outline_rail: crate::outline_rail::OutlineRailState::new(),
             idle_compact: crate::idle_compact::IdleCompactTracker::default(),
             session_find: crate::session_find::SessionFindState::default(),
@@ -1733,25 +1735,6 @@ impl ArcPiShell {
             .when(has_chevron, |el| {
                 el.child(icon(LucideIcon::ChevronRight, 12.0, palette.text_subtle()))
             })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn view_seg(
-        &self,
-        id: &'static str,
-        glyph: LucideIcon,
-        mode: ViewMode,
-        current: ViewMode,
-        palette: FmPalette,
-        is_secondary: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        segment_item(id, Some(glyph), None, mode == current, &palette).on_click(cx.listener(
-            move |this, _, _, cx| {
-                this.fm.focused_secondary = is_secondary;
-                this.set_view(mode, cx);
-            },
-        ))
     }
 
     fn effective_sidebar_w(&self, window: &Window) -> f32 {

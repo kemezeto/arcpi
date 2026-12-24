@@ -26,6 +26,30 @@ impl ArcPiShell {
         } else {
             self.fm.search_focused
         };
+        if !search_active && search_value.trim().is_empty() {
+            let compact = div()
+                .id("global-search-compact")
+                .size(px(34.0))
+                .rounded(px(R_8))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(palette.wash()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.fm.settings_open {
+                        this.fm.settings.search_focused = true;
+                        this.fm.search_focused = false;
+                    } else {
+                        this.fm.search_focused = true;
+                    }
+                    this.fm.overlay = None;
+                    cx.notify();
+                }))
+                .child(icon(LucideIcon::Search, 15.0, palette.text_subtle()));
+            return with_tooltip(compact, "搜索 (Ctrl+F)", &palette).into_any_element();
+        }
         let count_label = if !in_settings
             && !search_value.trim().is_empty()
             && self.fm.active_tab().kind == TabKind::Workspace
@@ -631,7 +655,24 @@ impl ArcPiShell {
                         .h_full()
                         .window_control_area(WindowControlArea::Drag),
                 )
-                .child(self.render_global_search_bar(460.0, in_settings, palette, cx))
+                .child(self.render_global_search_bar(
+                    if self.fm.settings_open {
+                        if self.fm.settings.search_focused
+                            || !self.fm.settings.search.value.is_empty()
+                        {
+                            460.0
+                        } else {
+                            34.0
+                        }
+                    } else if self.fm.search_focused || !self.fm.search_query.value.is_empty() {
+                        460.0
+                    } else {
+                        34.0
+                    },
+                    in_settings,
+                    palette,
+                    cx,
+                ))
                 .child(
                     div()
                         .flex_1()

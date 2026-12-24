@@ -707,9 +707,6 @@ impl ArcPiShell {
                 .into_any_element()
         };
 
-        let pane_idx = if is_secondary { 1 } else { 0 };
-        let narrow_toolbar = self.workspace_pane_widths[pane_idx].get() < 560.0;
-
         div()
             .h(px(44.0))
             .w_full()
@@ -818,174 +815,14 @@ impl ArcPiShell {
                     .child(
                         with_tooltip(
                             icon_button(
-                                "act-paste",
-                                LucideIcon::ClipboardPaste,
-                                IconButtonSize::Medium,
-                                false,
-                                true,
-                                &palette,
-                            ),
-                            "只读模式：暂不支持粘贴写入",
-                            &palette,
-                        )
-                        .opacity(0.45),
-                    )
-                    .child(
-                        with_tooltip(
-                            icon_button(
-                                "act-new-folder",
-                                LucideIcon::FolderPlus,
-                                IconButtonSize::Medium,
-                                false,
-                                true,
-                                &palette,
-                            ),
-                            "新建文件夹",
-                            &palette,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.fm.focused_secondary = is_secondary;
-                            this.fm.create_folder(None);
-                            this.refresh_workspace_dir(is_secondary, cx);
-                        })),
-                    )
-                    .child(div().w(px(1.0)).h(px(16.0)).mx(px(S_4)).bg(palette.line()))
-                    .child(
-                        with_tooltip(
-                            icon_button(
-                                "act-sort",
-                                LucideIcon::ArrowUpDown,
-                                IconButtonSize::Medium,
-                                matches!(self.fm.overlay, Some(FmOverlay::SortMenu)),
-                                true,
-                                &palette,
-                            ),
-                            "排序方式",
-                            &palette,
-                        )
-                        .on_click(cx.listener(
-                            move |this, ev: &gpui::ClickEvent, _, cx| {
-                                let pos = ev.position();
-                                this.fm.focused_secondary = is_secondary;
-                                this.fm.overlay = match this.fm.overlay {
-                                    Some(FmOverlay::SortMenu) => {
-                                        this.fm.menu_anchor = None;
-                                        None
-                                    }
-                                    _ => {
-                                        this.fm.menu_anchor =
-                                            Some((f32::from(pos.x), f32::from(pos.y)));
-                                        Some(FmOverlay::SortMenu)
-                                    }
-                                };
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .when(!narrow_toolbar, |el| {
-                        el.child(
-                            segmented_track(&palette)
-                                .child(self.view_seg(
-                                    "vw-details",
-                                    LucideIcon::List,
-                                    ViewMode::Details,
-                                    prefs.view,
-                                    palette,
-                                    is_secondary,
-                                    cx,
-                                ))
-                                .child(self.view_seg(
-                                    "vw-compact",
-                                    LucideIcon::TextAlignJustify,
-                                    ViewMode::Compact,
-                                    prefs.view,
-                                    palette,
-                                    is_secondary,
-                                    cx,
-                                ))
-                                .child(self.view_seg(
-                                    "vw-grid",
-                                    LucideIcon::LayoutGrid,
-                                    ViewMode::Grid,
-                                    prefs.view,
-                                    palette,
-                                    is_secondary,
-                                    cx,
-                                ))
-                                .child(self.view_seg(
-                                    "vw-columns",
-                                    LucideIcon::Columns3,
-                                    ViewMode::Columns,
-                                    prefs.view,
-                                    palette,
-                                    is_secondary,
-                                    cx,
-                                ))
-                                .child(self.view_seg(
-                                    "vw-tiles",
-                                    LucideIcon::LayoutList,
-                                    ViewMode::Tiles,
-                                    prefs.view,
-                                    palette,
-                                    is_secondary,
-                                    cx,
-                                ))
-                                .child(self.view_seg(
-                                    "vw-arch",
-                                    LucideIcon::WorkflowGraph,
-                                    ViewMode::Architecture,
-                                    prefs.view,
-                                    palette,
-                                    is_secondary,
-                                    cx,
-                                )),
-                        )
-                    })
-                    .when(narrow_toolbar, |el| {
-                        el.child(
-                            with_tooltip(
-                                icon_button(
-                                    format!("vw-current-{is_secondary}"),
-                                    Self::view_mode_icon(prefs.view),
-                                    IconButtonSize::Medium,
-                                    matches!(self.fm.overlay, Some(FmOverlay::ViewMenu)),
-                                    true,
-                                    &palette,
-                                ),
-                                "视图与列选项",
-                                &palette,
-                            )
-                            .on_click(cx.listener(
-                                move |this, ev: &gpui::ClickEvent, _, cx| {
-                                    let pos = ev.position();
-                                    this.fm.focused_secondary = is_secondary;
-                                    this.fm.overlay = match this.fm.overlay {
-                                        Some(FmOverlay::ViewMenu) => {
-                                            this.fm.menu_anchor = None;
-                                            None
-                                        }
-                                        _ => {
-                                            this.fm.menu_anchor =
-                                                Some((f32::from(pos.x), f32::from(pos.y)));
-                                            Some(FmOverlay::ViewMenu)
-                                        }
-                                    };
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                    })
-                    .child(
-                        with_tooltip(
-                            icon_button(
-                                "vw-more",
-                                LucideIcon::ChevronDown,
+                                format!("vw-current-{is_secondary}"),
+                                Self::view_mode_icon(prefs.view),
                                 IconButtonSize::Medium,
                                 matches!(self.fm.overlay, Some(FmOverlay::ViewMenu)),
                                 true,
                                 &palette,
                             ),
-                            "更多视图选项",
+                            "视图与列选项",
                             &palette,
                         )
                         .on_click(cx.listener(
@@ -1001,6 +838,38 @@ impl ArcPiShell {
                                         this.fm.menu_anchor =
                                             Some((f32::from(pos.x), f32::from(pos.y)));
                                         Some(FmOverlay::ViewMenu)
+                                    }
+                                };
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        with_tooltip(
+                            icon_button(
+                                format!("workspace-more-{is_secondary}"),
+                                LucideIcon::Ellipsis,
+                                IconButtonSize::Medium,
+                                matches!(self.fm.overlay, Some(FmOverlay::WorkspaceMenu)),
+                                true,
+                                &palette,
+                            ),
+                            "更多操作",
+                            &palette,
+                        )
+                        .on_click(cx.listener(
+                            move |this, ev: &gpui::ClickEvent, _, cx| {
+                                let pos = ev.position();
+                                this.fm.focused_secondary = is_secondary;
+                                this.fm.overlay = match this.fm.overlay {
+                                    Some(FmOverlay::WorkspaceMenu) => {
+                                        this.fm.menu_anchor = None;
+                                        None
+                                    }
+                                    _ => {
+                                        this.fm.menu_anchor =
+                                            Some((f32::from(pos.x), f32::from(pos.y)));
+                                        Some(FmOverlay::WorkspaceMenu)
                                     }
                                 };
                                 cx.notify();
@@ -1562,6 +1431,14 @@ impl ArcPiShell {
             });
         };
         let arch_overview = self.architecture_cache.borrow().get(path).cloned();
+        let arch_tab = self.architecture_tab;
+        let entity_arch_tab = cx.entity().clone();
+        let on_arch_tab = move |tab: usize, _w: &mut Window, cx: &mut gpui::App| {
+            entity_arch_tab.update(cx, |this, cx| {
+                this.architecture_tab = tab.min(2);
+                cx.notify();
+            });
+        };
 
         div()
             .id(SharedString::from(format!("canvas-{id_prefix}")))
@@ -1597,10 +1474,12 @@ impl ArcPiShell {
                     el.child(crate::workspace_architecture::render_architecture_view(
                         id_prefix,
                         &overview,
+                        arch_tab,
                         &palette,
                         on_arch_nav.clone(),
                         on_arch_open.clone(),
                         on_arch_details.clone(),
+                        on_arch_tab.clone(),
                     ))
                 } else {
                     el.child(
