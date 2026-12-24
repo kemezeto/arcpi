@@ -182,13 +182,26 @@ pub fn attachment_label(path: &Path) -> String {
 
 /// 将附件路径附加到 outgoing prompt 末尾（零协议破坏，Agent CLI 可直接读取本地图片/文件）。
 pub fn format_prompt_with_attachments(prompt: &str, attachments: &[ComposerAttachment]) -> String {
+    format_prompt_with_attachments_for_host(prompt, attachments, None)
+}
+
+/// 宿主感知的附件路径格式化：WSL 会话将 Windows 附件路径转换为发行版内 POSIX 路径。
+pub fn format_prompt_with_attachments_for_host(
+    prompt: &str,
+    attachments: &[ComposerAttachment],
+    wsl_distro: Option<&str>,
+) -> String {
     if attachments.is_empty() {
         return prompt.to_owned();
     }
     let mut out = prompt.to_owned();
     out.push_str("\n\n附件：\n");
     for att in attachments {
-        out.push_str(&format!("- {}\n", att.path.display()));
+        let raw = att.path.to_string_lossy();
+        let display = wsl_distro
+            .and_then(|distro| arcpi_contract::map_windows_path_to_wsl(&raw, distro))
+            .unwrap_or_else(|| raw.into_owned());
+        out.push_str(&format!("- {display}\n"));
     }
     out
 }
@@ -260,5 +273,9 @@ mod tests {
         let out = format_prompt_with_attachments("看下这张图", &atts);
         assert!(out.contains("看下这张图"));
         assert!(out.contains(r"- C:\tmp\paste-1.png"));
+
+        let wsl =
+            format_prompt_with_attachments_for_host("看下这张图", &atts, Some("Ubuntu-24.04"));
+        assert!(wsl.contains("- /mnt/c/tmp/paste-1.png"));
     }
 }

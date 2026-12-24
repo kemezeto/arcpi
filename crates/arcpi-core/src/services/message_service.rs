@@ -340,6 +340,17 @@ impl AppCore {
         Ok(())
     }
 
+    /// 清除会话的外部会话 ID（恢复点失效后降级重启使用）。
+    pub fn clear_session_external_id(&mut self, session_id: &SessionId) -> AppResult<()> {
+        self.conn
+            .execute(
+                "UPDATE sessions SET external_session_id = NULL, updated_at = ?1 WHERE id = ?2",
+                params![now_unix_ms(), session_id.as_str()],
+            )
+            .map_err(|e| db_err("清除外部会话 ID 失败", e))?;
+        Ok(())
+    }
+
     /// 创建一条流式助手消息占位，后续通过 flush_assistant_message 批量更新同一行（C10）。
     pub fn begin_assistant_message(&mut self, session_id: &SessionId) -> AppResult<MessageRecord> {
         let next_seq: i64 = self
@@ -775,6 +786,23 @@ mod tests {
             .is_empty());
         let tools = core.list_tool_calls(&session_id, 10).expect("tools");
         assert_eq!(tools[0].status, ToolCallStatus::Cancelled);
+    }
+
+    #[test]
+    fn clear_session_external_id_removes_resume_point() {
+        let (mut core, session_id) = setup_session();
+        core.set_session_external_id(&session_id, "ext-resume-point")
+            .expect("set external id");
+        let saved = core.get_session(&session_id).expect("get").expect("exists");
+        assert_eq!(
+            saved.external_session_id.as_deref(),
+            Some("ext-resume-point")
+        );
+
+        core.clear_session_external_id(&session_id)
+            .expect("clear external id");
+        let cleared = core.get_session(&session_id).expect("get").expect("exists");
+        assert!(cleared.external_session_id.is_none());
     }
 
     #[test]

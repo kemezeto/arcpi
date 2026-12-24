@@ -846,6 +846,62 @@ fn turn_failed_clears_streaming_and_appends_error_card() {
 }
 
 #[test]
+fn resume_failure_clears_external_id_and_queues_handoff() {
+    let mut state = FmState::new();
+    let key = "arcpi/resume-fail".to_owned();
+    state.start_live_user_turn(&key, "继续");
+    {
+        let thread = state.chat_threads.get_mut(&key).expect("thread");
+        thread.external_session_id = Some("stale-ext".to_owned());
+        thread.pending_resume = true;
+    }
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::ProcessExited {
+            exit_code: Some(1),
+            stderr_summary: Some("session not found".to_owned()),
+        },
+    );
+    let thread = state.ensure_chat_thread(&key);
+    assert!(thread.external_session_id.is_none());
+    assert!(!thread.pending_resume);
+    assert!(thread
+        .last_error
+        .as_deref()
+        .is_some_and(|err| err.contains("恢复点")));
+    assert!(matches!(
+        thread.items.last(),
+        Some(ChatMessageItem::Assistant { meta, .. }) if meta.contains("恢复失败")
+    ));
+    assert_eq!(
+        state.pending_agent_handoff.get(&key).map(String::as_str),
+        Some("Claude Code")
+    );
+}
+
+#[test]
+fn session_started_clears_pending_resume() {
+    let mut state = FmState::new();
+    let key = "arcpi/resume-ok".to_owned();
+    state.start_live_user_turn(&key, "继续");
+    {
+        let thread = state.chat_threads.get_mut(&key).expect("thread");
+        thread.pending_resume = true;
+    }
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::SessionStarted {
+            external_session_id: "ext-new".to_owned(),
+            model: None,
+        },
+    );
+    let thread = state.ensure_chat_thread(&key);
+    assert!(!thread.pending_resume);
+    assert_eq!(thread.external_session_id.as_deref(), Some("ext-new"));
+    assert!(!state.pending_agent_handoff.contains_key(&key));
+}
+
+#[test]
 fn subagent_events_render_as_trace_step_with_status_and_summary() {
     let mut state = FmState::new();
     let key = "arcpi/subagent".to_owned();

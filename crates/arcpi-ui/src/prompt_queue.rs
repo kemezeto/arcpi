@@ -70,6 +70,23 @@ pub fn is_slash_control_command(text: &str) -> bool {
     )
 }
 
+/// 是否可使用原生 fork 上下文：父会话存在外部 ID，且所选助手回复是当前对话末尾。
+pub fn fork_can_use_native_context(
+    items: &[ChatMessageItem],
+    asst_idx: usize,
+    has_parent_external_id: bool,
+) -> bool {
+    if !has_parent_external_id || asst_idx >= items.len() {
+        return false;
+    }
+    !items.iter().skip(asst_idx.saturating_add(1)).any(|item| {
+        matches!(
+            item,
+            ChatMessageItem::User { .. } | ChatMessageItem::Assistant { .. }
+        )
+    })
+}
+
 impl FmState {
     /// 将待发送消息加入指定会话队列。
     pub fn enqueue_chat_prompt(&mut self, key: &str, text: &str) -> bool {
@@ -185,6 +202,7 @@ impl FmState {
         forked.live_status_hint.clear();
         forked.stream_started_at = None;
         forked.external_session_id = None;
+        forked.pending_resume = false;
         forked.pending_approvals.clear();
         forked.queued_prompts.clear();
         forked.last_error = None;
@@ -367,5 +385,23 @@ mod tests {
         assert_ne!(fork_key, key);
         assert_eq!(state.chat_threads[&fork_key].items.len(), asst_idx + 1);
         assert!(state.chat_threads[&fork_key].queued_prompts.is_empty());
+    }
+
+    #[test]
+    fn fork_native_context_requires_latest_assistant_and_parent_external_id() {
+        let user = |text: &str| ChatMessageItem::User {
+            text: text.to_owned(),
+            source: "本机".to_owned(),
+            timestamp: "刚刚".to_owned(),
+        };
+        let assistant = || ChatMessageItem::Assistant {
+            parts: vec![(false, "回复".to_owned())],
+            meta: String::new(),
+            changes: None,
+        };
+        let items = vec![user("u1"), assistant(), user("u2"), assistant()];
+        assert!(fork_can_use_native_context(&items, 3, true));
+        assert!(!fork_can_use_native_context(&items, 1, true));
+        assert!(!fork_can_use_native_context(&items, 3, false));
     }
 }

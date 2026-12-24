@@ -789,6 +789,7 @@ pub fn restore_thread_from_core(
         live_status_hint: String::new(),
         stream_started_at: None,
         external_session_id: session.external_session_id,
+        pending_resume: false,
         pending_approvals,
         queued_prompts: Vec::new(),
         last_error: session.last_error,

@@ -219,12 +219,21 @@ impl CodexAdapter {
         params
     }
 
-    fn turn_input(text: &str, attachments: &[AgentAttachment]) -> Value {
+    fn turn_input(&self, text: &str, attachments: &[AgentAttachment]) -> Value {
+        let wsl_distro = self
+            .start_cwd
+            .as_deref()
+            .and_then(arcpi_contract::wsl_target_for_path)
+            .map(|(distro, _)| distro);
         let mut input = vec![json!({ "type": "text", "text": text })];
         for attachment in attachments {
             let path = attachment.path.trim();
             if attachment.is_image && !path.is_empty() {
-                input.push(json!({ "type": "localImage", "path": path }));
+                let mapped = wsl_distro
+                    .as_deref()
+                    .and_then(|distro| arcpi_contract::map_windows_path_to_wsl(path, distro))
+                    .unwrap_or_else(|| path.to_owned());
+                input.push(json!({ "type": "localImage", "path": mapped }));
             }
         }
         Value::Array(input)
@@ -234,7 +243,7 @@ impl CodexAdapter {
         let thread_id = self.active_thread_id.clone()?;
         let id = self.alloc_id();
         let mut params = self.settings_update_params(&thread_id);
-        params["input"] = Self::turn_input(text, attachments);
+        params["input"] = self.turn_input(text, attachments);
         Some(json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -686,7 +695,7 @@ impl ProtocolCodec for CodexAdapter {
                             "method": "turn/steer",
                             "params": {
                                 "threadId": self.active_thread_id.clone().unwrap_or_default(),
-                                "input": Self::turn_input(text, attachments),
+                                "input": self.turn_input(text, attachments),
                                 "expectedTurnId": expected_turn
                             }
                         });
@@ -729,48 +738,20 @@ impl ProtocolCodec for CodexAdapter {
                         }
                     }
                     Some((method, params)) if method.contains("requestUserInput") => {
-                        let mut answers = serde_json::Map::new();
-                        if allow {
-                            if let Some(questions) =
-                                params.get("questions").and_then(Value::as_array)
-                            {
-                                let feedback_text =
-                                    feedback.as_deref().map(str::trim).unwrap_or("");
-                                for question in questions {
-                                    let question_id =
-                                        question.get("id").and_then(Value::as_str).unwrap_or("");
-                                    if question_id.is_empty() {
-                                        continue;
-                                    }
-                                    let label = question
-                                        .get("options")
-                                        .and_then(Value::as_array)
-                                        .and_then(|options| {
-                                            options.iter().find_map(|opt| {
-                                                let label = opt
-                                                    .get("label")
-                                                    .and_then(Value::as_str)?
-                                                    .trim();
-                                                let description = opt
-                                                    .get("description")
-                                                    .and_then(Value::as_str)
-                                                    .unwrap_or("");
-                                                (label.eq_ignore_ascii_case(feedback_text)
-                                                    || description
-                                                        .eq_ignore_ascii_case(feedback_text))
-                                                .then(|| label.to_owned())
-                                            })
-                                        })
-                                        .unwrap_or_else(|| feedback_text.to_owned());
-                                    if !label.is_empty() {
-                                        answers.insert(
-                                            question_id.to_owned(),
-                                            json!({ "answers": [label] }),
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                        let answers = if allow {
+                            params
+                                .get("questions")
+                                .and_then(Value::as_array)
+                                .map(|questions| {
+                                    parse_request_user_input_answers(
+                                        questions,
+                                        feedback.as_deref().unwrap_or(""),
+                                    )
+                                })
+                                .unwrap_or_default()
+                        } else {
+                            serde_json::Map::new()
+                        };
                         json!({ "answers": answers })
                     }
                     _ => {
@@ -1232,6 +1213,80 @@ impl ProtocolCodec for CodexAdapter {
     }
 }
 
+fn option_label_for_answer(question: &Value, answer: &str) -> Option<String> {
+    let trimmed = answer.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    question
+        .get("options")
+        .and_then(Value::as_array)
+        .and_then(|options| {
+            options.iter().find_map(|opt| {
+                let label = opt.get("label").and_then(Value::as_str)?.trim();
+                let description = opt
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                (label.eq_ignore_ascii_case(trimmed) || description.eq_ignore_ascii_case(trimmed))
+                    .then(|| label.to_owned())
+            })
+        })
+}
+
+fn parse_request_user_input_answers(
+    questions: &[Value],
+    feedback: &str,
+) -> serde_json::Map<String, Value> {
+    let mut answers = serde_json::Map::new();
+    let feedback_text = feedback.trim();
+    if feedback_text.is_empty() {
+        return answers;
+    }
+    let structured = serde_json::from_str::<Value>(feedback_text)
+        .ok()
+        .and_then(|value| value.as_object().cloned());
+    let single_question = questions.len() == 1;
+    for question in questions {
+        let question_id = question.get("id").and_then(Value::as_str).unwrap_or("");
+        if question_id.is_empty() {
+            continue;
+        }
+        let chosen: Option<String> = if let Some(map) = structured.as_ref() {
+            let keys = [
+                question.get("question").and_then(Value::as_str),
+                Some(question_id),
+                question.get("header").and_then(Value::as_str),
+            ];
+            keys.into_iter().flatten().find_map(|key| {
+                map.get(key).and_then(|value| match value {
+                    Value::String(text) => Some(text.clone()),
+                    Value::Array(items) => items.iter().find_map(Value::as_str).map(str::to_owned),
+                    Value::Object(obj) => obj
+                        .get("answers")
+                        .and_then(Value::as_array)
+                        .and_then(|items| items.iter().find_map(Value::as_str).map(str::to_owned)),
+                    _ => None,
+                })
+            })
+        } else if single_question {
+            Some(feedback_text.to_owned())
+        } else {
+            // 多问题但非 JSON：仅当文本恰好匹配某题选项时回传，不复制到所有题。
+            option_label_for_answer(question, feedback_text)
+        };
+        let Some(chosen) = chosen else {
+            continue;
+        };
+        let normalized = option_label_for_answer(question, &chosen).unwrap_or(chosen);
+        if !normalized.trim().is_empty() {
+            answers.insert(question_id.to_owned(), json!({ "answers": [normalized] }));
+        }
+    }
+    answers
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1488,6 +1543,22 @@ mod tests {
     }
 
     #[test]
+    fn codex_wsl_turn_input_maps_local_image_path_to_posix() {
+        let mut adapter = CodexAdapter::new();
+        adapter.start_cwd = Some(r"\\wsl.localhost\Ubuntu-24.04\home\dev\repo".to_owned());
+        let attachments = vec![AgentAttachment {
+            path: r"C:\Users\dev\AppData\Local\ArcPi\paste-1.png".to_owned(),
+            is_image: true,
+        }];
+        let input = adapter.turn_input("看图", &attachments);
+        assert_eq!(input[1]["type"], json!("localImage"));
+        assert_eq!(
+            input[1]["path"],
+            json!("/mnt/c/Users/dev/AppData/Local/ArcPi/paste-1.png")
+        );
+    }
+
+    #[test]
     fn codex_queues_prompt_until_thread_started_then_flushes_turn() {
         let mut adapter = CodexAdapter::new();
         let _ = complete_handshake(&mut adapter);
@@ -1574,6 +1645,65 @@ mod tests {
         let parsed: Value = serde_json::from_str(&encoded[0]).expect("valid json");
         assert_eq!(parsed["id"], json!(7));
         assert_eq!(parsed["result"]["decision"], json!("accept"));
+    }
+
+    #[test]
+    fn codex_request_user_input_answers_each_question_independently() {
+        let mut adapter = CodexAdapter::new();
+        let request = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","id":41,"method":"item/tool/requestUserInput","params":{"itemId":"i1","threadId":"t1","turnId":"turn-1","questions":[{"id":"q1","header":"布局","question":"布局？","options":[{"label":"单栏","description":"简单"},{"label":"分屏","description":"并排"}]},{"id":"q2","header":"审批","question":"审批模式？","options":[{"label":"手动","description":"逐次确认"},{"label":"自动","description":"自动批准"}]}]}}"#,
+        );
+        assert!(matches!(
+            &request[0],
+            AgentEvent::ApprovalRequested { external_request_id, .. } if external_request_id == "41"
+        ));
+        let encoded = adapter
+            .encode_command(&AgentCommand::RespondApproval {
+                session_id: SessionId::from_raw("s1"),
+                external_request_id: "41".to_owned(),
+                decision: ApprovalDecision::AllowOnce,
+                feedback: Some(r#"{"布局？":"分屏","审批模式？":"自动"}"#.to_owned()),
+            })
+            .expect("encode answers");
+        let parsed: Value = serde_json::from_str(&encoded[0]).expect("valid json");
+        assert_eq!(parsed["id"], json!(41));
+        assert_eq!(
+            parsed["result"]["answers"]["q1"]["answers"],
+            json!(["分屏"])
+        );
+        assert_eq!(
+            parsed["result"]["answers"]["q2"]["answers"],
+            json!(["自动"])
+        );
+    }
+
+    #[test]
+    fn codex_request_user_input_single_free_text_and_multi_plain_text_guarded() {
+        let mut adapter = CodexAdapter::new();
+        let _ = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","id":42,"method":"item/tool/requestUserInput","params":{"itemId":"i2","threadId":"t1","turnId":"turn-1","questions":[{"id":"q1","header":"分支","question":"分支名？","options":null}]}}"#,
+        );
+        let encoded = adapter
+            .encode_command(&AgentCommand::RespondApproval {
+                session_id: SessionId::from_raw("s1"),
+                external_request_id: "42".to_owned(),
+                decision: ApprovalDecision::AllowOnce,
+                feedback: Some("feature-x".to_owned()),
+            })
+            .expect("encode free text answer");
+        let parsed: Value = serde_json::from_str(&encoded[0]).expect("valid json");
+        assert_eq!(
+            parsed["result"]["answers"]["q1"]["answers"],
+            json!(["feature-x"])
+        );
+
+        let questions = vec![
+            json!({"id":"q1","header":"布局","question":"布局？","options":[{"label":"单栏"},{"label":"分屏"}]}),
+            json!({"id":"q2","header":"审批","question":"审批模式？","options":[{"label":"手动"},{"label":"自动"}]}),
+        ];
+        let answers = parse_request_user_input_answers(&questions, "分屏");
+        assert_eq!(answers["q1"]["answers"], json!(["分屏"]));
+        assert!(!answers.contains_key("q2"));
     }
 
     #[test]

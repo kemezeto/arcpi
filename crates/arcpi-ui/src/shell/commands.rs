@@ -134,6 +134,7 @@ impl ArcPiShell {
             let Some(proj) = project_opt else {
                 return;
             };
+            let wsl_distro = arcpi_contract::wsl_target_for_path(&proj.path).map(|(d, _)| d);
             let attachments = std::mem::take(&mut self.fm.composer_attachments);
             let agent_attachments: Vec<arcpi_contract::AgentAttachment> = attachments
                 .iter()
@@ -142,8 +143,11 @@ impl ArcPiShell {
                     is_image: attachment.is_image,
                 })
                 .collect();
-            let prompt =
-                crate::composer_extras::format_prompt_with_attachments(&raw_prompt, &attachments);
+            let prompt = crate::composer_extras::format_prompt_with_attachments_for_host(
+                &raw_prompt,
+                &attachments,
+                wsl_distro.as_deref(),
+            );
             let title: String = if raw_prompt.is_empty() {
                 "附件会话".to_owned()
             } else {
@@ -311,8 +315,6 @@ impl ArcPiShell {
                 is_image: attachment.is_image,
             })
             .collect();
-        let prompt =
-            crate::composer_extras::format_prompt_with_attachments(&raw_prompt, &attachments);
         // 流式生成期间自动转为排队发送（不打断当前回合）
         if !broadcast
             && self
@@ -321,6 +323,11 @@ impl ArcPiShell {
                 .get(&tab_key)
                 .is_some_and(|t| t.is_streaming)
         {
+            let prompt = crate::composer_extras::format_prompt_with_attachments_for_host(
+                &raw_prompt,
+                &attachments,
+                self.wsl_distro_for_tab(&tab_key).as_deref(),
+            );
             if self.fm.enqueue_chat_prompt(&tab_key, &prompt) {
                 self.fm.chat_reply_input.clear();
                 self.fm.toast = Some(ToastNotice {
@@ -346,6 +353,11 @@ impl ArcPiShell {
             let mut sent = 0usize;
             for key in keys {
                 if self.fm.active_thread_db_session(&key).is_some() {
+                    let prompt = crate::composer_extras::format_prompt_with_attachments_for_host(
+                        &raw_prompt,
+                        &attachments,
+                        self.wsl_distro_for_tab(&key).as_deref(),
+                    );
                     self.submit_live_prompt_for_tab(&key, &prompt, &agent_attachments, cx);
                     sent += 1;
                 }
@@ -368,10 +380,23 @@ impl ArcPiShell {
             return;
         }
         self.fm.chat_reply_input.clear();
+        let prompt = crate::composer_extras::format_prompt_with_attachments_for_host(
+            &raw_prompt,
+            &attachments,
+            self.wsl_distro_for_tab(&tab_key).as_deref(),
+        );
         self.submit_live_prompt_for_tab(&tab_key, &prompt, &agent_attachments, cx);
         self.request_scroll_to_bottom();
         cx.notify();
     }
+
+    /// 解析某标签真实会话所属 cwd 是否为 WSL，返回发行版名（用于附件路径转换）。
+    fn wsl_distro_for_tab(&self, tab_key: &str) -> Option<String> {
+        let sid = self.fm.active_thread_db_session(tab_key)?;
+        let cwd = self.core.get_session(&sid).ok().flatten()?.cwd;
+        arcpi_contract::wsl_target_for_path(&cwd).map(|(distro, _)| distro)
+    }
+
     pub(crate) fn ensure_runtime_poller(&mut self, cx: &mut Context<Self>) {
         if self.runtime_poll_active {
             return;
@@ -434,6 +459,24 @@ impl ArcPiShell {
                                     env.event,
                                     arcpi_contract::AgentEvent::TurnCompleted { .. }
                                 );
+                                // 恢复点启动但尚未握手就退出：清除持久化恢复点，让下次发送走 handoff 新线程。
+                                if exited
+                                    && shell
+                                        .fm
+                                        .chat_threads
+                                        .get(&tab_key)
+                                        .is_some_and(|thread| thread.pending_resume)
+                                {
+                                    if let Err(err) =
+                                        shell.core.clear_session_external_id(&env.session_id)
+                                    {
+                                        tracing::warn!(
+                                            error = %err.message,
+                                            session = %env.session_id,
+                                            "clear stale resume point failed"
+                                        );
+                                    }
+                                }
                                 if let Err(err) = shell.live_store.on_agent_event(
                                     &mut shell.core,
                                     &env.session_id,
@@ -1041,13 +1084,37 @@ impl ArcPiShell {
             .chat_threads
             .get(tab_key)
             .and_then(|thread| thread.external_session_id.clone());
+        let agent_label = self
+            .fm
+            .chat_threads
+            .get(tab_key)
+            .map(|thread| thread.agent_label.clone())
+            .unwrap_or_default();
+        let native_fork = self.fm.chat_threads.get(tab_key).is_some_and(|thread| {
+            crate::prompt_queue::fork_can_use_native_context(
+                &thread.items,
+                asst_mi,
+                parent_external_id.is_some(),
+            )
+        });
         if let Some(forked) = self.fm.chat_threads.get_mut(&new_key) {
             forked.db_session_id = Some(forked_session.id.clone());
-            forked.external_session_id = parent_external_id.clone();
-            forked.launch_fork_session = parent_external_id.is_some();
+            if native_fork {
+                forked.external_session_id = parent_external_id;
+                forked.launch_fork_session = true;
+            } else {
+                forked.external_session_id = None;
+                forked.launch_fork_session = false;
+            }
         }
         if let Some(snapshot) = self.fm.launch_snapshots.get_mut(&new_key) {
-            snapshot.fork_session = parent_external_id.is_some();
+            snapshot.fork_session = native_fork;
+        }
+        if !native_fork {
+            // 中间位置分叉或父会话无外部 ID：下次发送用 DB 复制的历史前缀走交接上下文。
+            self.fm
+                .pending_agent_handoff
+                .insert(new_key.clone(), agent_label);
         }
         // 同步侧栏中的新会话条目（与 SQLite 新会话一致）。
         self.fm.restore_sessions_from_core(&self.core);
@@ -1195,12 +1262,36 @@ impl ArcPiShell {
             "Pi" => AgentKind::Pi,
             _ => AgentKind::Claude,
         };
-        let target_profile = self
+        let mut target_profile = self
             .fm
             .profiles
             .iter()
             .find(|profile| profile.kind == kind)
             .map(|profile| profile.id.clone());
+        if target_profile.is_none() {
+            let (name, executable) = crate::live_session::agent_default_profile(kind);
+            match self.core.create_profile(
+                kind,
+                name,
+                executable,
+                None,
+                PermissionMode::Manual,
+                Vec::new(),
+            ) {
+                Ok(profile) => {
+                    target_profile = Some(profile.id);
+                    self.fm.profiles = self.core.list_profiles(50).unwrap_or_default();
+                }
+                Err(err) => {
+                    self.fm.toast = Some(ToastNotice {
+                        message: format!("切换 Agent 失败：{}", err.message),
+                        can_undo: false,
+                    });
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         if let Err(err) = self
             .core
             .switch_session_agent(&session_id, kind, target_profile.as_ref())
@@ -1225,6 +1316,7 @@ impl ArcPiShell {
             thread.live_status_hint.clear();
             thread.stream_started_at = None;
             thread.external_session_id = None;
+            thread.pending_resume = false;
             thread.pending_approvals.clear();
             thread.last_error = None;
             thread.model_catalog.clear();
@@ -1629,11 +1721,36 @@ impl ArcPiShell {
         } else {
             let history: Vec<(String, String)> = self
                 .core
-                .list_messages_page(&session_id, None, 40)
+                .list_messages_page(&session_id, None, 60)
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|message| message.role == "user" || message.role == "assistant")
                 .map(|message| (message.role, message.content))
+                .collect();
+            let tool_summaries: Vec<String> = self
+                .core
+                .list_tool_calls(&session_id, 200)
+                .unwrap_or_default()
+                .into_iter()
+                .rev()
+                .take(10)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .map(|call| {
+                    let raw_input = call.input_json.replace(['\r', '\n'], " ");
+                    let mut input: String = raw_input.trim().chars().take(120).collect();
+                    if raw_input.trim().chars().count() > 120 {
+                        input.push('…');
+                    }
+                    let status = match call.status {
+                        arcpi_contract::ToolCallStatus::Succeeded => "ok",
+                        arcpi_contract::ToolCallStatus::Failed => "failed",
+                        arcpi_contract::ToolCallStatus::Cancelled => "cancelled",
+                        arcpi_contract::ToolCallStatus::Running => "running",
+                    };
+                    format!("{}({}) [{}]", call.name, input, status)
+                })
                 .collect();
             let to_agent = self
                 .fm
@@ -1642,7 +1759,13 @@ impl ArcPiShell {
                 .map(|thread| thread.agent_label.clone())
                 .unwrap_or_default();
             let from_agent = handoff_from.as_deref().unwrap_or("先前 Agent");
-            crate::chat_text::build_handoff_prompt(from_agent, &to_agent, &history, &prompt)
+            crate::chat_text::build_handoff_prompt(
+                from_agent,
+                &to_agent,
+                &history,
+                &tool_summaries,
+                &prompt,
+            )
         };
 
         // 先落库用户消息并推进状态机（client_msg_id 用 UUIDv7，避免重启后计数冲突）
@@ -1784,6 +1907,7 @@ impl ArcPiShell {
                 || persisted_snapshot
                     .as_ref()
                     .is_some_and(|snapshot| snapshot.fork_session);
+            let attempted_resume = resume_id.is_some();
             let start_cmd = AgentCommand::StartSession {
                 session_id: session_id.clone(),
                 cwd: project_dir,
@@ -1812,13 +1936,15 @@ impl ArcPiShell {
                 }
                 return;
             }
+            if let Some(thread) = self.fm.chat_threads.get_mut(&tab_key) {
+                thread.pending_resume = attempted_resume;
+            }
             self.live_sessions
                 .insert(tab_key.clone(), session_id.clone());
             self.session_to_tab
                 .insert(session_id.clone(), tab_key.clone());
         }
 
-        let had_handoff = handoff_prompt.is_some();
         let outgoing_text = handoff_prompt.unwrap_or_else(|| prompt.clone());
         let msg_cmd = AgentCommand::SendUserMessage {
             session_id: session_id.clone(),
@@ -1844,9 +1970,7 @@ impl ArcPiShell {
             }
             return;
         }
-        if had_handoff {
-            self.fm.pending_agent_handoff.remove(&tab_key);
-        }
+        self.fm.pending_agent_handoff.remove(&tab_key);
         self.ensure_runtime_poller(cx);
     }
 }

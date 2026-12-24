@@ -219,6 +219,45 @@ pub fn map_wsl_path_to_canonical_unc(wsl_path: &str, distro: &str) -> Option<Str
     }
 }
 
+/// 将 Windows 路径映射为 WSL 发行版内 POSIX 路径：
+/// - `\\wsl.localhost\<distro>\...` / `\\wsl$\<distro>\...`（同一发行版）→ `/...`
+/// - `C:\...` → `/mnt/c/...`
+/// - 其他路径或非本发行版 UNC 返回 `None`。
+pub fn map_windows_path_to_wsl(path: &str, distro: &str) -> Option<String> {
+    if !is_safe_wsl_distro_name(distro) {
+        return None;
+    }
+    let trimmed = path.trim();
+    if let Some(parsed) = parse_wsl_unc_path(trimmed) {
+        if parsed.distro.eq_ignore_ascii_case(distro) {
+            return Some(parsed.to_posix_path());
+        }
+        return None;
+    }
+    let stripped = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+    let bytes = stripped.as_bytes();
+    if bytes.len() < 2 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
+        return None;
+    }
+    let drive = (bytes[0] as char).to_ascii_lowercase();
+    let rest = stripped[2..].trim_start_matches(['\\', '/']);
+    if rest.is_empty() {
+        return Some(format!("/mnt/{drive}"));
+    }
+    let segments: Vec<&str> = rest
+        .split(['\\', '/'])
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect();
+    if segments.contains(&"..") {
+        return None;
+    }
+    if segments.is_empty() {
+        Some(format!("/mnt/{drive}"))
+    } else {
+        Some(format!("/mnt/{drive}/{}", segments.join("/")))
+    }
+}
+
 /// 规范化用户在「添加 WSL 项目」弹窗中输入的路径：
 /// - 已是 `\\wsl.localhost\<d>\...` 或 `\\wsl$\<d>\...` -> 统一为 `\\wsl.localhost\<d>\...`
 /// - 以 `/` 开头的 POSIX 路径（含 `/mnt/<drive>/...`）-> 结合 `selected_distro` 映射为规范 WSL UNC 路径
@@ -336,6 +375,37 @@ mod tests {
         );
         assert!(map_wsl_path_to_canonical_unc("relative/path", "Ubuntu-24.04").is_none());
         assert!(map_wsl_path_to_canonical_unc("/home/dev", "Ubuntu/24").is_none());
+    }
+
+    #[test]
+    fn maps_windows_paths_into_wsl_posix() {
+        assert_eq!(
+            map_windows_path_to_wsl(
+                r"C:\Users\dev\AppData\Local\ArcPi\paste-1.png",
+                "Ubuntu-24.04"
+            )
+            .as_deref(),
+            Some("/mnt/c/Users/dev/AppData/Local/ArcPi/paste-1.png")
+        );
+        assert_eq!(
+            map_windows_path_to_wsl(r"D:\", "Ubuntu-24.04").as_deref(),
+            Some("/mnt/d")
+        );
+        assert_eq!(
+            map_windows_path_to_wsl(
+                r"\\wsl.localhost\Ubuntu-24.04\home\dev\a.png",
+                "Ubuntu-24.04"
+            )
+            .as_deref(),
+            Some("/home/dev/a.png")
+        );
+        assert!(
+            map_windows_path_to_wsl(r"\\wsl.localhost\Debian\home\dev\a.png", "Ubuntu-24.04")
+                .is_none()
+        );
+        assert!(map_windows_path_to_wsl(r"C:\tmp\..\secret", "Ubuntu-24.04").is_none());
+        assert!(map_windows_path_to_wsl("relative/path", "Ubuntu-24.04").is_none());
+        assert!(map_windows_path_to_wsl(r"C:\tmp\x", "").is_none());
     }
 
     #[test]

@@ -308,6 +308,20 @@ impl AppCore {
         agent_kind: AgentKind,
         profile_id: Option<&ProfileId>,
     ) -> AppResult<()> {
+        let Some(session) = self.get_session(session_id)? else {
+            return Err(AppError::new(
+                AppErrorCode::SessionStatusInvalid,
+                "会话不存在或已删除",
+            ));
+        };
+        // 切换前先撤销旧 Agent 的未决审批/运行中工具，并把进行中的回合收敛回 Idle。
+        self.cancel_pending_for_session(session_id)?;
+        if matches!(
+            session.status,
+            SessionStatus::Running | SessionStatus::WaitingApproval
+        ) {
+            self.transition_session(session_id, SessionTransitionEvent::TurnInterrupted, None)?;
+        }
         let now = now_unix_ms();
         let updated = if let Some(profile_id) = profile_id {
             self.conn.execute(
@@ -526,6 +540,68 @@ mod tests {
             .expect("messages");
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].content, "第一轮");
+    }
+
+    #[test]
+    fn switch_session_agent_cancels_pending_and_resets_running_status() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let cwd = std::env::current_dir()
+            .expect("cwd")
+            .to_string_lossy()
+            .into_owned();
+        let space = core
+            .create_space("arcpi", &cwd, "#6366f1", None)
+            .expect("space");
+        let claude = core
+            .create_profile(
+                AgentKind::Claude,
+                "Claude",
+                "claude",
+                None,
+                PermissionMode::Manual,
+                vec![],
+            )
+            .expect("claude profile");
+        let codex = core
+            .create_profile(
+                AgentKind::Codex,
+                "Codex",
+                "codex",
+                None,
+                PermissionMode::Manual,
+                vec![],
+            )
+            .expect("codex profile");
+        let session = core
+            .create_session(&space.id, &claude.id, "切换清理", &cwd)
+            .expect("session");
+        core.append_user_message(&session.id, "u1", "第一轮")
+            .expect("append user");
+        core.transition_session(&session.id, SessionTransitionEvent::UserSentMessage, None)
+            .expect("running");
+        core.record_approval_request(
+            &session.id,
+            "req-switch",
+            arcpi_contract::ApprovalKind::CommandExec,
+            "ls",
+            "{}",
+            &[],
+        )
+        .expect("approval");
+        core.upsert_tool_call_started(&session.id, None, "tc-switch", "Bash", "{}")
+            .expect("tool");
+
+        core.switch_session_agent(&session.id, AgentKind::Codex, Some(&codex.id))
+            .expect("switch agent");
+        let reloaded = core.get_session(&session.id).expect("get").expect("exists");
+        assert_eq!(reloaded.status, SessionStatus::Idle);
+        assert!(reloaded.external_session_id.is_none());
+        assert!(core
+            .list_pending_approvals(&session.id, 10)
+            .expect("pending")
+            .is_empty());
+        let tools = core.list_tool_calls(&session.id, 10).expect("tools");
+        assert_eq!(tools[0].status, arcpi_contract::ToolCallStatus::Cancelled);
     }
 
     #[test]

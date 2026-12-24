@@ -390,6 +390,7 @@ pub struct PersistedUiState {
     pub project_prefs: HashMap<String, ProjectUiPrefs>,
     pub session_launch: HashMap<String, PersistedSessionLaunch>,
     pub session_telemetry: HashMap<String, PersistedSessionTelemetry>,
+    pub pending_agent_handoffs: HashMap<String, String>,
 }
 
 pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
@@ -507,6 +508,7 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
                 )
             })
             .collect(),
+        pending_agent_handoffs: fm.pending_agent_handoff.clone(),
     }
 }
 
@@ -699,6 +701,8 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
         fm.launch_snapshots.insert(key.clone(), snapshot);
         fm.apply_launch_snapshot_to_thread(key);
     }
+
+    fm.pending_agent_handoff = loaded.ui.pending_agent_handoffs.clone();
 
     for (key, p) in &loaded.ui.session_telemetry {
         let tel = crate::fm_state::SessionTelemetry {
@@ -1473,6 +1477,27 @@ mod tests {
         assert!(!modes.contains(&RightPanelMode::Apps));
         assert!(modes.contains(&RightPanelMode::Terminal));
         assert!(modes.contains(&RightPanelMode::Requests));
+    }
+
+    #[test]
+    fn pending_agent_handoffs_persist_roundtrip() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let mut fm = FmState::new();
+        fm.pending_agent_handoff
+            .insert("thread-key-1".to_owned(), "Claude Code".to_owned());
+        let ui = snapshot_ui_state(&fm, 300.0);
+        let layout = build_layout_record(&fm, 300.0);
+        persist_ui_state(&mut core, &ui, &layout).expect("persist");
+
+        let mut restored = FmState::new();
+        restore_ui_state(&core, &mut restored);
+        assert_eq!(
+            restored
+                .pending_agent_handoff
+                .get("thread-key-1")
+                .map(String::as_str),
+            Some("Claude Code")
+        );
     }
 
     #[test]
