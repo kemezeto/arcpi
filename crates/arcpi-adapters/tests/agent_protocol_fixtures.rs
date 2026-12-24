@@ -70,6 +70,10 @@ impl ProtocolCodec for FakeCodex {
     fn take_pending_frames(&mut self) -> Vec<String> {
         self.inner.take_pending_frames()
     }
+
+    fn handshake_complete(&self) -> bool {
+        self.inner.handshake_complete()
+    }
 }
 
 struct FakePi {
@@ -95,6 +99,10 @@ impl ProtocolCodec for FakePi {
 
     fn take_pending_frames(&mut self) -> Vec<String> {
         self.inner.take_pending_frames()
+    }
+
+    fn handshake_complete(&self) -> bool {
+        self.inner.handshake_complete()
     }
 }
 

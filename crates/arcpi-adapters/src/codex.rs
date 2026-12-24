@@ -48,6 +48,8 @@ pub struct CodexAdapter {
     model_context_window: Option<u64>,
     /// 最近一次 `error` 通知的文本，供 `turn/completed` 缺少原因时复用。
     last_error_reason: Option<String>,
+    /// 启动握手（initialize + 线程绑定）是否完成。
+    handshake_done: bool,
 }
 
 impl Default for CodexAdapter {
@@ -85,6 +87,7 @@ impl CodexAdapter {
             last_usage_signature: None,
             model_context_window: None,
             last_error_reason: None,
+            handshake_done: false,
         }
     }
 
@@ -267,6 +270,7 @@ impl CodexAdapter {
     fn bind_thread(&mut self, thread_id: String, response: &Value) -> Vec<AgentEvent> {
         self.active_thread_id = Some(thread_id.clone());
         self.pending_thread_request_id = None;
+        self.handshake_done = true;
         let model = response
             .get("model")
             .and_then(Value::as_str)
@@ -579,6 +583,10 @@ impl ProtocolCodec for CodexAdapter {
         AgentKind::Codex
     }
 
+    fn handshake_complete(&self) -> bool {
+        self.handshake_done
+    }
+
     fn build_spawn_args(&self, cmd: &AgentCommand) -> AppResult<(String, Vec<String>)> {
         let AgentCommand::StartSession {
             executable,
@@ -636,6 +644,7 @@ impl ProtocolCodec for CodexAdapter {
                 self.last_usage_signature = None;
                 self.model_context_window = None;
                 self.last_error_reason = None;
+                self.handshake_done = false;
                 self.start_cwd = Some(cwd.to_string_lossy().into_owned());
                 self.start_resume_id = resume_external_id
                     .as_deref()
@@ -873,6 +882,12 @@ impl ProtocolCodec for CodexAdapter {
         if method.is_empty() {
             let response_id = val.get("id").and_then(Value::as_u64);
             if let Some(err) = val.get("error").filter(|e| !e.is_null()) {
+                if response_id.is_some()
+                    && (response_id == self.pending_init_id
+                        || response_id == self.pending_thread_request_id)
+                {
+                    self.handshake_done = true;
+                }
                 if response_id == self.pending_init_id {
                     self.pending_init_id = None;
                 }
@@ -1340,6 +1355,30 @@ mod tests {
         assert_eq!(thread["params"]["approvalPolicy"], json!("on-request"));
         assert_eq!(thread["params"]["approvalsReviewer"], json!("user"));
         assert_eq!(thread["params"]["sandbox"], json!("workspace-write"));
+    }
+
+    #[test]
+    fn codex_handshake_complete_after_thread_bound() {
+        let mut adapter = CodexAdapter::new();
+        let frames = complete_handshake(&mut adapter);
+        assert!(!adapter.handshake_complete());
+        let parsed: Vec<Value> = frames
+            .iter()
+            .map(|frame| serde_json::from_str(frame).expect("frame json"))
+            .collect();
+        let req_id = parsed
+            .iter()
+            .find(|frame| frame["method"] == json!("thread/start"))
+            .and_then(|frame| frame["id"].as_u64())
+            .expect("thread/start id");
+        let events = adapter.parse_line(&format!(
+            r#"{{"jsonrpc":"2.0","id":{req_id},"result":{{"thread":{{"id":"thr-hand"}}}}}}"#
+        ));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::SessionStarted { external_session_id, .. } if external_session_id == "thr-hand"
+        )));
+        assert!(adapter.handshake_complete());
     }
 
     #[test]

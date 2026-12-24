@@ -43,6 +43,8 @@ pub struct ClaudeAdapter {
     session_totals: Option<BTreeMap<String, ModelUsageSnapshot>>,
     /// `--resume` 前从本地 `.jsonl` `cost-state` 读取的基线快照（防止重开后 Token 双倍计数）。
     inherited_totals: Option<BTreeMap<String, ModelUsageSnapshot>>,
+    /// 启动握手（initialize 控制请求）是否已收到响应。
+    handshake_complete: bool,
 }
 
 impl ClaudeAdapter {
@@ -253,6 +255,9 @@ impl ClaudeAdapter {
             self.pending_requests.remove(&request_id)
         };
         if subtype != "success" {
+            if matches!(&pending, Some(ClaudePendingRequest::Initialize)) {
+                self.handshake_complete = true;
+            }
             let error_text = response
                 .get("error")
                 .or_else(|| response.get("message"))
@@ -284,6 +289,7 @@ impl ClaudeAdapter {
         let payload = response.get("response").cloned().unwrap_or(Value::Null);
         match pending {
             Some(ClaudePendingRequest::Initialize) => {
+                self.handshake_complete = true;
                 let models = Self::parse_models(&payload);
                 if !models.is_empty() {
                     self.models = models;
@@ -384,6 +390,10 @@ impl ClaudeAdapter {
 impl ProtocolCodec for ClaudeAdapter {
     fn kind(&self) -> AgentKind {
         AgentKind::Claude
+    }
+
+    fn handshake_complete(&self) -> bool {
+        self.handshake_complete
     }
 
     fn build_spawn_args(&self, cmd: &AgentCommand) -> AppResult<(String, Vec<String>)> {
@@ -628,6 +638,7 @@ impl ProtocolCodec for ClaudeAdapter {
                 ultracode,
                 ..
             } => {
+                self.handshake_complete = false;
                 let mut frames = vec![self.control_request_frame(
                     ClaudePendingRequest::Initialize,
                     json!({ "subtype": "initialize" }),
@@ -1195,6 +1206,33 @@ mod tests {
         assert_eq!(flags["request"]["settings"]["fastMode"], true);
         assert_eq!(flags["request"]["settings"]["ultracode"], false);
         assert_ne!(init["request_id"], flags["request_id"]);
+    }
+
+    #[test]
+    fn claude_handshake_complete_tracks_initialize_response() {
+        let mut adapter = ClaudeAdapter::new();
+        let frames = adapter
+            .encode_command(&AgentCommand::StartSession {
+                session_id: SessionId::from_raw("s1"),
+                cwd: PathBuf::from("E:\\repo"),
+                executable: "claude".to_owned(),
+                model: None,
+                permission_mode: PermissionMode::Manual,
+                extra_args: vec![],
+                resume_external_id: None,
+                fork_session: false,
+                effort: None,
+                fast_mode: None,
+                ultracode: None,
+            })
+            .expect("encode start");
+        assert!(!adapter.handshake_complete());
+        let init: Value = serde_json::from_str(&frames[0]).expect("init json");
+        let request_id = init["request_id"].as_str().expect("request id");
+        let _ = adapter.parse_line(&format!(
+            r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"{request_id}","response":{{"model":"sonnet"}}}}}}"#
+        ));
+        assert!(adapter.handshake_complete());
     }
 
     #[test]

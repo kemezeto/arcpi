@@ -226,14 +226,7 @@ fn real_claude_model_arg(raw: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 fn agent_kind_from_label(agent: &str) -> AgentKind {
-    let lower = agent.to_lowercase();
-    if lower.contains("codex") {
-        AgentKind::Codex
-    } else if lower.contains("pi") {
-        AgentKind::Pi
-    } else {
-        AgentKind::Claude
-    }
+    AgentKind::from_label(agent)
 }
 fn agent_executable_default(kind: AgentKind) -> &'static str {
     match kind {

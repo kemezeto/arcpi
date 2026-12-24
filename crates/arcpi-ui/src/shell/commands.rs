@@ -490,6 +490,17 @@ impl ArcPiShell {
                                     );
                                 }
                                 shell.fm.apply_agent_event(&tab_key, &env.event);
+                                if let arcpi_contract::AgentEvent::ProtocolWarning { reason, .. } =
+                                    &env.event
+                                {
+                                    let message: String = reason.trim().chars().take(180).collect();
+                                    if !message.is_empty() {
+                                        shell.fm.toast = Some(ToastNotice {
+                                            message: format!("Agent 警告：{message}"),
+                                            can_undo: false,
+                                        });
+                                    }
+                                }
                                 if tab_key != active_key {
                                     match &env.event {
                                         arcpi_contract::AgentEvent::ApprovalRequested {
@@ -655,9 +666,15 @@ impl ArcPiShell {
                                     .mark_profile_verified(&target_id, &version)
                                 {
                                     Ok(profile) => {
+                                        let warning = arcpi_contract::version_compat_warning(
+                                            profile.kind,
+                                            &version,
+                                        )
+                                        .map(|text| format!("；{text}"))
+                                        .unwrap_or_default();
                                         shell.fm.toast = Some(ToastNotice {
                                             message: format!(
-                                                "{} 检测通过：{}",
+                                                "{} 检测通过：{}{warning}",
                                                 profile.name, version
                                             ),
                                             can_undo: false,
@@ -1499,7 +1516,7 @@ impl ArcPiShell {
         let message = if let Some(err) = send_error {
             format!("模型切换失败：{err}")
         } else if live_sent {
-            format!("已向活跃会话下发模型切换：{model_name}")
+            format!("已向活跃会话发送模型切换请求（{model_name}），等待 Agent 确认")
         } else {
             format!("已将本会话模型设为 {model_name}（下次启动/新会话生效）")
         };
@@ -1531,7 +1548,10 @@ impl ArcPiShell {
                 effort: effort.clone(),
             };
             match self.runtime.send_command(&sid, cmd) {
-                Ok(()) => format!("已切换 Effort：{}", effort.as_deref().unwrap_or("default")),
+                Ok(()) => format!(
+                    "已向活跃会话发送 Effort 切换请求（{}），等待 Agent 确认",
+                    effort.as_deref().unwrap_or("default")
+                ),
                 Err(err) => format!("Effort 切换失败：{}", err.message),
             }
         } else {
@@ -1568,7 +1588,10 @@ impl ArcPiShell {
                 fast,
             };
             match self.runtime.send_command(&sid, cmd) {
-                Ok(()) => format!("Fast mode 已{}", if fast { "开启" } else { "关闭" }),
+                Ok(()) => format!(
+                    "已向活跃会话发送 Fast mode 切换请求（{}），等待 Agent 确认",
+                    if fast { "开启" } else { "关闭" }
+                ),
                 Err(err) => format!("Fast mode 切换失败：{}", err.message),
             }
         } else {
@@ -1605,7 +1628,10 @@ impl ArcPiShell {
                 enabled,
             };
             match self.runtime.send_command(&sid, cmd) {
-                Ok(()) => format!("Ultracode 已{}", if enabled { "开启" } else { "关闭" }),
+                Ok(()) => format!(
+                    "已向活跃会话发送 Ultracode 切换请求（{}），等待 Agent 确认",
+                    if enabled { "开启" } else { "关闭" }
+                ),
                 Err(err) => format!("Ultracode 切换失败：{}", err.message),
             }
         } else {
@@ -1652,7 +1678,7 @@ impl ArcPiShell {
             };
             match self.runtime.send_command(&sid, cmd) {
                 Ok(()) => format!(
-                    "已切换权限模式：{}",
+                    "已向活跃会话发送权限模式切换请求（{}），等待 Agent 确认",
                     crate::fm_state::permission_mode_label(mode)
                 ),
                 Err(err) => {
@@ -1938,6 +1964,16 @@ impl ArcPiShell {
             }
             if let Some(thread) = self.fm.chat_threads.get_mut(&tab_key) {
                 thread.pending_resume = attempted_resume;
+            }
+            if let Some(warning) = profile
+                .as_ref()
+                .and_then(|p| p.detected_version.as_deref())
+                .and_then(|version| arcpi_contract::version_compat_warning(kind, version))
+            {
+                self.fm.toast = Some(ToastNotice {
+                    message: warning,
+                    can_undo: false,
+                });
             }
             self.live_sessions
                 .insert(tab_key.clone(), session_id.clone());

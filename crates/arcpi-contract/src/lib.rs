@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod command;
 pub mod error;
 pub mod event;
@@ -5,6 +6,10 @@ pub mod ids;
 pub mod status;
 pub mod wsl;
 
+pub use agent::{
+    minimum_supported_version, parse_version_triplet, version_compat_warning, AgentCapabilities,
+    ImageTransport, MIN_CLAUDE_VERSION, MIN_CODEX_VERSION, MIN_PI_VERSION,
+};
 pub use command::{AgentAttachment, AgentCommand, PermissionMode, StreamingBehavior};
 pub use error::{AppError, AppErrorCode, AppResult};
 pub use event::{

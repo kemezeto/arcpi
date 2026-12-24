@@ -186,6 +186,8 @@ pub struct PiAdapter {
     turn_error: Option<String>,
     /// 最近一次 `agent_settled` 是否为主动中止。
     turn_aborted: bool,
+    /// 启动握手（get_state 响应）是否完成。
+    handshake_done: bool,
 }
 
 impl PiAdapter {
@@ -460,6 +462,9 @@ impl PiAdapter {
                 reason: format!("Pi {command} 失败：{error}"),
                 raw_snippet: raw.chars().take(256).collect(),
             }];
+            if matches!(&pending, Some(PiPendingRequest::GetState)) {
+                self.handshake_done = true;
+            }
             if matches!(pending, Some(PiPendingRequest::GetStats)) {
                 let event = self.finish_turn_event(None);
                 events.push(event);
@@ -469,6 +474,7 @@ impl PiAdapter {
         let data = val.get("data").cloned().unwrap_or(Value::Null);
         match pending {
             Some(PiPendingRequest::GetState) => {
+                self.handshake_done = true;
                 let mut events = Vec::new();
                 if let Some(model) = data.get("model").filter(|m| m.is_object()) {
                     if let Some(window) = model
@@ -665,6 +671,10 @@ impl ProtocolCodec for PiAdapter {
         AgentKind::Pi
     }
 
+    fn handshake_complete(&self) -> bool {
+        self.handshake_done
+    }
+
     fn build_spawn_args(&self, cmd: &AgentCommand) -> AppResult<(String, Vec<String>)> {
         let AgentCommand::StartSession {
             session_id,
@@ -765,6 +775,7 @@ impl ProtocolCodec for PiAdapter {
                 self.permission_mode = *permission_mode;
                 self.turn_error = None;
                 self.turn_aborted = false;
+                self.handshake_done = false;
                 self.write_permission_mode_file(*permission_mode)
                     .map_err(|err| {
                         AppError::new(
@@ -1405,6 +1416,19 @@ mod tests {
         assert!(!script.contains(".includes('write')"));
         assert!(!script.contains(".includes('read')"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pi_handshake_complete_after_get_state_response() {
+        let mut adapter = PiAdapter::new();
+        let frames = adapter.encode_command(&start_cmd()).expect("handshake");
+        assert!(!adapter.handshake_complete());
+        let state_req: Value = serde_json::from_str(&frames[0]).expect("state req");
+        let state_id = state_req["id"].as_str().expect("state id");
+        let _ = adapter.parse_line(&format!(
+            r#"{{"id":"{state_id}","type":"response","command":"get_state","success":true,"data":{{"sessionId":"pi-hand"}}}}"#
+        ));
+        assert!(adapter.handshake_complete());
     }
 
     #[test]

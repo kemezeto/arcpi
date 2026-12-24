@@ -872,13 +872,15 @@ pub(crate) fn render_model_menu(
         EffortLevel::ALL.to_vec()
     };
     let fast_mode_state = active_thread.and_then(|thread| thread.fast_mode_state.as_deref());
-    let show_fast = if has_catalog {
-        current_info.is_some_and(|info| info.supports_fast_mode)
-            || fast_mode_state.is_some_and(|state| !state.eq_ignore_ascii_case("off"))
-    } else {
-        !in_active_chat && active_agent == "Claude"
-    };
-    let show_ultracode = active_agent == "Claude";
+    let capabilities = arcpi_contract::AgentKind::from_label(&active_agent).capabilities();
+    let show_fast = capabilities.supports_fast_mode
+        && if has_catalog {
+            current_info.is_some_and(|info| info.supports_fast_mode)
+                || fast_mode_state.is_some_and(|state| !state.eq_ignore_ascii_case("off"))
+        } else {
+            !in_active_chat
+        };
+    let show_ultracode = capabilities.supports_ultracode;
     let fast_value = if in_active_chat {
         active_thread
             .and_then(|thread| thread.launch_fast_mode)
