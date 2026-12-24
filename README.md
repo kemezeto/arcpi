@@ -1,4 +1,4 @@
-<p align="center"><img src="./assets/arcpi-logo.png" alt="ArcPi" width="124"></p>
+<p align="center"><img src="./assets/arcpi-logo.svg" alt="ArcPi" width="96" height="96"></p>
 
 <h1 align="center">ArcPi</h1>
 
