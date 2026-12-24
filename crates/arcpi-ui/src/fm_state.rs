@@ -29,7 +29,6 @@ pub enum SidebarSectionId {
     ThisPc,
     Wsl,
 }
-
 impl SidebarSectionId {
     pub fn label(self) -> &'static str {
         match self {
@@ -59,7 +58,6 @@ pub struct FolderPrefs {
     pub show_kind_col: bool,
     pub show_size_col: bool,
 }
-
 impl Default for FolderPrefs {
     fn default() -> Self {
         Self {
@@ -82,7 +80,6 @@ pub enum TabStripPlace {
     #[default]
     TitleBar,
 }
-
 impl TabStripPlace {
     pub const ALL: [Self; 2] = [Self::TitleBar, Self::OwnRow];
 
@@ -120,7 +117,6 @@ pub enum ApprovalMode {
     /// 仅作为用户显式选择的非默认危险选项展示，绝不默认启用。
     FullAccess,
 }
-
 impl ApprovalMode {
     pub const ALL: [Self; 5] = [
         Self::AskBeforeEdit,
@@ -193,7 +189,6 @@ impl ApprovalMode {
         }
     }
 }
-
 pub fn permission_mode_label(mode: PermissionMode) -> &'static str {
     ApprovalMode::from_permission(mode).label()
 }
@@ -207,7 +202,6 @@ pub enum EffortLevel {
     Xhigh,
     Max,
 }
-
 impl EffortLevel {
     pub const ALL: [Self; 5] = [Self::Low, Self::Medium, Self::High, Self::Xhigh, Self::Max];
 
@@ -372,7 +366,6 @@ pub struct TraceStep {
     /// 步骤开始时间（仅实时运行期间存在，用于计算耗时）。
     pub started_at: Option<Instant>,
 }
-
 impl TraceStep {
     pub(crate) fn simple(
         id: u64,
@@ -453,7 +446,6 @@ pub struct FileChangeSet {
     pub reverted: bool,
     pub files: Vec<ChangedFileEntry>,
 }
-
 impl FileChangeSet {
     pub fn total_additions(&self) -> usize {
         self.files.iter().map(|f| f.additions).sum()
@@ -1801,6 +1793,7 @@ pub enum FmOverlay {
     NewChatAttachMenu,
     NewChatApprovalMenu,
     NewChatModelMenu,
+    SidebarSearchPopup,
     NewChatProfileMenu,
     NewChatHostMenu,
     NewChatProjectMenu,
@@ -1892,6 +1885,12 @@ pub enum SessionConfirmAction {
 pub struct FmState {
     pub next_id: u64,
     pub sidebar_collapsed: bool,
+    pub sidebar_search: TextFieldState,
+    pub sidebar_search_focused: bool,
+    pub sidebar_search_selected: usize,
+    pub sidebar_filter: crate::sidebar_model::SidebarFilter,
+    pub sidebar_nav_index: usize,
+    pub sidebar_keyboard_active: bool,
     pub sidebar_sections: Vec<SidebarSectionConfig>,
     pub host_projects: Vec<HostProject>,
     pub this_pc_sort: ProjectSortMode,

@@ -85,13 +85,25 @@ pub fn render_glide_fill_layer(
     inset_x_px: f32,
     color: Rgba,
 ) -> AnyElement {
+    render_glide_fill_layer_x(top_px, height_px, opacity, inset_x_px, inset_x_px, color)
+}
+
+/// 左右不同内边距的共享滑块背景层。
+pub fn render_glide_fill_layer_x(
+    top_px: f32,
+    height_px: f32,
+    opacity: f32,
+    left_px: f32,
+    right_px: f32,
+    color: Rgba,
+) -> AnyElement {
     if opacity <= 0.01 || height_px <= 1.0 {
         return div().into_any_element();
     }
     div()
         .absolute()
-        .left(px(inset_x_px))
-        .right(px(inset_x_px))
+        .left(px(left_px))
+        .right(px(right_px))
         .top(px(top_px))
         .h(px(height_px))
         .rounded(px(R_ROW))

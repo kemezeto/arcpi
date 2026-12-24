@@ -349,32 +349,81 @@ impl ArcPiShell {
                             .gap(px(S_4))
                             .when(!self.fm.sidebar_collapsed, |el| {
                                 el.child(
-                                    icon_button(
-                                        "tab-layout-btn",
-                                        LucideIcon::Pencil,
-                                        IconButtonSize::Large,
-                                        layout_menu_open,
-                                        false,
-                                        &palette,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, ev: &gpui::ClickEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            let pos = ev.position();
-                                            this.fm.overlay = match this.fm.overlay {
-                                                Some(FmOverlay::LayoutMenu) => {
-                                                    this.fm.menu_anchor = None;
-                                                    None
-                                                }
-                                                _ => {
-                                                    this.fm.menu_anchor =
-                                                        Some((f32::from(pos.x), f32::from(pos.y)));
-                                                    Some(FmOverlay::LayoutMenu)
-                                                }
-                                            };
-                                            cx.notify();
-                                        },
-                                    )),
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(S_4))
+                                        .child(
+                                            icon_button(
+                                                "global-sidebar-search-btn",
+                                                LucideIcon::Search,
+                                                IconButtonSize::Large,
+                                                matches!(
+                                                    self.fm.overlay,
+                                                    Some(FmOverlay::SidebarSearchPopup)
+                                                ),
+                                                false,
+                                                &palette,
+                                            )
+                                            .on_click(
+                                                cx.listener(
+                                                    |this, ev: &gpui::ClickEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let pos = ev.position();
+                                                        let same_open = matches!(
+                                                            this.fm.overlay,
+                                                            Some(FmOverlay::SidebarSearchPopup)
+                                                        );
+                                                        if same_open {
+                                                            this.fm.overlay = None;
+                                                            this.fm.menu_anchor = None;
+                                                        } else {
+                                                            this.fm.menu_anchor = Some((
+                                                                f32::from(pos.x),
+                                                                f32::from(pos.y),
+                                                            ));
+                                                            this.fm.overlay =
+                                                                Some(FmOverlay::SidebarSearchPopup);
+                                                            this.fm.sidebar_search.set_value("");
+                                                            this.fm.sidebar_search_selected = 0;
+                                                        }
+                                                        cx.notify();
+                                                    },
+                                                ),
+                                            ),
+                                        )
+                                        .child(
+                                            icon_button(
+                                                "tab-layout-btn",
+                                                LucideIcon::Pencil,
+                                                IconButtonSize::Large,
+                                                layout_menu_open,
+                                                false,
+                                                &palette,
+                                            )
+                                            .on_click(
+                                                cx.listener(
+                                                    |this, ev: &gpui::ClickEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let pos = ev.position();
+                                                        this.fm.overlay = match this.fm.overlay {
+                                                            Some(FmOverlay::LayoutMenu) => {
+                                                                this.fm.menu_anchor = None;
+                                                                None
+                                                            }
+                                                            _ => {
+                                                                this.fm.menu_anchor = Some((
+                                                                    f32::from(pos.x),
+                                                                    f32::from(pos.y),
+                                                                ));
+                                                                Some(FmOverlay::LayoutMenu)
+                                                            }
+                                                        };
+                                                        cx.notify();
+                                                    },
+                                                ),
+                                            ),
+                                        ),
                                 )
                             })
                             .child(

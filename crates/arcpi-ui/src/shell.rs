@@ -10,9 +10,11 @@ use gpui::{
     Pixels, Point, Rgba, ScrollEvent, ScrollHandle, SharedString, UTF16Selection, Window,
     WindowControlArea,
 };
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use crate::active_chat_page::{render_active_chat_page, ChatAnimFrame};
@@ -264,6 +266,8 @@ fn agent_display_label(kind: AgentKind) -> &'static str {
 }
 
 /// 1:1 复刻 Arke 设计系统与「框架 + 圆角纸面」布局壳（保留用户定制的标题栏精简与侧栏命名）。
+pub(crate) type SidebarRectProbe = Rc<Cell<Option<[f32; 4]>>>;
+
 pub struct ArcPiShell {
     core: AppCore,
     pub(crate) runtime: Box<dyn SessionRuntime>,
@@ -299,6 +303,9 @@ pub struct ArcPiShell {
     pub(crate) sidebar_drag: Option<(f32, f32)>,
     pub(crate) composer_probes: ComposerProbes,
     pub(crate) settings_glide: crate::glide_fill::GlideFillState,
+    pub(crate) sidebar_glide: crate::glide_fill::GlideFillState,
+    pub(crate) sidebar_root_probe: Rc<Cell<Option<[f32; 4]>>>,
+    pub(crate) sidebar_row_probes: RefCell<HashMap<String, SidebarRectProbe>>,
     pub(crate) outline_rail: crate::outline_rail::OutlineRailState,
     pub(crate) idle_compact: crate::idle_compact::IdleCompactTracker,
     pub(crate) session_find: crate::session_find::SessionFindState,
@@ -376,6 +383,9 @@ impl ArcPiShell {
             sidebar_drag: None,
             composer_probes: ComposerProbes::default(),
             settings_glide: crate::glide_fill::GlideFillState::new(),
+            sidebar_glide: crate::glide_fill::GlideFillState::new(),
+            sidebar_root_probe: Rc::new(Cell::new(None)),
+            sidebar_row_probes: RefCell::new(HashMap::new()),
             outline_rail: crate::outline_rail::OutlineRailState::new(),
             idle_compact: crate::idle_compact::IdleCompactTracker::default(),
             session_find: crate::session_find::SessionFindState::default(),
