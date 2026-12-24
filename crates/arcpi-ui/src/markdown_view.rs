@@ -80,171 +80,9 @@ pub enum MdBlock {
     FooterNotes(Vec<(String, String)>),
 }
 
-/// 将常见 LaTeX 记号转换为可读 Unicode 预览，不引入额外公式渲染依赖。
-#[allow(clippy::collapsible_if)]
+/// 行内公式转换为 Unicode 文本（复用结构化公式解析器）。
 pub(crate) fn latex_to_unicode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let chars: Vec<char> = input.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i] == '\\' {
-            // 读取命令名
-            let mut j = i + 1;
-            let mut cmd = String::new();
-            while j < chars.len() && chars[j].is_ascii_alphabetic() {
-                cmd.push(chars[j]);
-                j += 1;
-            }
-            if cmd.is_empty() {
-                if let Some(&next) = chars.get(j) {
-                    match next {
-                        ',' | ';' | ':' | '!' | ' ' => {
-                            out.push(' ');
-                            i = j + 1;
-                            continue;
-                        }
-                        '{' | '}' | '%' | '$' | '#' | '&' | '_' => {
-                            out.push(next);
-                            i = j + 1;
-                            continue;
-                        }
-                        '\\' => {
-                            out.push('\n');
-                            i = j + 1;
-                            continue;
-                        }
-                        _ => {
-                            out.push(next);
-                            i = j + 1;
-                            continue;
-                        }
-                    }
-                } else {
-                    out.push('\\');
-                    i += 1;
-                    continue;
-                }
-            }
-            let mapped = match cmd.as_str() {
-                "times" => "×",
-                "cdot" => "·",
-                "pm" => "±",
-                "mp" => "∓",
-                "le" | "leq" => "≤",
-                "ge" | "geq" => "≥",
-                "neq" | "ne" => "≠",
-                "approx" => "≈",
-                "equiv" => "≡",
-                "infty" => "∞",
-                "sum" => "∑",
-                "prod" => "∏",
-                "int" => "∫",
-                "to" | "rightarrow" => "→",
-                "leftarrow" => "←",
-                "leftrightarrow" => "↔",
-                "Rightarrow" => "⇒",
-                "in" => "∈",
-                "notin" => "∉",
-                "subset" => "⊂",
-                "subseteq" => "⊆",
-                "cup" => "∪",
-                "cap" => "∩",
-                "alpha" => "α",
-                "beta" => "β",
-                "gamma" => "γ",
-                "delta" => "δ",
-                "epsilon" => "ε",
-                "theta" => "θ",
-                "lambda" => "λ",
-                "mu" => "μ",
-                "pi" => "π",
-                "rho" => "ρ",
-                "sigma" => "σ",
-                "tau" => "τ",
-                "phi" => "φ",
-                "omega" => "ω",
-                "Delta" => "Δ",
-                "Sigma" => "Σ",
-                "Omega" => "Ω",
-                "left" | "right" | "big" | "Big" | "bigg" | "Bigg" => "",
-                "text" | "mathrm" | "mathbf" | "mathcal" | "operatorname" => "__IDENT__",
-                "frac" | "sqrt" => "__PENDING__",
-                _ => {
-                    out.push('\\');
-                    out.push_str(&cmd);
-                    i = j;
-                    continue;
-                }
-            };
-            if mapped == "__IDENT__" {
-                // 透传 {...} 内部文本
-                if chars.get(j) == Some(&'{') {
-                    if let Some(end) = matching_brace(&chars, j) {
-                        let inner: String = chars[j + 1..end].iter().collect();
-                        out.push_str(&latex_to_unicode(&inner));
-                        i = end + 1;
-                        continue;
-                    }
-                }
-                i = j;
-                continue;
-            }
-            if mapped == "__PENDING__" {
-                if chars.get(j) == Some(&'{') {
-                    if let Some(end1) = matching_brace(&chars, j) {
-                        let a: String = chars[j + 1..end1].iter().collect();
-                        let a_pretty = latex_to_unicode(&a);
-                        if cmd == "sqrt" {
-                            out.push_str(&format!("√({a_pretty})"));
-                            i = end1 + 1;
-                            continue;
-                        }
-                        let mut k = end1 + 1;
-                        while k < chars.len() && chars[k].is_whitespace() {
-                            k += 1;
-                        }
-                        if chars.get(k) == Some(&'{') {
-                            if let Some(end2) = matching_brace(&chars, k) {
-                                let b: String = chars[k + 1..end2].iter().collect();
-                                let b_pretty = latex_to_unicode(&b);
-                                out.push_str(&format!("{a_pretty}/{b_pretty}"));
-                                i = end2 + 1;
-                                continue;
-                            }
-                        }
-                        out.push_str(&a_pretty);
-                        i = end1 + 1;
-                        continue;
-                    }
-                }
-            }
-            if mapped != "__PENDING__" {
-                out.push_str(mapped);
-            }
-            i = j;
-            continue;
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out.replace("__IDENT__", "")
-}
-
-fn matching_brace(chars: &[char], open_idx: usize) -> Option<usize> {
-    let mut depth = 0i32;
-    for (idx, ch) in chars.iter().enumerate().skip(open_idx) {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(idx);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+    crate::math_view::math_inline_text(input)
 }
 
 /// 将行内 `**粗体**`、`*斜体*`、`` `代码` `` 解析为纯文本 + 有序不重叠 UTF-8 高亮区间。
@@ -1419,8 +1257,7 @@ pub fn render_assistant_markdown(
                 )
                 .into_any_element(),
             MdBlock::Math { tex } => {
-                let pretty = latex_to_unicode(&tex);
-                let copy_text = pretty.clone();
+                let copy_text = tex.clone();
                 let copy_key = format!("{id_prefix}-math-copy-{bi}");
                 let copy_id = SharedString::from(copy_key.clone());
                 let is_copied = prefs.copied_id.as_deref() == Some(copy_key.as_str());
@@ -1448,11 +1285,11 @@ pub fn render_assistant_markdown(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .mono_font()
-                                    .text_size(px(FS_14))
-                                    .line_height(px(22.5))
-                                    .text_color(palette.text())
-                                    .child(SharedString::from(pretty)),
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .py(px(2.0))
+                                    .child(crate::math_view::render_math_block(&tex, palette)),
                             )
                             .child(
                                 div()
@@ -1478,7 +1315,7 @@ pub fn render_assistant_markdown(
                                         this.fm.settings.copied_feedback =
                                             Some((copy_key.clone(), std::time::Instant::now()));
                                         this.fm.toast = Some(ToastNotice {
-                                            message: "已复制公式".to_owned(),
+                                            message: "已复制 LaTeX 公式源码".to_owned(),
                                             can_undo: false,
                                         });
                                         cx.notify();

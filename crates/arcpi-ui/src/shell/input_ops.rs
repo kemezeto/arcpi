@@ -94,6 +94,156 @@ impl ArcPiShell {
         let ctrl = ev.keystroke.modifiers.control;
         let alt = ev.keystroke.modifiers.alt;
 
+        if ctrl && shift && !alt && key == "f" && self.fm.overlay.is_none() {
+            self.fm.overlay = Some(FmOverlay::SidebarSearchPopup);
+            self.fm.menu_anchor = Some((120.0, 40.0));
+            self.fm.settings.search_focused = false;
+            self.fm.search_focused = false;
+            self.fm.chat_reply_focused = false;
+            self.fm.new_chat.focused = false;
+            self.fm.sidebar_search.set_value("");
+            self.fm.sidebar_search_selected = 0;
+            cx.notify();
+            return;
+        }
+
+        if matches!(self.fm.overlay, Some(FmOverlay::SidebarSearchPopup)) {
+            let results =
+                crate::sidebar_model::search_results(&self.fm, &self.fm.sidebar_search.value);
+            match key {
+                "escape" => {
+                    self.fm.overlay = None;
+                    self.fm.menu_anchor = None;
+                    cx.notify();
+                    return;
+                }
+                "down" if !results.is_empty() => {
+                    self.fm.sidebar_search_selected =
+                        (self.fm.sidebar_search_selected + 1).min(results.len() - 1);
+                    cx.notify();
+                    return;
+                }
+                "up" if !results.is_empty() => {
+                    self.fm.sidebar_search_selected =
+                        self.fm.sidebar_search_selected.saturating_sub(1);
+                    cx.notify();
+                    return;
+                }
+                "enter" if !results.is_empty() => {
+                    let idx = self.fm.sidebar_search_selected.min(results.len() - 1);
+                    let item = match &results[idx] {
+                        crate::sidebar_model::SidebarSearchResult::Project { host, project_id } => {
+                            crate::sidebar_model::SidebarNavItem::Project {
+                                host: *host,
+                                project_id: *project_id,
+                            }
+                        }
+                        crate::sidebar_model::SidebarSearchResult::Session {
+                            project_id,
+                            session_id,
+                        } => crate::sidebar_model::SidebarNavItem::Session {
+                            project_id: *project_id,
+                            session_id: *session_id,
+                        },
+                    };
+                    self.activate_sidebar_nav_item(&item, cx);
+                    self.fm.overlay = None;
+                    self.fm.menu_anchor = None;
+                    self.fm.sidebar_search.set_value("");
+                    self.fm.sidebar_search_selected = 0;
+                    cx.notify();
+                    return;
+                }
+                _ => {
+                    Self::handle_text_key(
+                        &mut self.fm.sidebar_search,
+                        key,
+                        shift,
+                        ctrl,
+                        alt,
+                        window,
+                        cx,
+                    );
+                    self.fm.sidebar_search_selected = 0;
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
+        if !self.fm.sidebar_collapsed
+            && self.fm.overlay.is_none()
+            && !self.fm.chat_reply_focused
+            && !self.fm.new_chat.focused
+            && !self.fm.settings_open
+            && !self.fm.search_focused
+            && !self.fm.path_input_focused
+            && !self.fm.right_terminal_focused
+            && matches!(key, "up" | "down" | "left" | "right" | "enter" | "escape")
+        {
+            let items = crate::sidebar_model::navigation_items(&self.fm);
+            if !items.is_empty() {
+                match key {
+                    "down" | "up" => {
+                        if !self.fm.sidebar_keyboard_active {
+                            self.fm.sidebar_keyboard_active = true;
+                            self.fm.sidebar_nav_index = if key == "down" {
+                                0
+                            } else {
+                                items.len().saturating_sub(1)
+                            };
+                        } else if key == "down" {
+                            self.fm.sidebar_nav_index =
+                                (self.fm.sidebar_nav_index + 1).min(items.len() - 1);
+                        } else {
+                            self.fm.sidebar_nav_index = self.fm.sidebar_nav_index.saturating_sub(1);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    "enter" if self.fm.sidebar_keyboard_active => {
+                        let idx = self.fm.sidebar_nav_index.min(items.len() - 1);
+                        if let Some(item) = items.get(idx).cloned() {
+                            self.activate_sidebar_nav_item(&item, cx);
+                        }
+                        return;
+                    }
+                    "left" | "right" if self.fm.sidebar_keyboard_active => {
+                        let idx = self.fm.sidebar_nav_index.min(items.len() - 1);
+                        if let Some(item) = items.get(idx).cloned() {
+                            match item {
+                                crate::sidebar_model::SidebarNavItem::Project {
+                                    project_id,
+                                    ..
+                                } => {
+                                    self.fm.toggle_host_project_expand(project_id);
+                                }
+                                crate::sidebar_model::SidebarNavItem::Host(host) => {
+                                    if let Some(section) = self
+                                        .fm
+                                        .sidebar_sections
+                                        .iter_mut()
+                                        .find(|section| section.id == host.section_id())
+                                    {
+                                        section.expanded = key == "right";
+                                    }
+                                }
+                                _ => {}
+                            }
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    "escape" if self.fm.sidebar_keyboard_active => {
+                        self.fm.sidebar_keyboard_active = false;
+                        cx.notify();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         if ctrl && !alt && key == "c" {
             if let Some(selection) = self.fm.chat_text_selection.as_ref() {
                 let text = selection.selected_text();

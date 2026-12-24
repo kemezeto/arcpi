@@ -511,6 +511,7 @@ impl ArcPiShell {
             FmOverlay::NewChatAttachMenu => render_attach_menu(&palette, cx),
             FmOverlay::NewChatApprovalMenu => render_approval_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatModelMenu => render_model_menu(&self.fm, &palette, model_metrics, cx),
+            FmOverlay::SidebarSearchPopup => self.render_sidebar_search_popup(&palette, cx),
             FmOverlay::NewChatProfileMenu => render_profile_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatHostMenu => render_host_menu(&self.fm, &palette, cx),
             FmOverlay::NewChatProjectMenu => render_project_menu(&self.fm, window, &palette, cx),
@@ -1546,6 +1547,7 @@ impl ArcPiShell {
             }
             FmOverlay::NewChatApprovalMenu => Some((356.0, 326.0)),
             FmOverlay::NewChatModelMenu => Some((model_metrics.width, model_metrics.height)),
+            FmOverlay::SidebarSearchPopup => Some((440.0, 392.0)),
             FmOverlay::NewChatProfileMenu => Some((316.0, 252.0)),
             FmOverlay::NewChatHostMenu => Some((272.0, 114.0)),
             FmOverlay::NewChatProjectMenu => Some((296.0, 260.0)),

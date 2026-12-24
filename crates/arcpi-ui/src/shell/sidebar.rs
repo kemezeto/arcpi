@@ -1,13 +1,287 @@
 //! `shell.rs` 拆分模块：sidebar（由 ADR-012 记录）。
 
 use super::*;
+use crate::components::animated_pulse_dot;
+use crate::fm_state::{HostProject, ProjectSession};
+use crate::sidebar_model::{
+    navigation_items, project_matches_query, project_status_summary, project_visible,
+    session_matches, session_status, SidebarFilter, SidebarNavItem,
+};
+use crate::theme::FS_11;
 
 impl ArcPiShell {
+    fn sidebar_probe(&self, key: &str) -> SidebarRectProbe {
+        self.sidebar_row_probes
+            .borrow_mut()
+            .entry(key.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    fn sidebar_probe_canvas(probe: SidebarRectProbe) -> AnyElement {
+        canvas(
+            move |bounds, _w, _cx| {
+                probe.set(Some([
+                    f32::from(bounds.origin.x),
+                    f32::from(bounds.origin.y),
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                ]));
+            },
+            |_bounds, (), _w, _cx| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element()
+    }
+
+    pub(crate) fn render_sidebar_search_popup(
+        &self,
+        palette: &FmPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let query = self.fm.sidebar_search.value.clone();
+        let results = crate::sidebar_model::search_results(&self.fm, &query);
+        let selected = self
+            .fm
+            .sidebar_search_selected
+            .min(results.len().saturating_sub(1));
+        let rows: Vec<AnyElement> = if results.is_empty() {
+            vec![div()
+                .px(px(S_12))
+                .py(px(S_12))
+                .text_size(px(FS_12))
+                .text_color(palette.text_subtle())
+                .child("未找到匹配的项目或会话")
+                .into_any_element()]
+        } else {
+            results
+                .into_iter()
+                .enumerate()
+                .map(|(idx, result)| {
+                    let is_selected = idx == selected;
+                    let item = match &result {
+                        crate::sidebar_model::SidebarSearchResult::Project { host, project_id } => {
+                            crate::sidebar_model::SidebarNavItem::Project {
+                                host: *host,
+                                project_id: *project_id,
+                            }
+                        }
+                        crate::sidebar_model::SidebarSearchResult::Session {
+                            project_id,
+                            session_id,
+                        } => crate::sidebar_model::SidebarNavItem::Session {
+                            project_id: *project_id,
+                            session_id: *session_id,
+                        },
+                    };
+                    let (glyph, title, subtitle) = match &result {
+                        crate::sidebar_model::SidebarSearchResult::Project {
+                            project_id, ..
+                        } => {
+                            let project = self
+                                .fm
+                                .host_projects
+                                .iter()
+                                .find(|project| project.id == *project_id);
+                            (
+                                LucideIcon::Folder,
+                                project.map(|p| p.name.clone()).unwrap_or_default(),
+                                project.map(|p| p.path.clone()).unwrap_or_default(),
+                            )
+                        }
+                        crate::sidebar_model::SidebarSearchResult::Session {
+                            project_id,
+                            session_id,
+                        } => {
+                            let project = self
+                                .fm
+                                .host_projects
+                                .iter()
+                                .find(|project| project.id == *project_id);
+                            let session = project
+                                .and_then(|p| p.sessions.iter().find(|s| s.id == *session_id));
+                            (
+                                LucideIcon::MessageSquare,
+                                session.map(|s| s.title.clone()).unwrap_or_default(),
+                                format!(
+                                    "{} · {}",
+                                    session.map(|s| s.agent.as_str()).unwrap_or(""),
+                                    project.map(|p| p.name.as_str()).unwrap_or("")
+                                ),
+                            )
+                        }
+                    };
+                    div()
+                        .id(SharedString::from(format!("sidebar-search-result-{idx}")))
+                        .px(px(S_8))
+                        .py(px(6.0))
+                        .rounded(px(R_8))
+                        .bg(if is_selected {
+                            palette.selection()
+                        } else {
+                            palette.clear().into()
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(S_8))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(palette.wash_strong()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.sidebar_search_selected = idx;
+                            this.activate_sidebar_nav_item(&item, cx);
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            this.fm.sidebar_search.set_value("");
+                            cx.notify();
+                        }))
+                        .child(icon(glyph, 14.0, palette.text_muted()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(FS_13))
+                                        .text_color(palette.text())
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(FS_11))
+                                        .text_color(palette.text_subtle())
+                                        .child(subtitle),
+                                ),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        };
+        menu_surface(440.0, palette)
+            .child(
+                div()
+                    .h(px(34.0))
+                    .px(px(S_8))
+                    .mx(px(S_4))
+                    .my(px(S_4))
+                    .rounded(px(R_8))
+                    .bg(palette.wash())
+                    .border_1()
+                    .border_color(palette.signal_line())
+                    .flex()
+                    .items_center()
+                    .gap(px(S_6))
+                    .child(icon(LucideIcon::Search, 14.0, palette.text_subtle()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(FS_13))
+                            .text_color(if query.is_empty() {
+                                palette.text_subtle()
+                            } else {
+                                palette.text()
+                            })
+                            .child(if query.is_empty() {
+                                "搜索项目或会话…".to_owned()
+                            } else {
+                                format!("{query}|")
+                            }),
+                    )
+                    .child(keycap("Esc", palette)),
+            )
+            .child(
+                div()
+                    .id("sidebar-search-results")
+                    .max_h(px(300.0))
+                    .overflow_y_scroll()
+                    .p(px(S_4))
+                    .flex()
+                    .flex_col()
+                    .gap(px(S_2))
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn activate_sidebar_nav_item(
+        &mut self,
+        item: &SidebarNavItem,
+        cx: &mut Context<Self>,
+    ) {
+        match item {
+            SidebarNavItem::Home => {
+                self.fm.navigate_current("主页");
+            }
+            SidebarNavItem::Host(host) => {
+                let section_id = host.section_id();
+                if let Some(section) = self
+                    .fm
+                    .sidebar_sections
+                    .iter_mut()
+                    .find(|section| section.id == section_id)
+                {
+                    section.expanded = !section.expanded;
+                }
+                self.fm.show_last_chat_or_new();
+            }
+            SidebarNavItem::Project { project_id, .. } => {
+                self.fm.toggle_host_project_expand(*project_id);
+                self.fm.show_last_chat_or_new();
+            }
+            SidebarNavItem::Session {
+                project_id,
+                session_id,
+            } => {
+                let Some(project) = self
+                    .fm
+                    .host_projects
+                    .iter()
+                    .find(|project| project.id == *project_id)
+                    .cloned()
+                else {
+                    return;
+                };
+                let Some(session) = project
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == *session_id)
+                    .cloned()
+                else {
+                    return;
+                };
+                if let Some(db_id) = session.db_session_id.clone() {
+                    self.open_persisted_session(
+                        &project.name,
+                        &session.title,
+                        &session.agent,
+                        &db_id,
+                        cx,
+                    );
+                } else {
+                    self.fm
+                        .open_session_tab(&project.name, &session.title, &session.agent);
+                    self.nav_open_spring.snap_to(0.0);
+                    self.spawn_git_probe_if_needed(cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
     /// 展开态左侧导航栏（默认 248px，支持拖动调宽；拖低于最小阈值自动收起为图标轨）。
     pub(crate) fn render_sidebar(
         &self,
         sidebar_w: f32,
         palette: FmPalette,
+        glide: (f32, f32, f32),
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let sections: Vec<SidebarSectionConfig> = self
@@ -33,14 +307,32 @@ impl ArcPiShell {
             .pt(px(S_4))
             .pb(px(S_12))
             .bg(palette.frame())
+            .child(Self::sidebar_probe_canvas(self.sidebar_root_probe.clone()))
+            .child(crate::glide_fill::render_glide_fill_layer_x(
+                glide.0, glide.1, glide.2, S_12, S_8, hover_bg,
+            ))
             .child(self.render_sidebar_splitter(true, sidebar_w, &palette, cx))
             .child(
-                div().flex().flex_col().gap(px(S_2)).children(
-                    sections
-                        .iter()
-                        .enumerate()
-                        .map(|(i, sec)| self.render_sidebar_section(i, sec, palette, cx)),
-                ),
+                div()
+                    .id("sidebar-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(S_2))
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if !*hovered {
+                            this.sidebar_glide.clear();
+                            cx.notify();
+                        }
+                    }))
+                    .children(
+                        sections
+                            .iter()
+                            .enumerate()
+                            .map(|(i, sec)| self.render_sidebar_section(i, sec, palette, cx)),
+                    ),
             )
             .child(
                 div()
@@ -258,7 +550,21 @@ impl ArcPiShell {
         };
         let is_active = cur_path == host_label;
         let sort_mode = self.fm.host_sort_mode(host);
-        let projects = self.fm.visible_host_projects(host);
+        let search_query = String::new();
+        let sidebar_filter = SidebarFilter::All;
+        let keyboard_selected = if self.fm.sidebar_keyboard_active {
+            navigation_items(&self.fm)
+                .get(self.fm.sidebar_nav_index)
+                .cloned()
+        } else {
+            None
+        };
+        let projects: Vec<HostProject> = self
+            .fm
+            .visible_host_projects(host)
+            .into_iter()
+            .filter(|project| project_visible(&self.fm, project, &search_query, sidebar_filter))
+            .collect();
         let id_prefix = match host {
             HostKind::ThisPc => "pc",
             HostKind::Wsl => "wsl",
@@ -381,11 +687,21 @@ impl ArcPiShell {
                     let proj_id = proj.id;
                     let proj_name: SharedString = proj.name.clone().into();
                     let is_proj_active = cur_path == proj.path || cur_path == proj.name;
+                    let is_proj_keyboard = keyboard_selected.as_ref()
+                        == Some(&SidebarNavItem::Project {
+                            host,
+                            project_id: proj_id,
+                        });
                     let menu_open = matches!(
                         self.fm.overlay,
                         Some(FmOverlay::ProjectMenu { project_id, .. }) if project_id == proj_id
                     );
                     let row_group: SharedString = format!("proj-row-{proj_id}").into();
+                    let status_summary = project_status_summary(&self.fm, &proj);
+                    let glide_key = format!("sidebar-proj-{proj_id}");
+                    let glide_probe = self.sidebar_probe(&glide_key);
+                    let glide_probe_draw = glide_probe.clone();
+                    let glide_root = self.sidebar_root_probe.clone();
                     let drag_payload = DraggedHostProject {
                         host,
                         id: proj_id,
@@ -400,6 +716,24 @@ impl ArcPiShell {
                             div()
                                 .id(SharedString::from(format!("host-proj-{proj_id}")))
                                 .group(row_group.clone())
+                                .relative()
+                                .child(Self::sidebar_probe_canvas(glide_probe_draw))
+                                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                    if *hovered {
+                                        if is_proj_active {
+                                            this.sidebar_glide.clear();
+                                        } else if let (Some(row), Some(root)) =
+                                            (glide_probe.get(), glide_root.get())
+                                        {
+                                            this.sidebar_glide.point_at(
+                                                glide_key.clone(),
+                                                row[1] - root[1],
+                                                row[3],
+                                            );
+                                        }
+                                        cx.notify();
+                                    }
+                                }))
                                 .h(px(28.0))
                                 .pl(px(S_8))
                                 .pr(px(S_4))
@@ -410,11 +744,13 @@ impl ArcPiShell {
                                 .gap(px(S_2))
                                 .bg(if is_proj_active {
                                     palette.selection()
+                                } else if is_proj_keyboard {
+                                    palette.wash_strong()
                                 } else {
                                     palette.clear().into()
                                 })
                                 .text_size(px(FS_14))
-                                .text_color(if is_proj_active {
+                                .text_color(if is_proj_active || is_proj_keyboard {
                                     palette.text()
                                 } else {
                                     palette.text_muted()
@@ -495,7 +831,41 @@ impl ArcPiShell {
                                             render_folder_icon(&palette, 15.0, false)
                                                 .into_any_element()
                                         })
-                                        .child(div().ml(px(S_6)).truncate().child(proj_name)),
+                                        .child(div().ml(px(S_6)).truncate().child(proj_name))
+                                        .when(status_summary.any(), |el| {
+                                            el.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_none()
+                                                    .items_center()
+                                                    .gap(px(3.0))
+                                                    .ml(px(S_4))
+                                                    .when(status_summary.approval > 0, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .size(px(5.0))
+                                                                .rounded_full()
+                                                                .bg(palette.signal()),
+                                                        )
+                                                    })
+                                                    .when(status_summary.running > 0, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .size(px(5.0))
+                                                                .rounded_full()
+                                                                .bg(palette.success),
+                                                        )
+                                                    })
+                                                    .when(status_summary.error > 0, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .size(px(5.0))
+                                                                .rounded_full()
+                                                                .bg(palette.danger),
+                                                        )
+                                                    }),
+                                            )
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -567,7 +937,24 @@ impl ArcPiShell {
                                 ),
                         )
                         .when(proj.expanded, |el| {
-                            let sessions = FmState::visible_sessions_for(&proj);
+                            let show_all_sessions = (search_query.is_empty()
+                                && sidebar_filter == SidebarFilter::All)
+                                || (project_matches_query(&proj, &search_query)
+                                    && sidebar_filter == SidebarFilter::All);
+                            let sessions: Vec<ProjectSession> =
+                                FmState::visible_sessions_for(&proj)
+                                    .into_iter()
+                                    .filter(|session| {
+                                        show_all_sessions
+                                            || session_matches(
+                                                &self.fm,
+                                                &proj,
+                                                session,
+                                                &search_query,
+                                                sidebar_filter,
+                                            )
+                                    })
+                                    .collect();
                             el.children(sessions.into_iter().map(|sess| {
                                 let sess_id = sess.id;
                                 let target = FmState::session_chat_key(
@@ -577,11 +964,12 @@ impl ArcPiShell {
                                 );
                                 let is_sess_active = !self.fm.settings_open
                                     && self.fm.active_tab().chat_key() == target;
-                                let waiting_approval = self
-                                    .fm
-                                    .chat_threads
-                                    .get(&target)
-                                    .is_some_and(|t| !t.pending_approvals.is_empty());
+                                let status = session_status(&self.fm, &target);
+                                let is_sess_keyboard = keyboard_selected.as_ref()
+                                    == Some(&SidebarNavItem::Session {
+                                        project_id: proj_id,
+                                        session_id: sess_id,
+                                    });
                                 let proj_name_tab = proj.name.clone();
                                 let sess_title_tab = sess.title.clone();
                                 let sess_agent_tab = sess.agent.clone();
@@ -609,6 +997,10 @@ impl ArcPiShell {
                                     agent: sess_agent_tab.clone(),
                                     db_session_id: sess_db_id_tab.clone(),
                                 };
+                                let glide_key = format!("sidebar-sess-{proj_id}-{sess_id}");
+                                let glide_probe = self.sidebar_probe(&glide_key);
+                                let glide_probe_draw = glide_probe.clone();
+                                let glide_root = self.sidebar_root_probe.clone();
                                 div()
                                     .id(SharedString::from(format!(
                                         "host-sess-{proj_id}-{sess_id}"
@@ -617,6 +1009,24 @@ impl ArcPiShell {
                                     .aria_label(sess.title.clone())
                                     .aria_selected(is_sess_active)
                                     .group(sess_group.clone())
+                                    .relative()
+                                    .child(Self::sidebar_probe_canvas(glide_probe_draw))
+                                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                        if *hovered {
+                                            if is_sess_active {
+                                                this.sidebar_glide.clear();
+                                            } else if let (Some(row), Some(root)) =
+                                                (glide_probe.get(), glide_root.get())
+                                            {
+                                                this.sidebar_glide.point_at(
+                                                    glide_key.clone(),
+                                                    row[1] - root[1],
+                                                    row[3],
+                                                );
+                                            }
+                                            cx.notify();
+                                        }
+                                    }))
                                     .on_drag(drag_session, |dragged, _, _, cx| {
                                         cx.new(|_| DragSessionGhost {
                                             label: dragged.title.clone().into(),
@@ -632,13 +1042,15 @@ impl ArcPiShell {
                                     .gap(px(S_4))
                                     .bg(if is_sess_active {
                                         palette.selection()
+                                    } else if is_sess_keyboard {
+                                        palette.wash_strong()
                                     } else {
                                         palette.clear().into()
                                     })
                                     .text_size(px(FS_13))
                                     .text_color(if sess.archived {
                                         palette.text_disabled()
-                                    } else if is_sess_active {
+                                    } else if is_sess_active || is_sess_keyboard {
                                         palette.text()
                                     } else {
                                         palette.text_subtle()
@@ -675,13 +1087,29 @@ impl ArcPiShell {
                                             .items_center()
                                             .gap(px(S_6))
                                             .overflow_hidden()
-                                            .when(waiting_approval, |el| {
+                                            .when(status.approval, |el| {
                                                 el.child(
                                                     div()
                                                         .size(px(6.0))
                                                         .rounded_full()
                                                         .flex_none()
                                                         .bg(palette.signal()),
+                                                )
+                                            })
+                                            .when(status.running, |el| {
+                                                el.child(animated_pulse_dot(
+                                                    format!("sidebar-run-{proj_id}-{sess_id}"),
+                                                    6.0,
+                                                    palette.success,
+                                                ))
+                                            })
+                                            .when(status.error, |el| {
+                                                el.child(
+                                                    div()
+                                                        .size(px(6.0))
+                                                        .rounded_full()
+                                                        .flex_none()
+                                                        .bg(palette.danger),
                                                 )
                                             })
                                             .child(

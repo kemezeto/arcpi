@@ -46,6 +46,7 @@ impl Render for ArcPiShell {
         self.persist_ui_state_if_dirty();
         crate::motion::set_reduce_motion(self.fm.settings.reduce_motion);
         let palette = FmPalette::for_arke_theme(self.theme);
+        let sidebar_glide = self.sidebar_glide.tick(window);
         let in_chat_view = !self.fm.settings_open
             && (self.fm.active_tab().kind == TabKind::NewChat
                 || (self.fm.active_tab().kind == TabKind::Workspace
@@ -377,6 +378,7 @@ impl Render for ArcPiShell {
                             this.fm.new_chat.focused = false;
                             this.fm.search_focused = false;
                             this.fm.settings.search_focused = false;
+                            this.fm.sidebar_search_focused = false;
                             this.fm.new_chat.project_search_focused = false;
                             this.fm.right_terminal_focused = false;
                             this.fm.path_input_focused = false;
@@ -533,7 +535,7 @@ impl Render for ArcPiShell {
                         el.child(self.render_sidebar_rail(palette, cx))
                     })
                     .when(!self.fm.sidebar_collapsed, |el| {
-                        el.child(self.render_sidebar(sidebar_w, palette, cx))
+                        el.child(self.render_sidebar(sidebar_w, palette, sidebar_glide, cx))
                     })
                     .child(
                         div()

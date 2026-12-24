@@ -38,6 +38,12 @@ impl FmState {
                     expanded: false,
                 },
             ],
+            sidebar_search: TextFieldState::new("搜索项目与会话"),
+            sidebar_search_focused: false,
+            sidebar_search_selected: 0,
+            sidebar_filter: crate::sidebar_model::SidebarFilter::All,
+            sidebar_nav_index: 0,
+            sidebar_keyboard_active: false,
             host_projects: if cfg!(test) {
                 default_host_projects()
             } else {
