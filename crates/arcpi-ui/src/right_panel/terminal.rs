@@ -2,7 +2,8 @@ use super::*;
 use crate::components::menu_row;
 use crate::shell::RightTerminalScrollState;
 use crate::terminal_text::terminal_display_window;
-use gpui::ScrollHandle;
+use crate::text_selection::ChatTextSelection;
+use gpui::{HighlightStyle, ScrollHandle, StyledText};
 
 fn shell_label(shell: &str) -> &'static str {
     if shell == "powershell" {
@@ -36,11 +37,7 @@ impl ArcPiShell {
         let tab_shell = tab.term_shell.clone();
         let global_shell = fm.settings.terminal_shell.clone();
         let active_shell = tab_shell.clone().unwrap_or_else(|| global_shell.clone());
-        let shell_chip_label = if tab_shell.is_some() {
-            shell_label(&active_shell).to_owned()
-        } else {
-            format!("{} · 跟随", shell_label(&active_shell))
-        };
+        let shell_chip_label = shell_label(&active_shell).to_owned();
 
         tab.term_input.prepare_layout(13.0);
         let layout_paint = tab.term_input.layout_cell();
@@ -113,6 +110,11 @@ impl ArcPiShell {
         } else {
             filter_terminal_output(&output, &search_query)
         };
+        let match_lines = if search_query.trim().is_empty() {
+            0
+        } else {
+            display_source.lines().count()
+        };
         let (display_output, hidden_lines) = terminal_display_window(&display_source, 1200);
 
         let scroll_handle = {
@@ -148,6 +150,38 @@ impl ArcPiShell {
                 false
             }
         };
+        let selection_block_id = format!("rp-term-text-{tab_id}");
+        let selection_range = fm
+            .chat_text_selection
+            .as_ref()
+            .filter(|selection| selection.block_id == selection_block_id)
+            .map(ChatTextSelection::range);
+        let text_probe = fm.text_block_probe(&selection_block_id);
+        let probe_paint = text_probe.clone();
+        let probe_down = text_probe;
+        let block_id_down = selection_block_id.clone();
+        let block_text_down = display_output.clone();
+        let text_element: AnyElement = if display_output.is_empty() {
+            div().into_any_element()
+        } else if let Some(range) = selection_range {
+            let len = display_output.len();
+            let start = range.start.min(len);
+            let end = range.end.min(len);
+            if start < end {
+                let highlight = HighlightStyle {
+                    background_color: Some(palette.selection().into()),
+                    ..Default::default()
+                };
+                StyledText::new(display_output.clone())
+                    .with_highlights(vec![(start..end, highlight)])
+                    .into_any_element()
+            } else {
+                div().child(display_output.clone()).into_any_element()
+            }
+        } else {
+            div().child(display_output.clone()).into_any_element()
+        };
+
         let workdir_copy = workdir.clone();
         let workdir_files = workdir.clone();
         let has_workdir = workdir.is_some();
@@ -251,12 +285,16 @@ impl ArcPiShell {
                                                 .child(workdir.clone().unwrap_or_default()),
                                         )
                                         .child(
-                                            icon_button(
-                                                format!("rp-term-cwd-open-{tab_id}"),
-                                                LucideIcon::Folder,
-                                                IconButtonSize::Small,
-                                                false,
-                                                true,
+                                            with_tooltip(
+                                                icon_button(
+                                                    format!("rp-term-cwd-open-{tab_id}"),
+                                                    LucideIcon::Folder,
+                                                    IconButtonSize::Small,
+                                                    false,
+                                                    true,
+                                                    palette,
+                                                ),
+                                                "在文件面板打开当前工作目录",
                                                 palette,
                                             )
                                             .aria_label("在文件面板打开当前工作目录")
@@ -287,12 +325,16 @@ impl ArcPiShell {
                             .items_center()
                             .gap(px(1.0))
                             .child(
-                                icon_button(
-                                    format!("rp-term-search-{tab_id}"),
-                                    LucideIcon::Search,
-                                    IconButtonSize::Compact,
-                                    search_focused,
-                                    true,
+                                with_tooltip(
+                                    icon_button(
+                                        format!("rp-term-search-{tab_id}"),
+                                        LucideIcon::Search,
+                                        IconButtonSize::Compact,
+                                        search_focused,
+                                        true,
+                                        palette,
+                                    ),
+                                    "搜索终端输出",
                                     palette,
                                 )
                                 .aria_label("搜索终端输出")
@@ -313,12 +355,16 @@ impl ArcPiShell {
                                 )),
                             )
                             .child(
-                                icon_button(
-                                    format!("rp-term-copy-{tab_id}"),
-                                    LucideIcon::Copy,
-                                    IconButtonSize::Compact,
-                                    false,
-                                    true,
+                                with_tooltip(
+                                    icon_button(
+                                        format!("rp-term-copy-{tab_id}"),
+                                        LucideIcon::Copy,
+                                        IconButtonSize::Compact,
+                                        false,
+                                        true,
+                                        palette,
+                                    ),
+                                    "复制全部终端输出",
                                     palette,
                                 )
                                 .aria_label("复制全部终端输出")
@@ -329,12 +375,16 @@ impl ArcPiShell {
                                 )),
                             )
                             .child(
-                                icon_button(
-                                    format!("rp-term-restart-{tab_id}"),
-                                    LucideIcon::RefreshCw,
-                                    IconButtonSize::Compact,
-                                    false,
-                                    true,
+                                with_tooltip(
+                                    icon_button(
+                                        format!("rp-term-restart-{tab_id}"),
+                                        LucideIcon::RefreshCw,
+                                        IconButtonSize::Compact,
+                                        false,
+                                        true,
+                                        palette,
+                                    ),
+                                    "重启终端",
                                     palette,
                                 )
                                 .aria_label("重启终端")
@@ -345,12 +395,16 @@ impl ArcPiShell {
                                 )),
                             )
                             .child(
-                                icon_button(
-                                    format!("rp-term-clear-{tab_id}"),
-                                    LucideIcon::Trash,
-                                    IconButtonSize::Compact,
-                                    false,
-                                    true,
+                                with_tooltip(
+                                    icon_button(
+                                        format!("rp-term-clear-{tab_id}"),
+                                        LucideIcon::Trash,
+                                        IconButtonSize::Compact,
+                                        false,
+                                        true,
+                                        palette,
+                                    ),
+                                    "清空终端输出",
                                     palette,
                                 )
                                 .aria_label("清空终端输出")
@@ -361,12 +415,16 @@ impl ArcPiShell {
                                 )),
                             )
                             .child(
-                                icon_button(
-                                    format!("rp-term-stop-{tab_id}"),
-                                    LucideIcon::Square,
-                                    IconButtonSize::Compact,
-                                    running,
-                                    true,
+                                with_tooltip(
+                                    icon_button(
+                                        format!("rp-term-stop-{tab_id}"),
+                                        LucideIcon::Square,
+                                        IconButtonSize::Compact,
+                                        running,
+                                        true,
+                                        palette,
+                                    ),
+                                    "停止终端",
                                     palette,
                                 )
                                 .aria_label("停止终端")
@@ -437,6 +495,47 @@ impl ArcPiShell {
                                     .size_full(),
                                 )
                                 .child(div().flex_1().min_w_0().child(search_inner))
+                                .when(!search_empty, |el| {
+                                    el.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(FS_11))
+                                            .text_color(palette.text_subtle())
+                                            .child(format!("{match_lines} 行")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "rp-term-search-clear-{tab_id}"
+                                            )))
+                                            .size(px(18.0))
+                                            .rounded(px(R_4))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(palette.wash_strong()))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(tab) = this
+                                                    .fm
+                                                    .right_panel
+                                                    .tabs
+                                                    .iter_mut()
+                                                    .find(|tab| tab.id == tab_id)
+                                                {
+                                                    tab.term_search.clear();
+                                                    tab.term_search_focused = true;
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child(icon(
+                                                LucideIcon::X,
+                                                11.0,
+                                                palette.text_subtle(),
+                                            )),
+                                    )
+                                })
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(
@@ -449,6 +548,7 @@ impl ArcPiShell {
                                             this.fm.settings.search_focused = false;
                                             this.fm.overlay = None;
                                             this.text_menu = None;
+                                            this.fm.chat_text_selection = None;
                                             if let Some(tab) = this
                                                 .fm
                                                 .right_panel
@@ -544,7 +644,64 @@ impl ArcPiShell {
                                 ))
                             })
                             .when(!display_output.is_empty(), |el| {
-                                el.child(display_output.clone())
+                                el.child(
+                                    div()
+                                        .relative()
+                                        .w_full()
+                                        .child(
+                                            canvas(
+                                                move |bounds, _w, _cx| {
+                                                    probe_paint.set(Some([
+                                                        f32::from(bounds.origin.x),
+                                                        f32::from(bounds.origin.y),
+                                                        f32::from(bounds.size.width),
+                                                        f32::from(bounds.size.height),
+                                                    ]));
+                                                },
+                                                |_bounds, (), _w, _cx| {},
+                                            )
+                                            .absolute()
+                                            .top_0()
+                                            .left_0()
+                                            .size_full(),
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(
+                                                move |this,
+                                                      ev: &gpui::MouseDownEvent,
+                                                      window,
+                                                      cx| {
+                                                    let Some(rect) = probe_down.get() else {
+                                                        return;
+                                                    };
+                                                    let mut selection = ChatTextSelection {
+                                                        block_id: block_id_down.clone(),
+                                                        text: block_text_down.clone(),
+                                                        anchor: 0,
+                                                        focus: 0,
+                                                        dragging: true,
+                                                        rect,
+                                                        font_size: FS_12,
+                                                        line_height: 18.0,
+                                                        mono_font: true,
+                                                    };
+                                                    let byte = selection.byte_at_point(
+                                                        window,
+                                                        f32::from(ev.position.x),
+                                                        f32::from(ev.position.y),
+                                                    );
+                                                    selection.anchor = byte;
+                                                    selection.focus = byte;
+                                                    this.fm.chat_text_selection = Some(selection);
+                                                    this.fm.right_terminal_focused = false;
+                                                    cx.stop_propagation();
+                                                    cx.notify();
+                                                },
+                                            ),
+                                        )
+                                        .child(text_element),
+                                )
                             }),
                     )
                     .when(show_jump, |el| {

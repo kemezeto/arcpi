@@ -7,16 +7,24 @@ pub(super) fn path_crumbs(path: &str) -> Vec<(String, String)> {
     use std::path::{Component, Path, PathBuf};
     let p = Path::new(path);
     let mut acc = PathBuf::new();
-    let mut out = Vec::new();
+    let mut out: Vec<(String, String)> = Vec::new();
     for comp in p.components() {
         acc.push(comp.as_os_str());
         let label = match comp {
             Component::Prefix(prefix) => prefix.as_os_str().to_string_lossy().into_owned(),
-            Component::RootDir => "\\".to_owned(),
+            Component::RootDir => std::path::MAIN_SEPARATOR.to_string(),
             Component::CurDir => ".".to_owned(),
             Component::ParentDir => "..".to_owned(),
             Component::Normal(part) => part.to_string_lossy().into_owned(),
         };
+        if matches!(comp, Component::RootDir) {
+            if let Some(last) = out.last_mut() {
+                if last.1.ends_with(':') {
+                    last.0 = acc.to_string_lossy().into_owned();
+                    continue;
+                }
+            }
+        }
         out.push((acc.to_string_lossy().into_owned(), label));
     }
     if out.is_empty() {
@@ -140,6 +148,7 @@ impl ArcPiShell {
         let glide_root = self.right_panel_root_probe.clone();
         let glide_probe_prefix = format!("rp-file-{tab_id}-");
         let mut rows: Vec<AnyElement> = Vec::with_capacity(entries.len() + 1);
+        let palette_tip = *palette;
         for (idx, item) in entries.iter().enumerate() {
             let is_dir = item.is_dir;
             let next_path = item.path.clone();
@@ -293,6 +302,13 @@ impl ArcPiShell {
                                             .id(SharedString::from(format!(
                                                 "rp-entry-copy-{tab_id}-{idx}"
                                             )))
+                                            .tooltip(move |_window, cx| {
+                                                crate::components::tooltip_view(
+                                                    cx,
+                                                    "复制路径",
+                                                    palette_tip,
+                                                )
+                                            })
                                             .size(px(22.0))
                                             .rounded(px(4.0))
                                             .flex()
@@ -314,6 +330,13 @@ impl ArcPiShell {
                                             .id(SharedString::from(format!(
                                                 "rp-entry-terminal-{tab_id}-{idx}"
                                             )))
+                                            .tooltip(move |_window, cx| {
+                                                crate::components::tooltip_view(
+                                                    cx,
+                                                    "在右侧终端打开",
+                                                    palette_tip,
+                                                )
+                                            })
                                             .size(px(22.0))
                                             .rounded(px(4.0))
                                             .flex()
@@ -339,6 +362,13 @@ impl ArcPiShell {
                                                 .id(SharedString::from(format!(
                                                     "rp-entry-preview-{tab_id}-{idx}"
                                                 )))
+                                                .tooltip(move |_window, cx| {
+                                                    crate::components::tooltip_view(
+                                                        cx,
+                                                        "快速预览",
+                                                        palette_tip,
+                                                    )
+                                                })
                                                 .size(px(22.0))
                                                 .rounded(px(4.0))
                                                 .flex()
@@ -424,12 +454,16 @@ impl ArcPiShell {
                     .items_center()
                     .gap(px(S_4))
                     .child(
-                        icon_button(
-                            "rp-files-up",
-                            LucideIcon::ArrowUp,
-                            IconButtonSize::Compact,
-                            false,
-                            true,
+                        with_tooltip(
+                            icon_button(
+                                "rp-files-up",
+                                LucideIcon::ArrowUp,
+                                IconButtonSize::Compact,
+                                false,
+                                true,
+                                palette,
+                            ),
+                            "返回上级目录",
                             palette,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -550,12 +584,16 @@ impl ArcPiShell {
                         )
                     })
                     .child(
-                        icon_button(
-                            "rp-files-edit-path",
-                            LucideIcon::Pencil,
-                            IconButtonSize::Compact,
-                            path_focused,
-                            true,
+                        with_tooltip(
+                            icon_button(
+                                "rp-files-edit-path",
+                                LucideIcon::Pencil,
+                                IconButtonSize::Compact,
+                                path_focused,
+                                true,
+                                palette,
+                            ),
+                            "编辑目录路径",
                             palette,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -583,12 +621,16 @@ impl ArcPiShell {
                         })),
                     )
                     .child(
-                        icon_button(
-                            "rp-files-refresh",
-                            LucideIcon::RefreshCw,
-                            IconButtonSize::Compact,
-                            false,
-                            true,
+                        with_tooltip(
+                            icon_button(
+                                "rp-files-refresh",
+                                LucideIcon::RefreshCw,
+                                IconButtonSize::Compact,
+                                false,
+                                true,
+                                palette,
+                            ),
+                            "刷新文件列表",
                             palette,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -807,12 +849,16 @@ impl ArcPiShell {
                                         ),
                                     )
                                     .child(
-                                        icon_button(
-                                            format!("rp-files-sort-dir-{tab_id}"),
-                                            LucideIcon::ArrowUpDown,
-                                            IconButtonSize::Compact,
-                                            sort_desc,
-                                            true,
+                                        with_tooltip(
+                                            icon_button(
+                                                format!("rp-files-sort-dir-{tab_id}"),
+                                                LucideIcon::ArrowUpDown,
+                                                IconButtonSize::Compact,
+                                                sort_desc,
+                                                true,
+                                                palette,
+                                            ),
+                                            "切换排序方向",
                                             palette,
                                         )
                                         .on_click(

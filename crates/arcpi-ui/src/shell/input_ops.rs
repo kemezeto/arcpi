@@ -171,6 +171,34 @@ impl ArcPiShell {
             }
         }
 
+        if ctrl
+            && alt
+            && !shift
+            && matches!(key, "left" | "right")
+            && self.fm.overlay.is_none()
+            && self.fm.right_panel.open
+            && self.fm.right_panel.tabs.len() > 1
+        {
+            let len = self.fm.right_panel.tabs.len();
+            let cur = self.fm.right_panel.active_tab_idx.min(len - 1);
+            let next = if key == "left" {
+                (cur + len - 1) % len
+            } else {
+                (cur + 1) % len
+            };
+            self.fm.select_right_panel_tab(next);
+            let mode = self.fm.right_panel.active_mode();
+            self.fm.right_terminal_focused = mode == RightPanelMode::Terminal;
+            if mode == RightPanelMode::Git {
+                self.spawn_git_probe_if_needed(cx);
+            }
+            if mode == RightPanelMode::Files {
+                self.fm.refresh_right_panel_files(None);
+            }
+            cx.notify();
+            return;
+        }
+
         if matches!(self.fm.overlay, Some(FmOverlay::RightPanelTabMenu { .. }))
             || matches!(self.fm.overlay, Some(FmOverlay::RightPanelTabListMenu))
             || matches!(self.fm.overlay, Some(FmOverlay::RightPanelFileMenu { .. }))
@@ -1036,6 +1064,17 @@ impl ArcPiShell {
                     tab.file_search.select_all();
                 }
                 cx.notify();
+                return;
+            }
+            if ctrl && !alt && key == "c" {
+                let selected = self
+                    .fm
+                    .right_panel
+                    .active_tab()
+                    .and_then(|tab| tab.selected_path.clone());
+                if let Some(path) = selected {
+                    self.copy_path_to_clipboard(path, cx);
+                }
                 return;
             }
             let entries = self

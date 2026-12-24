@@ -21,6 +21,7 @@ mod feedback;
 mod model_picker;
 mod surface;
 mod telemetry_popovers;
+mod tooltip;
 
 pub use button::{
     button, icon, icon_aria_label, icon_button, os_icon, tinted_icon, ButtonSize, ButtonVariant,
@@ -42,6 +43,7 @@ pub use telemetry_popovers::{
     context_popover_card, normalized_avg_ratio, speed_popover_card, ContextPopoverProps,
     ContextSegment, SpeedPopoverProps,
 };
+pub use tooltip::tooltip_view;
 
 #[cfg(test)]
 mod tests {

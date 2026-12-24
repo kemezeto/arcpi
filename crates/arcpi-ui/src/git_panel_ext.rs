@@ -10,6 +10,7 @@ use crate::components::{blinking_caret, icon, icon_button, IconButtonSize};
 use crate::fm_state::{FmOverlay, FmState, ToastNotice};
 use crate::icons::LucideIcon;
 use crate::input::render_field_text_content;
+use crate::right_panel::with_tooltip;
 use crate::shell::ArcPiShell;
 use crate::theme::{
     FmPalette, UiFont as _, FS_11, FS_12, FS_13, FS_15, FW_STRONG, R_4, R_8, S_12, S_16, S_2, S_20,
@@ -91,12 +92,16 @@ pub fn render_git_panel(
                 }),
         )
         .child(
-            icon_button(
-                "rp-git-refresh",
-                LucideIcon::RefreshCw,
-                IconButtonSize::Compact,
-                false,
-                true,
+            with_tooltip(
+                icon_button(
+                    "rp-git-refresh",
+                    LucideIcon::RefreshCw,
+                    IconButtonSize::Compact,
+                    false,
+                    true,
+                    palette,
+                ),
+                "刷新 Git 状态",
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| {

@@ -260,6 +260,21 @@ fn ui_text_font() -> Font {
     font
 }
 
+fn mono_text_font() -> Font {
+    gpui::font(crate::theme::WINDOWS_MONO_FONT)
+}
+
+fn mono_text_run(len: usize) -> TextRun {
+    TextRun {
+        len,
+        font: mono_text_font(),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
+}
+
 fn text_run(len: usize) -> TextRun {
     TextRun {
         len,
@@ -269,6 +284,30 @@ fn text_run(len: usize) -> TextRun {
         underline: None,
         strikethrough: None,
     }
+}
+
+/// 通过 GPUI 文本系统对等宽文本整形（用于终端输出选区命中测试）。
+pub fn shape_mono_text(
+    window: &Window,
+    text: &str,
+    font_size_px: f32,
+    wrap_width: Option<f32>,
+) -> Vec<gpui::WrappedLine> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_owned()),
+            px(font_size_px),
+            &[mono_text_run(text.len())],
+            wrap_width.map(px),
+            None,
+        )
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
 }
 
 /// 通过 GPUI 文本系统对输入文本整形（自动处理显式换行与折行）。

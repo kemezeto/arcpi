@@ -193,6 +193,7 @@ impl ArcPiShell {
         let hover_bg = palette.wash();
         let close_hover_bg = palette.wash_strong();
         let text_hi = palette.text();
+        let palette_tip = *palette;
         let tabs_len = fm.right_panel.tabs.len();
         let tabs: Vec<AnyElement> = fm
             .right_panel
@@ -215,6 +216,7 @@ impl ArcPiShell {
                     id: tab_id,
                     title: title.clone().into(),
                 };
+                let title_tip: SharedString = title.clone().into();
                 let menu_drag_id = tab_id;
                 div()
                     .id(SharedString::from(format!("rp-tab-{tab_id}")))
@@ -247,6 +249,9 @@ impl ArcPiShell {
                     .cursor_pointer()
                     .when(!is_active, |el| {
                         el.hover(move |s| s.bg(hover_bg).text_color(text_hi))
+                    })
+                    .tooltip(move |_window, cx| {
+                        crate::components::tooltip_view(cx, title_tip.clone(), palette_tip)
                     })
                     .on_drag(drag_payload, |dragged, _, _, cx| {
                         cx.new(|_| RightPanelTabGhost {
@@ -311,6 +316,9 @@ impl ArcPiShell {
                                 el.invisible().group_hover(grp, |s| s.visible())
                             })
                             .hover(move |s| s.bg(close_hover_bg))
+                            .tooltip(move |_window, cx| {
+                                crate::components::tooltip_view(cx, "关闭标签", palette_tip)
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.close_right_panel_tab_clean(idx, cx);
@@ -332,12 +340,16 @@ impl ArcPiShell {
             .items_center()
             .gap(px(S_6))
             .child(
-                icon_button(
-                    "rp-new-launcher",
-                    LucideIcon::Plus,
-                    IconButtonSize::Medium,
-                    matches!(fm.overlay, Some(FmOverlay::RightPanelNewTabMenu)),
-                    true,
+                with_tooltip(
+                    icon_button(
+                        "rp-new-launcher",
+                        LucideIcon::Plus,
+                        IconButtonSize::Medium,
+                        matches!(fm.overlay, Some(FmOverlay::RightPanelNewTabMenu)),
+                        true,
+                        palette,
+                    ),
+                    "新建标签",
                     palette,
                 )
                 .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
@@ -367,12 +379,16 @@ impl ArcPiShell {
             )
             .when(tabs_len > 3, |el| {
                 el.child(
-                    icon_button(
-                        "rp-tabs-overflow",
-                        LucideIcon::Ellipsis,
-                        IconButtonSize::Medium,
-                        matches!(fm.overlay, Some(FmOverlay::RightPanelTabListMenu)),
-                        true,
+                    with_tooltip(
+                        icon_button(
+                            "rp-tabs-overflow",
+                            LucideIcon::Ellipsis,
+                            IconButtonSize::Medium,
+                            matches!(fm.overlay, Some(FmOverlay::RightPanelTabListMenu)),
+                            true,
+                            palette,
+                        ),
+                        "全部标签",
                         palette,
                     )
                     .on_click(cx.listener(
@@ -393,12 +409,16 @@ impl ArcPiShell {
             })
             .child(
                 div().flex_none().flex().items_center().child(
-                    icon_button(
-                        "rp-close-btn",
-                        LucideIcon::PanelRight,
-                        IconButtonSize::Medium,
-                        true,
-                        true,
+                    with_tooltip(
+                        icon_button(
+                            "rp-close-btn",
+                            LucideIcon::PanelRight,
+                            IconButtonSize::Medium,
+                            true,
+                            true,
+                            palette,
+                        ),
+                        "收起右侧面板",
                         palette,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {

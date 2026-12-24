@@ -6,6 +6,18 @@ use crate::terminal_text::resolve_cd_command;
 use gpui::{ClipboardItem, Context};
 
 impl ArcPiShell {
+    fn clear_right_terminal_text_selection(&mut self, tab_id: u64) {
+        let block_id = format!("rp-term-text-{tab_id}");
+        if self
+            .fm
+            .chat_text_selection
+            .as_ref()
+            .is_some_and(|selection| selection.block_id == block_id)
+        {
+            self.fm.chat_text_selection = None;
+        }
+    }
+
     pub(crate) fn run_right_terminal_command(&mut self, cx: &mut Context<Self>) {
         let Some((tab_id, line)) = self
             .fm
@@ -19,6 +31,7 @@ impl ArcPiShell {
         if line.is_empty() {
             return;
         }
+        self.clear_right_terminal_text_selection(tab_id);
         let term_id = format!("right-term-{tab_id}");
         let shell_name = self
             .fm
@@ -185,6 +198,7 @@ impl ArcPiShell {
             Some("powershell") => "PowerShell".to_owned(),
             _ => "cmd".to_owned(),
         };
+        self.clear_right_terminal_text_selection(tab_id);
         let started = self
             .fm
             .right_panel
@@ -221,6 +235,9 @@ impl ArcPiShell {
 
     pub(crate) fn clear_active_right_terminal(&mut self, cx: &mut Context<Self>) {
         let tab_id = self.fm.right_panel.active_tab().map(|tab| tab.id);
+        if let Some(id) = tab_id {
+            self.clear_right_terminal_text_selection(id);
+        }
         if let Some(tab) = self.fm.right_panel.active_tab_mut() {
             if tab.mode == RightPanelMode::Terminal {
                 tab.term_output.clear();
@@ -245,6 +262,9 @@ impl ArcPiShell {
     }
 
     pub(crate) fn restart_active_right_terminal(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.fm.right_panel.active_tab().map(|tab| tab.id) {
+            self.clear_right_terminal_text_selection(id);
+        }
         if let Some(tab) = self.fm.right_panel.active_tab_mut() {
             if tab.mode != RightPanelMode::Terminal {
                 return;
@@ -262,6 +282,9 @@ impl ArcPiShell {
     }
 
     pub(crate) fn stop_active_right_terminal(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.fm.right_panel.active_tab().map(|tab| tab.id) {
+            self.clear_right_terminal_text_selection(id);
+        }
         if let Some(tab) = self.fm.right_panel.active_tab_mut() {
             if tab.mode != RightPanelMode::Terminal {
                 return;

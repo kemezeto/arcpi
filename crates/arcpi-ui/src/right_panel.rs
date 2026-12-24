@@ -237,6 +237,16 @@ fn render_placeholder(fm: &FmState, mode: RightPanelMode, palette: &FmPalette) -
         .into_any_element()
 }
 
+/// 为右侧面板图标按钮附加原生 GPUI 悬浮说明。
+pub(crate) fn with_tooltip(
+    el: gpui::Stateful<gpui::Div>,
+    text: &'static str,
+    palette: &FmPalette,
+) -> gpui::Stateful<gpui::Div> {
+    let palette = *palette;
+    el.tooltip(move |_window, cx| crate::components::tooltip_view(cx, text, palette))
+}
+
 impl ArcPiShell {
     pub(super) fn right_panel_probe(&self, key: &str) -> SidebarRectProbe {
         self.right_panel_row_probes
