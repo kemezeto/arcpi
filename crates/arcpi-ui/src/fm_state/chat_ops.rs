@@ -54,6 +54,7 @@ impl FmState {
             codex_models: Vec::new(),
             pi_models: Vec::new(),
             pending_agent_handoff: HashMap::new(),
+            model_menu_highlight: None,
             project_rank_seq: 400,
             tabs,
             active_tab_idx: 0,

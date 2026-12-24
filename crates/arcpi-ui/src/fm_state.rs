@@ -1912,6 +1912,8 @@ pub struct FmState {
     pub telemetry_snapshots: HashMap<String, SessionTelemetry>,
     /// 会话内切换 Agent 后待继承的上一 Agent 显示名（线程键 -> 来源 Agent），下一次发送时注入交接上下文。
     pub pending_agent_handoff: HashMap<String, String>,
+    /// 模型弹窗键盘导航高亮索引（`↑↓` 移动，`Enter` 选择）。
+    pub model_menu_highlight: Option<usize>,
 }
 
 #[derive(Clone)]

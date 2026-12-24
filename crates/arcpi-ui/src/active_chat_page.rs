@@ -1539,6 +1539,7 @@ pub fn render_active_chat_page(
                                                                         FmOverlay::NewChatModelMenu,
                                                                     ),
                                                                 };
+                                                                this.fm.model_menu_highlight = None;
                                                                 cx.notify();
                                                             },
                                                         ))

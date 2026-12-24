@@ -94,6 +94,57 @@ impl ArcPiShell {
         let ctrl = ev.keystroke.modifiers.control;
         let alt = ev.keystroke.modifiers.alt;
 
+        if matches!(self.fm.overlay, Some(FmOverlay::NewChatModelMenu)) {
+            match key {
+                "escape" => {
+                    self.fm.overlay = None;
+                    self.fm.menu_anchor = None;
+                    self.fm.model_menu_highlight = None;
+                    cx.notify();
+                    return;
+                }
+                "down" | "up" => {
+                    let catalog = crate::new_chat_popovers::model_menu_catalog(&self.fm);
+                    if !catalog.is_empty() {
+                        let fallback =
+                            crate::new_chat_popovers::model_menu_selected_index(&self.fm, &catalog)
+                                .unwrap_or(0);
+                        let current = self
+                            .fm
+                            .model_menu_highlight
+                            .unwrap_or(fallback)
+                            .min(catalog.len() - 1);
+                        let next = if key == "down" {
+                            (current + 1).min(catalog.len() - 1)
+                        } else {
+                            current.saturating_sub(1)
+                        };
+                        self.fm.model_menu_highlight = Some(next);
+                        cx.notify();
+                    }
+                    return;
+                }
+                "enter" => {
+                    let catalog = crate::new_chat_popovers::model_menu_catalog(&self.fm);
+                    if !catalog.is_empty() {
+                        let fallback =
+                            crate::new_chat_popovers::model_menu_selected_index(&self.fm, &catalog)
+                                .unwrap_or(0);
+                        let index = self
+                            .fm
+                            .model_menu_highlight
+                            .unwrap_or(fallback)
+                            .min(catalog.len() - 1);
+                        if let Some(info) = catalog.get(index).cloned() {
+                            self.apply_model_menu_choice(&info, cx);
+                        }
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
         if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
             if let Some(FmOverlay::PathMentionMenu {
                 target,

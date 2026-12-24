@@ -93,6 +93,7 @@ pub struct ModelSwitcherModel {
     pub icon_path: &'static str,
     pub accent: Rgba,
     pub selected: bool,
+    pub highlighted: bool,
     pub running: bool,
     pub chips: Vec<ModelChip>,
     pub rating: Option<ModelRating>,
@@ -151,6 +152,7 @@ pub fn model_switcher_row(spec: ModelSwitcherModel, palette: &FmPalette) -> Stat
         icon_path,
         accent,
         selected,
+        highlighted,
         running,
         chips,
         rating,
@@ -168,12 +170,16 @@ pub fn model_switcher_row(spec: ModelSwitcherModel, palette: &FmPalette) -> Stat
         .rounded(px(R_12))
         .bg(if selected {
             selected_bg
+        } else if highlighted {
+            palette.wash()
         } else {
             palette.clear().into()
         })
         .border_1()
         .border_color(if selected {
             accent.alpha(0.42)
+        } else if highlighted {
+            palette.line_strong()
         } else {
             palette.clear().into()
         })

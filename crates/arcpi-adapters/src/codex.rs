@@ -2,12 +2,21 @@ use std::collections::HashMap;
 
 use arcpi_contract::{
     AgentCommand, AgentEvent, AgentKind, AgentModelInfo, AppError, AppErrorCode, AppResult,
-    ApprovalDecision, ApprovalKind, ApprovalOption, PermissionMode, StreamingBehavior,
+    ApprovalDecision, ApprovalKind, ApprovalOption, PermissionMode, StreamingBehavior, TurnUsage,
 };
 use serde_json::{json, Value};
 
 use crate::common::parse_json_line;
 use crate::ProtocolCodec;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct CodexTurnUsage {
+    input: u64,
+    output: u64,
+    cached_input: u64,
+    cache_write: u64,
+    reasoning_output: u64,
+}
 
 /// Codex `app-server --stdio` JSON-RPC 2.0 编解码器（对齐 Kettu / Codex 0.166+ 协议）。
 pub struct CodexAdapter {
@@ -32,6 +41,9 @@ pub struct CodexAdapter {
     service_tiers: HashMap<String, Vec<String>>,
     pending_approvals: HashMap<String, (String, Value)>,
     initialized: bool,
+    turn_usage: Option<CodexTurnUsage>,
+    last_usage_signature: Option<(u64, u64, u64, u64, u64, u64)>,
+    model_context_window: Option<u64>,
 }
 
 impl Default for CodexAdapter {
@@ -64,6 +76,9 @@ impl CodexAdapter {
             service_tiers: HashMap::new(),
             pending_approvals: HashMap::new(),
             initialized: false,
+            turn_usage: None,
+            last_usage_signature: None,
+            model_context_window: None,
         }
     }
 
@@ -589,6 +604,9 @@ impl ProtocolCodec for CodexAdapter {
                 self.models.clear();
                 self.service_tiers.clear();
                 self.initialized = false;
+                self.turn_usage = None;
+                self.last_usage_signature = None;
+                self.model_context_window = None;
                 self.start_cwd = Some(cwd.to_string_lossy().into_owned());
                 self.start_resume_id = resume_external_id
                     .as_deref()
@@ -951,6 +969,55 @@ impl ProtocolCodec for CodexAdapter {
                 {
                     self.active_turn_id = Some(turn_id.to_owned());
                 }
+                self.turn_usage = Some(CodexTurnUsage::default());
+                Vec::new()
+            }
+            "thread/tokenUsage/updated" => {
+                let Some(token_usage) = params.get("tokenUsage") else {
+                    return Vec::new();
+                };
+                if let Some(window) = token_usage
+                    .get("modelContextWindow")
+                    .and_then(Value::as_u64)
+                    .filter(|window| *window > 0)
+                {
+                    self.model_context_window = Some(window);
+                }
+                if self.active_turn_id.is_some() {
+                    if let (Some(last), Some(total)) =
+                        (token_usage.get("last"), token_usage.get("total"))
+                    {
+                        let num = |value: &Value, key: &str| {
+                            value.get(key).and_then(Value::as_u64).unwrap_or(0)
+                        };
+                        let input = num(last, "inputTokens");
+                        let output = num(last, "outputTokens");
+                        if input > 0 || output > 0 {
+                            let cached = num(last, "cachedInputTokens");
+                            let cache_write = num(last, "cacheWriteInputTokens");
+                            let reasoning = num(last, "reasoningOutputTokens");
+                            let signature = (
+                                num(total, "inputTokens"),
+                                num(total, "outputTokens"),
+                                num(total, "cachedInputTokens"),
+                                num(total, "cacheWriteInputTokens"),
+                                num(total, "reasoningOutputTokens"),
+                                num(total, "totalTokens"),
+                            );
+                            if self.last_usage_signature != Some(signature) {
+                                let acc =
+                                    self.turn_usage.get_or_insert_with(CodexTurnUsage::default);
+                                acc.input = acc.input.saturating_add(input);
+                                acc.output = acc.output.saturating_add(output);
+                                acc.cached_input = acc.cached_input.saturating_add(cached);
+                                acc.cache_write = acc.cache_write.saturating_add(cache_write);
+                                acc.reasoning_output =
+                                    acc.reasoning_output.saturating_add(reasoning);
+                                self.last_usage_signature = Some(signature);
+                            }
+                        }
+                    }
+                }
                 Vec::new()
             }
             "item/agentMessage/delta" => params
@@ -1066,7 +1133,26 @@ impl ProtocolCodec for CodexAdapter {
             }
             "turn/completed" => {
                 self.active_turn_id = None;
-                vec![AgentEvent::TurnCompleted { usage: None }]
+                let usage = self
+                    .turn_usage
+                    .take()
+                    .filter(|u| {
+                        u.input > 0 || u.output > 0 || u.cached_input > 0 || u.cache_write > 0
+                    })
+                    .map(|u| TurnUsage {
+                        input_tokens: Some(
+                            u.input
+                                .saturating_sub(u.cached_input)
+                                .saturating_sub(u.cache_write),
+                        ),
+                        output_tokens: Some(u.output),
+                        cache_read_tokens: Some(u.cached_input),
+                        cache_creation_tokens: Some(u.cache_write),
+                        context_window: self.model_context_window,
+                        total_cost_microusd: None,
+                        model_usage: None,
+                    });
+                vec![AgentEvent::TurnCompleted { usage }]
             }
             "error" => {
                 let reason = params
@@ -1382,5 +1468,28 @@ mod tests {
         let parsed: Value = serde_json::from_str(&encoded[0]).expect("valid json");
         assert_eq!(parsed["id"], json!(7));
         assert_eq!(parsed["result"]["decision"], json!("accept"));
+    }
+
+    #[test]
+    fn codex_token_usage_accumulates_per_turn_and_dedupes_repeats() {
+        let mut adapter = CodexAdapter::new();
+        adapter.parse_line(
+            r#"{"jsonrpc":"2.0","method":"turn/started","params":{"turn":{"id":"turn-1"}}}"#,
+        );
+        let usage_line = r#"{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"threadId":"thr","turnId":"turn-1","tokenUsage":{"last":{"inputTokens":100,"cachedInputTokens":20,"cacheWriteInputTokens":5,"outputTokens":30,"reasoningOutputTokens":10,"totalTokens":135},"total":{"inputTokens":300,"cachedInputTokens":60,"cacheWriteInputTokens":5,"outputTokens":90,"reasoningOutputTokens":30,"totalTokens":395},"modelContextWindow":200000}}}"#;
+        adapter.parse_line(usage_line);
+        adapter.parse_line(usage_line);
+        let completed = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"turn-1","status":"completed"}}}"#,
+        );
+        assert!(matches!(
+            &completed[0],
+            AgentEvent::TurnCompleted { usage: Some(usage) }
+                if usage.input_tokens == Some(75)
+                    && usage.output_tokens == Some(30)
+                    && usage.cache_read_tokens == Some(20)
+                    && usage.cache_creation_tokens == Some(5)
+                    && usage.context_window == Some(200000)
+        ));
     }
 }

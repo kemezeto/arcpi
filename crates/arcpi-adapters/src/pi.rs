@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use arcpi_contract::{
     AgentCommand, AgentEvent, AgentKind, AgentModelInfo, AppError, AppErrorCode, AppResult,
-    ApprovalDecision, ApprovalKind, ApprovalOption, StreamingBehavior,
+    ApprovalDecision, ApprovalKind, ApprovalOption, StreamingBehavior, TurnUsage,
 };
 use serde_json::{json, Value};
 
@@ -22,6 +22,7 @@ enum PiPendingRequest {
     GetState,
     GetModels,
     GetLevels,
+    GetStats,
     SetModel,
     SetThinkingLevel(Option<String>),
 }
@@ -38,6 +39,9 @@ pub struct PiAdapter {
     thinking_level: Option<String>,
     session_emitted: bool,
     outgoing_frames: Vec<String>,
+    /// 上一轮 `get_session_stats` 的累计计数（输入/输出/缓存读/缓存写），用于计算单轮增量。
+    cumulative_tokens: (u64, u64, u64, u64),
+    context_window: Option<u64>,
 }
 
 impl PiAdapter {
@@ -273,16 +277,27 @@ impl PiAdapter {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Pi 请求失败");
-            return vec![AgentEvent::ProtocolWarning {
+            let mut events = vec![AgentEvent::ProtocolWarning {
                 reason: format!("Pi {command} 失败：{error}"),
                 raw_snippet: raw.chars().take(256).collect(),
             }];
+            if matches!(&pending, Some(PiPendingRequest::GetStats)) {
+                events.push(AgentEvent::TurnCompleted { usage: None });
+            }
+            return events;
         }
         let data = val.get("data").cloned().unwrap_or(Value::Null);
         match pending {
             Some(PiPendingRequest::GetState) => {
                 let mut events = Vec::new();
                 if let Some(model) = data.get("model").filter(|m| m.is_object()) {
+                    if let Some(window) = model
+                        .get("contextWindow")
+                        .and_then(Value::as_u64)
+                        .filter(|window| *window > 0)
+                    {
+                        self.context_window = Some(window);
+                    }
                     if let Some(info) = Self::parse_model_info(model) {
                         self.current_model = Some(info.value.clone());
                         if !self
@@ -360,6 +375,13 @@ impl PiAdapter {
             }
             Some(PiPendingRequest::SetModel) => {
                 if data.is_object() {
+                    if let Some(window) = data
+                        .get("contextWindow")
+                        .and_then(Value::as_u64)
+                        .filter(|window| *window > 0)
+                    {
+                        self.context_window = Some(window);
+                    }
                     if let Some(info) = Self::parse_model_info(&data) {
                         self.current_model = Some(info.value.clone());
                         if !self
@@ -373,6 +395,40 @@ impl PiAdapter {
                 }
                 self.queue_refresh();
                 vec![self.session_config_event()]
+            }
+            Some(PiPendingRequest::GetStats) => {
+                let token = |key: &str| {
+                    data.pointer(&format!("/tokens/{key}"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                };
+                let input = token("input");
+                let output = token("output");
+                let cache_read = token("cacheRead");
+                let cache_write = token("cacheWrite");
+                let delta = |current: u64, previous: u64| current.saturating_sub(previous);
+                let (prev_in, prev_out, prev_read, prev_write) = self.cumulative_tokens;
+                self.cumulative_tokens = (input, output, cache_read, cache_write);
+                let cost_usd = data
+                    .get("cost")
+                    .and_then(Value::as_f64)
+                    .filter(|cost| cost.is_finite() && *cost >= 0.0)
+                    .unwrap_or(0.0);
+                let context_window = data
+                    .pointer("/contextUsage/contextWindow")
+                    .and_then(Value::as_u64)
+                    .filter(|window| *window > 0)
+                    .or(self.context_window);
+                let usage = TurnUsage {
+                    input_tokens: Some(delta(input, prev_in)),
+                    output_tokens: Some(delta(output, prev_out)),
+                    cache_read_tokens: Some(delta(cache_read, prev_read)),
+                    cache_creation_tokens: Some(delta(cache_write, prev_write)),
+                    context_window,
+                    total_cost_microusd: Some((cost_usd * 1_000_000.0).round() as u64),
+                    model_usage: None,
+                };
+                vec![AgentEvent::TurnCompleted { usage: Some(usage) }]
             }
             Some(PiPendingRequest::SetThinkingLevel(level)) => {
                 if let Some(level) = level {
@@ -396,6 +452,7 @@ impl ProtocolCodec for PiAdapter {
             executable,
             model,
             effort,
+            resume_external_id,
             extra_args,
             ..
         } = cmd
@@ -406,6 +463,14 @@ impl ProtocolCodec for PiAdapter {
             ));
         };
         let mut args = vec!["--mode".to_owned(), "rpc".to_owned()];
+        if let Some(session) = resume_external_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|session| !session.is_empty())
+        {
+            args.push("--session".to_owned());
+            args.push(session.to_owned());
+        }
         if let Some(m) = model
             .as_deref()
             .map(str::trim)
@@ -452,6 +517,8 @@ impl ProtocolCodec for PiAdapter {
                 self.thinking_level = None;
                 self.session_emitted = false;
                 self.outgoing_frames.clear();
+                self.cumulative_tokens = (0, 0, 0, 0);
+                self.context_window = None;
                 let state =
                     self.request_frame(PiPendingRequest::GetState, json!({ "type": "get_state" }))?;
                 let models = self.request_frame(
@@ -819,9 +886,20 @@ impl ProtocolCodec for PiAdapter {
                     reason,
                 }]
             }
-            "agent_settled" | "agent_end" | "turn_end" => {
-                vec![AgentEvent::TurnCompleted { usage: None }]
+            "agent_settled" => {
+                // 以 agent_settled 作为整轮真正结束：再请求一次会话统计以换算单轮 usage。
+                match self.request_frame(
+                    PiPendingRequest::GetStats,
+                    json!({ "type": "get_session_stats" }),
+                ) {
+                    Ok(frame) => {
+                        self.outgoing_frames.push(frame);
+                        Vec::new()
+                    }
+                    Err(_) => vec![AgentEvent::TurnCompleted { usage: None }],
+                }
             }
+            "agent_end" | "turn_end" => Vec::new(),
             _ => Vec::new(),
         }
     }
@@ -868,9 +946,16 @@ mod tests {
     fn pi_builds_model_and_thinking_args() {
         let adapter = PiAdapter::new();
         let mut cmd = start_cmd();
-        if let AgentCommand::StartSession { model, effort, .. } = &mut cmd {
+        if let AgentCommand::StartSession {
+            model,
+            effort,
+            resume_external_id,
+            ..
+        } = &mut cmd
+        {
             *model = Some("anthropic/claude-sonnet".to_owned());
             *effort = Some("high".to_owned());
+            *resume_external_id = Some("pi-sess-1".to_owned());
         }
         let (exec, args) = adapter.build_spawn_args(&cmd).expect("args");
         assert_eq!(exec, "pi");
@@ -879,6 +964,8 @@ mod tests {
             vec![
                 "--mode",
                 "rpc",
+                "--session",
+                "pi-sess-1",
                 "--model",
                 "anthropic/claude-sonnet",
                 "--thinking",
@@ -1050,8 +1137,28 @@ mod tests {
         );
         assert!(matches!(&think[0], AgentEvent::ThinkingDelta { text } if text == "hmm"));
 
+        assert!(adapter
+            .parse_line(r#"{"type":"agent_end","messages":[]}"#)
+            .is_empty());
         let settled = adapter.parse_line(r#"{"type":"agent_settled"}"#);
-        assert!(matches!(&settled[0], AgentEvent::TurnCompleted { .. }));
+        assert!(settled.is_empty());
+        let frames = adapter.take_pending_frames();
+        let stats_req: Value = serde_json::from_str(&frames[0]).expect("stats request json");
+        assert_eq!(stats_req["type"], json!("get_session_stats"));
+        let stats_id = stats_req["id"].as_str().expect("stats id");
+        let completed = adapter.parse_line(&format!(
+            r#"{{"id":"{stats_id}","type":"response","command":"get_session_stats","success":true,"data":{{"tokens":{{"input":100,"output":20,"cacheRead":30,"cacheWrite":5}},"cost":0.25,"contextUsage":{{"tokens":120,"contextWindow":200000,"percent":1}}}}}}"#
+        ));
+        assert!(matches!(
+            &completed[0],
+            AgentEvent::TurnCompleted { usage: Some(usage) }
+                if usage.input_tokens == Some(100)
+                    && usage.output_tokens == Some(20)
+                    && usage.cache_read_tokens == Some(30)
+                    && usage.cache_creation_tokens == Some(5)
+                    && usage.context_window == Some(200000)
+                    && usage.total_cost_microusd == Some(250_000)
+        ));
     }
 
     #[test]

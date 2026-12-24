@@ -91,6 +91,10 @@ impl ProtocolCodec for FakePi {
     fn parse_line(&mut self, line: &str) -> Vec<AgentEvent> {
         self.inner.parse_line(line)
     }
+
+    fn take_pending_frames(&mut self) -> Vec<String> {
+        self.inner.take_pending_frames()
+    }
 }
 
 fn collect_until_settled(session: &mut ProcessSession) -> Vec<AgentEvent> {

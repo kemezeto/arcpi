@@ -52,6 +52,11 @@ if ($Mode -eq 'pi') {
     Emit '{"type":"tool_execution_end","toolCallId":"pi-tool-1","result":"hi","isError":false}'
     Emit '{"type":"approval_request","id":"pi-req-1","summary":"run bash"}'
     Emit '{"type":"agent_settled"}'
+    $statsLine = [Console]::In.ReadLine()
+    if ($statsLine) {
+        $statsReq = $statsLine | ConvertFrom-Json
+        Emit ('{"id":"' + $statsReq.id + '","type":"response","command":"get_session_stats","success":true,"data":{"tokens":{"input":12,"output":8,"cacheRead":4,"cacheWrite":0},"cost":0.01,"contextUsage":{"tokens":16,"contextWindow":200000,"percent":1}}}')
+    }
     Start-Sleep -Milliseconds 60
     exit 0
 }

@@ -7,3 +7,4 @@
 {"type":"agent_settled"}
 {"type":"error","message":"fixture warning"}
 {"type":"unknown_future_event","payload":{}}
+{"id":"arcpi-1","type":"response","command":"get_session_stats","success":true,"data":{"tokens":{"input":100,"output":20,"cacheRead":30,"cacheWrite":5},"cost":0.1,"contextUsage":{"tokens":120,"contextWindow":200000,"percent":1}}}

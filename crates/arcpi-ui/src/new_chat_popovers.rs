@@ -35,6 +35,7 @@ fn agent_brand_color(agent: &str, palette: &FmPalette) -> gpui::Rgba {
 fn close_overlay(this: &mut ArcPiShell) {
     this.fm.overlay = None;
     this.fm.menu_anchor = None;
+    this.fm.model_menu_highlight = None;
     this.fm.new_chat.project_search_focused = false;
 }
 
@@ -619,7 +620,7 @@ fn effort_levels_for_info(info: Option<&arcpi_contract::AgentModelInfo>) -> Vec<
     levels
 }
 
-fn clamp_effort_to_info(
+pub(crate) fn clamp_effort_to_info(
     info: &arcpi_contract::AgentModelInfo,
     current: EffortLevel,
 ) -> EffortLevel {
@@ -663,49 +664,25 @@ pub(crate) fn model_menu_metrics(viewport_width: f32, available_height: f32) -> 
     }
 }
 
-pub(crate) fn render_model_menu(
-    fm: &FmState,
-    palette: &FmPalette,
-    metrics: ModelMenuMetrics,
-    cx: &mut Context<ArcPiShell>,
-) -> AnyElement {
-    let in_active_chat = fm.active_tab().kind == crate::fm_state::TabKind::Workspace
-        && fm.active_tab().agent.is_some();
-    let active_tab_key = fm.active_tab().chat_key().to_owned();
-    let active_thread = fm.chat_threads.get(&active_tab_key);
-    let (active_agent, active_model, live_model) = if in_active_chat {
-        let thread = active_thread;
-        let agent_key = thread
-            .map(
-                |thread| match thread.agent_label.to_ascii_lowercase().as_str() {
-                    s if s.contains("codex") => "Codex".to_owned(),
-                    s if s.contains("pi") => "Pi".to_owned(),
-                    _ => "Claude".to_owned(),
-                },
-            )
-            .unwrap_or_else(|| "Claude".to_owned());
-        let live = thread.and_then(|thread| {
-            thread
-                .config_model
-                .clone()
-                .or_else(|| thread.telemetry.live_model.clone())
-        });
-        // 以用户选择的模型别名（launch_model）为准；Claude set_model 返回的是解析后的实际模型，
-        // 不能覆盖用户的别名选择。
-        let selected = thread
-            .and_then(|thread| thread.launch_model.clone())
-            .filter(|model| !model.trim().is_empty())
-            .or_else(|| live.clone())
-            .unwrap_or_else(|| fm.new_chat.model_name.clone());
-        (agent_key, selected, live)
-    } else {
-        (
-            fm.new_chat.agent.clone(),
-            fm.new_chat.model_name.clone(),
-            None,
+fn thread_agent_key(thread: Option<&crate::fm_state::ChatThread>) -> String {
+    thread
+        .map(
+            |thread| match thread.agent_label.to_ascii_lowercase().as_str() {
+                s if s.contains("codex") => "Codex".to_owned(),
+                s if s.contains("pi") => "Pi".to_owned(),
+                _ => "Claude".to_owned(),
+            },
         )
-    };
-    let mut catalog: Vec<arcpi_contract::AgentModelInfo> = match active_agent.as_str() {
+        .unwrap_or_else(|| "Claude".to_owned())
+}
+
+fn resolve_menu_catalog(
+    fm: &FmState,
+    agent: &str,
+    in_active_chat: bool,
+    active_thread: Option<&crate::fm_state::ChatThread>,
+) -> Vec<arcpi_contract::AgentModelInfo> {
+    let mut catalog: Vec<arcpi_contract::AgentModelInfo> = match agent {
         "Claude" => {
             if in_active_chat {
                 active_thread
@@ -739,12 +716,94 @@ pub(crate) fn render_model_menu(
         _ => Vec::new(),
     };
     if catalog.is_empty() {
-        catalog = if active_agent == "Claude" {
+        catalog = if agent == "Claude" {
             fallback_claude_models()
         } else {
-            fallback_default_model(&active_agent)
+            fallback_default_model(agent)
         };
     }
+    catalog
+}
+
+/// 当前模型弹窗展示的模型列表（供键盘导航与渲染共用）。
+pub(crate) fn model_menu_catalog(fm: &FmState) -> Vec<arcpi_contract::AgentModelInfo> {
+    let in_active_chat = fm.active_tab().kind == crate::fm_state::TabKind::Workspace
+        && fm.active_tab().agent.is_some();
+    let active_tab_key = fm.active_tab().chat_key();
+    let active_thread = fm.chat_threads.get(active_tab_key);
+    let agent = if in_active_chat {
+        thread_agent_key(active_thread)
+    } else {
+        fm.new_chat.agent.clone()
+    };
+    resolve_menu_catalog(fm, &agent, in_active_chat, active_thread)
+}
+
+/// 当前选中模型在弹窗列表中的索引（未找到时返回 None）。
+pub(crate) fn model_menu_selected_index(
+    fm: &FmState,
+    catalog: &[arcpi_contract::AgentModelInfo],
+) -> Option<usize> {
+    let in_active_chat = fm.active_tab().kind == crate::fm_state::TabKind::Workspace
+        && fm.active_tab().agent.is_some();
+    let active_tab_key = fm.active_tab().chat_key();
+    let active_thread = fm.chat_threads.get(active_tab_key);
+    let active_model = if in_active_chat {
+        let live = active_thread.and_then(|thread| {
+            thread
+                .config_model
+                .clone()
+                .or_else(|| thread.telemetry.live_model.clone())
+        });
+        active_thread
+            .and_then(|thread| thread.launch_model.clone())
+            .filter(|model| !model.trim().is_empty())
+            .or(live)
+            .unwrap_or_else(|| fm.new_chat.model_name.clone())
+    } else {
+        fm.new_chat.model_name.clone()
+    };
+    let selected = find_model_info(catalog, &active_model)?;
+    catalog
+        .iter()
+        .position(|info| info.value.eq_ignore_ascii_case(&selected.value))
+}
+
+pub(crate) fn render_model_menu(
+    fm: &FmState,
+    palette: &FmPalette,
+    metrics: ModelMenuMetrics,
+    cx: &mut Context<ArcPiShell>,
+) -> AnyElement {
+    let in_active_chat = fm.active_tab().kind == crate::fm_state::TabKind::Workspace
+        && fm.active_tab().agent.is_some();
+    let active_tab_key = fm.active_tab().chat_key().to_owned();
+    let active_thread = fm.chat_threads.get(&active_tab_key);
+    let (active_agent, active_model, live_model) = if in_active_chat {
+        let thread = active_thread;
+        let agent_key = thread_agent_key(thread);
+        let live = thread.and_then(|thread| {
+            thread
+                .config_model
+                .clone()
+                .or_else(|| thread.telemetry.live_model.clone())
+        });
+        // 以用户选择的模型别名（launch_model）为准；Claude set_model 返回的是解析后的实际模型，
+        // 不能覆盖用户的别名选择。
+        let selected = thread
+            .and_then(|thread| thread.launch_model.clone())
+            .filter(|model| !model.trim().is_empty())
+            .or_else(|| live.clone())
+            .unwrap_or_else(|| fm.new_chat.model_name.clone());
+        (agent_key, selected, live)
+    } else {
+        (
+            fm.new_chat.agent.clone(),
+            fm.new_chat.model_name.clone(),
+            None,
+        )
+    };
+    let catalog = resolve_menu_catalog(fm, &active_agent, in_active_chat, active_thread);
     let selected_info = find_model_info(&catalog, &active_model);
     let live_info = live_model
         .as_deref()
@@ -853,8 +912,9 @@ pub(crate) fn render_model_menu(
             } else {
                 let model_for_agent = default_model.clone();
                 tab.on_click(cx.listener(move |this, _, _, cx| {
+                    this.fm.model_menu_highlight = None;
                     if in_active_chat {
-                        // 当前会话已绑定 Agent，切换 Agent 时新建对应 Agent 的对话草稿。
+                        // 在当前会话内切换 Agent，保留历史消息并继承对话上下文。
                         this.switch_agent_from_picker(agent_key, cx);
                         return;
                     }
@@ -912,6 +972,10 @@ pub(crate) fn render_model_menu(
                     quality: preset.quality,
                     cost: preset.cost,
                 });
+            let highlighted = fm
+                .model_menu_highlight
+                .and_then(|index| catalog.get(index))
+                .is_some_and(|target| target.value.eq_ignore_ascii_case(&info.value));
             let key_click = active_key_for_rows.clone();
             let agent_click = active_agent_for_rows.clone();
             let info_click = info.clone();
@@ -923,6 +987,7 @@ pub(crate) fn render_model_menu(
                     icon_path: icon_for_rows,
                     accent: active_accent,
                     selected,
+                    highlighted,
                     running: is_running,
                     chips: model_capability_chips(info),
                     rating,
@@ -930,6 +995,7 @@ pub(crate) fn render_model_menu(
                 palette,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.fm.model_menu_highlight = None;
                 let is_chat = this.fm.active_tab().kind == crate::fm_state::TabKind::Workspace
                     && this.fm.active_tab().agent.is_some();
                 if is_chat {

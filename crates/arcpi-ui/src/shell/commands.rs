@@ -1234,6 +1234,29 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    /// 模型弹窗键盘 `Enter`：将高亮模型应用到当前会话或新会话草稿并关闭弹窗。
+    pub(crate) fn apply_model_menu_choice(
+        &mut self,
+        info: &arcpi_contract::AgentModelInfo,
+        cx: &mut Context<Self>,
+    ) {
+        let is_chat = self.fm.active_tab().kind == crate::fm_state::TabKind::Workspace
+            && self.fm.active_tab().agent.is_some();
+        if is_chat {
+            let key = self.fm.active_tab().chat_key().to_owned();
+            self.switch_active_chat_model(&key, &info.value, cx);
+        } else {
+            self.fm.new_chat.model_name = info.value.clone();
+            self.fm.new_chat.model_explicit = true;
+            self.fm.new_chat.effort =
+                crate::new_chat_popovers::clamp_effort_to_info(info, self.fm.new_chat.effort);
+        }
+        self.fm.overlay = None;
+        self.fm.menu_anchor = None;
+        self.fm.model_menu_highlight = None;
+        cx.notify();
+    }
+
     /// 在活跃会话中切换模型：若子进程存活则实时下发 `set_model`，并按新模型能力校正 effort。
     pub(crate) fn switch_active_chat_model(
         &mut self,
