@@ -19,6 +19,7 @@ pub mod git_panel_ext;
 pub mod idle_compact;
 pub mod live_session;
 pub mod markdown_view;
+pub mod math_view;
 pub mod new_chat_page;
 pub mod new_chat_popovers;
 pub mod plan_progress;
