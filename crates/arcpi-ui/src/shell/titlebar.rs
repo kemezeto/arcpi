@@ -324,9 +324,10 @@ impl ArcPiShell {
                             )
                             .when(show_close, |el| {
                                 el.child(
-                                    icon_button(
+                                    icon_button_labeled(
                                         format!("tab-close-{}", tab.id),
                                         LucideIcon::X,
+                                        "关闭标签页",
                                         IconButtonSize::Small,
                                         false,
                                         true,

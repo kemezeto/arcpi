@@ -30,13 +30,16 @@ pub(crate) fn render_wsl_settings(
             Some("打开「WSL · 添加项目」时自动调用本机 wsl.exe --list --verbose"),
             true,
             palette,
-            switch("st-wsl-auto", fm.settings.remote_wsl_auto_detect, palette).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.fm.settings.remote_wsl_auto_detect =
-                        !this.fm.settings.remote_wsl_auto_detect;
-                    cx.notify();
-                }),
-            ),
+            switch(
+                "st-wsl-auto",
+                "自动探测 WSL2 发行版",
+                fm.settings.remote_wsl_auto_detect,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.fm.settings.remote_wsl_auto_detect = !this.fm.settings.remote_wsl_auto_detect;
+                cx.notify();
+            })),
         ),
         setting_row(
             LucideIcon::RefreshCw,

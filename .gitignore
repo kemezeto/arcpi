@@ -26,6 +26,7 @@ Thumbs.db
 # Reference source (local only)
 arke/
 Arke-main/
+Kettu-main/
 
 # Installer build artifacts
 /dist/

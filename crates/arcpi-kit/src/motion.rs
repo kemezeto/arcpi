@@ -22,6 +22,15 @@ pub fn effective_duration(duration: Duration) -> Duration {
     }
 }
 
+/// 循环动画时长：reduce-motion 开启时返回 `None`，调用方应渲染静态样式而非挂循环动画。
+pub fn repeat_duration(duration: Duration) -> Option<Duration> {
+    if reduce_motion() {
+        None
+    } else {
+        Some(duration)
+    }
+}
+
 pub const FAST: Duration = Duration::from_millis(120);
 pub const MENU: Duration = Duration::from_millis(100);
 pub const BASE: Duration = Duration::from_millis(180);
@@ -279,5 +288,18 @@ mod tests {
         assert_eq!(ease_out_quint(1.0), 1.0);
         assert!((fisheye_weight(0.0, 2.0) - 1.0).abs() < 1e-5);
         assert!(fisheye_weight(4.0, 2.0) < fisheye_weight(1.0, 2.0));
+    }
+
+    #[test]
+    fn reduce_motion_disables_fades_and_repeating_animations() {
+        let prev = reduce_motion();
+        set_reduce_motion(true);
+        assert_eq!(effective_duration(FAST), Duration::ZERO);
+        assert_eq!(repeat_duration(FAST), None);
+
+        set_reduce_motion(false);
+        assert_eq!(effective_duration(FAST), FAST);
+        assert_eq!(repeat_duration(FAST), Some(FAST));
+        set_reduce_motion(prev);
     }
 }

@@ -2,8 +2,9 @@
 
 use gpui::{div, prelude::*, px, AnyElement};
 
+use crate::components::linear_progress_colored;
 use crate::fm_state::{ChatMessageItem, TraceKind};
-use crate::theme::{FmPalette, FS_12, R_8, R_FULL, S_12, S_6, S_8};
+use crate::theme::{FmPalette, FS_12, R_8, S_12, S_6, S_8};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanProgressSnapshot {
@@ -204,22 +205,12 @@ pub fn render_plan_progress_bar(snap: &PlanProgressSnapshot, palette: &FmPalette
                         .text_color(palette.text())
                         .child(format!("计划 {}/{}", snap.done, snap.total)),
                 )
-                .child(
-                    div()
-                        .w(px(72.0))
-                        .h(px(4.0))
-                        .rounded(px(R_FULL))
-                        .bg(palette.wash_strong())
-                        .overflow_hidden()
-                        .flex_none()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(px(72.0 * pct))
-                                .rounded(px(R_FULL))
-                                .bg(fill_color),
-                        ),
-                )
+                .child(div().w(px(72.0)).flex_none().child(linear_progress_colored(
+                    pct,
+                    4.0,
+                    palette.wash_strong(),
+                    fill_color,
+                )))
                 .child(
                     div()
                         .flex_1()

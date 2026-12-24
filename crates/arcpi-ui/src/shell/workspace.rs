@@ -297,9 +297,10 @@ impl ArcPiShell {
                                     )),
                                 )
                                 .child(
-                                    icon_button(
+                                    icon_button_labeled(
                                         format!("pane-close-{tab_id}"),
                                         LucideIcon::X,
+                                        "关闭分栏",
                                         IconButtonSize::Small,
                                         false,
                                         true,

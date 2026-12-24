@@ -6,15 +6,15 @@ use std::path::PathBuf;
 use arcpi_core::{GitChangeEntry, GitWorktreeInfo};
 use gpui::{div, prelude::*, px, rgb, AnyElement, Context, MouseButton, SharedString, Window};
 
-use crate::components::{blinking_caret, icon, icon_button, IconButtonSize};
+use crate::components::{blinking_caret, empty_state, icon, icon_button, IconButtonSize};
 use crate::fm_state::{FmOverlay, FmState, ToastNotice};
 use crate::icons::LucideIcon;
 use crate::input::render_field_text_content;
 use crate::right_panel::with_tooltip;
 use crate::shell::ArcPiShell;
 use crate::theme::{
-    FmPalette, UiFont as _, FS_11, FS_12, FS_13, FS_15, FW_STRONG, R_4, R_8, S_12, S_16, S_2, S_20,
-    S_4, S_6, S_8,
+    FmPalette, UiFont as _, FS_11, FS_12, FS_13, FS_15, FW_STRONG, R_4, R_8, S_12, S_2, S_20, S_4,
+    S_6, S_8,
 };
 
 /// 右侧 Git 面板外部只读视图快照（保持 `render_right_panel` 参数精简）。
@@ -384,21 +384,23 @@ pub fn render_git_panel(
         let mut rows: Vec<AnyElement> = Vec::new();
         if changes.is_empty() {
             rows.push(
-                div()
-                    .p(px(S_16))
-                    .text_size(px(FS_13))
-                    .text_color(palette.text_subtle())
-                    .child("工作区干净，没有待处理的文件变更")
-                    .into_any_element(),
+                empty_state(
+                    Some(LucideIcon::SquareCheck),
+                    "工作区干净",
+                    Some("没有待处理的文件变更".into()),
+                    palette,
+                )
+                .into_any_element(),
             );
         } else if filtered.is_empty() {
             rows.push(
-                div()
-                    .p(px(S_12))
-                    .text_size(px(FS_12))
-                    .text_color(palette.text_subtle())
-                    .child(format!("没有匹配“{}”的变更文件", git_query))
-                    .into_any_element(),
+                empty_state(
+                    Some(LucideIcon::Search),
+                    format!("没有匹配“{}”的变更文件", git_query),
+                    None,
+                    palette,
+                )
+                .into_any_element(),
             );
         } else {
             for (label, group) in [("未暂存", unstaged), ("已暂存", staged)] {

@@ -366,9 +366,10 @@ impl ArcPiShell {
                                     .child("快捷键帮助"),
                             )
                             .child(
-                                icon_button(
+                                icon_button_labeled(
                                     "shortcuts-close",
                                     LucideIcon::X,
+                                    "关闭快捷键帮助",
                                     IconButtonSize::Compact,
                                     false,
                                     true,
@@ -972,7 +973,7 @@ impl ArcPiShell {
                         .text_color(palette.text())
                         .child("重命名会话"),
                 )
-                .child(input.render_box(&palette, true, window, cx))
+                .child(input.render_box("重命名会话输入框", &palette, true, window, cx))
                 .child(
                     div()
                         .flex()
@@ -1035,7 +1036,7 @@ impl ArcPiShell {
                                 .text_color(palette.text())
                                 .child(format!("打开项目 · {}", host.label())),
                         )
-                        .child(input.render_box(&palette, true, window, cx))
+                        .child(input.render_box("项目路径输入框", &palette, true, window, cx))
                         .child(
                             div()
                                 .flex()
@@ -1093,7 +1094,7 @@ impl ArcPiShell {
                         .text_color(palette.text())
                         .child("重命名项目"),
                 )
-                .child(input.render_box(&palette, true, window, cx))
+                .child(input.render_box("重命名项目输入框", &palette, true, window, cx))
                 .child(
                     div()
                         .flex()
@@ -1508,7 +1509,7 @@ impl ArcPiShell {
                 dialog_surface(DIALOG_W_WIDE, &palette)
                     .p(px(S_12))
                     .gap(px(S_8))
-                    .child(input.render_box(&palette, true, window, cx))
+                    .child(input.render_box("命令面板搜索框", &palette, true, window, cx))
                     .child(div().flex().flex_col().gap(px(S_2)).children(
                         candidates.into_iter().enumerate().map(|(i, item)| {
                             let target = item.target.clone();
@@ -1584,9 +1585,10 @@ impl ArcPiShell {
                                     .child(format!("快速预览 · {}", entry.name)),
                             )
                             .child(
-                                icon_button(
+                                icon_button_labeled(
                                     "qp-close",
                                     LucideIcon::X,
+                                    "关闭快速预览",
                                     IconButtonSize::Compact,
                                     false,
                                     true,
@@ -1676,7 +1678,7 @@ impl ArcPiShell {
                         .text_color(palette.text())
                         .child("新建文件夹"),
                 )
-                .child(input.render_box(&palette, true, window, cx))
+                .child(input.render_box("新建文件夹名称", &palette, true, window, cx))
                 .child(
                     div()
                         .flex()

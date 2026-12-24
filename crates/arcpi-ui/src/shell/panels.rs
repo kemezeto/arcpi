@@ -136,36 +136,30 @@ impl ArcPiShell {
             .text_size(px(FS_12))
             .text_color(palette.text_subtle())
             .child(hidden_text)
-            .when_some(self.fm.toast.clone(), |el, toast| {
+            .when_some(self.fm.toast.clone(), |el, notice| {
                 el.child(
-                    div()
-                        .px(px(S_8))
-                        .py(px(S_2))
-                        .rounded(px(R_8))
-                        .bg(palette.overlay())
-                        .shadow(palette.elev_float())
-                        .flex()
-                        .items_center()
-                        .gap(px(S_8))
-                        .child(div().text_color(palette.text()).child(toast.message))
-                        .when(toast.can_undo, |el| {
-                            el.child(
-                                button(
-                                    "toast-undo-btn",
-                                    "撤销",
-                                    Some(LucideIcon::Undo2),
-                                    ButtonVariant::Subtle,
-                                    ButtonSize::Small,
-                                    &palette,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.undo_last_persisted();
-                                        cx.notify();
-                                    },
-                                )),
+                    crate::components::toast(
+                        "kit-toast",
+                        notice.message.clone(),
+                        crate::components::ToastTone::Info,
+                        &palette,
+                    )
+                    .when(notice.can_undo, |el| {
+                        el.child(
+                            button(
+                                "toast-undo-btn",
+                                "撤销",
+                                Some(LucideIcon::Undo2),
+                                ButtonVariant::Subtle,
+                                ButtonSize::Small,
+                                &palette,
                             )
-                        }),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.undo_last_persisted();
+                                cx.notify();
+                            })),
+                        )
+                    }),
                 )
             })
     }

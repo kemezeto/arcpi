@@ -1193,8 +1193,8 @@ pub(crate) fn render_model_menu(
                         ),
                 )
                 .child(
-                    switch("nc-fast-mode", fast_value, palette).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    switch("nc-fast-mode", "优先速度通道", fast_value, palette).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             let is_chat = this.fm.active_tab().kind
                                 == crate::fm_state::TabKind::Workspace
                                 && this.fm.active_tab().agent.is_some();
@@ -1204,8 +1204,8 @@ pub(crate) fn render_model_menu(
                                 this.fm.new_chat.fast_mode = !this.fm.new_chat.fast_mode;
                                 cx.notify();
                             }
-                        },
-                    )),
+                        }),
+                    ),
                 )
                 .into_any_element(),
         );
@@ -1248,8 +1248,8 @@ pub(crate) fn render_model_menu(
                         ),
                 )
                 .child(
-                    switch("nc-ultracode", ultracode_value, palette).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    switch("nc-ultracode", "最高强度推理", ultracode_value, palette).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             let is_chat = this.fm.active_tab().kind
                                 == crate::fm_state::TabKind::Workspace
                                 && this.fm.active_tab().agent.is_some();
@@ -1259,8 +1259,8 @@ pub(crate) fn render_model_menu(
                                 this.fm.new_chat.ultracode = !this.fm.new_chat.ultracode;
                                 cx.notify();
                             }
-                        },
-                    )),
+                        }),
+                    ),
                 )
                 .into_any_element(),
         );

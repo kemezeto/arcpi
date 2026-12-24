@@ -1,5 +1,5 @@
 use super::*;
-use crate::components::menu_row;
+use crate::components::{empty_state, menu_row};
 use crate::fm_files::{
     path_crumbs, preview_entry_for_path, visible_right_panel_entries, FileSortField,
 };
@@ -841,26 +841,29 @@ impl ArcPiShell {
                         )
                     })
                     .when(!has_dir && !has_error, |el| {
-                        el.child(
-                            div()
-                                .p(px(S_16))
-                                .text_size(px(FS_13))
-                                .text_color(palette.text_subtle())
-                                .child("当前会话未关联本地项目目录；可在主工作区打开目录后重试。"),
-                        )
+                        el.child(empty_state(
+                            Some(crate::icons::LucideIcon::Folder),
+                            "未关联本地项目目录",
+                            Some("可在主工作区打开目录后重试。".into()),
+                            palette,
+                        ))
                     })
                     .when(entries_empty(&has_dir, &has_error, &entries), |el| {
-                        el.child(
-                            div()
-                                .p(px(S_16))
-                                .text_size(px(FS_13))
-                                .text_color(palette.text_subtle())
-                                .child(if query.is_empty() {
-                                    "此目录为空".to_owned()
-                                } else {
-                                    format!("没有匹配“{}”的文件", query)
-                                }),
-                        )
+                        let glyph = if query.is_empty() {
+                            crate::icons::LucideIcon::Folder
+                        } else {
+                            crate::icons::LucideIcon::Search
+                        };
+                        el.child(empty_state(
+                            Some(glyph),
+                            if query.is_empty() {
+                                "此目录为空".to_owned()
+                            } else {
+                                format!("没有匹配“{}”的文件", query)
+                            },
+                            None,
+                            palette,
+                        ))
                     })
                     .children(rows),
             )

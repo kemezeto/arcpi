@@ -21,8 +21,8 @@ if (-not $hasBase) {
 }
 
 $changed = @()
-$changed += git diff --name-only $BaseRef
-$changed += git ls-files --others --exclude-standard
+$changed += git -c core.quotepath=false diff --name-only $BaseRef
+$changed += git -c core.quotepath=false ls-files --others --exclude-standard
 $changed = $changed | Where-Object { $_ -and $_.Trim() -ne '' } | Sort-Object -Unique
 
 if ($changed.Count -eq 0) {
@@ -54,7 +54,7 @@ foreach ($file in $changed) {
 
 if ($violations.Count -gt 0) {
   foreach ($v in $violations) {
-    Write-Error $v
+    Write-Error $v -ErrorAction Continue
   }
   exit 1
 }

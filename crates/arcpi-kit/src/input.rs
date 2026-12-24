@@ -1371,18 +1371,30 @@ impl TextFieldState {
 
     pub fn render_box<V: TextFieldHost>(
         &self,
+        aria_label: impl Into<SharedString>,
         palette: &FmPalette,
         focused: bool,
         window: &Window,
         cx: &mut Context<V>,
     ) -> impl IntoElement {
-        self.render_box_with_id("tf-input-box", None, palette, focused, window, cx)
+        self.render_box_with_id(
+            "tf-input-box",
+            None,
+            aria_label,
+            palette,
+            focused,
+            window,
+            cx,
+        )
     }
 
+    /// GPUI 渲染签名需要显式传入 id、焦点、无障碍标签、调色板、焦点态、窗口与上下文，无法再合并参数。
+    #[allow(clippy::too_many_arguments)]
     pub fn render_box_with_id<V: TextFieldHost>(
         &self,
         id: impl Into<gpui::ElementId>,
         focus_idx: Option<usize>,
+        aria_label: impl Into<SharedString>,
         palette: &FmPalette,
         focused: bool,
         window: &Window,
@@ -1391,6 +1403,7 @@ impl TextFieldState {
         self.prepare_layout(14.0);
         let layout_cell = self.layout_cell();
         let is_empty = self.value.is_empty();
+        let aria_label: SharedString = aria_label.into();
         let inner = if is_empty {
             let mut row = div().flex().items_center().gap(px(1.0));
             if focused {
@@ -1404,7 +1417,7 @@ impl TextFieldState {
         div()
             .id(id)
             .role(gpui::Role::TextInput)
-            .aria_label("文本输入")
+            .aria_label(aria_label)
             .relative()
             .h(px(H_CTL))
             .px(px(S_12))

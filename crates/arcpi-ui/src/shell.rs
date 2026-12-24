@@ -20,8 +20,8 @@ use std::time::Duration;
 use crate::active_chat_page::{render_active_chat_page, ChatAnimFrame};
 use crate::active_chat_popovers::{render_context_menu, render_git_menu, render_speed_menu};
 use crate::components::{
-    blinking_caret, button, dialog_surface, icon, icon_button, keycap, menu_row, menu_surface,
-    side_rule, ButtonSize, ButtonVariant, IconButtonSize,
+    blinking_caret, button, dialog_surface, icon, icon_button, icon_button_labeled, keycap,
+    menu_row, menu_surface, side_rule, ButtonSize, ButtonVariant, IconButtonSize,
 };
 use crate::file_changes_view::ChangeAnimState;
 use crate::fm_state::{
@@ -378,6 +378,7 @@ impl ArcPiShell {
             focus_handle,
             theme: match mode {
                 ThemeMode::Dark => ArkeTheme::Dark,
+                ThemeMode::Gray => ArkeTheme::Gray,
                 ThemeMode::Light => ArkeTheme::Light,
             },
             fm,
@@ -761,7 +762,8 @@ impl ArcPiShell {
         self.theme = next;
         let mode = match next {
             ArkeTheme::Light => ThemeMode::Light,
-            ArkeTheme::Dark | ArkeTheme::Gray => ThemeMode::Dark,
+            ArkeTheme::Gray => ThemeMode::Gray,
+            ArkeTheme::Dark => ThemeMode::Dark,
         };
         let _ = self.core.set_theme(mode);
         cx.notify();
@@ -1874,6 +1876,7 @@ fn profile_field_row(
     let boxed = input.render_box_with_id(
         SharedString::from(format!("profile-field-{idx}")),
         Some(idx),
+        label,
         palette,
         focus == idx,
         window,

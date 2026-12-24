@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub enum ThemeMode {
     #[default]
     Dark,
+    Gray,
     Light,
 }
 
@@ -17,6 +18,7 @@ impl ThemeMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Dark => "dark",
+            Self::Gray => "gray",
             Self::Light => "light",
         }
     }
