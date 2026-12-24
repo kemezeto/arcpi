@@ -296,7 +296,8 @@ impl ClaudeLiveStore {
             AgentEvent::SessionConfig { .. } => {}
             AgentEvent::SubagentStarted { .. }
             | AgentEvent::SubagentActivity { .. }
-            | AgentEvent::SubagentFinished { .. } => {}
+            | AgentEvent::SubagentFinished { .. }
+            | AgentEvent::ContextCompaction { .. } => {}
             AgentEvent::ProcessExited {
                 exit_code,
                 stderr_summary,
@@ -780,6 +781,7 @@ pub fn restore_thread_from_core(
         launch_effort: None,
         launch_fast_mode: None,
         launch_ultracode: None,
+        launch_fork_session: false,
         model_catalog: Vec::new(),
         commands: Vec::new(),
         config_model: None,

@@ -639,6 +639,7 @@ impl ProtocolCodec for PiAdapter {
             permission_mode,
             effort,
             resume_external_id,
+            fork_session,
             extra_args,
             ..
         } = cmd
@@ -672,7 +673,7 @@ impl ProtocolCodec for PiAdapter {
             .map(str::trim)
             .filter(|session| !session.is_empty())
         {
-            args.push("--session".to_owned());
+            args.push(if *fork_session { "--fork" } else { "--session" }.to_owned());
             args.push(session.to_owned());
         }
         if let Some(m) = model
@@ -747,9 +748,24 @@ impl ProtocolCodec for PiAdapter {
             AgentCommand::SendUserMessage {
                 text,
                 streaming_behavior,
+                attachments,
                 ..
             } => {
-                let frame = if *streaming_behavior == Some(StreamingBehavior::Steer) {
+                let images: Vec<Value> = attachments
+                    .iter()
+                    .filter_map(|attachment| {
+                        crate::attachments::read_image_attachment(attachment).map(
+                            |(mime_type, data)| {
+                                json!({
+                                    "type": "image",
+                                    "data": data,
+                                    "mimeType": mime_type,
+                                })
+                            },
+                        )
+                    })
+                    .collect();
+                let mut frame = if *streaming_behavior == Some(StreamingBehavior::Steer) {
                     json!({
                         "id": self.alloc_id(),
                         "type": "steer",
@@ -772,6 +788,9 @@ impl ProtocolCodec for PiAdapter {
                     }
                     frame
                 };
+                if !images.is_empty() {
+                    frame["images"] = Value::Array(images);
+                }
                 Ok(vec![serde_json::to_string(&frame).map_err(|e| {
                     AppError::new(AppErrorCode::AdapterProtocolError, e.to_string())
                 })?])
@@ -884,6 +903,10 @@ impl ProtocolCodec for PiAdapter {
                 )?;
                 Ok(vec![frame])
             }
+            AgentCommand::StopSubagent { .. } => Err(AppError::new(
+                AppErrorCode::AdapterProtocolError,
+                "Pi 暂不支持停止单个子任务",
+            )),
             AgentCommand::SetPermissionMode { mode, .. } => {
                 if self.permission_mode_file.borrow().is_none() {
                     return Err(AppError::new(
@@ -1074,6 +1097,22 @@ impl ProtocolCodec for PiAdapter {
                     inline_diff,
                 }]
             }
+            "compaction_start" => vec![AgentEvent::ContextCompaction {
+                phase: "started".to_owned(),
+                detail: val.get("reason").and_then(Value::as_str).map(str::to_owned),
+            }],
+            "compaction_end" => {
+                let aborted = val.get("aborted").and_then(Value::as_bool).unwrap_or(false);
+                let detail = val
+                    .get("errorMessage")
+                    .or_else(|| val.pointer("/result/summary"))
+                    .and_then(Value::as_str)
+                    .map(|text| text.chars().take(160).collect::<String>());
+                vec![AgentEvent::ContextCompaction {
+                    phase: if aborted { "aborted" } else { "completed" }.to_owned(),
+                    detail,
+                }]
+            }
             "extension_ui_request" => self.parse_extension_ui_request(&val),
             "approval_request" | "tool_approval_request" | "permission_request" => {
                 let req_id = val
@@ -1162,6 +1201,7 @@ mod tests {
             permission_mode: Default::default(),
             extra_args: Vec::new(),
             resume_external_id: None,
+            fork_session: false,
             effort: None,
             fast_mode: None,
             ultracode: None,
@@ -1396,6 +1436,7 @@ mod tests {
                 client_msg_id: "c1".to_owned(),
                 text: "refactor".to_owned(),
                 streaming_behavior: Some(StreamingBehavior::Steer),
+                attachments: Vec::new(),
             })
             .expect("encode prompt");
         let parsed: Value = serde_json::from_str(&encoded[0]).expect("valid json");

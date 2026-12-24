@@ -18,6 +18,7 @@ fn start_cmd(session_id: &SessionId, executable: &str) -> AgentCommand {
         permission_mode: PermissionMode::Manual,
         extra_args: Vec::new(),
         resume_external_id: None,
+        fork_session: false,
         effort: None,
         fast_mode: None,
         ultracode: None,
@@ -215,6 +216,7 @@ fn fake_codex_cli_flushes_queued_prompt_after_late_thread_response() {
             client_msg_id: "msg-1".to_owned(),
             text: "hello fake codex".to_owned(),
             streaming_behavior: None,
+            attachments: Vec::new(),
         })
         .expect("queue prompt before handshake");
     let events = collect_until_settled(&mut session);
@@ -295,6 +297,7 @@ fn fake_pi_cli_runs_prompt_and_emits_tool_approval_and_settled() {
             client_msg_id: "msg-1".to_owned(),
             text: "hello fake pi".to_owned(),
             streaming_behavior: None,
+            attachments: Vec::new(),
         })
         .expect("send pi prompt");
     let events = collect_until_settled(&mut session);

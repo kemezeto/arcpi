@@ -72,7 +72,8 @@ pub fn render_active_chat_page(
     let tab_key = tab_key.to_owned();
     let height_probe = fm.chat_height_probe(&tab_key);
     let thread = fm.ensure_chat_thread(&tab_key);
-    let background_dock = crate::background_dock::render_background_dock(&thread, &palette);
+    let background_dock =
+        crate::background_dock::render_background_dock(&tab_key, &thread, &palette, cx);
     let render_limit = thread.render_limit.max(40);
     let expanded_long = thread.expanded_long_messages.clone();
     let current_turn_plan = crate::plan_progress::extract_current_turn_plan(&thread.items);

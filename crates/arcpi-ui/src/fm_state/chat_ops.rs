@@ -901,6 +901,10 @@ impl FmState {
                 model,
             } => {
                 thread.external_session_id = Some(external_session_id.clone());
+                thread.launch_fork_session = false;
+                if let Some(snapshot) = self.launch_snapshots.get_mut(key) {
+                    snapshot.fork_session = false;
+                }
                 if let Some(m) = model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     thread.telemetry.live_model = Some(m.to_owned());
                     sync_tel = Some(thread.telemetry.clone());
@@ -1212,6 +1216,31 @@ impl FmState {
                     }
                 }
             }
+            AgentEvent::ContextCompaction { phase, detail } => match phase.as_str() {
+                "started" => {
+                    thread.live_status_hint = "正在压缩上下文…".to_owned();
+                }
+                "aborted" => {
+                    thread.items.push(ChatMessageItem::Assistant {
+                        parts: vec![(false, "上下文压缩已中止".to_owned())],
+                        meta: format!("{} · 上下文", thread.agent_label),
+                        changes: None,
+                    });
+                }
+                _ => {
+                    let text = detail
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .map(|text| format!("上下文已压缩：{text}"))
+                        .unwrap_or_else(|| "上下文已压缩".to_owned());
+                    thread.items.push(ChatMessageItem::Assistant {
+                        parts: vec![(false, text)],
+                        meta: format!("{} · 上下文", thread.agent_label),
+                        changes: None,
+                    });
+                }
+            },
             AgentEvent::TurnCompleted { usage } => {
                 let now = Instant::now();
                 let elapsed_ms = thread
@@ -1625,6 +1654,7 @@ impl FmState {
             thread.launch_effort = snapshot.effort.clone();
             thread.launch_fast_mode = snapshot.fast_mode;
             thread.launch_ultracode = snapshot.ultracode;
+            thread.launch_fork_session = snapshot.fork_session;
         }
         self.launch_snapshots.insert(key.to_owned(), snapshot);
     }
@@ -1640,6 +1670,7 @@ impl FmState {
             thread.launch_effort = snapshot.effort;
             thread.launch_fast_mode = snapshot.fast_mode;
             thread.launch_ultracode = snapshot.ultracode;
+            thread.launch_fork_session = snapshot.fork_session;
         }
     }
 

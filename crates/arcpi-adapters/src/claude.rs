@@ -18,6 +18,7 @@ enum ClaudePendingRequest {
     SetPermissionMode,
     ApplyFlags,
     Interrupt,
+    StopSubagent,
 }
 
 /// Claude Code `stream-json` 双向协议编解码器。
@@ -207,6 +208,7 @@ impl ClaudeAdapter {
             ClaudePendingRequest::SetPermissionMode => "mode",
             ClaudePendingRequest::ApplyFlags => "flags",
             ClaudePendingRequest::Interrupt => "interrupt",
+            ClaudePendingRequest::StopSubagent => "stop",
         };
         let id = format!("arcpi-{prefix}-{}", self.next_request_id);
         self.pending_requests.insert(id.clone(), kind);
@@ -268,6 +270,9 @@ impl ClaudeAdapter {
                 }
                 Some(ClaudePendingRequest::Initialize) => {
                     format!("初始化 Claude 会话失败：{error_text}")
+                }
+                Some(ClaudePendingRequest::StopSubagent) => {
+                    format!("停止子任务失败：{error_text}")
                 }
                 _ => error_text.to_owned(),
             };
@@ -388,6 +393,7 @@ impl ProtocolCodec for ClaudeAdapter {
             permission_mode,
             extra_args,
             resume_external_id,
+            fork_session,
             effort,
             ..
         } = cmd
@@ -436,6 +442,9 @@ impl ProtocolCodec for ClaudeAdapter {
         {
             args.push("--resume".to_owned());
             args.push(resume_id.to_owned());
+            if *fork_session {
+                args.push("--fork-session".to_owned());
+            }
         }
         for arg in extra_args {
             let trimmed = arg.trim();
@@ -456,12 +465,29 @@ impl ProtocolCodec for ClaudeAdapter {
 
     fn encode_command(&mut self, cmd: &AgentCommand) -> AppResult<Vec<String>> {
         match cmd {
-            AgentCommand::SendUserMessage { text, .. } => {
+            AgentCommand::SendUserMessage {
+                text, attachments, ..
+            } => {
+                let mut content = vec![json!({ "type": "text", "text": text })];
+                for attachment in attachments {
+                    if let Some((mime_type, data)) =
+                        crate::attachments::read_image_attachment(attachment)
+                    {
+                        content.push(json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": mime_type,
+                                "data": data,
+                            }
+                        }));
+                    }
+                }
                 let frame = json!({
                     "type": "user",
                     "message": {
                         "role": "user",
-                        "content": [{ "type": "text", "text": text }]
+                        "content": content
                     }
                 });
                 let encoded = serde_json::to_string(&frame).map_err(|err| {
@@ -527,6 +553,13 @@ impl ProtocolCodec for ClaudeAdapter {
                 let frame = self.control_request_frame(
                     ClaudePendingRequest::Interrupt,
                     json!({ "subtype": "interrupt" }),
+                )?;
+                Ok(vec![frame])
+            }
+            AgentCommand::StopSubagent { task_id, .. } => {
+                let frame = self.control_request_frame(
+                    ClaudePendingRequest::StopSubagent,
+                    json!({ "subtype": "stop_task", "task_id": task_id }),
                 )?;
                 Ok(vec![frame])
             }
@@ -717,6 +750,13 @@ impl ProtocolCodec for ClaudeAdapter {
                         background,
                     }]
                 }
+                "compact_boundary" => vec![AgentEvent::ContextCompaction {
+                    phase: "completed".to_owned(),
+                    detail: val
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .map(|text| text.chars().take(160).collect::<String>()),
+                }],
                 "task_progress" => {
                     let Some(task_id) = val
                         .get("task_id")
@@ -1056,6 +1096,7 @@ mod tests {
             permission_mode: PermissionMode::Manual,
             extra_args: vec![],
             resume_external_id: None,
+            fork_session: false,
             effort: None,
             fast_mode: None,
             ultracode: None,
@@ -1083,6 +1124,7 @@ mod tests {
             permission_mode: PermissionMode::FullAccess,
             extra_args: vec![],
             resume_external_id: None,
+            fork_session: false,
             effort: Some("high".to_owned()),
             fast_mode: None,
             ultracode: None,
@@ -1104,6 +1146,7 @@ mod tests {
             permission_mode: PermissionMode::Manual,
             extra_args: vec!["--dangerously-skip-permissions".to_owned()],
             resume_external_id: None,
+            fork_session: false,
             effort: None,
             fast_mode: None,
             ultracode: None,
@@ -1126,6 +1169,7 @@ mod tests {
                 permission_mode: PermissionMode::Manual,
                 extra_args: vec![],
                 resume_external_id: None,
+                fork_session: false,
                 effort: Some("medium".to_owned()),
                 fast_mode: Some(true),
                 ultracode: Some(false),
@@ -1155,6 +1199,7 @@ mod tests {
                 permission_mode: PermissionMode::Manual,
                 extra_args: vec![],
                 resume_external_id: None,
+                fork_session: false,
                 effort: None,
                 fast_mode: None,
                 ultracode: None,

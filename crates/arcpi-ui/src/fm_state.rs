@@ -727,6 +727,8 @@ pub struct ChatThread {
     pub launch_effort: Option<String>,
     pub launch_fast_mode: Option<bool>,
     pub launch_ultracode: Option<bool>,
+    /// 下一次启动是否以 resume_external_id 为源执行原生 fork。
+    pub launch_fork_session: bool,
     /// Claude 会话实时配置（来自 initialize / control_response / system status）。
     pub model_catalog: Vec<arcpi_contract::AgentModelInfo>,
     /// Agent 实时暴露的斜杠命令 / 模板 / 技能。
@@ -746,6 +748,7 @@ pub struct SessionLaunchSnapshot {
     pub effort: Option<String>,
     pub fast_mode: Option<bool>,
     pub ultracode: Option<bool>,
+    pub fork_session: bool,
 }
 
 impl ChatThread {
@@ -1052,6 +1055,7 @@ impl ChatThread {
             launch_effort: None,
             launch_fast_mode: None,
             launch_ultracode: None,
+            launch_fork_session: false,
             model_catalog: Vec::new(),
             commands: Vec::new(),
             config_model: None,
@@ -1108,6 +1112,7 @@ impl ChatThread {
             launch_effort: None,
             launch_fast_mode: None,
             launch_ultracode: None,
+            launch_fork_session: false,
             model_catalog: Vec::new(),
             commands: Vec::new(),
             config_model: None,

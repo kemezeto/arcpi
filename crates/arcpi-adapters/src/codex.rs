@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 
 use arcpi_contract::{
-    AgentCommand, AgentEvent, AgentKind, AgentModelInfo, AppError, AppErrorCode, AppResult,
-    ApprovalDecision, ApprovalKind, ApprovalOption, PermissionMode, StreamingBehavior, TurnUsage,
+    AgentAttachment, AgentCommand, AgentEvent, AgentKind, AgentModelInfo, AppError, AppErrorCode,
+    AppResult, ApprovalDecision, ApprovalKind, ApprovalOption, PermissionMode, StreamingBehavior,
+    TurnUsage,
 };
 use serde_json::{json, Value};
 
@@ -28,11 +29,12 @@ pub struct CodexAdapter {
     pending_model_list_id: Option<u64>,
     pending_model_list_cursor: Option<String>,
     pending_settings_update_id: Option<u64>,
-    pending_user_messages: Vec<String>,
+    pending_user_messages: Vec<(String, Vec<AgentAttachment>)>,
     outgoing_frames: Vec<String>,
     start_cwd: Option<String>,
     start_model: Option<String>,
     start_resume_id: Option<String>,
+    start_fork_session: bool,
     permission_mode: PermissionMode,
     current_model: Option<String>,
     effort: Option<String>,
@@ -68,6 +70,7 @@ impl CodexAdapter {
             start_cwd: None,
             start_model: None,
             start_resume_id: None,
+            start_fork_session: false,
             permission_mode: PermissionMode::Manual,
             current_model: None,
             effort: None,
@@ -213,11 +216,22 @@ impl CodexAdapter {
         params
     }
 
-    fn turn_start_frame(&mut self, text: &str) -> Option<Value> {
+    fn turn_input(text: &str, attachments: &[AgentAttachment]) -> Value {
+        let mut input = vec![json!({ "type": "text", "text": text })];
+        for attachment in attachments {
+            let path = attachment.path.trim();
+            if attachment.is_image && !path.is_empty() {
+                input.push(json!({ "type": "localImage", "path": path }));
+            }
+        }
+        Value::Array(input)
+    }
+
+    fn turn_start_frame(&mut self, text: &str, attachments: &[AgentAttachment]) -> Option<Value> {
         let thread_id = self.active_thread_id.clone()?;
         let id = self.alloc_id();
         let mut params = self.settings_update_params(&thread_id);
-        params["input"] = json!([{ "type": "text", "text": text }]);
+        params["input"] = Self::turn_input(text, attachments);
         Some(json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -231,8 +245,8 @@ impl CodexAdapter {
             return;
         }
         let messages = std::mem::take(&mut self.pending_user_messages);
-        for text in messages {
-            if let Some(frame) = self.turn_start_frame(&text) {
+        for (text, attachments) in messages {
+            if let Some(frame) = self.turn_start_frame(&text, &attachments) {
                 self.queue_frame(frame);
             }
         }
@@ -454,7 +468,7 @@ impl CodexAdapter {
             json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "method": "thread/resume",
+                "method": if self.start_fork_session { "thread/fork" } else { "thread/resume" },
                 "params": params,
             })
         } else {
@@ -588,6 +602,7 @@ impl ProtocolCodec for CodexAdapter {
                 model,
                 permission_mode,
                 resume_external_id,
+                fork_session,
                 effort,
                 fast_mode,
                 ..
@@ -614,6 +629,7 @@ impl ProtocolCodec for CodexAdapter {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
+                self.start_fork_session = *fork_session;
                 self.start_model = model
                     .as_deref()
                     .map(str::trim)
@@ -649,10 +665,12 @@ impl ProtocolCodec for CodexAdapter {
             AgentCommand::SendUserMessage {
                 text,
                 streaming_behavior,
+                attachments,
                 ..
             } => {
                 if self.active_thread_id.is_none() {
-                    self.pending_user_messages.push(text.clone());
+                    self.pending_user_messages
+                        .push((text.clone(), attachments.clone()));
                     return Ok(Vec::new());
                 }
                 if *streaming_behavior == Some(StreamingBehavior::Steer) {
@@ -664,7 +682,7 @@ impl ProtocolCodec for CodexAdapter {
                             "method": "turn/steer",
                             "params": {
                                 "threadId": self.active_thread_id.clone().unwrap_or_default(),
-                                "input": [{ "type": "text", "text": text }],
+                                "input": Self::turn_input(text, attachments),
                                 "expectedTurnId": expected_turn
                             }
                         });
@@ -673,7 +691,7 @@ impl ProtocolCodec for CodexAdapter {
                         })?]);
                     }
                 }
-                let frame = self.turn_start_frame(text).ok_or_else(|| {
+                let frame = self.turn_start_frame(text, attachments).ok_or_else(|| {
                     AppError::new(AppErrorCode::AdapterProtocolError, "Codex 线程尚未建立")
                 })?;
                 Ok(vec![serde_json::to_string(&frame).map_err(|e| {
@@ -841,6 +859,10 @@ impl ProtocolCodec for CodexAdapter {
                     Ok(Vec::new())
                 }
             }
+            AgentCommand::StopSubagent { .. } => Err(AppError::new(
+                AppErrorCode::AdapterProtocolError,
+                "Codex 暂不支持停止单个子任务",
+            )),
             AgentCommand::SetUltracode { .. } => Err(AppError::new(
                 AppErrorCode::AdapterProtocolError,
                 "Codex 暂不支持 Ultracode",
@@ -1051,6 +1073,11 @@ impl ProtocolCodec for CodexAdapter {
                     || matches!(item_type, "agentMessage" | "reasoning" | "userMessage")
                 {
                     Vec::new()
+                } else if item_type == "contextCompaction" {
+                    vec![AgentEvent::ContextCompaction {
+                        phase: "completed".to_owned(),
+                        detail: None,
+                    }]
                 } else {
                     let name = match item_type {
                         "commandExecution" => "Bash",
@@ -1190,6 +1217,7 @@ mod tests {
             permission_mode: PermissionMode::Manual,
             extra_args: Vec::new(),
             resume_external_id: None,
+            fork_session: false,
             effort: None,
             fast_mode: None,
             ultracode: None,
@@ -1274,6 +1302,7 @@ mod tests {
                 client_msg_id: "c1".to_owned(),
                 text: "hello".to_owned(),
                 streaming_behavior: None,
+                attachments: Vec::new(),
             })
             .expect("turn start");
         let turn: Value = serde_json::from_str(&queued[0]).expect("turn json");
@@ -1393,6 +1422,7 @@ mod tests {
                 client_msg_id: "c1".to_owned(),
                 text: "hello codex".to_owned(),
                 streaming_behavior: None,
+                attachments: Vec::new(),
             })
             .expect("queue prompt");
         assert!(queued.is_empty(), "prompt must wait for thread id");

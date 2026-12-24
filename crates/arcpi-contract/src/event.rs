@@ -162,6 +162,11 @@ pub enum AgentEvent {
         status: String,
         summary: Option<String>,
     },
+    /// 上下文压缩生命周期（Claude compact_boundary / Pi compaction_start|end / Codex contextCompaction）。
+    ContextCompaction {
+        phase: String,
+        detail: Option<String>,
+    },
     TurnCompleted {
         usage: Option<TurnUsage>,
     },

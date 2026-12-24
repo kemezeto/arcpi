@@ -1,7 +1,8 @@
+pub mod attachments;
 pub mod claude;
 pub mod claude_transcript;
 pub mod codex;
-pub mod common;
+mod common;
 pub mod pi;
 pub mod probe;
 pub mod process;

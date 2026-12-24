@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./assets/arcpi-logo.svg" alt="ArcPi" width="64" height="64" />
+<img src="./assets/arcpi-logo.png" alt="ArcPi" width="96" height="96" />
 
 # ArcPi
 

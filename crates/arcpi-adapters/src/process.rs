@@ -529,6 +529,7 @@ mod tests {
             permission_mode: arcpi_contract::PermissionMode::Manual,
             extra_args: Vec::new(),
             resume_external_id: None,
+            fork_session: false,
             effort: None,
             fast_mode: None,
             ultracode: None,

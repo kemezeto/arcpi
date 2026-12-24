@@ -5,7 +5,7 @@ pub mod ids;
 pub mod status;
 pub mod wsl;
 
-pub use command::{AgentCommand, PermissionMode, StreamingBehavior};
+pub use command::{AgentAttachment, AgentCommand, PermissionMode, StreamingBehavior};
 pub use error::{AppError, AppErrorCode, AppResult};
 pub use event::{
     AgentCommandInfo, AgentEvent, AgentEventEnvelope, AgentModelInfo, ApprovalKind, ApprovalOption,

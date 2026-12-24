@@ -1,10 +1,11 @@
 //! 活跃对话页的运行中后台任务 Dock（首版展示运行中的子 Agent 及最近活动）。
 
-use gpui::{div, prelude::*, px, AnyElement};
+use gpui::{div, prelude::*, px, AnyElement, Context};
 
-use crate::components::{animated_pulse_dot, icon};
+use crate::components::{animated_pulse_dot, icon, icon_button, IconButtonSize};
 use crate::fm_state::{format_elapsed, ChatMessageItem, ChatThread, TraceKind, TraceStatus};
 use crate::icons::LucideIcon;
+use crate::shell::ArcPiShell;
 use crate::theme::{FmPalette, FS_11, FS_12, FW_STRONG, R_12, R_FULL, S_12, S_24, S_4, S_6, S_8};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,14 +57,18 @@ pub(crate) fn collect_active_subagents(thread: &ChatThread) -> Vec<ActiveSubagen
 }
 
 pub(crate) fn render_background_dock(
+    tab_key: &str,
     thread: &ChatThread,
     palette: &FmPalette,
+    cx: &mut Context<ArcPiShell>,
 ) -> Option<AnyElement> {
     let active = collect_active_subagents(thread);
     if active.is_empty() {
         return None;
     }
     let rows = active.into_iter().map(|task| {
+        let stop_key = tab_key.to_owned();
+        let stop_task = task.task_id.clone();
         div()
             .flex()
             .items_center()
@@ -104,6 +109,19 @@ pub(crate) fn render_background_dock(
                         .child(elapsed),
                 )
             })
+            .child(
+                icon_button(
+                    format!("bg-stop-{}", task.task_id),
+                    LucideIcon::Square,
+                    IconButtonSize::Small,
+                    false,
+                    true,
+                    palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.stop_subagent(&stop_key, &stop_task, cx);
+                })),
+            )
     });
     Some(
         div()
