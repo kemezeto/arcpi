@@ -182,6 +182,8 @@ pub struct PiAdapter {
     permission_mode: PermissionMode,
     /// 当前本机会话的权限模式文件（由 Pi 扩展在每次 tool_call 时读取）。
     permission_mode_file: RefCell<Option<PathBuf>>,
+    /// 启动子进程时需要注入的环境变量（含 WSL 场景的 Linux 路径与 WSLENV）。
+    spawn_env_pairs: RefCell<Vec<(String, String)>>,
     /// 最近一次 assistant `message_end` 的失败原因（`stopReason == "error"`）。
     turn_error: Option<String>,
     /// 最近一次 `agent_settled` 是否为主动中止。
@@ -192,10 +194,9 @@ pub struct PiAdapter {
 
 impl PiAdapter {
     pub fn new() -> Self {
-        Self {
-            next_id: 1,
-            ..Self::default()
-        }
+        let mut adapter = Self::default();
+        adapter.next_id = 1;
+        adapter
     }
 
     fn alloc_id(&mut self) -> String {
@@ -721,24 +722,48 @@ impl ProtocolCodec for PiAdapter {
             ));
         };
         let mut args = vec!["--mode".to_owned(), "rpc".to_owned()];
-        let is_wsl = arcpi_contract::wsl_target_for_path(&cwd.to_string_lossy()).is_some();
-        if is_wsl {
-            if *permission_mode != PermissionMode::FullAccess {
-                return Err(AppError::new(
-                    AppErrorCode::AdapterProtocolError,
-                    "Pi 在 WSL 中暂不支持工具审批门控；请显式选择「完全访问」或使用本机项目目录",
-                ));
+        let wsl_distro =
+            arcpi_contract::wsl_target_for_path(&cwd.to_string_lossy()).map(|(distro, _)| distro);
+        let (mode_file, extension) =
+            install_pi_permission_gate(&pi_extension_dir(), session_id.as_str(), *permission_mode)?;
+        *self.permission_mode_file.borrow_mut() = Some(mode_file.clone());
+        let mut env_pairs = Vec::new();
+        if let Some(distro) = wsl_distro {
+            let map_wsl_path = |path: &std::path::Path| -> AppResult<String> {
+                arcpi_contract::map_windows_path_to_wsl(&path.to_string_lossy(), &distro)
+                    .ok_or_else(|| {
+                        AppError::new(
+                            AppErrorCode::AdapterProtocolError,
+                            "无法将 Pi 权限门控路径映射到 WSL 发行版，请检查 Windows 与发行版挂载配置",
+                        )
+                    })
+            };
+            args.push("-e".to_owned());
+            args.push(map_wsl_path(&extension)?);
+            env_pairs.push((
+                "ARCPI_PI_PERMISSION_FILE".to_owned(),
+                map_wsl_path(&mode_file)?,
+            ));
+            let mut wsl_env = std::env::var("WSLENV").unwrap_or_default();
+            let has_var = wsl_env
+                .split(':')
+                .any(|part| part.split('/').next() == Some("ARCPI_PI_PERMISSION_FILE"));
+            if !has_var {
+                if !wsl_env.is_empty() {
+                    wsl_env.push(':');
+                }
+                wsl_env.push_str("ARCPI_PI_PERMISSION_FILE");
             }
+            env_pairs.push(("WSLENV".to_owned(), wsl_env));
         } else {
-            let (mode_file, extension) = install_pi_permission_gate(
-                &pi_extension_dir(),
-                session_id.as_str(),
-                *permission_mode,
-            )?;
-            *self.permission_mode_file.borrow_mut() = Some(mode_file);
             args.push("-e".to_owned());
             args.push(extension.to_string_lossy().into_owned());
+            env_pairs.push((
+                "ARCPI_PI_PERMISSION_FILE".to_owned(),
+                mode_file.to_string_lossy().into_owned(),
+            ));
         }
+        *self.spawn_env_pairs.borrow_mut() = env_pairs;
         if let Some(session) = resume_external_id
             .as_deref()
             .map(str::trim)
@@ -1281,16 +1306,15 @@ impl ProtocolCodec for PiAdapter {
     }
 
     fn spawn_env(&self) -> Vec<(String, String)> {
-        self.permission_mode_file
-            .borrow()
-            .as_ref()
-            .map(|path| {
-                vec![(
-                    "ARCPI_PI_PERMISSION_FILE".to_owned(),
-                    path.to_string_lossy().into_owned(),
-                )]
-            })
-            .unwrap_or_default()
+        self.spawn_env_pairs.borrow().clone()
+    }
+}
+
+impl Drop for PiAdapter {
+    fn drop(&mut self) {
+        if let Some(path) = self.permission_mode_file.borrow().as_ref() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -1385,8 +1409,8 @@ mod tests {
     }
 
     #[test]
-    fn pi_wsl_requires_full_access_when_permission_gate_unavailable() {
-        let adapter = PiAdapter::new();
+    fn pi_wsl_installs_gate_with_linux_paths_and_wslenv() {
+        let mut adapter = PiAdapter::new();
         let mut cmd = start_cmd();
         if let AgentCommand::StartSession {
             cwd,
@@ -1397,24 +1421,63 @@ mod tests {
             *cwd = std::path::PathBuf::from(r"\\wsl.localhost\Ubuntu\home\me\repo");
             *permission_mode = PermissionMode::Manual;
         }
-        let err = adapter
-            .build_spawn_args(&cmd)
-            .expect_err("WSL Pi without permission gate must fail closed");
-        assert_eq!(err.code, AppErrorCode::AdapterProtocolError);
-        assert!(err.message.contains("WSL"));
+        let (_, args) = adapter.build_spawn_args(&cmd).expect("WSL gate args");
+        let ext_pos = args
+            .iter()
+            .position(|arg| arg == "-e")
+            .expect("permission gate extension arg");
+        let extension = &args[ext_pos + 1];
+        assert!(extension.starts_with("/mnt/"));
+        assert!(extension.ends_with("arcpi-permission-gate.mjs"));
 
-        let adapter = PiAdapter::new();
-        if let AgentCommand::StartSession {
-            permission_mode, ..
-        } = &mut cmd
-        {
-            *permission_mode = PermissionMode::FullAccess;
-        }
-        let (_, args) = adapter
-            .build_spawn_args(&cmd)
-            .expect("explicit full access allowed in WSL");
-        assert!(!args.iter().any(|arg| arg == "-e"));
-        assert!(adapter.spawn_env().is_empty());
+        let env = adapter.spawn_env();
+        let mode_path = env
+            .iter()
+            .find(|(key, _)| key == "ARCPI_PI_PERMISSION_FILE")
+            .map(|(_, value)| value.clone())
+            .expect("WSL permission mode file env");
+        assert!(mode_path.starts_with("/mnt/"));
+        assert!(mode_path.ends_with(".txt"));
+        let wsl_env = env
+            .iter()
+            .find(|(key, _)| key == "WSLENV")
+            .map(|(_, value)| value.clone())
+            .expect("WSLENV forwarding");
+        assert!(wsl_env
+            .split(':')
+            .any(|part| part.split('/').next() == Some("ARCPI_PI_PERMISSION_FILE")));
+
+        adapter
+            .encode_command(&AgentCommand::SetPermissionMode {
+                session_id: SessionId::from_raw("s"),
+                mode: PermissionMode::ReadOnly,
+            })
+            .expect("switch pi permission mode in WSL");
+        let windows_mode_file = adapter
+            .permission_mode_file
+            .borrow()
+            .clone()
+            .expect("local mode file");
+        assert_eq!(
+            std::fs::read_to_string(&windows_mode_file).unwrap_or_default(),
+            "plan"
+        );
+    }
+
+    #[test]
+    fn pi_gate_mode_file_is_removed_when_adapter_drops() {
+        let mode_file = {
+            let adapter = PiAdapter::new();
+            let cmd = start_cmd();
+            adapter.build_spawn_args(&cmd).expect("args");
+            adapter
+                .spawn_env()
+                .into_iter()
+                .find(|(key, _)| key == "ARCPI_PI_PERMISSION_FILE")
+                .map(|(_, value)| value)
+                .expect("local permission mode file env")
+        };
+        assert!(!std::path::Path::new(&mode_file).exists());
     }
 
     #[test]

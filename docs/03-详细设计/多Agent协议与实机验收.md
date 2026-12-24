@@ -61,6 +61,7 @@
   - 启动握手超时 watchdog（默认 20s 终止进程并上报 `ProcessExited` 原因）、进程树终止、非法 UTF-8 行 lossy 读取；
   - resume 恢复点失效清除并降级 handoff；切换 Agent 清理未决审批/工具、补齐 profile、交接加入工具摘要并持久化来源；
   - 末尾分叉使用原生 fork，中间位置分叉改走 DB 前缀 + handoff；Codex 多问题 `requestUserInput` 逐题解析回传；
-  - 失败回合统一 `TurnFailed` 进入 `Error` 状态并在 UI 显示；Pi 权限门控 fail-closed 与精确工具白名单；
+  - 失败回合统一 `TurnFailed` 进入 `Error` 状态并在 UI 显示；Pi 权限门控（本机及 WSL `/mnt` + WSLENV 路径）与精确工具白名单；
+  - WSL Claude transcript 读取 5s 超时终止；能力矩阵驱动子 Agent 停止按钮与权限切换守卫；
   - WSL 下 Claude transcript 计量、附件提示词路径转换与 Codex `localImage` 路径转换。
 - **仍需人工实机验收**：第 2 节矩阵中标记“待实机”的真实登录态端到端场景（Codex / Pi 登录态、UI 决策卡、多栏同时运行、WSL 实机附件与计量等）。本次未新增未执行的实机结论。

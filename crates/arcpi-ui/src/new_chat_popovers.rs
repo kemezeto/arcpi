@@ -215,6 +215,9 @@ pub(crate) fn render_approval_menu(
         fm.new_chat.agent.clone()
     };
     let key_for_click = active_tab_key.clone();
+    let can_switch_permission = arcpi_contract::AgentKind::from_label(&agent_name)
+        .capabilities()
+        .supports_permission_switch;
 
     let render_item = |mode: ApprovalMode, cx: &mut Context<ArcPiShell>| {
         let selected = current == mode;
@@ -258,7 +261,18 @@ pub(crate) fn render_approval_menu(
                 let active_chat = this.fm.active_tab().kind == crate::fm_state::TabKind::Workspace
                     && this.fm.active_tab().agent.is_some();
                 if active_chat {
-                    this.switch_active_permission_mode(&key_for_click, mode.to_permission(), cx);
+                    if can_switch_permission {
+                        this.switch_active_permission_mode(
+                            &key_for_click,
+                            mode.to_permission(),
+                            cx,
+                        );
+                    } else {
+                        this.fm.toast = Some(ToastNotice {
+                            message: "当前 Agent 不支持运行时切换权限模式".to_owned(),
+                            can_undo: false,
+                        });
+                    }
                 } else {
                     this.fm.new_chat.approval = mode;
                 }

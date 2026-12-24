@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -371,6 +371,32 @@ pub fn build_wsl_transcript_read_args(
     Some(crate::wsl::wsl_exec_args(distro, None, &command))
 }
 
+/// WSL transcript 读取的最长等待时间（超时终止 wsl.exe 并回退为无历史计量）。
+const WSL_TRANSCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn wait_child_with_timeout(
+    child: &mut std::process::Child,
+    timeout: std::time::Duration,
+) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 fn read_wsl_transcript(distro: &str, posix_cwd: &str, session_id: &str) -> Option<String> {
     let args = build_wsl_transcript_read_args(distro, posix_cwd, session_id)?;
     let exe = crate::wsl::resolve_wsl_executable();
@@ -385,11 +411,26 @@ fn read_wsl_transcript(distro: &str, posix_cwd: &str, session_id: &str) -> Optio
         use std::os::windows::process::CommandExt as _;
         cmd.creation_flags(0x0800_0000);
     }
-    let output = cmd.output().ok()?;
-    if !output.status.success() || output.stdout.is_empty() {
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let stderr = child.stderr.take()?;
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = BufReader::new(stdout).read_to_end(&mut buf);
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = BufReader::new(stderr).read_to_end(&mut buf);
+        buf
+    });
+    let status = wait_child_with_timeout(&mut child, WSL_TRANSCRIPT_TIMEOUT)?;
+    let stdout = stdout_handle.join().ok()?;
+    let _stderr = stderr_handle.join().ok()?;
+    if !status.success() || stdout.is_empty() {
         return None;
     }
-    let text = crate::wsl::decode_wsl_output(&output.stdout);
+    let text = crate::wsl::decode_wsl_output(&stdout);
     if text.trim().is_empty() {
         None
     } else {
@@ -449,6 +490,52 @@ mod tests {
         assert!(
             build_wsl_transcript_read_args("Ubuntu-24.04", "/home/dev/app", "../bad").is_none()
         );
+    }
+
+    #[test]
+    fn wait_child_with_timeout_returns_status_or_kills() {
+        #[cfg(windows)]
+        let mut quick = Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn quick");
+        #[cfg(not(windows))]
+        let mut quick = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn quick");
+        let status = wait_child_with_timeout(&mut quick, std::time::Duration::from_secs(3))
+            .expect("quick status");
+        assert!(status.success());
+
+        #[cfg(windows)]
+        let mut slow = Command::new("cmd")
+            .args(["/C", "ping", "-n", "30", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn slow");
+        #[cfg(not(windows))]
+        let mut slow = Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn slow");
+        let started = std::time::Instant::now();
+        assert!(
+            wait_child_with_timeout(&mut slow, std::time::Duration::from_millis(100)).is_none()
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        assert!(slow.try_wait().ok().flatten().is_some());
     }
 
     #[test]
