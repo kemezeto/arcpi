@@ -36,6 +36,7 @@ fn close_overlay(this: &mut ArcPiShell) {
     this.fm.overlay = None;
     this.fm.menu_anchor = None;
     this.fm.model_menu_highlight = None;
+    this.fm.model_menu_query.clear();
     this.fm.new_chat.project_search_focused = false;
 }
 
@@ -653,7 +654,7 @@ pub(crate) struct ModelMenuMetrics {
 }
 
 pub(crate) fn model_menu_metrics(viewport_width: f32, available_height: f32) -> ModelMenuMetrics {
-    const FIXED_CHROME: f32 = 240.0;
+    const FIXED_CHROME: f32 = 270.0;
     let width = 520.0_f32.min((viewport_width - 20.0).max(320.0));
     let usable_height = available_height.max(200.0);
     let max_list_height = (usable_height - FIXED_CHROME).clamp(40.0, 286.0);
@@ -725,7 +726,32 @@ fn resolve_menu_catalog(
     catalog
 }
 
-/// 当前模型弹窗展示的模型列表（供键盘导航与渲染共用）。
+fn filter_menu_catalog(
+    query: &str,
+    catalog: &[arcpi_contract::AgentModelInfo],
+) -> Vec<arcpi_contract::AgentModelInfo> {
+    let keyword = query.trim().to_lowercase();
+    if keyword.is_empty() {
+        return catalog.to_vec();
+    }
+    catalog
+        .iter()
+        .filter(|info| {
+            let haystack = format!(
+                "{} {} {} {}",
+                info.value,
+                info.display_name,
+                info.description,
+                info.resolved_model.as_deref().unwrap_or("")
+            )
+            .to_lowercase();
+            haystack.contains(&keyword)
+        })
+        .cloned()
+        .collect()
+}
+
+/// 当前模型弹窗展示并参与键盘导航的模型列表（已应用搜索筛选）。
 pub(crate) fn model_menu_catalog(fm: &FmState) -> Vec<arcpi_contract::AgentModelInfo> {
     let in_active_chat = fm.active_tab().kind == crate::fm_state::TabKind::Workspace
         && fm.active_tab().agent.is_some();
@@ -736,7 +762,8 @@ pub(crate) fn model_menu_catalog(fm: &FmState) -> Vec<arcpi_contract::AgentModel
     } else {
         fm.new_chat.agent.clone()
     };
-    resolve_menu_catalog(fm, &agent, in_active_chat, active_thread)
+    let full = resolve_menu_catalog(fm, &agent, in_active_chat, active_thread);
+    filter_menu_catalog(&fm.model_menu_query, &full)
 }
 
 /// 当前选中模型在弹窗列表中的索引（未找到时返回 None）。
@@ -804,6 +831,7 @@ pub(crate) fn render_model_menu(
         )
     };
     let catalog = resolve_menu_catalog(fm, &active_agent, in_active_chat, active_thread);
+    let visible_catalog = filter_menu_catalog(&fm.model_menu_query, &catalog);
     let selected_info = find_model_info(&catalog, &active_model);
     let live_info = live_model
         .as_deref()
@@ -881,7 +909,11 @@ pub(crate) fn render_model_menu(
     } else {
         format!("新会话将使用：{selected_label}")
     };
-    let header_meta = format!("{} 个模型", catalog.len());
+    let header_meta = if fm.model_menu_query.trim().is_empty() {
+        format!("{} 个模型", catalog.len())
+    } else {
+        format!("{} / {} 个模型", visible_catalog.len(), catalog.len())
+    };
 
     let rail_tabs: Vec<AnyElement> = AGENT_TABS
         .into_iter()
@@ -913,6 +945,7 @@ pub(crate) fn render_model_menu(
                 let model_for_agent = default_model.clone();
                 tab.on_click(cx.listener(move |this, _, _, cx| {
                     this.fm.model_menu_highlight = None;
+                    this.fm.model_menu_query.clear();
                     if in_active_chat {
                         // 在当前会话内切换 Agent，保留历史消息并继承对话上下文。
                         this.switch_agent_from_picker(agent_key, cx);
@@ -941,7 +974,7 @@ pub(crate) fn render_model_menu(
     let active_key_for_rows = active_tab_key.clone();
     let active_agent_for_rows = active_agent.clone();
     let icon_for_rows = agent_icon_path(&active_agent);
-    let rows: Vec<AnyElement> = catalog
+    let rows: Vec<AnyElement> = visible_catalog
         .iter()
         .map(|info| {
             let model_value = info.value.clone();
@@ -974,7 +1007,7 @@ pub(crate) fn render_model_menu(
                 });
             let highlighted = fm
                 .model_menu_highlight
-                .and_then(|index| catalog.get(index))
+                .and_then(|index| visible_catalog.get(index))
                 .is_some_and(|target| target.value.eq_ignore_ascii_case(&info.value));
             let key_click = active_key_for_rows.clone();
             let agent_click = active_agent_for_rows.clone();
@@ -996,6 +1029,7 @@ pub(crate) fn render_model_menu(
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.fm.model_menu_highlight = None;
+                this.fm.model_menu_query.clear();
                 let is_chat = this.fm.active_tab().kind == crate::fm_state::TabKind::Workspace
                     && this.fm.active_tab().agent.is_some();
                 if is_chat {
@@ -1276,9 +1310,15 @@ pub(crate) fn render_model_menu(
                 subtitle: Some(SharedString::from(header_subtitle)),
                 meta: Some(SharedString::from(header_meta)),
             },
+            filter: Some(SharedString::from(fm.model_menu_query.clone())),
             rail_tabs,
             settings_btn,
             rows,
+            empty: Some(
+                div()
+                    .child("没有匹配的模型，按 Backspace 修改筛选")
+                    .into_any_element(),
+            ),
             controls,
             footer,
             max_list_height: metrics.max_list_height,

@@ -1227,6 +1227,8 @@ impl ArcPiShell {
         self.fm
             .pending_agent_handoff
             .insert(tab_key, old_label.clone());
+        self.fm.model_menu_highlight = None;
+        self.fm.model_menu_query.clear();
         self.fm.toast = Some(ToastNotice {
             message: format!("已将会话切换到 {agent_key}，保留现有对话并继承上下文"),
             can_undo: false,
@@ -1254,6 +1256,7 @@ impl ArcPiShell {
         self.fm.overlay = None;
         self.fm.menu_anchor = None;
         self.fm.model_menu_highlight = None;
+        self.fm.model_menu_query.clear();
         cx.notify();
     }
 

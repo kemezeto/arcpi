@@ -100,6 +100,13 @@ impl ArcPiShell {
                     self.fm.overlay = None;
                     self.fm.menu_anchor = None;
                     self.fm.model_menu_highlight = None;
+                    self.fm.model_menu_query.clear();
+                    cx.notify();
+                    return;
+                }
+                "backspace" => {
+                    self.fm.model_menu_query.pop();
+                    self.fm.model_menu_highlight = None;
                     cx.notify();
                     return;
                 }
@@ -141,7 +148,18 @@ impl ArcPiShell {
                     }
                     return;
                 }
-                _ => {}
+                _ => {
+                    if !ctrl && !alt {
+                        if let Some(kc) = ev.keystroke.key_char.as_deref() {
+                            if !kc.is_empty() && !kc.chars().any(char::is_control) {
+                                self.fm.model_menu_query.push_str(kc);
+                                self.fm.model_menu_highlight = None;
+                                cx.notify();
+                            }
+                        }
+                    }
+                    return;
+                }
             }
         }
 

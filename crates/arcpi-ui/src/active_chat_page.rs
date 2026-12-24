@@ -1540,6 +1540,7 @@ pub fn render_active_chat_page(
                                                                     ),
                                                                 };
                                                                 this.fm.model_menu_highlight = None;
+                                                                this.fm.model_menu_query.clear();
                                                                 cx.notify();
                                                             },
                                                         ))
