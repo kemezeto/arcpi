@@ -15,11 +15,13 @@
 1. **Phase 1：独享终端模式（`RightPanelState.solo_mode`）**
    - 在任意会话内支持一键隐藏主对话区与分隔线，仅保留左侧边栏、标题栏与全宽右侧面板（终端/文件/Git），再点「显示对话」一键恢复，状态持久化到 `PersistedUiState`。
    - 关闭右侧面板或关闭最后一个标签时自动复位 `solo_mode = false`，防止同时隐藏主对话与右侧面板导致空白。
-2. **Phase 2：Windows ConPTY + 纯 Rust VT500 仿真内核（`arcpi-adapters`）**
-   - 在 `arcpi-adapters` 内以纯 Win32 FFI 接入 `CreatePseudoConsole` / `ResizePseudoConsole` / `ClosePseudoConsole` 与现有 `ProcessJob`（Job Object 子进程树回收），支持本地 `PowerShell`、`cmd` 与 `WSL` 会话。
-   - 在 `arcpi-adapters` 内实现纯 Rust VT500 状态机与二维字符网格（主屏 + 备用屏、256/TrueColor SGR、CJK 双宽字符、滚动缓冲、标题与光标模式、窗口尺寸自适应重排），不引入 `vte` / `portable-pty` / `alacritty_terminal` 等外部依赖。
+2. **Phase 2：Windows ConPTY + `arcpi-pty`（移植自 `Winc-dev/crates/winc-pty`，方案 A）**
+   - 将 `Winc-dev` 的 `winc-pty` 与 `winc-emoji` 核心库（GPL-3.0-or-later，保留版权说明）移植为独立工作区 crate `arcpi-pty`，锁定引入 `vte = "=0.15.0"` 与 `unicode-width = "0.2"`。
+   - 获得完整 VT 解析、屏幕网格、回滚缓冲、窗口缩放行重排（reflow）、`DECCKM`/`APP_CURSOR`、Kitty 键盘协议与 `modifyOtherKeys`。
+   - 在 `arcpi-adapters` 内以纯 Win32 FFI 接入 `CreatePseudoConsole` / `ResizePseudoConsole` / `ClosePseudoConsole`（注入 `TERM=xterm-256color` 与 `COLORTERM=truecolor`）及 `ProcessJob`（Job Object 子进程树回收）。
 3. **Phase 3：GPUI 交互式终端画布（`arcpi-ui`）**
-   - 移除仅适用于管道模式的底部单行输入框，改为画布内直接键入（方向键、`Tab`、`Home/End`、`Ctrl+C/D/Z/L`、IME 中文提交、粘贴）、等宽网格按颜色 Run 高效渲染、光标显示与滚轮回滚/备用屏事件转发。
+   - 键位编码委托给 `arcpi_pty::input::encode`；普通可打印字符与空格统一由 `EntityInputHandler::replace_text_in_range` 投递（兼容中文 IME 且杜绝双重输入）。
+   - 移除仅适用于管道模式的底部单行输入框，等宽网格按颜色 Run 高效渲染、光标显示与滚轮回滚/备用屏事件转发。
 
 ## 分层与约束
 - `arcpi-ui` 仍严禁直接调用 ConPTY 或 spawn 子进程（P3），所有 PTY 与 VT 仿真严格收敛在 `arcpi-adapters`，经 `arcpi-ui::SessionRuntime` 桥接。

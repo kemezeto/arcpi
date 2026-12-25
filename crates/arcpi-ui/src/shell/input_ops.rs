@@ -1425,12 +1425,21 @@ impl ArcPiShell {
                     cx.notify();
                     return;
                 }
+                let (modes_bits, keyboard_flags) = self
+                    .fm
+                    .right_panel
+                    .active_tab()
+                    .and_then(|tab| tab.term_snapshot.as_ref())
+                    .map(|snap| (snap.modes_bits, snap.keyboard_flags))
+                    .unwrap_or((0, 0));
                 if let Some(bytes) = crate::right_panel::terminal_pty::encode_terminal_key(
                     key,
                     ev.keystroke.key_char.as_deref(),
                     shift,
                     ctrl,
                     alt,
+                    modes_bits,
+                    keyboard_flags,
                 ) {
                     self.send_right_terminal_bytes(&bytes, cx);
                 }

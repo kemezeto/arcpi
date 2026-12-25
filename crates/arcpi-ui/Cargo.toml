@@ -9,6 +9,7 @@ arcpi-contract = { workspace = true }
 arcpi-core = { workspace = true }
 arcpi-host = { workspace = true }
 arcpi-kit = { workspace = true }
+arcpi-pty = { workspace = true }
 gpui = { workspace = true }
 qrcode = { workspace = true }
 serde = { workspace = true }

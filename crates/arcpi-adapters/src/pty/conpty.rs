@@ -193,6 +193,40 @@ mod win {
             .collect()
     }
 
+    /// 构造 Unicode 环境块（继承当前进程环境，并注入 `TERM=xterm-256color` 与 `COLORTERM=truecolor`）。
+    fn build_unicode_env_block() -> Vec<u16> {
+        let mut vars: std::collections::BTreeMap<String, (String, String)> =
+            std::collections::BTreeMap::new();
+        for (k, v) in std::env::vars_os() {
+            let key = k.to_string_lossy().into_owned();
+            if key.is_empty() || key.contains('=') || key.contains('\0') {
+                continue;
+            }
+            let val = v.to_string_lossy().into_owned();
+            if val.contains('\0') {
+                continue;
+            }
+            vars.insert(key.to_ascii_uppercase(), (key, val));
+        }
+        vars.insert(
+            "TERM".to_owned(),
+            ("TERM".to_owned(), "xterm-256color".to_owned()),
+        );
+        vars.insert(
+            "COLORTERM".to_owned(),
+            ("COLORTERM".to_owned(), "truecolor".to_owned()),
+        );
+        let mut block: Vec<u16> = Vec::new();
+        for (k, v) in vars.into_values() {
+            block.extend(std::ffi::OsStr::new(&k).encode_wide());
+            block.push(u16::from(b'='));
+            block.extend(std::ffi::OsStr::new(&v).encode_wide());
+            block.push(0);
+        }
+        block.push(0);
+        block
+    }
+
     /// 线程安全的 ConPTY 输出读取句柄封装（在读线程独占持有）。
     pub(crate) struct ConPtyReader {
         handle: Handle,
@@ -417,6 +451,7 @@ mod win {
                 si.lp_attribute_list = attr_list;
 
                 let mut cmd_wide = to_wide_null(cmdline);
+                let env_block = build_unicode_env_block();
                 let cwd_wide = cwd
                     .filter(|s| !s.is_empty() && Path::new(s).is_dir())
                     .map(to_wide_null);
@@ -429,7 +464,7 @@ mod win {
                     ptr::null(),
                     0,
                     EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-                    ptr::null(),
+                    env_block.as_ptr().cast(),
                     cwd_wide.as_ref().map_or(ptr::null(), |v| v.as_ptr()),
                     &si,
                     &mut pi,

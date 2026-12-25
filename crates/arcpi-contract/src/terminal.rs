@@ -52,5 +52,9 @@ pub struct TerminalScreenSnapshot {
     pub title: Option<String>,
     pub scrollback_len: usize,
     pub scroll_offset: usize,
+    /// 当前终端模式位（如 `APP_CURSOR`、`ALT_SCREEN`、`BRACKETED_PASTE`）。
+    pub modes_bits: u32,
+    /// 当前程序启用的键盘协议标志位（Kitty 键盘协议 + `modifyOtherKeys`）。
+    pub keyboard_flags: u8,
     pub lines: Vec<TerminalRowSnapshot>,
 }

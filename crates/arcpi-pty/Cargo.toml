@@ -1,0 +1,11 @@
+[package]
+name = "arcpi-pty"
+description = "交互式终端核心（移植自 Winc winc-pty / winc-emoji，GPL-3.0-or-later）：VT 解析、屏幕网格、回滚缓冲、重排、Kitty 键盘协议与输入编码。"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+vte = { workspace = true }
+unicode-width = { workspace = true }

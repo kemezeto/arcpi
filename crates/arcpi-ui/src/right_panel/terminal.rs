@@ -26,18 +26,11 @@ impl ArcPiShell {
         };
         let tab_id = tab.id;
         let output = tab.term_output.clone();
-        let running = tab.term_running;
-        let started = tab.term_started;
-        let exit_code = tab.term_exit_code;
         let input_focused = fm.right_terminal_focused;
         let search_open = tab.term_search_open;
         let search_focused = tab.term_search_focused;
         let search_query = tab.term_search.value.clone();
         let workdir = tab.term_cwd.clone().or_else(|| fm.active_project_path());
-        let tab_shell = tab.term_shell.clone();
-        let global_shell = fm.settings.terminal_shell.clone();
-        let active_shell = tab_shell.clone().unwrap_or_else(|| global_shell.clone());
-        let shell_chip_label = shell_label(&active_shell).to_owned();
 
         tab.term_input.prepare_layout(13.0);
         let layout_paint = tab.term_input.layout_cell();
@@ -64,17 +57,6 @@ impl ArcPiShell {
                 window,
             )
             .into_any_element()
-        };
-        let status_text: String = if running {
-            "运行中".to_owned()
-        } else if started {
-            "已停止".to_owned()
-        } else if let Some(code) = exit_code {
-            format!("已退出（{code}）")
-        } else if !output.is_empty() {
-            "已退出".to_owned()
-        } else {
-            "未启动".to_owned()
         };
 
         // 输出搜索栏（按需展开）
@@ -199,13 +181,7 @@ impl ArcPiShell {
         };
 
         let workdir_copy = workdir.clone();
-        let workdir_files = workdir.clone();
         let has_workdir = workdir.is_some();
-        let status_color = if running {
-            palette.signal()
-        } else {
-            palette.text_muted()
-        };
 
         div()
             .flex_1()
@@ -215,7 +191,7 @@ impl ArcPiShell {
             .flex_col()
             .child(
                 div()
-                    .h(px(44.0))
+                    .h(px(30.0))
                     .w_full()
                     .flex_none()
                     .px(px(S_8))
@@ -230,182 +206,72 @@ impl ArcPiShell {
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .flex_col()
-                            .gap(px(S_2))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(S_6))
-                                    .child(
-                                        div()
-                                            .text_size(px(FS_12))
-                                            .text_color(status_color)
-                                            .child(status_text),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "rp-term-shell-{tab_id}"
-                                            )))
-                                            .px(px(S_4))
-                                            .py(px(1.0))
-                                            .rounded(px(R_4))
-                                            .bg(palette.wash())
-                                            .text_size(px(FS_11))
-                                            .text_color(palette.text_muted())
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(palette.wash_strong()))
-                                            .on_click(cx.listener(
-                                                move |this, ev: &gpui::ClickEvent, _, cx| {
-                                                    cx.stop_propagation();
-                                                    let pos = ev.position();
-                                                    this.fm.menu_anchor =
-                                                        Some((f32::from(pos.x), f32::from(pos.y)));
-                                                    this.fm.overlay = Some(
-                                                        FmOverlay::RightPanelTerminalShellMenu {
-                                                            tab_id,
-                                                        },
-                                                    );
-                                                    cx.notify();
-                                                },
-                                            ))
-                                            .child(shell_chip_label.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(S_2))
-                                    .min_w_0()
-                                    .when(has_workdir, |el| {
-                                        el.child(
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "rp-term-cwd-{tab_id}"
-                                                )))
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .mono_font()
-                                                .text_size(px(FS_11))
-                                                .text_color(palette.text_subtle())
-                                                .cursor_pointer()
-                                                .hover(|s| s.text_color(palette.text_muted()))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if let Some(dir) = workdir_copy.clone() {
-                                                        this.copy_path_to_clipboard(dir, cx);
-                                                    }
-                                                }))
-                                                .child(workdir.clone().unwrap_or_default()),
-                                        )
-                                        .child(
-                                            with_tooltip(
-                                                icon_button(
-                                                    format!("rp-term-cwd-open-{tab_id}"),
-                                                    LucideIcon::Folder,
-                                                    IconButtonSize::Small,
-                                                    false,
-                                                    true,
-                                                    palette,
-                                                ),
-                                                "在文件面板打开当前工作目录",
-                                                palette,
-                                            )
-                                            .aria_label("在文件面板打开当前工作目录")
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    if let Some(dir) = workdir_files.clone() {
-                                                        this.open_path_in_right_files(dir, cx);
-                                                    }
-                                                }),
-                                            ),
-                                        )
-                                    })
-                                    .when(!has_workdir, |el| {
-                                        el.child(
-                                            div()
-                                                .text_size(px(FS_11))
-                                                .text_color(palette.text_subtle())
-                                                .truncate()
-                                                .child("默认工作目录"),
-                                        )
-                                    }),
-                            ),
+                            .items_center()
+                            .when(has_workdir, |el| {
+                                el.child(
+                                    div()
+                                        .id(SharedString::from(format!("rp-term-cwd-{tab_id}")))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .mono_font()
+                                        .text_size(px(FS_11))
+                                        .text_color(palette.text_subtle())
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(palette.text_muted()))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(dir) = workdir_copy.clone() {
+                                                this.copy_path_to_clipboard(dir, cx);
+                                            }
+                                        }))
+                                        .child(workdir.clone().unwrap_or_default()),
+                                )
+                            })
+                            .when(!has_workdir, |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(FS_11))
+                                        .text_color(palette.text_subtle())
+                                        .truncate()
+                                        .child("默认工作目录"),
+                                )
+                            }),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(1.0))
-                            .child(
-                                with_tooltip(
-                                    icon_button(
-                                        format!("rp-term-search-{tab_id}"),
-                                        LucideIcon::Search,
-                                        IconButtonSize::Compact,
-                                        search_focused,
-                                        true,
-                                        palette,
-                                    ),
-                                    "搜索终端输出",
-                                    palette,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        if let Some(tab) = this.fm.right_panel.active_tab_mut() {
-                                            tab.term_search_open = !tab.term_search_open;
-                                            tab.term_search_focused = tab.term_search_open;
-                                            if !tab.term_search_open {
-                                                tab.term_search.clear();
-                                            }
-                                            if tab.term_search_open {
-                                                this.fm.right_terminal_focused = false;
-                                            }
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                with_tooltip(
-                                    icon_button(
-                                        format!("rp-term-menu-{tab_id}"),
-                                        LucideIcon::Ellipsis,
-                                        IconButtonSize::Compact,
-                                        matches!(
-                                            fm.overlay,
-                                            Some(FmOverlay::RightPanelTerminalMenu { tab_id: id }) if id == tab_id
-                                        ),
-                                        true,
-                                        palette,
-                                    ),
-                                    "更多终端操作",
-                                    palette,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, ev: &gpui::ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        let pos = ev.position();
-                                        if matches!(
-                                            this.fm.overlay,
-                                            Some(FmOverlay::RightPanelTerminalMenu { tab_id: id }) if id == tab_id
-                                        ) {
-                                            this.fm.overlay = None;
-                                            this.fm.menu_anchor = None;
-                                        } else {
-                                            this.fm.menu_anchor =
-                                                Some((f32::from(pos.x), f32::from(pos.y)));
-                                            this.fm.overlay = Some(
-                                                FmOverlay::RightPanelTerminalMenu { tab_id },
-                                            );
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
+                        with_tooltip(
+                            icon_button(
+                                format!("rp-term-menu-{tab_id}"),
+                                LucideIcon::Ellipsis,
+                                IconButtonSize::Compact,
+                                matches!(
+                                    fm.overlay,
+                                    Some(FmOverlay::RightPanelTerminalMenu { tab_id: id }) if id == tab_id
+                                ),
+                                true,
+                                palette,
                             ),
+                            "更多终端操作",
+                            palette,
+                        )
+                        .on_click(cx.listener(
+                            move |this, ev: &gpui::ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                let pos = ev.position();
+                                if matches!(
+                                    this.fm.overlay,
+                                    Some(FmOverlay::RightPanelTerminalMenu { tab_id: id }) if id == tab_id
+                                ) {
+                                    this.fm.overlay = None;
+                                    this.fm.menu_anchor = None;
+                                } else {
+                                    this.fm.menu_anchor =
+                                        Some((f32::from(pos.x), f32::from(pos.y)));
+                                    this.fm.overlay =
+                                        Some(FmOverlay::RightPanelTerminalMenu { tab_id });
+                                }
+                                cx.notify();
+                            },
+                        )),
                     ),
             )
             .when(show_search, |el| {

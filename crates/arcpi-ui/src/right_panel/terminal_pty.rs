@@ -29,105 +29,69 @@ pub(crate) fn compute_terminal_grid_size(width_px: f32, height_px: f32) -> (u16,
     (cols, rows)
 }
 
-/// 将 GPUI 按键事件编码为发送给 ConPTY 的 VT 字节序列。
+/// 将 GPUI 按键事件委托给 `arcpi_pty::input::encode`（源自 Winc `winc-pty`），
+/// 完整支持 `APP_CURSOR`（`\x1bOA`）、Kitty 键盘协议与 `modifyOtherKeys`。
+///
+/// 普通可打印字符与空格统一由 `EntityInputHandler::replace_text_in_range` 投递（兼容 IME 且避免重复输入），
+/// 因此仅在 `ctrl || alt` 或特殊功能/导航键时返回编码字节。
 pub(crate) fn encode_terminal_key(
     key: &str,
     key_char: Option<&str>,
     shift: bool,
     ctrl: bool,
     alt: bool,
+    modes_bits: u32,
+    keyboard_flags: u8,
 ) -> Option<Vec<u8>> {
-    let mod_code = 1u8 + u8::from(shift) + if alt { 2 } else { 0 } + if ctrl { 4 } else { 0 };
-    let arrow = |final_byte: u8| -> Vec<u8> {
-        if mod_code > 1 {
-            format!("\x1b[1;{mod_code}{}", final_byte as char).into_bytes()
-        } else {
-            vec![0x1B, b'[', final_byte]
+    use arcpi_pty::input::{encode, Key, Mods};
+    use arcpi_pty::protocol::Modes;
+
+    let mods = Mods { shift, alt, ctrl };
+    let mapped = match key {
+        "enter" => Key::Enter,
+        "backspace" => Key::Backspace,
+        "tab" => Key::Tab,
+        "escape" => Key::Escape,
+        "up" => Key::Up,
+        "down" => Key::Down,
+        "right" => Key::Right,
+        "left" => Key::Left,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "insert" => Key::Insert,
+        "delete" => Key::Delete,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
+        "f1" => Key::F(1),
+        "f2" => Key::F(2),
+        "f3" => Key::F(3),
+        "f4" => Key::F(4),
+        "f5" => Key::F(5),
+        "f6" => Key::F(6),
+        "f7" => Key::F(7),
+        "f8" => Key::F(8),
+        "f9" => Key::F(9),
+        "f10" => Key::F(10),
+        "f11" => Key::F(11),
+        "f12" => Key::F(12),
+        _ if ctrl || alt => {
+            let ch = if key == "space" {
+                ' '
+            } else {
+                let mut chars = key_char.filter(|s| !s.is_empty()).unwrap_or(key).chars();
+                let first = chars.next()?;
+                if chars.next().is_some() {
+                    return None;
+                }
+                first
+            };
+            Key::Char(ch)
         }
-    };
-    let tilde = |num: u8| -> Vec<u8> {
-        if mod_code > 1 {
-            format!("\x1b[{num};{mod_code}~").into_bytes()
-        } else {
-            format!("\x1b[{num}~").into_bytes()
-        }
+        _ => return None,
     };
 
-    if ctrl && !alt {
-        let lower = key.to_ascii_lowercase();
-        if lower.len() == 1 {
-            let b = lower.as_bytes()[0];
-            if b.is_ascii_lowercase() {
-                return Some(vec![b - b'a' + 1]);
-            }
-            match b {
-                b'[' => return Some(vec![0x1B]),
-                b'\\' => return Some(vec![0x1C]),
-                b']' => return Some(vec![0x1D]),
-                b'^' | b'6' => return Some(vec![0x1E]),
-                b'_' | b'-' => return Some(vec![0x1F]),
-                b' ' | b'2' => return Some(vec![0x00]),
-                _ => {}
-            }
-        }
-    }
-
-    let special: Option<Vec<u8>> = match key {
-        "enter" => Some(vec![b'\r']),
-        "backspace" => Some(vec![if ctrl { 0x08 } else { 0x7F }]),
-        "tab" => Some(if shift {
-            b"\x1b[Z".to_vec()
-        } else {
-            vec![b'\t']
-        }),
-        "escape" => Some(vec![0x1B]),
-        "up" => Some(arrow(b'A')),
-        "down" => Some(arrow(b'B')),
-        "right" => Some(arrow(b'C')),
-        "left" => Some(arrow(b'D')),
-        "home" => Some(arrow(b'H')),
-        "end" => Some(arrow(b'F')),
-        "insert" => Some(tilde(2)),
-        "delete" => Some(tilde(3)),
-        "pageup" => Some(tilde(5)),
-        "pagedown" => Some(tilde(6)),
-        "f1" => Some(b"\x1bOP".to_vec()),
-        "f2" => Some(b"\x1bOQ".to_vec()),
-        "f3" => Some(b"\x1bOR".to_vec()),
-        "f4" => Some(b"\x1bOS".to_vec()),
-        "f5" => Some(tilde(15)),
-        "f6" => Some(tilde(17)),
-        "f7" => Some(tilde(18)),
-        "f8" => Some(tilde(19)),
-        "f9" => Some(tilde(20)),
-        "f10" => Some(tilde(21)),
-        "f11" => Some(tilde(23)),
-        "f12" => Some(tilde(24)),
-        _ => None,
-    };
-    if let Some(bytes) = special {
-        if alt && !matches!(key, "up" | "down" | "left" | "right" | "home" | "end") {
-            let mut out = vec![0x1B];
-            out.extend_from_slice(&bytes);
-            return Some(out);
-        }
-        return Some(bytes);
-    }
-
-    if let Some(kc) = key_char {
-        if !kc.is_empty() && !ctrl {
-            if alt {
-                let mut out = vec![0x1B];
-                out.extend_from_slice(kc.as_bytes());
-                return Some(out);
-            }
-            return Some(kc.as_bytes().to_vec());
-        }
-    }
-    if key == "space" && !ctrl {
-        return Some(if alt { vec![0x1B, b' '] } else { vec![b' '] });
-    }
-    None
+    let mut out = Vec::new();
+    encode(mapped, mods, Modes(modes_bits), keyboard_flags, &mut out).then_some(out)
 }
 
 /// 将终端颜色契约映射为 GPUI `Rgba`。
@@ -420,25 +384,41 @@ mod tests {
 
     #[test]
     fn encode_terminal_key_handles_special_and_ctrl_keys() {
+        use arcpi_pty::protocol::Modes;
+
         assert_eq!(
-            encode_terminal_key("enter", None, false, false, false),
+            encode_terminal_key("enter", None, false, false, false, 0, 0),
             Some(vec![b'\r'])
         );
         assert_eq!(
-            encode_terminal_key("c", None, false, true, false),
+            encode_terminal_key("c", None, false, true, false, 0, 0),
             Some(vec![0x03])
         );
         assert_eq!(
-            encode_terminal_key("up", None, false, false, false),
+            encode_terminal_key("up", None, false, false, false, 0, 0),
             Some(b"\x1b[A".to_vec())
         );
+        // DECCKM 应用光标模式（vim/less/claude TUI）
         assert_eq!(
-            encode_terminal_key("tab", None, true, false, false),
-            Some(b"\x1b[Z".to_vec())
+            encode_terminal_key("up", None, false, false, false, Modes::APP_CURSOR, 0),
+            Some(b"\x1bOA".to_vec())
         );
         assert_eq!(
-            encode_terminal_key("a", Some("中"), false, false, false),
-            Some("中".as_bytes().to_vec())
+            encode_terminal_key("tab", None, true, false, false, 0, 0),
+            Some(b"\x1b[Z".to_vec())
+        );
+        // 普通字符与空格交由 EntityInputHandler::replace_text_in_range 投递，避免重复写入
+        assert_eq!(
+            encode_terminal_key("a", Some("a"), false, false, false, 0, 0),
+            None
+        );
+        assert_eq!(
+            encode_terminal_key("space", Some(" "), false, false, false, 0, 0),
+            None
+        );
+        assert_eq!(
+            encode_terminal_key("x", Some("x"), false, false, true, 0, 0),
+            Some(b"\x1bx".to_vec())
         );
     }
 
