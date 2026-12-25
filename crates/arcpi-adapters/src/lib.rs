@@ -7,6 +7,7 @@ mod job;
 pub mod pi;
 pub mod probe;
 pub mod process;
+pub mod pty;
 pub mod terminal;
 pub mod wsl;
 
@@ -14,6 +15,7 @@ pub use claude::ClaudeAdapter;
 pub use codex::CodexAdapter;
 pub use probe::probe_executable_version;
 pub use process::ProcessSession;
+pub use pty::PtyTerminalSession;
 pub use terminal::TerminalSession;
 pub use wsl::{list_wsl_distros, probe_wsl_executable_version};
 

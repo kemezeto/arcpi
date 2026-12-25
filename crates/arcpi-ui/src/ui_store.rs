@@ -387,6 +387,8 @@ pub struct PersistedUiState {
     pub folder_prefs: BTreeMap<String, PersistedFolderPrefs>,
     pub right_panel_open: bool,
     pub right_panel_expanded: bool,
+    #[serde(default)]
+    pub right_panel_solo: bool,
     pub right_panel_width: Option<f32>,
     pub right_panel_tabs: Vec<PersistedRightPanelTab>,
     pub right_panel_active_tab: usize,
@@ -428,6 +430,7 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
             .collect(),
         right_panel_open: fm.right_panel.open,
         right_panel_expanded: fm.right_panel.expanded,
+        right_panel_solo: fm.right_panel.open && fm.right_panel.solo_mode,
         right_panel_width: fm.right_panel.custom_width,
         right_panel_tabs: fm
             .right_panel
@@ -664,6 +667,7 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
     }
     fm.right_panel.open = loaded.ui.right_panel_open;
     fm.right_panel.expanded = loaded.ui.right_panel_expanded;
+    fm.right_panel.solo_mode = fm.right_panel.open && loaded.ui.right_panel_solo;
     fm.right_panel.custom_width = loaded.ui.right_panel_width;
     fm.sidebar_collapsed = loaded.layout.sidebar_collapsed;
 
@@ -1079,6 +1083,37 @@ mod tests {
             .create_claude_session(core, cwd, "arcpi", title)
             .expect("create session")
             .id
+    }
+
+    #[test]
+    fn right_panel_solo_mode_persists_and_clears_on_close() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let mut fm = FmState::new();
+        fm.toggle_right_panel_solo();
+        assert!(fm.right_panel.open);
+        assert!(fm.right_panel.solo_mode);
+        assert_eq!(fm.right_panel.active_mode(), RightPanelMode::Terminal);
+
+        let ui = snapshot_ui_state(&fm, 260.0);
+        let layout = build_layout_record(&fm, 260.0);
+        persist_ui_state(&mut core, &ui, &layout).expect("persist solo state");
+
+        let mut restored = FmState::new();
+        let _ = restore_ui_state(&core, &mut restored);
+        assert!(restored.right_panel.open);
+        assert!(restored.right_panel.solo_mode);
+
+        restored.close_right_panel();
+        assert!(!restored.right_panel.open);
+        assert!(!restored.right_panel.solo_mode);
+
+        restored.toggle_right_panel_solo();
+        assert!(restored.right_panel.solo_mode);
+        while !restored.right_panel.tabs.is_empty() {
+            restored.close_right_panel_tab(0);
+        }
+        assert!(!restored.right_panel.open);
+        assert!(!restored.right_panel.solo_mode);
     }
 
     #[test]

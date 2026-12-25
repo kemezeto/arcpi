@@ -5,6 +5,7 @@ mod launcher;
 mod requests;
 mod tabs;
 mod terminal;
+pub(crate) mod terminal_pty;
 mod web;
 
 pub use files::{render_right_panel_file_menu, render_right_panel_files_menu};
@@ -292,6 +293,11 @@ impl ArcPiShell {
         if mode == RightPanelMode::Git {
             self.spawn_git_probe_if_needed(cx);
         }
+        if mode == RightPanelMode::Terminal {
+            if let Some(tab_id) = self.fm.right_panel.active_tab().map(|tab| tab.id) {
+                self.ensure_right_terminal_started(tab_id, cx);
+            }
+        }
         self.fm.right_terminal_focused = mode == RightPanelMode::Terminal;
         cx.notify();
     }
@@ -317,7 +323,7 @@ impl ArcPiShell {
 impl ArcPiShell {
     pub fn render_right_panel(
         &self,
-        current_w: f32,
+        current_w: Option<f32>,
         fixed_inner_w: Option<f32>,
         git_view: crate::git_panel_ext::GitPanelView<'_>,
         window: &Window,
@@ -343,18 +349,21 @@ impl ArcPiShell {
             None => inner.w_full(),
         };
         let glide = self.right_panel_glide_frame.get();
-        div()
+        let panel = div()
             .relative()
-            .w(px(current_w.max(0.0)))
             .h_full()
-            .flex_none()
             .rounded(px(R_PAPER))
             .bg(palette.surface())
             .border_1()
             .border_color(palette.line())
             .overflow_hidden()
             .flex()
-            .flex_col()
+            .flex_col();
+        let panel = match current_w {
+            Some(w) => panel.w(px(w.max(0.0))).flex_none(),
+            None => panel.flex_1().min_w_0(),
+        };
+        panel
             .child(Self::right_panel_probe_canvas(
                 self.right_panel_root_probe.clone(),
             ))

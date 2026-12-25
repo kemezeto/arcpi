@@ -167,6 +167,7 @@ impl FmState {
         self.right_panel.tabs.remove(idx);
         if self.right_panel.tabs.is_empty() {
             self.right_panel.open = false;
+            self.right_panel.solo_mode = false;
             self.right_panel.active_tab_idx = 0;
         } else if idx < self.right_panel.active_tab_idx {
             self.right_panel.active_tab_idx -= 1;
@@ -177,6 +178,20 @@ impl FmState {
 
     pub fn close_right_panel(&mut self) {
         self.right_panel.open = false;
+        self.right_panel.solo_mode = false;
+    }
+
+    /// 切换右侧面板独享模式（隐藏主对话区、保留侧边栏与全宽右侧面板）。
+    pub fn toggle_right_panel_solo(&mut self) {
+        if self.right_panel.solo_mode {
+            self.right_panel.solo_mode = false;
+            return;
+        }
+        self.right_panel.open = true;
+        if self.right_panel.active_mode() == RightPanelMode::Launcher {
+            self.set_right_panel_mode(RightPanelMode::Terminal);
+        }
+        self.right_panel.solo_mode = true;
     }
 
     pub fn toggle_right_panel_expand(&mut self) {

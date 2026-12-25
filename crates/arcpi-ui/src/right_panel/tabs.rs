@@ -408,43 +408,101 @@ impl ArcPiShell {
                 )
             })
             .child(
-                div().flex_none().flex().items_center().child(
-                    with_tooltip(
-                        icon_button(
-                            "rp-close-btn",
-                            LucideIcon::PanelRight,
-                            IconButtonSize::Medium,
-                            true,
-                            true,
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(S_4))
+                    .child(if fm.right_panel.solo_mode {
+                        with_tooltip(
+                            div()
+                                .id("rp-solo-btn")
+                                .h(px(26.0))
+                                .px(px(S_8))
+                                .rounded(px(R_8))
+                                .bg(palette.wash_strong())
+                                .flex()
+                                .items_center()
+                                .gap(px(S_4))
+                                .text_size(px(FS_12))
+                                .text_color(palette.text())
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(close_hover_bg))
+                                .child(icon(LucideIcon::Columns2, 13.0, palette.text()))
+                                .child("显示对话"),
+                            "恢复主会话视图",
                             palette,
-                        ),
-                        "收起右侧面板",
-                        palette,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.right_panel_drag = None;
-                        this.fm.overlay = None;
-                        this.fm.menu_anchor = None;
-                        let running_count = this
-                            .fm
-                            .right_panel
-                            .tabs
-                            .iter()
-                            .filter(|tab| tab.mode == RightPanelMode::Terminal && tab.term_running)
-                            .count();
-                        this.stop_all_right_terminals();
-                        this.right_terminal_scrolls.borrow_mut().clear();
-                        this.fm.right_terminal_focused = false;
-                        this.fm.close_right_panel();
-                        if running_count > 0 {
-                            this.fm.toast = Some(ToastNotice {
-                                message: format!("已停止 {running_count} 个运行中的终端并收起面板"),
-                                can_undo: false,
-                            });
-                        }
-                        cx.notify();
-                    })),
-                ),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.toggle_right_panel_solo();
+                            this.right_panel_drag = None;
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                    } else {
+                        with_tooltip(
+                            icon_button(
+                                "rp-solo-btn",
+                                LucideIcon::Square,
+                                IconButtonSize::Medium,
+                                false,
+                                true,
+                                palette,
+                            ),
+                            "独享当前面板（隐藏主会话）",
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.right_panel_drag = None;
+                            this.fm.toggle_right_panel_solo();
+                            if this.fm.right_panel.active_mode() == RightPanelMode::Terminal {
+                                this.fm.right_terminal_focused = true;
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                    })
+                    .child(
+                        with_tooltip(
+                            icon_button(
+                                "rp-close-btn",
+                                LucideIcon::PanelRight,
+                                IconButtonSize::Medium,
+                                true,
+                                true,
+                                palette,
+                            ),
+                            "收起右侧面板",
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.right_panel_drag = None;
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            let running_count = this
+                                .fm
+                                .right_panel
+                                .tabs
+                                .iter()
+                                .filter(|tab| {
+                                    tab.mode == RightPanelMode::Terminal && tab.term_running
+                                })
+                                .count();
+                            this.stop_all_right_terminals();
+                            this.right_terminal_scrolls.borrow_mut().clear();
+                            this.fm.right_terminal_focused = false;
+                            this.fm.close_right_panel();
+                            if running_count > 0 {
+                                this.fm.toast = Some(ToastNotice {
+                                    message: format!(
+                                        "已停止 {running_count} 个运行中的终端并收起面板"
+                                    ),
+                                    can_undo: false,
+                                });
+                            }
+                            cx.notify();
+                        })),
+                    ),
             )
             .into_any_element()
     }

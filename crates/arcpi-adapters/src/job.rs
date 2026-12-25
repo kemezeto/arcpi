@@ -131,6 +131,10 @@ mod win {
             }
         }
 
+        pub(crate) fn attach_raw_handle(process_handle: Handle) -> Option<Self> {
+            Self::create_and_assign(process_handle)
+        }
+
         pub(crate) fn terminate(&mut self) {
             if self.handle.is_null() {
                 return;
@@ -184,6 +188,10 @@ mod win {
     pub(crate) struct ProcessJob;
 
     impl ProcessJob {
+        pub(crate) fn attach_raw_handle(_process_handle: *mut std::ffi::c_void) -> Option<Self> {
+            None
+        }
+
         pub(crate) fn terminate(&mut self) {}
     }
 

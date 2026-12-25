@@ -155,13 +155,182 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    /// 启动指定右侧终端标签的交互式 PTY（已启动时直接复用并同步快照）。
+    pub(crate) fn ensure_right_terminal_started(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some((shell_name, cwd, started)) = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id && tab.mode == RightPanelMode::Terminal)
+            .map(|tab| {
+                (
+                    tab.term_shell
+                        .clone()
+                        .unwrap_or_else(|| self.fm.settings.terminal_shell.clone()),
+                    tab.term_cwd
+                        .clone()
+                        .or_else(|| self.fm.active_project_path()),
+                    tab.term_started,
+                )
+            })
+        else {
+            return;
+        };
+        let term_id = format!("right-term-{tab_id}");
+        if !started {
+            match self
+                .runtime
+                .terminal_start_with_shell(&term_id, cwd.as_deref(), &shell_name)
+            {
+                Ok(()) => {
+                    let vp = self
+                        .right_terminal_viewports
+                        .borrow()
+                        .get(&tab_id)
+                        .map(|c| c.get())
+                        .unwrap_or((0.0, 0.0));
+                    let initial_cells = if vp.0 > 32.0 && vp.1 > 32.0 {
+                        let (cols, rows) =
+                            crate::right_panel::terminal_pty::compute_terminal_grid_size(
+                                vp.0, vp.1,
+                            );
+                        let _ = self.runtime.terminal_resize(&term_id, cols, rows);
+                        (cols, rows)
+                    } else {
+                        (0, 0)
+                    };
+                    let snap = self.runtime.terminal_snapshot(&term_id);
+                    if let Some(tab) = self
+                        .fm
+                        .right_panel
+                        .tabs
+                        .iter_mut()
+                        .find(|tab| tab.id == tab_id)
+                    {
+                        tab.term_started = true;
+                        tab.term_running = true;
+                        tab.term_exit_code = None;
+                        tab.term_cwd = cwd;
+                        tab.term_snapshot = snap;
+                        tab.term_viewport_cells = initial_cells;
+                    }
+                }
+                Err(err) => {
+                    if let Some(tab) = self
+                        .fm
+                        .right_panel
+                        .tabs
+                        .iter_mut()
+                        .find(|tab| tab.id == tab_id)
+                    {
+                        tab.term_output
+                            .push_str(&format!("启动终端失败：{}\n", err.message));
+                    }
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.ensure_runtime_poller(cx);
+        cx.notify();
+    }
+
+    /// 向当前交互式 PTY 终端写入原始按键或文本字节流。
+    pub(crate) fn send_right_terminal_bytes(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        let Some(tab_id) = self
+            .fm
+            .right_panel
+            .active_tab()
+            .filter(|tab| tab.mode == RightPanelMode::Terminal)
+            .map(|tab| tab.id)
+        else {
+            return;
+        };
+        self.ensure_right_terminal_started(tab_id, cx);
+        let term_id = format!("right-term-{tab_id}");
+        if let Err(err) = self.runtime.terminal_write_bytes(&term_id, bytes) {
+            if let Some(tab) = self
+                .fm
+                .right_panel
+                .tabs
+                .iter_mut()
+                .find(|tab| tab.id == tab_id)
+            {
+                tab.term_output
+                    .push_str(&format!("写入终端失败：{}\n", err.message));
+                tab.term_running = false;
+            }
+        } else if let Some(snap) = self.runtime.terminal_snapshot(&term_id) {
+            if let Some(tab) = self
+                .fm
+                .right_panel
+                .tabs
+                .iter_mut()
+                .find(|tab| tab.id == tab_id)
+            {
+                tab.term_snapshot = Some(snap);
+            }
+        }
+        self.ensure_runtime_poller(cx);
+        cx.notify();
+    }
+
+    /// 将剪贴板文本粘贴到当前交互式 PTY（自动兼容 bracketed paste 模式）。
+    pub(crate) fn paste_into_right_terminal(&mut self, text: &str, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        let bracketed = self
+            .fm
+            .right_panel
+            .active_tab()
+            .and_then(|tab| tab.term_snapshot.as_ref())
+            .is_some_and(|snap| snap.bracketed_paste);
+        if bracketed {
+            let mut payload = Vec::with_capacity(text.len() + 12);
+            payload.extend_from_slice(b"\x1b[200~");
+            payload.extend_from_slice(text.as_bytes());
+            payload.extend_from_slice(b"\x1b[201~");
+            self.send_right_terminal_bytes(&payload, cx);
+        } else {
+            self.send_right_terminal_bytes(text.as_bytes(), cx);
+        }
+    }
+
+    /// 滚动指定 PTY 终端的回滚缓冲并立即刷新快照。
+    pub(crate) fn scroll_right_terminal(
+        &mut self,
+        tab_id: u64,
+        delta: isize,
+        cx: &mut Context<Self>,
+    ) {
+        let term_id = format!("right-term-{tab_id}");
+        self.runtime.terminal_scroll(&term_id, delta);
+        if let Some(snap) = self.runtime.terminal_snapshot(&term_id) {
+            if let Some(tab) = self
+                .fm
+                .right_panel
+                .tabs
+                .iter_mut()
+                .find(|tab| tab.id == tab_id)
+            {
+                tab.term_snapshot = Some(snap);
+            }
+            cx.notify();
+        }
+    }
+
     pub(crate) fn copy_active_right_terminal_output(&mut self, cx: &mut Context<Self>) {
         let output = self
             .fm
             .right_panel
             .active_tab()
             .filter(|tab| tab.mode == RightPanelMode::Terminal)
-            .map(|tab| tab.term_output.clone())
+            .map(|tab| match tab.term_snapshot.as_ref() {
+                Some(snap) => crate::right_panel::terminal_pty::snapshot_plain_text(snap),
+                None => tab.term_output.clone(),
+            })
             .unwrap_or_default();
         if output.trim().is_empty() {
             self.fm.toast = Some(ToastNotice {
@@ -275,6 +444,8 @@ impl ArcPiShell {
             tab.term_started = false;
             tab.term_exit_code = None;
             tab.term_history_idx = None;
+            tab.term_snapshot = None;
+            tab.term_viewport_cells = (0, 0);
             tab.term_output
                 .push_str("\n[终端已重启，下一次命令将启动新会话]\n");
         }
@@ -294,6 +465,8 @@ impl ArcPiShell {
             tab.term_running = false;
             tab.term_started = false;
             tab.term_exit_code = None;
+            tab.term_snapshot = None;
+            tab.term_viewport_cells = (0, 0);
             tab.term_output.push_str("\n[终端已停止]\n");
         }
         cx.notify();
@@ -317,9 +490,12 @@ impl ArcPiShell {
     pub(crate) fn stop_right_terminal_tab(&mut self, tab_id: u64) {
         let term_id = format!("right-term-{tab_id}");
         self.runtime.terminal_stop(&term_id);
+        self.right_terminal_viewports.borrow_mut().remove(&tab_id);
         if let Some(tab) = self.fm.right_panel.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.term_running = false;
             tab.term_started = false;
+            tab.term_snapshot = None;
+            tab.term_viewport_cells = (0, 0);
         }
     }
 }

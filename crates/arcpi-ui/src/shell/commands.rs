@@ -801,6 +801,29 @@ impl ArcPiShell {
                                 continue;
                             }
                             let term_id = format!("right-term-{}", tab.id);
+                            let vp = shell
+                                .right_terminal_viewports
+                                .borrow()
+                                .get(&tab.id)
+                                .map(|c| c.get())
+                                .unwrap_or((0.0, 0.0));
+                            if vp.0 > 32.0 && vp.1 > 32.0 {
+                                let (cols, rows) =
+                                    crate::right_panel::terminal_pty::compute_terminal_grid_size(
+                                        vp.0, vp.1,
+                                    );
+                                if (cols, rows) != tab.term_viewport_cells
+                                    && shell.runtime.terminal_resize(&term_id, cols, rows).is_ok()
+                                {
+                                    tab.term_viewport_cells = (cols, rows);
+                                }
+                            }
+                            if let Some(snap) = shell.runtime.terminal_snapshot(&term_id) {
+                                if tab.term_snapshot.as_ref() != Some(&snap) {
+                                    tab.term_snapshot = Some(snap);
+                                    terminal_updated = true;
+                                }
+                            }
                             let chunk = shell.runtime.terminal_drain(&term_id);
                             if !chunk.is_empty() {
                                 tab.term_output.push_str(&normalize_terminal_output(&chunk));

@@ -264,6 +264,8 @@ pub(crate) struct RightTerminalScrollState {
     pub last_len: usize,
     pub was_bottom: bool,
 }
+pub(crate) type TerminalViewportProbe = std::rc::Rc<std::cell::Cell<(f32, f32)>>;
+
 pub struct ArcPiShell {
     core: AppCore,
     pub(crate) runtime: Box<dyn SessionRuntime>,
@@ -309,6 +311,7 @@ pub struct ArcPiShell {
     pub(crate) right_panel_root_probe: SidebarRectProbe,
     pub(crate) right_panel_row_probes: RefCell<HashMap<String, SidebarRectProbe>>,
     pub(crate) right_terminal_scrolls: RefCell<HashMap<u64, RightTerminalScrollState>>,
+    pub(crate) right_terminal_viewports: RefCell<HashMap<u64, TerminalViewportProbe>>,
     pub(crate) workspace_primary_scroll: ScrollHandle,
     pub(crate) workspace_secondary_scroll: ScrollHandle,
     pub(crate) workspace_scroll_paths: RefCell<(String, String)>,
@@ -412,6 +415,7 @@ impl ArcPiShell {
             right_panel_root_probe: Rc::new(Cell::new(None)),
             right_panel_row_probes: RefCell::new(HashMap::new()),
             right_terminal_scrolls: RefCell::new(HashMap::new()),
+            right_terminal_viewports: RefCell::new(HashMap::new()),
             workspace_primary_scroll: ScrollHandle::new(),
             workspace_secondary_scroll: ScrollHandle::new(),
             workspace_scroll_paths: RefCell::new((String::new(), String::new())),

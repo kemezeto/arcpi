@@ -67,6 +67,20 @@ impl EntityInputHandler for ArcPiShell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let pty_focused = self.fm.right_terminal_focused
+            && self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Terminal
+            && self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.term_snapshot.is_some());
+        if pty_focused {
+            if !text.is_empty() {
+                self.send_right_terminal_bytes(text.as_bytes(), cx);
+            }
+            return;
+        }
         if let Some(field) = self.active_text_field_mut() {
             field.replace_text_in_range(range, text);
             cx.notify();

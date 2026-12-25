@@ -1399,6 +1399,43 @@ impl ArcPiShell {
             && self.fm.right_panel.open
             && self.fm.right_panel.active_mode() == RightPanelMode::Terminal
         {
+            let is_pty = self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.term_snapshot.is_some());
+            if is_pty {
+                if ctrl && shift && !alt && key == "c" {
+                    self.copy_active_right_terminal_output(cx);
+                    return;
+                }
+                if ctrl && !alt && key == "v" {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        self.paste_into_right_terminal(&text, cx);
+                    }
+                    return;
+                }
+                if ctrl && shift && !alt && key == "f" {
+                    if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                        tab.term_search_open = true;
+                        tab.term_search_focused = true;
+                        tab.term_search.select_all();
+                    }
+                    self.fm.right_terminal_focused = false;
+                    cx.notify();
+                    return;
+                }
+                if let Some(bytes) = crate::right_panel::terminal_pty::encode_terminal_key(
+                    key,
+                    ev.keystroke.key_char.as_deref(),
+                    shift,
+                    ctrl,
+                    alt,
+                ) {
+                    self.send_right_terminal_bytes(&bytes, cx);
+                }
+                return;
+            }
             if key == "escape" && !shift && !ctrl && !alt {
                 self.fm.right_terminal_focused = false;
                 cx.notify();

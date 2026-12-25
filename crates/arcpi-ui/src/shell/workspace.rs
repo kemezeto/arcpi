@@ -377,7 +377,7 @@ impl ArcPiShell {
             row = row
                 .child(self.render_right_splitter(splitter_w, right_panel_w, &palette, cx))
                 .child(self.render_right_panel(
-                    right_panel_w,
+                    Some(right_panel_w),
                     rp_fixed_inner_w,
                     crate::git_panel_ext::GitPanelView {
                         diff_view: self.git_diff_view.as_ref(),

@@ -4,6 +4,7 @@ pub mod error;
 pub mod event;
 pub mod ids;
 pub mod status;
+pub mod terminal;
 pub mod wsl;
 
 pub use agent::{
@@ -18,6 +19,9 @@ pub use event::{
 };
 pub use ids::{AgentKind, ApprovalId, MessageId, ProfileId, SessionId, SpaceId, ToolCallId};
 pub use status::{ApprovalDecision, PinState, SessionStatus, ToolCallStatus};
+pub use terminal::{
+    TerminalColor, TerminalRowSnapshot, TerminalRun, TerminalScreenSnapshot, TerminalStyle,
+};
 pub use wsl::{
     is_safe_wsl_distro_name, map_windows_path_to_wsl, map_wsl_path_to_canonical_unc,
     map_wsl_path_to_windows, normalize_wsl_agent_executable, normalize_wsl_project_input,

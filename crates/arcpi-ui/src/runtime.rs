@@ -104,6 +104,32 @@ pub trait SessionRuntime: Send {
         None
     }
 
+    /// 向交互式 PTY 终端直接写入原始按键/粘贴字节流。
+    fn terminal_write_bytes(&mut self, terminal_id: &str, bytes: &[u8]) -> AppResult<()> {
+        let text = String::from_utf8_lossy(bytes);
+        self.terminal_send_line(terminal_id, text.trim_end_matches(['\r', '\n']))
+    }
+
+    /// 调整交互式 PTY 终端行列尺寸。
+    fn terminal_resize(&mut self, terminal_id: &str, cols: u16, rows: u16) -> AppResult<()> {
+        let _ = (terminal_id, cols, rows);
+        Ok(())
+    }
+
+    /// 滚动交互式 PTY 终端回滚缓冲（正数向上翻阅历史，负数向最新回落）。
+    fn terminal_scroll(&mut self, terminal_id: &str, delta: isize) {
+        let _ = (terminal_id, delta);
+    }
+
+    /// 获取交互式 PTY 终端当前屏幕快照（回退管道模式时返回 `None`）。
+    fn terminal_snapshot(
+        &mut self,
+        terminal_id: &str,
+    ) -> Option<arcpi_contract::TerminalScreenSnapshot> {
+        let _ = terminal_id;
+        None
+    }
+
     /// 把设置页中的平台相关偏好同步到宿主（启动项/托盘/后台常驻）。
     fn sync_platform_settings(&mut self, settings: &PlatformSettings) {
         let _ = settings;

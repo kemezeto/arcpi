@@ -14,7 +14,7 @@ ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
 | P3 | `arcpi-ui` 禁止直接依赖 `arcpi-adapters` 或 `rusqlite`；禁止直接 spawn 子进程 | `checks/check-layering.ps1` |
 | P4 | `arcpi-adapters` 禁止直接依赖 `arcpi-core` 或 `rusqlite`；原始 CLI JSON 字段不得泄漏出适配器 crate | `checks/check-layering.ps1` + review |
 | P5 | `arcpi-contract` 禁止任何文件/网络/数据库/子进程 IO | `checks/check-layering.ps1` + review |
-| P6 | 禁止引入终端模拟器（ConPTY/alacritty）、内置代码编辑器；轻量本地 Git 分支集成按 ADR-003 仅允许在 `arcpi-core` 调用系统 `git` CLI（禁止 `git2` 与 UI 层 spawn） | PR diff + review |
+| P6 | 禁止引入内置代码编辑器与第三方终端引擎 crate；按 ADR-003 允许在 `arcpi-core` 调用系统 `git` CLI（禁止 `git2` 与 UI 层 spawn）；按 ADR-023 允许在 `arcpi-adapters` 以纯 Win32 ConPTY FFI + 自写纯 Rust VT500 状态机实现交互式内置终端（严禁 UI 层 spawn） | PR diff + review |
 | P7 | 禁止新增第三方 crate 依赖，除非任务明确允许并说明理由（依赖须锁定版本，禁止 `*`） | PR diff 检查 |
 | P8 | 严禁默认启用跳过审批参数（如 `--dangerously-skip-permissions`） | 单测 + review |
 | P9 | 严禁读取、持久化或打印 API Key / Token 明文 | review + 日志脱敏单测 |
@@ -49,3 +49,4 @@ ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
 | 2026-12-24 | 依据 ADR-019 扩展 P1：增加 Android 远程伴生端边界与远程协议依赖（snow/base64/getrandom） | 用户确认安卓端对齐 Kettu 远程模式并授权 D6 |
 | 2026-12-24 | 依据 ADR-019 P1 增加 `arcpi-host` 分层：`arcpi-ui → arcpi-host → arcpi-core`；`arcpi-remote` 禁止依赖 host/core | 宿主编排下沉、远程 RPC 分发落地 |
 | 2026-12-24 | 依据 ADR-019 P1c 增加 `qrcode 0.14.1` 依赖（关闭 image/svg 特性） | 设置页展示配对链接二维码 |
+| 2026-12-25 | 依据 ADR-023 修订 P6 允许 `arcpi-adapters` 内嵌纯 Win32 ConPTY + 自写 VT500 交互式终端与独享模式 | 用户显式确认升级右侧终端并支持隐藏主会话只看侧边栏+终端 |

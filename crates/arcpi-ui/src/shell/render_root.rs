@@ -56,7 +56,9 @@ impl Render for ArcPiShell {
             && (self.fm.active_tab().kind == TabKind::NewChat
                 || (self.fm.active_tab().kind == TabKind::Workspace
                     && self.fm.active_tab().agent.is_some()));
-        if !in_chat_view || !self.fm.right_panel.open {
+        let right_panel_solo =
+            in_chat_view && self.fm.right_panel.open && self.fm.right_panel.solo_mode;
+        if !in_chat_view || !self.fm.right_panel.open || right_panel_solo {
             self.right_panel_drag = None;
         }
         let container_w = self.chat_area_width(window);
@@ -64,7 +66,7 @@ impl Render for ArcPiShell {
         let is_dragging_sb = self.sidebar_drag.is_some();
         let sidebar_w = self.effective_sidebar_w(window);
         let rp_max_w = clamp_right_panel_width(f32::MAX, container_w);
-        let right_panel_target = if in_chat_view && self.fm.right_panel.open {
+        let right_panel_target = if in_chat_view && self.fm.right_panel.open && !right_panel_solo {
             self.right_panel_target_width(container_w)
         } else {
             0.0
@@ -76,7 +78,7 @@ impl Render for ArcPiShell {
             self.right_panel_spring.set_target(right_panel_target);
             self.right_panel_spring.tick(window).min(rp_max_w)
         };
-        let show_right_panel = in_chat_view && right_panel_w > 1.0;
+        let show_right_panel = in_chat_view && !right_panel_solo && right_panel_w > 1.0;
         let rp_fixed_inner_w = if !is_dragging_rp && self.right_panel_spring.is_animating() {
             Some(self.right_panel_target_width(container_w))
         } else {
@@ -608,23 +610,52 @@ impl Render for ArcPiShell {
                                     &self.fm, self.theme, glide, window, palette, cx,
                                 ))
                             })
-                            .when(!self.fm.settings_open && self.fm.is_split_active(), |el| {
-                                el.child(self.render_split_stage(
-                                    window,
-                                    palette,
-                                    show_right_panel,
-                                    splitter_w,
-                                    right_panel_w,
-                                    rp_fixed_inner_w,
-                                    nav_wave_center,
-                                    nav_open_t,
-                                    &changes_anim,
-                                    &trace_anim,
-                                    cx,
-                                ))
+                            .when(right_panel_solo, |el| {
+                                el.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .min_h_0()
+                                        .w_full()
+                                        .flex()
+                                        .pr(px(PAPER_GAP))
+                                        .pb(px(PAPER_GAP))
+                                        .child(self.render_right_panel(
+                                            None,
+                                            None,
+                                            crate::git_panel_ext::GitPanelView {
+                                                diff_view: self.git_diff_view.as_ref(),
+                                                worktrees: &self.git_worktrees,
+                                            },
+                                            window,
+                                            &palette,
+                                            cx,
+                                        )),
+                                )
                             })
                             .when(
                                 !self.fm.settings_open
+                                    && !right_panel_solo
+                                    && self.fm.is_split_active(),
+                                |el| {
+                                    el.child(self.render_split_stage(
+                                        window,
+                                        palette,
+                                        show_right_panel,
+                                        splitter_w,
+                                        right_panel_w,
+                                        rp_fixed_inner_w,
+                                        nav_wave_center,
+                                        nav_open_t,
+                                        &changes_anim,
+                                        &trace_anim,
+                                        cx,
+                                    ))
+                                },
+                            )
+                            .when(
+                                !self.fm.settings_open
+                                    && !right_panel_solo
                                     && !self.fm.is_split_active()
                                     && self.fm.active_tab().kind == TabKind::NewChat,
                                 |el| {
@@ -652,7 +683,7 @@ impl Render for ArcPiShell {
                                                     cx,
                                                 ))
                                                 .child(self.render_right_panel(
-                                                    right_panel_w,
+                                                    Some(right_panel_w),
                                                     rp_fixed_inner_w,
                                                     crate::git_panel_ext::GitPanelView {
                                                         diff_view: self.git_diff_view.as_ref(),
@@ -668,6 +699,7 @@ impl Render for ArcPiShell {
                             )
                             .when(
                                 !self.fm.settings_open
+                                    && !right_panel_solo
                                     && !self.fm.is_split_active()
                                     && self.fm.active_tab().kind == TabKind::Workspace
                                     && self.fm.active_tab().agent.is_some(),
@@ -719,7 +751,7 @@ impl Render for ArcPiShell {
                                                     cx,
                                                 ))
                                                 .child(self.render_right_panel(
-                                                    right_panel_w,
+                                                    Some(right_panel_w),
                                                     rp_fixed_inner_w,
                                                     crate::git_panel_ext::GitPanelView {
                                                         diff_view: self.git_diff_view.as_ref(),

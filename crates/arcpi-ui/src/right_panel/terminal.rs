@@ -106,9 +106,17 @@ impl ArcPiShell {
         };
         let show_search = search_open || !search_query.trim().is_empty();
         let display_source = if search_query.trim().is_empty() {
-            output.clone()
+            tab.term_snapshot
+                .as_ref()
+                .map(crate::right_panel::terminal_pty::snapshot_plain_text)
+                .unwrap_or_else(|| output.clone())
         } else {
-            filter_terminal_output(&output, &search_query)
+            let raw = tab
+                .term_snapshot
+                .as_ref()
+                .map(crate::right_panel::terminal_pty::snapshot_plain_text)
+                .unwrap_or_else(|| output.clone());
+            filter_terminal_output(&raw, &search_query)
         };
         let match_lines = if search_query.trim().is_empty() {
             0
@@ -116,6 +124,14 @@ impl ArcPiShell {
             display_source.lines().count()
         };
         let (display_output, hidden_lines) = terminal_display_window(&display_source, 1200);
+        let pty_snapshot = tab.term_snapshot.clone();
+        let pty_mode = pty_snapshot.is_some() && !show_search;
+        let viewport_probe = self
+            .right_terminal_viewports
+            .borrow_mut()
+            .entry(tab_id)
+            .or_insert_with(|| std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0))))
+            .clone();
 
         let scroll_handle = {
             let mut map = self.right_terminal_scrolls.borrow_mut();
@@ -561,7 +577,18 @@ impl ArcPiShell {
                         ),
                 )
             })
-            .child(
+            .when_some(pty_snapshot.as_ref().filter(|_| !show_search), |el, snap| {
+                el.child(crate::right_panel::terminal_pty::render_pty_terminal_canvas(
+                    tab_id,
+                    snap,
+                    input_focused,
+                    viewport_probe.clone(),
+                    palette,
+                    cx,
+                ))
+            })
+            .when(!pty_mode, |el| {
+                el.child(
                 div()
                     .relative()
                     .flex_1()
@@ -595,9 +622,30 @@ impl ArcPiShell {
                                 )
                             })
                             .when(display_output.is_empty(), |el| {
-                                el.child(div().text_color(palette.text_subtle()).child(
-                                    "输入命令后按 Enter 执行（工作目录取当前会话项目或上次 cd）",
-                                ))
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_start()
+                                        .gap(px(S_8))
+                                        .child(div().text_color(palette.text_subtle()).child(
+                                            "点击启动交互式终端（支持 PowerShell / cmd / WSL 与 TUI 程序）",
+                                        ))
+                                        .child(
+                                            button(
+                                                format!("rp-term-start-{tab_id}"),
+                                                "启动终端",
+                                                Some(LucideIcon::Terminal),
+                                                ButtonVariant::Primary,
+                                                ButtonSize::Small,
+                                                palette,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.fm.right_terminal_focused = true;
+                                                this.ensure_right_terminal_started(tab_id, cx);
+                                            })),
+                                        ),
+                                )
                             })
                             .when(!display_output.is_empty(), |el| {
                                 el.child(
@@ -699,8 +747,10 @@ impl ArcPiShell {
                                 .child("回到底部"),
                         )
                     }),
-            )
-            .child(
+                )
+            })
+            .when(!pty_mode, |el| {
+                el.child(
                 div()
                     .flex_none()
                     .w_full()
@@ -818,7 +868,8 @@ impl ArcPiShell {
                                 }),
                             ),
                     ),
-            )
+                )
+            })
             .into_any_element()
     }
 }

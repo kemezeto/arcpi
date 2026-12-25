@@ -173,6 +173,10 @@ pub struct RightPanelTab {
     /// 每标签终端 Shell（`None` 跟随全局设置）与自动贴底开关。
     pub term_shell: Option<String>,
     pub term_follow: bool,
+    /// 交互式 ConPTY 终端屏幕快照（为 `Some` 时渲染彩色 VT 网格并直通键盘输入）。
+    pub term_snapshot: Option<arcpi_contract::TerminalScreenSnapshot>,
+    /// 上次同步给 PTY 的 `(cols, rows)` 尺寸。
+    pub term_viewport_cells: (u16, u16),
     /// 右侧文件面板排序/隐藏文件/截断/选中与路径编辑状态。
     pub file_sort: FileSortField,
     pub file_sort_desc: bool,
@@ -218,6 +222,8 @@ impl RightPanelTab {
             term_search_focused: false,
             term_shell: None,
             term_follow: true,
+            term_snapshot: None,
+            term_viewport_cells: (0, 0),
             file_sort: FileSortField::default(),
             file_sort_desc: false,
             show_hidden: false,
@@ -269,6 +275,8 @@ impl RightPanelTab {
 pub struct RightPanelState {
     pub open: bool,
     pub expanded: bool,
+    /// 独享模式：隐藏主对话区与分隔线，保留侧边栏与全宽右侧面板（如纯终端视图）。
+    pub solo_mode: bool,
     pub custom_width: Option<f32>,
     pub next_tab_id: u64,
     pub tabs: Vec<RightPanelTab>,
@@ -280,6 +288,7 @@ impl Default for RightPanelState {
         Self {
             open: false,
             expanded: false,
+            solo_mode: false,
             custom_width: None,
             next_tab_id: 2,
             tabs: vec![RightPanelTab::new(1, RightPanelMode::Launcher)],

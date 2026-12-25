@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use arcpi_adapters::{
     pi::PiAdapter, AgentAdapter, ClaudeAdapter, CodexAdapter, ProcessSession, ProtocolCodec,
-    TerminalSession,
+    PtyTerminalSession, TerminalSession,
 };
 use arcpi_contract::{
     AgentCommand, AgentEventEnvelope, AgentKind, AppError, AppErrorCode, AppResult, SessionId,
@@ -11,10 +11,82 @@ use arcpi_ui::{PlatformEvent, PlatformSettings, SessionRuntime, SystemNotificati
 
 use crate::platform::PlatformBridge;
 
+enum TerminalSlot {
+    Pty(PtyTerminalSession),
+    Pipe(TerminalSession),
+}
+
+impl TerminalSlot {
+    fn send_line(&mut self, line: &str) -> AppResult<()> {
+        match self {
+            Self::Pty(s) => s.send_line(line),
+            Self::Pipe(s) => s.send_line(line),
+        }
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) -> AppResult<()> {
+        match self {
+            Self::Pty(s) => s.write_bytes(bytes),
+            Self::Pipe(s) => {
+                let text = String::from_utf8_lossy(bytes);
+                s.send_line(text.trim_end_matches(['\r', '\n']))
+            }
+        }
+    }
+
+    fn resize(&mut self, cols: u16, rows: u16) -> AppResult<()> {
+        match self {
+            Self::Pty(s) => s.resize(cols, rows),
+            Self::Pipe(_) => Ok(()),
+        }
+    }
+
+    fn scroll(&mut self, delta: isize) {
+        if let Self::Pty(s) = self {
+            s.scroll(delta);
+        }
+    }
+
+    fn snapshot(&self) -> Option<arcpi_contract::TerminalScreenSnapshot> {
+        match self {
+            Self::Pty(s) => Some(s.snapshot()),
+            Self::Pipe(_) => None,
+        }
+    }
+
+    fn drain_output(&mut self) -> String {
+        match self {
+            Self::Pty(s) => s.drain_output(),
+            Self::Pipe(s) => s.drain_output(),
+        }
+    }
+
+    fn terminate(&mut self) {
+        match self {
+            Self::Pty(s) => s.terminate(),
+            Self::Pipe(s) => s.terminate(),
+        }
+    }
+
+    fn is_running(&mut self) -> bool {
+        match self {
+            Self::Pty(s) => s.is_running(),
+            Self::Pipe(s) => s.is_running(),
+        }
+    }
+
+    fn exit_code(&self) -> Option<i32> {
+        match self {
+            Self::Pty(s) => s.exit_code(),
+            Self::Pipe(s) => s.exit_code(),
+        }
+    }
+}
+
 /// 将 `arcpi-adapters` 桥接给 `arcpi-ui::SessionRuntime`（保持单向依赖）。
 pub struct ProcessRuntimeBridge {
     sessions: HashMap<SessionId, ProcessSession>,
-    terminals: HashMap<String, TerminalSession>,
+    terminals: HashMap<String, TerminalSlot>,
     probe_tx: std::sync::mpsc::Sender<(String, AppResult<String>)>,
     probe_rx: std::sync::mpsc::Receiver<(String, AppResult<String>)>,
     wsl_tx: std::sync::mpsc::Sender<AppResult<Vec<arcpi_contract::WslDistroInfo>>>,
@@ -195,8 +267,14 @@ impl SessionRuntime for ProcessRuntimeBridge {
             }
             self.terminals.remove(terminal_id);
         }
-        let session = TerminalSession::spawn_with_shell(cwd, shell)?;
-        self.terminals.insert(terminal_id.to_owned(), session);
+        let slot = match PtyTerminalSession::spawn(cwd, shell, 120, 32) {
+            Ok(pty) => TerminalSlot::Pty(pty),
+            Err(err) => {
+                tracing::warn!(error = %err.message, "ConPTY unavailable, falling back to pipe terminal");
+                TerminalSlot::Pipe(TerminalSession::spawn_with_shell(cwd, shell)?)
+            }
+        };
+        self.terminals.insert(terminal_id.to_owned(), slot);
         Ok(())
     }
 
@@ -207,10 +285,39 @@ impl SessionRuntime for ProcessRuntimeBridge {
         session.send_line(line)
     }
 
+    fn terminal_write_bytes(&mut self, terminal_id: &str, bytes: &[u8]) -> AppResult<()> {
+        let session = self.terminals.get_mut(terminal_id).ok_or_else(|| {
+            AppError::new(AppErrorCode::AdapterProtocolError, "终端未启动或已退出")
+        })?;
+        session.write_bytes(bytes)
+    }
+
+    fn terminal_resize(&mut self, terminal_id: &str, cols: u16, rows: u16) -> AppResult<()> {
+        let session = self.terminals.get_mut(terminal_id).ok_or_else(|| {
+            AppError::new(AppErrorCode::AdapterProtocolError, "终端未启动或已退出")
+        })?;
+        session.resize(cols, rows)
+    }
+
+    fn terminal_scroll(&mut self, terminal_id: &str, delta: isize) {
+        if let Some(session) = self.terminals.get_mut(terminal_id) {
+            session.scroll(delta);
+        }
+    }
+
+    fn terminal_snapshot(
+        &mut self,
+        terminal_id: &str,
+    ) -> Option<arcpi_contract::TerminalScreenSnapshot> {
+        self.terminals
+            .get(terminal_id)
+            .and_then(TerminalSlot::snapshot)
+    }
+
     fn terminal_drain(&mut self, terminal_id: &str) -> String {
         self.terminals
             .get_mut(terminal_id)
-            .map(TerminalSession::drain_output)
+            .map(TerminalSlot::drain_output)
             .unwrap_or_default()
     }
 
@@ -223,13 +330,13 @@ impl SessionRuntime for ProcessRuntimeBridge {
     fn terminal_is_running(&mut self, terminal_id: &str) -> bool {
         self.terminals
             .get_mut(terminal_id)
-            .is_some_and(TerminalSession::is_running)
+            .is_some_and(TerminalSlot::is_running)
     }
 
     fn terminal_exit_code(&mut self, terminal_id: &str) -> Option<i32> {
         self.terminals
             .get(terminal_id)
-            .and_then(TerminalSession::exit_code)
+            .and_then(TerminalSlot::exit_code)
     }
 
     fn sync_platform_settings(&mut self, settings: &PlatformSettings) {

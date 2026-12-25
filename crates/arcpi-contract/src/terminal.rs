@@ -1,0 +1,56 @@
+//! 终端屏幕快照与样式契约（纯数据结构，无 IO）。
+
+use serde::{Deserialize, Serialize};
+
+/// 终端前景色 / 背景色表示。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TerminalColor {
+    #[default]
+    Default,
+    /// ANSI 16 色或 xterm 256 色调色板索引。
+    Indexed(u8),
+    /// 24-bit TrueColor RGB。
+    Rgb(u8, u8, u8),
+}
+
+/// 终端单元格文字样式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TerminalStyle {
+    pub fg: TerminalColor,
+    pub bg: TerminalColor,
+    pub bold: bool,
+    pub dim: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub inverse: bool,
+}
+
+/// 同样式连续字符片段，便于 UI 按 run 批量绘制。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TerminalRun {
+    pub text: String,
+    pub style: TerminalStyle,
+}
+
+/// 单行终端快照。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TerminalRowSnapshot {
+    pub runs: Vec<TerminalRun>,
+    pub wrapped: bool,
+}
+
+/// 终端可见屏幕完整快照（主屏 / 备用屏 / 回滚视图统一表示）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TerminalScreenSnapshot {
+    pub cols: u16,
+    pub rows: u16,
+    pub cursor_col: u16,
+    pub cursor_row: u16,
+    pub cursor_visible: bool,
+    pub alt_screen: bool,
+    pub bracketed_paste: bool,
+    pub title: Option<String>,
+    pub scrollback_len: usize,
+    pub scroll_offset: usize,
+    pub lines: Vec<TerminalRowSnapshot>,
+}
