@@ -5,7 +5,7 @@ use arcpi_contract::AppResult;
 /// 构建交互式 shell 启动命令行与可选工作目录。
 ///
 /// - WSL UNC 路径：`wsl.exe -d <distro> --cd <posix_cwd>`（启动真实交互式发行版 shell）。
-/// - PowerShell：`powershell.exe -NoLogo`。
+/// - PowerShell：`powershell.exe -NoLogo -NoExit -Command "chcp 65001 > $null; [Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)"`。
 /// - cmd：`cmd.exe /K chcp 65001 >nul`。
 pub(crate) fn build_pty_command(cwd: Option<&str>, shell: &str) -> (String, Option<String>, bool) {
     if cfg!(windows) {
@@ -26,7 +26,7 @@ pub(crate) fn build_pty_command(cwd: Option<&str>, shell: &str) -> (String, Opti
         .filter(|s| !s.is_empty() && std::path::Path::new(s).is_dir())
         .map(str::to_owned);
     let cmdline = if kind == "powershell" {
-        "powershell.exe -NoLogo".to_owned()
+        "powershell.exe -NoLogo -NoExit -Command \"chcp 65001 > $null; [Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\"".to_owned()
     } else {
         "cmd.exe /K chcp 65001 >nul".to_owned()
     };
@@ -193,7 +193,8 @@ mod win {
             .collect()
     }
 
-    /// 构造 Unicode 环境块（继承当前进程环境，并注入 `TERM=xterm-256color` 与 `COLORTERM=truecolor`）。
+    /// 构造 Unicode 环境块（继承当前进程环境，注入 `TERM=xterm-256color` 与 `COLORTERM=truecolor`，
+    /// 并在未显式设置时补齐 UTF-8 环境默认值 `LANG` / `PYTHONUTF8` / `PYTHONIOENCODING`）。
     fn build_unicode_env_block() -> Vec<u16> {
         let mut vars: std::collections::BTreeMap<String, (String, String)> =
             std::collections::BTreeMap::new();
@@ -216,6 +217,16 @@ mod win {
             "COLORTERM".to_owned(),
             ("COLORTERM".to_owned(), "truecolor".to_owned()),
         );
+        if !vars.contains_key("LANG")
+            && !vars.contains_key("LC_ALL")
+            && !vars.contains_key("LC_CTYPE")
+        {
+            vars.insert("LANG".to_owned(), ("LANG".to_owned(), "C.UTF-8".to_owned()));
+        }
+        vars.entry("PYTHONUTF8".to_owned())
+            .or_insert_with(|| ("PYTHONUTF8".to_owned(), "1".to_owned()));
+        vars.entry("PYTHONIOENCODING".to_owned())
+            .or_insert_with(|| ("PYTHONIOENCODING".to_owned(), "utf-8".to_owned()));
         let mut block: Vec<u16> = Vec::new();
         for (k, v) in vars.into_values() {
             block.extend(std::ffi::OsStr::new(&k).encode_wide());

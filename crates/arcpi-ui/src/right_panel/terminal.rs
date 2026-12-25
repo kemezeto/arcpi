@@ -30,7 +30,6 @@ impl ArcPiShell {
         let search_open = tab.term_search_open;
         let search_focused = tab.term_search_focused;
         let search_query = tab.term_search.value.clone();
-        let workdir = tab.term_cwd.clone().or_else(|| fm.active_project_path());
 
         tab.term_input.prepare_layout(13.0);
         let layout_paint = tab.term_input.layout_cell();
@@ -180,100 +179,12 @@ impl ArcPiShell {
             div().child(display_output.clone()).into_any_element()
         };
 
-        let workdir_copy = workdir.clone();
-        let has_workdir = workdir.is_some();
-
         div()
             .flex_1()
             .min_h_0()
             .w_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .h(px(30.0))
-                    .w_full()
-                    .flex_none()
-                    .px(px(S_8))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(S_4))
-                    .border_b_1()
-                    .border_color(palette.line())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .when(has_workdir, |el| {
-                                el.child(
-                                    div()
-                                        .id(SharedString::from(format!("rp-term-cwd-{tab_id}")))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .mono_font()
-                                        .text_size(px(FS_11))
-                                        .text_color(palette.text_subtle())
-                                        .cursor_pointer()
-                                        .hover(|s| s.text_color(palette.text_muted()))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(dir) = workdir_copy.clone() {
-                                                this.copy_path_to_clipboard(dir, cx);
-                                            }
-                                        }))
-                                        .child(workdir.clone().unwrap_or_default()),
-                                )
-                            })
-                            .when(!has_workdir, |el| {
-                                el.child(
-                                    div()
-                                        .text_size(px(FS_11))
-                                        .text_color(palette.text_subtle())
-                                        .truncate()
-                                        .child("默认工作目录"),
-                                )
-                            }),
-                    )
-                    .child(
-                        with_tooltip(
-                            icon_button(
-                                format!("rp-term-menu-{tab_id}"),
-                                LucideIcon::Ellipsis,
-                                IconButtonSize::Compact,
-                                matches!(
-                                    fm.overlay,
-                                    Some(FmOverlay::RightPanelTerminalMenu { tab_id: id }) if id == tab_id
-                                ),
-                                true,
-                                palette,
-                            ),
-                            "更多终端操作",
-                            palette,
-                        )
-                        .on_click(cx.listener(
-                            move |this, ev: &gpui::ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                let pos = ev.position();
-                                if matches!(
-                                    this.fm.overlay,
-                                    Some(FmOverlay::RightPanelTerminalMenu { tab_id: id }) if id == tab_id
-                                ) {
-                                    this.fm.overlay = None;
-                                    this.fm.menu_anchor = None;
-                                } else {
-                                    this.fm.menu_anchor =
-                                        Some((f32::from(pos.x), f32::from(pos.y)));
-                                    this.fm.overlay =
-                                        Some(FmOverlay::RightPanelTerminalMenu { tab_id });
-                                }
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            )
             .when(show_search, |el| {
                 el.child(
                     div()

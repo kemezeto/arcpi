@@ -360,10 +360,13 @@ mod tests {
         let (cmd, _, is_wsl) = build_pty_command(None, "cmd");
         assert!(!is_wsl);
         assert!(cmd.contains("cmd.exe"));
+        assert!(cmd.contains("65001"));
 
         let (ps, _, is_wsl) = build_pty_command(None, "powershell");
         assert!(!is_wsl);
         assert!(ps.contains("powershell.exe"));
+        assert!(ps.contains("65001"));
+        assert!(ps.contains("UTF8Encoding"));
 
         if cfg!(windows) {
             let (wsl, cwd, is_wsl) =
