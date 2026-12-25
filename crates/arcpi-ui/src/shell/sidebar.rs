@@ -551,7 +551,6 @@ impl ArcPiShell {
             .into_iter()
             .filter(|project| project_visible(&self.fm, project, &search_query, sidebar_filter))
             .collect();
-        let project_count = projects.len();
         let id_prefix = match host {
             HostKind::ThisPc => "pc",
             HostKind::Wsl => "wsl",
@@ -618,15 +617,7 @@ impl ArcPiShell {
                                 palette.text_subtle(),
                             ))
                             .child(arcpi_kit::components::os_icon(host_brand, 15.0))
-                            .child(host_label)
-                            .when(project_count > 0, |el| {
-                                el.child(
-                                    div()
-                                        .text_size(px(FS_11))
-                                        .text_color(palette.text_subtle())
-                                        .child(project_count.to_string()),
-                                )
-                            }),
+                            .child(host_label),
                     )
                     .child(
                         div()

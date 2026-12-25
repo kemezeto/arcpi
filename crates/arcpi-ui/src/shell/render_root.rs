@@ -777,6 +777,10 @@ impl Render for ArcPiShell {
             .when_some(self.render_overlay(window, palette, cx), |el, ov| {
                 el.child(ov)
             })
+            .when_some(
+                self.render_slash_menu_overlay(window, &palette, cx),
+                |el, slash_menu| el.child(slash_menu),
+            )
             .when(self.text_menu.is_some(), |el| {
                 el.child(self.render_text_menu(window, &palette, cx))
             })

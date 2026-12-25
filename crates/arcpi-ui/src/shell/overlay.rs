@@ -56,6 +56,79 @@ impl ArcPiShell {
             )
             .into_any_element()
     }
+    pub(crate) fn render_slash_menu_overlay(
+        &self,
+        window: &Window,
+        palette: &FmPalette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.fm.settings_open || self.fm.overlay.is_some() {
+            return None;
+        }
+        let tray = self.composer_probes.tray.get()?;
+        let tab = self.fm.active_tab();
+        let (target, text, caret, live_commands): (
+            crate::slash_commands::SlashMenuTarget,
+            &str,
+            usize,
+            &[arcpi_contract::AgentCommandInfo],
+        ) = if tab.kind == TabKind::NewChat
+            && self.fm.new_chat.focused
+            && self.fm.new_chat.project_id.is_some()
+        {
+            (
+                crate::slash_commands::SlashMenuTarget::NewChat,
+                &self.fm.new_chat.input.value,
+                self.fm.new_chat.input.selection_bytes().end,
+                &[],
+            )
+        } else if tab.agent.is_some() && self.fm.chat_reply_focused {
+            let commands = self
+                .fm
+                .chat_threads
+                .get(tab.chat_key())
+                .map(|t| t.commands.as_slice())
+                .unwrap_or(&[]);
+            (
+                crate::slash_commands::SlashMenuTarget::Chat,
+                &self.fm.chat_reply_input.value,
+                self.fm.chat_reply_input.selection_bytes().end,
+                commands,
+            )
+        } else {
+            return None;
+        };
+        let vp = window.viewport_size();
+        let layout = crate::slash_commands::compute_slash_popover_layout(
+            tray,
+            f32::from(vp.width),
+            f32::from(vp.height),
+        );
+        let menu = crate::slash_commands::render_slash_menu(
+            target,
+            text,
+            caret,
+            live_commands,
+            self.fm.slash_menu_selected,
+            self.fm.slash_menu_dismissed_start,
+            layout.width,
+            layout.max_list_height,
+            palette,
+            cx,
+        )?;
+        Some(
+            div()
+                .id("slash-menu-floating-host")
+                .absolute()
+                .left(px(layout.left))
+                .bottom(px(layout.bottom))
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(fade_in(div().child(menu), "slash-menu-fade-in", MENU))
+                .into_any_element(),
+        )
+    }
     pub(crate) fn render_overlay(
         &self,
         window: &Window,

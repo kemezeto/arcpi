@@ -2,10 +2,13 @@
 
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
 
+use crate::components::keycap;
 use crate::fm_state::{ChatThread, LivePhase};
 use crate::settings_extras::RunningSendMode;
 use crate::shell::ArcPiShell;
-use crate::theme::{FmPalette, UiFont as _, FS_11, FS_12, FS_13, R_8, S_12, S_2, S_4, S_6, S_8};
+use crate::theme::{
+    FmPalette, UiFont as _, FS_11, FS_12, FS_13, FW_STRONG, R_12, R_8, S_12, S_2, S_4, S_6, S_8,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlashCommandSpec {
@@ -131,6 +134,44 @@ fn source_badge_label(source: Option<&str>) -> &'static str {
         "内置"
     } else {
         "Agent"
+    }
+}
+
+/// 仅对外部扩展来源展示标签，内置命令不显示冗余胶囊。
+pub fn visible_source_badge(source_label: &'static str) -> Option<&'static str> {
+    if source_label.is_empty() || source_label == "内置" {
+        None
+    } else {
+        Some(source_label)
+    }
+}
+
+/// 顶层悬浮 `/` 命令弹窗的窗口绝对定位几何。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlashPopoverLayout {
+    pub left: f32,
+    pub bottom: f32,
+    pub width: f32,
+    pub max_list_height: f32,
+}
+
+/// 按输入框托盘 `[left, top, right, bottom]` 与视口尺寸计算悬浮锚定位置与高度上限。
+pub fn compute_slash_popover_layout(
+    tray: [f32; 4],
+    viewport_w: f32,
+    viewport_h: f32,
+) -> SlashPopoverLayout {
+    let tray_w = (tray[2] - tray[0]).max(0.0);
+    let max_vp_w = (viewport_w - 16.0).max(240.0);
+    let width = tray_w.clamp(280.0, 460.0).min(max_vp_w);
+    let left = tray[0].clamp(8.0, (viewport_w - width - 8.0).max(8.0));
+    let bottom = (viewport_h - tray[1] + 8.0).max(8.0);
+    let max_list_height = (tray[1] - 48.0).clamp(112.0, 236.0);
+    SlashPopoverLayout {
+        left,
+        bottom,
+        width,
+        max_list_height,
     }
 }
 
@@ -350,7 +391,7 @@ pub fn resolve_reply_placeholder(
     ReplyPlaceholder::Plain("回复…（/ 命令，@ 文件）".to_owned())
 }
 
-/// 渲染输入框上方紧凑的 `/` 斜杠命令补全菜单（支持键盘高亮、参数提示与来源徽标）。
+/// 渲染悬浮于输入框上方的紧凑 `/` 斜杠命令补全菜单（无触发或无匹配时返回 `None`）。
 #[allow(clippy::too_many_arguments)]
 pub fn render_slash_menu(
     target: SlashMenuTarget,
@@ -359,158 +400,239 @@ pub fn render_slash_menu(
     live_commands: &[arcpi_contract::AgentCommandInfo],
     selected_idx: usize,
     dismissed_start: Option<usize>,
+    width: f32,
+    max_list_height: f32,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
-) -> AnyElement {
-    let Some(trigger) = active_slash_trigger(text, caret, dismissed_start) else {
-        return div().into_any_element();
-    };
+) -> Option<AnyElement> {
+    let trigger = active_slash_trigger(text, caret, dismissed_start)?;
     let items = matching_slash_entries_for_query(&trigger.query, live_commands);
     if items.is_empty() {
-        return div().into_any_element();
+        return None;
     }
-    let active_idx = selected_idx.min(items.len() - 1);
+    let total_count = items.len();
+    let active_idx = selected_idx.min(total_count - 1);
     let prefix = match target {
         SlashMenuTarget::Chat => "ac",
         SlashMenuTarget::NewChat => "nc",
     };
-    div()
-        .id(SharedString::from(format!("{prefix}-slash-menu")))
-        .w_full()
-        .rounded(px(10.0))
-        .bg(palette.overlay())
-        .border_1()
-        .border_color(palette.line_strong())
-        .shadow(palette.elev_menu())
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .id(SharedString::from(format!("{prefix}-slash-list")))
-                .w_full()
-                .max_h(px(210.0))
-                .overflow_y_scroll()
-                .p(px(S_6))
-                .flex()
-                .flex_col()
-                .gap(px(S_2))
-                .children(items.into_iter().enumerate().map(|(idx, spec)| {
-                    let is_selected = idx == active_idx;
-                    let trigger_click = trigger.clone();
-                    let cmd_click = spec.command.clone();
-                    let arg_hint = spec.argument_hint.clone();
-                    div()
-                        .id(SharedString::from(format!(
-                            "{prefix}-slash-opt-{}-{}",
-                            idx, spec.command
-                        )))
-                        .h(px(30.0))
-                        .px(px(S_8))
-                        .rounded(px(R_8))
-                        .bg(if is_selected {
-                            palette.selection()
-                        } else {
-                            palette.clear().into()
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(S_12))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(palette.wash_strong()))
-                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                            if *hovered && this.fm.slash_menu_selected != idx {
-                                this.fm.slash_menu_selected = idx;
+    let footer_hint = |keys: Vec<AnyElement>, label: &'static str, palette: &FmPalette| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(S_4))
+            .children(keys)
+            .child(
+                div()
+                    .text_size(px(FS_11))
+                    .text_color(palette.text_disabled())
+                    .child(label),
+            )
+    };
+    Some(
+        div()
+            .id(SharedString::from(format!("{prefix}-slash-menu")))
+            .w(px(width))
+            .rounded(px(R_12))
+            .bg(palette.overlay())
+            .border_1()
+            .border_color(palette.line_strong())
+            .shadow(palette.elev_menu())
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id(SharedString::from(format!("{prefix}-slash-list")))
+                    .w_full()
+                    .max_h(px(max_list_height))
+                    .overflow_y_scroll()
+                    .px(px(S_6))
+                    .py(px(S_6))
+                    .flex()
+                    .flex_col()
+                    .gap(px(S_2))
+                    .children(items.into_iter().enumerate().map(|(idx, spec)| {
+                        let is_selected = idx == active_idx;
+                        let trigger_click = trigger.clone();
+                        let cmd_click = spec.command.clone();
+                        let arg_hint = spec.argument_hint.clone();
+                        let ext_badge = visible_source_badge(spec.source_label);
+                        div()
+                            .id(SharedString::from(format!(
+                                "{prefix}-slash-opt-{}-{}",
+                                idx, spec.command
+                            )))
+                            .flex_none()
+                            .h(px(34.0))
+                            .px(px(S_8))
+                            .rounded(px(R_8))
+                            .bg(if is_selected {
+                                palette.selection()
+                            } else {
+                                palette.clear().into()
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(S_12))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.wash_strong()))
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered && this.fm.slash_menu_selected != idx {
+                                    this.fm.slash_menu_selected = idx;
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let field = match target {
+                                    SlashMenuTarget::Chat => &mut this.fm.chat_reply_input,
+                                    SlashMenuTarget::NewChat => &mut this.fm.new_chat.input,
+                                };
+                                let (next, new_caret) =
+                                    apply_slash_choice(&field.value, &trigger_click, &cmd_click);
+                                field.set_value(next);
+                                field.set_caret_byte(new_caret, false);
+                                match target {
+                                    SlashMenuTarget::Chat => this.fm.chat_reply_focused = true,
+                                    SlashMenuTarget::NewChat => this.fm.new_chat.focused = true,
+                                }
+                                this.fm.slash_menu_selected = 0;
+                                this.fm.slash_menu_dismissed_start = Some(trigger_click.start);
                                 cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let field = match target {
-                                SlashMenuTarget::Chat => &mut this.fm.chat_reply_input,
-                                SlashMenuTarget::NewChat => &mut this.fm.new_chat.input,
-                            };
-                            let (next, new_caret) =
-                                apply_slash_choice(&field.value, &trigger_click, &cmd_click);
-                            field.set_value(next);
-                            field.set_caret_byte(new_caret, false);
-                            match target {
-                                SlashMenuTarget::Chat => this.fm.chat_reply_focused = true,
-                                SlashMenuTarget::NewChat => this.fm.new_chat.focused = true,
-                            }
-                            this.fm.slash_menu_selected = 0;
-                            this.fm.slash_menu_dismissed_start = Some(trigger_click.start);
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(S_6))
-                                .child(
-                                    div()
-                                        .mono_font()
-                                        .text_size(px(FS_13))
-                                        .text_color(if is_selected {
-                                            palette.text()
-                                        } else {
-                                            palette.text_muted()
-                                        })
-                                        .child(SharedString::from(spec.command)),
-                                )
-                                .when_some(arg_hint, |el, hint| {
-                                    el.child(
+                            }))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(S_6))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .w(px(2.0))
+                                            .h(px(16.0))
+                                            .rounded(px(2.0))
+                                            .bg(if is_selected {
+                                                palette.signal()
+                                            } else {
+                                                palette.clear().into()
+                                            }),
+                                    )
+                                    .child(
                                         div()
                                             .mono_font()
-                                            .text_size(px(FS_11))
-                                            .text_color(palette.text_disabled())
-                                            .child(hint),
+                                            .text_size(px(FS_13))
+                                            .when(is_selected, |el| el.font_weight(FW_STRONG))
+                                            .text_color(if is_selected {
+                                                palette.text()
+                                            } else {
+                                                palette.text_muted()
+                                            })
+                                            .child(SharedString::from(spec.command)),
                                     )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .justify_end()
-                                .gap(px(S_8))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(FS_12))
-                                        .text_color(palette.text_subtle())
-                                        .truncate()
-                                        .child(SharedString::from(spec.description)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .px(px(S_4))
-                                        .rounded(px(4.0))
-                                        .bg(palette.wash())
-                                        .text_size(px(FS_11))
-                                        .text_color(palette.text_subtle())
-                                        .child(spec.source_label),
-                                ),
-                        )
-                })),
-        )
-        .child(
-            div()
-                .w_full()
-                .px(px(S_8))
-                .py(px(S_4))
-                .border_t_1()
-                .border_color(palette.line())
-                .text_size(px(FS_11))
-                .text_color(palette.text_disabled())
-                .child("↑↓ 选择 · Tab/Enter 填入 · Esc 关闭"),
-        )
-        .into_any_element()
+                                    .when_some(arg_hint, |el, hint| {
+                                        el.child(
+                                            div()
+                                                .mono_font()
+                                                .text_size(px(FS_11))
+                                                .text_color(palette.text_disabled())
+                                                .child(hint),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap(px(S_8))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(FS_12))
+                                            .text_color(if is_selected {
+                                                palette.text_muted()
+                                            } else {
+                                                palette.text_subtle()
+                                            })
+                                            .truncate()
+                                            .child(SharedString::from(spec.description)),
+                                    )
+                                    .when_some(ext_badge, |el, badge| {
+                                        el.child(
+                                            div()
+                                                .flex_none()
+                                                .px(px(S_4))
+                                                .rounded(px(4.0))
+                                                .bg(palette.wash())
+                                                .text_size(px(FS_11))
+                                                .text_color(palette.text_subtle())
+                                                .child(badge),
+                                        )
+                                    })
+                                    .when(ext_badge.is_none() && is_selected, |el| {
+                                        el.child(
+                                            div()
+                                                .flex_none()
+                                                .text_size(px(FS_12))
+                                                .text_color(palette.text_disabled())
+                                                .child("↵"),
+                                        )
+                                    }),
+                            )
+                    })),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .h(px(28.0))
+                    .px(px(S_8))
+                    .bg(palette.wash())
+                    .border_t_1()
+                    .border_color(palette.line())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(S_8))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(S_8))
+                            .child(footer_hint(
+                                vec![keycap("↑↓", palette).into_any_element()],
+                                "选择",
+                                palette,
+                            ))
+                            .child(footer_hint(
+                                vec![
+                                    keycap("Tab", palette).into_any_element(),
+                                    keycap("↵", palette).into_any_element(),
+                                ],
+                                "填入",
+                                palette,
+                            ))
+                            .child(footer_hint(
+                                vec![keycap("Esc", palette).into_any_element()],
+                                "关闭",
+                                palette,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(FS_11))
+                            .text_color(palette.text_disabled())
+                            .child(format!("{total_count} 项")),
+                    ),
+            )
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]
@@ -644,5 +766,29 @@ mod tests {
             resolve_reply_placeholder(&thread, "Claude Code", RunningSendMode::Queue, false),
             ReplyPlaceholder::Plain("回复…（/ 命令，@ 文件）".to_owned())
         );
+    }
+
+    #[test]
+    fn visible_source_badge_hides_builtin_and_keeps_external() {
+        assert_eq!(visible_source_badge("内置"), None);
+        assert_eq!(visible_source_badge(""), None);
+        assert_eq!(visible_source_badge("Skill"), Some("Skill"));
+        assert_eq!(visible_source_badge("模板"), Some("模板"));
+        assert_eq!(visible_source_badge("Agent"), Some("Agent"));
+    }
+
+    #[test]
+    fn slash_popover_layout_clamps_width_and_viewport_bounds() {
+        let normal = compute_slash_popover_layout([260.0, 620.0, 980.0, 740.0], 1280.0, 800.0);
+        assert_eq!(normal.width, 460.0);
+        assert_eq!(normal.left, 260.0);
+        assert_eq!(normal.bottom, 188.0);
+        assert_eq!(normal.max_list_height, 236.0);
+
+        let narrow_low = compute_slash_popover_layout([4.0, 120.0, 220.0, 200.0], 320.0, 260.0);
+        assert_eq!(narrow_low.width, 280.0);
+        assert_eq!(narrow_low.left, 8.0);
+        assert_eq!(narrow_low.bottom, 148.0);
+        assert_eq!(narrow_low.max_list_height, 112.0);
     }
 }

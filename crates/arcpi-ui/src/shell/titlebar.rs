@@ -42,196 +42,6 @@ impl ArcPiShell {
         }
     }
 
-    fn render_global_search_bar(
-        &self,
-        width: f32,
-        in_settings: bool,
-        palette: FmPalette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let cur_path = self.fm.current_path();
-        let search_placeholder = if in_settings {
-            "查找设置".to_owned()
-        } else {
-            format!("搜索 \"{cur_path}\" (Ctrl+F)")
-        };
-        let search_value = if in_settings {
-            self.fm.settings.search.value.clone()
-        } else {
-            self.fm.search_query.value.clone()
-        };
-        let search_active = if in_settings {
-            self.fm.settings.search_focused
-        } else {
-            self.fm.search_focused
-        };
-        if !search_active && search_value.trim().is_empty() {
-            let compact = div()
-                .id("global-search-compact")
-                .size(px(34.0))
-                .rounded(px(R_8))
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(palette.wash()))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if this.fm.settings_open {
-                        this.fm.settings.search_focused = true;
-                        this.fm.search_focused = false;
-                    } else {
-                        this.fm.search_focused = true;
-                    }
-                    this.fm.overlay = None;
-                    cx.notify();
-                }))
-                .child(icon(LucideIcon::Search, 15.0, palette.text_subtle()));
-            return with_tooltip(compact, "搜索 (Ctrl+F)", &palette).into_any_element();
-        }
-        let count_label = if !in_settings
-            && !search_value.trim().is_empty()
-            && self.fm.active_tab().kind == TabKind::Workspace
-            && self.fm.active_tab().agent.is_none()
-        {
-            let path = self.fm.current_path();
-            let count = self
-                .fm
-                .visible_entries_for_display(
-                    &path,
-                    &search_value,
-                    self.fm.search_include_subfolders,
-                )
-                .len();
-            Some(format!("{count} 项"))
-        } else {
-            None
-        };
-        div()
-            .id("global-search-bar")
-            .w(px(width))
-            .h(px(H_CTL))
-            .px(px(S_12))
-            .rounded(px(R_8))
-            .bg(palette.wash())
-            .border_1()
-            .border_color(if search_active {
-                palette.signal_line()
-            } else {
-                palette.line()
-            })
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .gap(px(S_8))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.fm.settings_open {
-                    this.fm.settings.search_focused = true;
-                    this.fm.search_focused = false;
-                } else {
-                    this.fm.search_focused = true;
-                }
-                this.fm.overlay = None;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(S_8))
-                    .overflow_hidden()
-                    .child(icon(LucideIcon::Search, 14.0, palette.text_subtle()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(FS_14))
-                            .text_color(if search_value.is_empty() {
-                                palette.text_subtle()
-                            } else {
-                                palette.text()
-                            })
-                            .truncate()
-                            .child(if search_value.is_empty() {
-                                search_placeholder
-                            } else if search_active {
-                                format!("{search_value}|")
-                            } else {
-                                search_value.clone()
-                            }),
-                    ),
-            )
-            .when_some(count_label, |el, label| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(FS_12))
-                        .text_color(palette.text_subtle())
-                        .child(label),
-                )
-            })
-            .when(!search_value.is_empty(), |el| {
-                el.child(
-                    div()
-                        .id("global-search-clear")
-                        .size(px(18.0))
-                        .rounded(px(4.0))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .hover(|s| s.bg(palette.wash_strong()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            if this.fm.settings_open {
-                                this.fm.settings.search.clear();
-                                this.fm.settings.search_focused = true;
-                            } else {
-                                this.fm.search_query.clear();
-                                this.fm.search_focused = true;
-                            }
-                            cx.notify();
-                        }))
-                        .child(icon(LucideIcon::X, 11.0, palette.text_subtle())),
-                )
-            })
-            .when(!in_settings, |el| {
-                el.child(
-                    icon_button(
-                        "search-opts-btn",
-                        LucideIcon::ChevronDown,
-                        IconButtonSize::Small,
-                        matches!(self.fm.overlay, Some(FmOverlay::SearchOptions)),
-                        true,
-                        &palette,
-                    )
-                    .on_click(cx.listener(
-                        |this, ev: &gpui::ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            let pos = ev.position();
-                            this.fm.overlay = match this.fm.overlay {
-                                Some(FmOverlay::SearchOptions) => {
-                                    this.fm.menu_anchor = None;
-                                    None
-                                }
-                                _ => {
-                                    this.fm.menu_anchor =
-                                        Some((f32::from(pos.x), f32::from(pos.y)));
-                                    Some(FmOverlay::SearchOptions)
-                                }
-                            };
-                            cx.notify();
-                        },
-                    )),
-                )
-            })
-            .into_any_element()
-    }
-
     pub(crate) fn render_tab_strip(
         &self,
         in_title: bool,
@@ -670,8 +480,6 @@ impl ArcPiShell {
                     ),
             )
             .when(tabs_in_title, |el| {
-                let viewport_w = f32::from(window.viewport_size().width);
-                let search_w = if viewport_w < 1080.0 { 190.0 } else { 300.0 };
                 el.child(
                     div()
                         .flex_1()
@@ -681,8 +489,7 @@ impl ArcPiShell {
                         .flex()
                         .items_center()
                         .gap(px(S_6))
-                        .child(self.render_tab_strip(true, palette, cx))
-                        .child(self.render_global_search_bar(search_w, in_settings, palette, cx)),
+                        .child(self.render_tab_strip(true, palette, cx)),
                 )
             })
             .when(!tabs_in_title && in_settings, |el| {
@@ -702,30 +509,6 @@ impl ArcPiShell {
             })
             .when(!tabs_in_title, |el| {
                 el.child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .window_control_area(WindowControlArea::Drag),
-                )
-                .child(self.render_global_search_bar(
-                    if self.fm.settings_open {
-                        if self.fm.settings.search_focused
-                            || !self.fm.settings.search.value.is_empty()
-                        {
-                            460.0
-                        } else {
-                            34.0
-                        }
-                    } else if self.fm.search_focused || !self.fm.search_query.value.is_empty() {
-                        460.0
-                    } else {
-                        34.0
-                    },
-                    in_settings,
-                    palette,
-                    cx,
-                ))
-                .child(
                     div()
                         .flex_1()
                         .h_full()

@@ -85,7 +85,6 @@ pub fn render_active_chat_page(
     let expanded_long = thread.expanded_long_messages.clone();
     let current_turn_plan = crate::plan_progress::extract_current_turn_plan(&thread.items);
     let queued_prompts = thread.queued_prompts.clone();
-    let live_commands = thread.commands.clone();
     let draft = &fm.new_chat;
     let reply_value = &fm.chat_reply_input.value;
     let has_text = !reply_value.trim().is_empty();
@@ -106,7 +105,6 @@ pub fn render_active_chat_page(
         fm.settings.ext.running_send_mode,
         fm.settings.ext.prompt_suggestions,
     );
-    let reply_caret = fm.chat_reply_input.selection_bytes().end;
     let tab_key_for_suggest = tab_key.clone();
     let default_model_label = draft.model_button_label();
     let active_model_label = crate::chat_text::active_model_label(thread, &default_model_label);
@@ -1072,18 +1070,6 @@ pub fn render_active_chat_page(
                                 )
                                 .into_any_element()
                         }))
-                        .when(input_focused, |el| {
-                            el.child(crate::slash_commands::render_slash_menu(
-                                crate::slash_commands::SlashMenuTarget::Chat,
-                                reply_value,
-                                reply_caret,
-                                &live_commands,
-                                fm.slash_menu_selected,
-                                fm.slash_menu_dismissed_start,
-                                &palette,
-                                cx,
-                            ))
-                        })
                         .child(
                             div()
                                 .relative()
