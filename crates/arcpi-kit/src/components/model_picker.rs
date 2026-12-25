@@ -76,7 +76,7 @@ pub struct ModelSwitcherModel {
     pub id: SharedString,
     pub name: SharedString,
     pub description: SharedString,
-    pub icon_path: &'static str,
+    pub icon_path: Option<&'static str>,
     pub accent: Rgba,
     pub selected: bool,
     pub highlighted: bool,
@@ -144,16 +144,16 @@ pub fn model_switcher_row(spec: ModelSwitcherModel, palette: &FmPalette) -> Stat
         rating,
     } = spec;
     let selected_bg = if palette.is_dark {
-        accent.alpha(0.13)
+        accent.alpha(0.11)
     } else {
-        accent.alpha(0.08)
+        accent.alpha(0.07)
     };
     div()
         .id(id)
         .relative()
         .px(px(10.0))
-        .py(px(8.0))
-        .rounded(px(R_12))
+        .py(px(7.0))
+        .rounded(px(R_8))
         .bg(if selected {
             selected_bg
         } else if highlighted {
@@ -163,7 +163,7 @@ pub fn model_switcher_row(spec: ModelSwitcherModel, palette: &FmPalette) -> Stat
         })
         .border_1()
         .border_color(if selected {
-            accent.alpha(0.42)
+            accent.alpha(0.32)
         } else if highlighted {
             palette.line_strong()
         } else {
@@ -180,30 +180,27 @@ pub fn model_switcher_row(spec: ModelSwitcherModel, palette: &FmPalette) -> Stat
             el.child(
                 div()
                     .absolute()
-                    .left(px(3.0))
-                    .top(px(12.0))
-                    .w(px(3.0))
-                    .h(px(28.0))
+                    .left(px(2.5))
+                    .top(px(9.0))
+                    .w(px(2.5))
+                    .h(px(22.0))
                     .rounded(px(R_FULL))
                     .bg(accent),
             )
         })
-        .child(
-            div()
-                .size(px(30.0))
-                .rounded(px(R_8))
-                .bg(accent.alpha(0.13))
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .child(
-                    gpui::svg()
-                        .path(icon_path)
-                        .size(px(16.0))
-                        .text_color(accent),
-                ),
-        )
+        .when_some(icon_path, |el, path| {
+            el.child(
+                div()
+                    .size(px(30.0))
+                    .rounded(px(R_8))
+                    .bg(accent.alpha(0.13))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .child(gpui::svg().path(path).size(px(16.0)).text_color(accent)),
+            )
+        })
         .child(
             div()
                 .flex_1()
@@ -214,20 +211,11 @@ pub fn model_switcher_row(spec: ModelSwitcherModel, palette: &FmPalette) -> Stat
                 .child(
                     div()
                         .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(S_6))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(FS_13))
-                                .font_weight(FW_STRONG)
-                                .text_color(palette.text())
-                                .child(name),
-                        )
-                        .when(selected, |el| el.child(check_mark(11.0, accent)))
-                        .when(running, |el| el.child(running_badge(accent))),
+                        .truncate()
+                        .text_size(px(FS_13))
+                        .font_weight(FW_STRONG)
+                        .text_color(palette.text())
+                        .child(name),
                 )
                 .child(
                     div()
@@ -242,7 +230,7 @@ pub fn model_switcher_row(spec: ModelSwitcherModel, palette: &FmPalette) -> Stat
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(S_8))
+                .gap(px(S_6))
                 .when(!chips.is_empty(), |el| {
                     el.child(
                         div().flex().items_center().gap(px(S_4)).children(
@@ -262,6 +250,10 @@ pub fn model_switcher_row(spec: ModelSwitcherModel, palette: &FmPalette) -> Stat
                             .child(model_rating_meter(r.quality, selected, accent, palette))
                             .child(model_rating_meter(r.cost, selected, accent, palette)),
                     )
+                })
+                .when(running, |el| el.child(running_badge(accent)))
+                .when(!running && selected, |el| {
+                    el.child(check_mark(12.0, accent))
                 }),
         )
 }
@@ -350,6 +342,8 @@ pub struct ModelSwitcherLayout {
     pub header: ModelSwitcherHeader,
     /// 模型搜索/筛选框内容；`None` 时不显示筛选行。
     pub filter: Option<SharedString>,
+    /// 筛选框有内容时的右侧清空按钮（为空时回退显示键盘提示）。
+    pub filter_clear_btn: Option<AnyElement>,
     pub rail_tabs: Vec<AnyElement>,
     pub settings_btn: AnyElement,
     pub rows: Vec<AnyElement>,
@@ -363,6 +357,7 @@ pub struct ModelSwitcherLayout {
 pub fn model_switcher_card(layout: ModelSwitcherLayout, palette: &FmPalette) -> AnyElement {
     let header = layout.header;
     let filter = layout.filter;
+    let filter_clear_btn = layout.filter_clear_btn;
     let empty = layout.empty;
     let has_rows = !layout.rows.is_empty();
     div()
@@ -378,7 +373,7 @@ pub fn model_switcher_card(layout: ModelSwitcherLayout, palette: &FmPalette) -> 
         // 左侧 Agent 图标轨道
         .child(
             div()
-                .w(px(54.0))
+                .w(px(48.0))
                 .flex_none()
                 .py(px(S_8))
                 .bg(palette.surface())
@@ -409,9 +404,8 @@ pub fn model_switcher_card(layout: ModelSwitcherLayout, palette: &FmPalette) -> 
                 // 头部
                 .child(
                     div()
-                        .px(px(16.0))
-                        .pt(px(S_12))
-                        .pb(px(10.0))
+                        .px(px(14.0))
+                        .py(px(10.0))
                         .border_b_1()
                         .border_color(palette.line())
                         .flex()
@@ -507,11 +501,14 @@ pub fn model_switcher_card(layout: ModelSwitcherLayout, palette: &FmPalette) -> 
                                         .child(query.clone()),
                                 )
                                 .child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(FS_11))
-                                        .text_color(palette.text_subtle())
-                                        .child("Backspace 删除"),
+                                    filter_clear_btn.unwrap_or_else(|| {
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(FS_11))
+                                            .text_color(palette.text_subtle())
+                                            .child("Backspace")
+                                            .into_any_element()
+                                    }),
                                 )
                             }),
                     )
@@ -521,7 +518,7 @@ pub fn model_switcher_card(layout: ModelSwitcherLayout, palette: &FmPalette) -> 
                     div()
                         .px(px(S_6))
                         .py(px(S_6))
-                        .min_h(px(layout.max_list_height.min(112.0)))
+                        .min_h(px(layout.max_list_height.min(96.0)))
                         .max_h(px(layout.max_list_height))
                         .id("nc-model-list")
                         .overflow_y_scroll()
@@ -551,10 +548,10 @@ pub fn model_switcher_card(layout: ModelSwitcherLayout, palette: &FmPalette) -> 
                             .border_t_1()
                             .border_color(palette.line())
                             .px(px(14.0))
-                            .py(px(10.0))
+                            .py(px(S_8))
                             .flex()
                             .flex_col()
-                            .gap(px(10.0))
+                            .gap(px(S_8))
                             .children(layout.controls),
                     )
                 })
@@ -574,7 +571,7 @@ pub fn model_switcher_notice_footer(
 ) -> AnyElement {
     div()
         .px(px(14.0))
-        .py(px(S_8))
+        .py(px(S_6))
         .bg(palette.surface())
         .flex()
         .items_center()

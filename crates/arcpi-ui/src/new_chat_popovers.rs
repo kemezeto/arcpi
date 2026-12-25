@@ -4,11 +4,10 @@ use crate::components::blinking_caret;
 use crate::components::{
     icon, menu_row, menu_surface, model_switcher_card, model_switcher_notice_footer,
     model_switcher_rail_tab, model_switcher_row, model_switcher_settings_button, switch, ModelChip,
-    ModelRating, ModelSwitcherHeader, ModelSwitcherLayout, ModelSwitcherModel,
+    ModelSwitcherHeader, ModelSwitcherLayout, ModelSwitcherModel,
 };
 use crate::fm_state::{
     ApprovalMode, EffortLevel, FmState, HostKind, SettingsCategory, ToastNotice, AGENT_TABS,
-    MODEL_PRESETS,
 };
 use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
@@ -563,28 +562,14 @@ fn model_matches_live(info: &arcpi_contract::AgentModelInfo, live: &str) -> bool
 
 fn model_capability_chips(info: &arcpi_contract::AgentModelInfo) -> Vec<ModelChip> {
     let mut chips = Vec::new();
-    let levels: Vec<&'static str> = info
-        .supported_effort_levels
-        .iter()
-        .filter_map(|level| EffortLevel::from_cli(level))
-        .map(EffortLevel::label)
-        .collect();
-    if let (Some(first), Some(last)) = (levels.first(), levels.last()) {
-        chips.push(ModelChip::new(if first == last {
-            format!("Effort {first}")
-        } else {
-            format!("Effort {first}–{last}")
-        }));
-    } else if info.supports_effort {
-        chips.push(ModelChip::new("Effort"));
-    }
     if info.supports_fast_mode {
         chips.push(ModelChip::accent("Fast"));
     }
-    if info.supports_auto_mode {
-        chips.push(ModelChip::new("Auto"));
-    }
     chips
+}
+
+fn should_show_model_filter(catalog_len: usize, query: &str) -> bool {
+    catalog_len > 6 || !query.trim().is_empty()
 }
 
 fn row_display_name(info: &arcpi_contract::AgentModelInfo) -> String {
@@ -668,10 +653,10 @@ pub(crate) struct ModelMenuMetrics {
 }
 
 pub(crate) fn model_menu_metrics(viewport_width: f32, available_height: f32) -> ModelMenuMetrics {
-    const FIXED_CHROME: f32 = 270.0;
-    let width = 520.0_f32.min((viewport_width - 20.0).max(320.0));
+    const FIXED_CHROME: f32 = 216.0;
+    let width = 460.0_f32.min((viewport_width - 20.0).max(320.0));
     let usable_height = available_height.max(200.0);
-    let max_list_height = (usable_height - FIXED_CHROME).clamp(40.0, 286.0);
+    let max_list_height = (usable_height - FIXED_CHROME).clamp(72.0, 260.0);
     ModelMenuMetrics {
         width,
         max_list_height,
@@ -920,20 +905,16 @@ pub(crate) fn render_model_menu(
     let selected_label = selected_info
         .map(row_display_name)
         .unwrap_or_else(|| active_model.clone());
-    let header_subtitle = if in_active_chat {
-        format!("当前：{selected_label}")
-    } else {
-        format!("新会话将使用：{selected_label}")
-    };
     let header_meta = if fm.model_menu_query.trim().is_empty() {
         format!("{} 个模型", catalog.len())
     } else {
         format!("{} / {} 个模型", visible_catalog.len(), catalog.len())
     };
+    let show_filter = should_show_model_filter(catalog.len(), &fm.model_menu_query);
 
     let rail_tabs: Vec<AnyElement> = AGENT_TABS
         .into_iter()
-        .map(|(agent_key, _)| {
+        .map(|(agent_key, agent_title)| {
             let is_active = active_agent == agent_key;
             let color = agent_brand_color(agent_key, palette);
             let catalog_values: Vec<String> = match agent_key {
@@ -948,13 +929,22 @@ pub(crate) fn render_model_menu(
                 .cloned()
                 .or_else(|| catalog_values.first().cloned())
                 .unwrap_or_else(|| "default".to_owned());
+            let tip_palette = *palette;
+            let tip_label = if in_active_chat && !is_active {
+                format!("切换到 {agent_title}（保留上下文）")
+            } else {
+                agent_title.to_owned()
+            };
             let tab = model_switcher_rail_tab(
                 format!("nc-agent-tab-{agent_key}"),
                 agent_icon_path(agent_key),
                 color,
                 is_active,
                 palette,
-            );
+            )
+            .tooltip(move |_window, cx| {
+                crate::components::tooltip_view(cx, tip_label.clone(), tip_palette)
+            });
             let tab = if in_active_chat && is_active {
                 tab
             } else {
@@ -978,7 +968,11 @@ pub(crate) fn render_model_menu(
         })
         .collect();
 
+    let settings_palette = *palette;
     let settings_btn = model_switcher_settings_button(palette)
+        .tooltip(move |_window, cx| {
+            crate::components::tooltip_view(cx, "Agent 设置", settings_palette)
+        })
         .on_click(cx.listener(|this, _, _, cx| {
             close_overlay(this);
             this.fm.settings.active = SettingsCategory::Agents;
@@ -989,7 +983,6 @@ pub(crate) fn render_model_menu(
 
     let active_key_for_rows = active_tab_key.clone();
     let active_agent_for_rows = active_agent.clone();
-    let icon_for_rows = agent_icon_path(&active_agent);
     let rows: Vec<AnyElement> = visible_catalog
         .iter()
         .map(|info| {
@@ -1006,21 +999,6 @@ pub(crate) fn render_model_menu(
                 selected_info.is_some_and(|sel| sel.value.eq_ignore_ascii_case(&info.value));
             let is_running = in_active_chat
                 && running_info.is_some_and(|run| run.value.eq_ignore_ascii_case(&info.value));
-            let rating = MODEL_PRESETS
-                .iter()
-                .find(|preset| {
-                    preset.agent == active_agent_for_rows
-                        && (preset.model_name.eq_ignore_ascii_case(&info.value)
-                            || info
-                                .resolved_model
-                                .as_deref()
-                                .is_some_and(|r| preset.model_name.eq_ignore_ascii_case(r)))
-                })
-                .map(|preset| ModelRating {
-                    speed: preset.speed,
-                    quality: preset.quality,
-                    cost: preset.cost,
-                });
             let highlighted = fm
                 .model_menu_highlight
                 .and_then(|index| visible_catalog.get(index))
@@ -1033,13 +1011,13 @@ pub(crate) fn render_model_menu(
                     id: SharedString::from(format!("nc-model-opt-{model_value}")),
                     name: SharedString::from(display_name),
                     description: SharedString::from(desc),
-                    icon_path: icon_for_rows,
+                    icon_path: None,
                     accent: active_accent,
                     selected,
                     highlighted,
                     running: is_running,
                     chips: model_capability_chips(info),
-                    rating,
+                    rating: None,
                 },
                 palette,
             )
@@ -1078,31 +1056,14 @@ pub(crate) fn render_model_menu(
                     div()
                         .flex()
                         .items_center()
-                        .justify_between()
+                        .gap(px(S_6))
+                        .child(icon(LucideIcon::Brain, 13.0, palette.text_subtle()))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(S_6))
-                                .child(icon(LucideIcon::Brain, 13.0, palette.text_subtle()))
-                                .child(
-                                    div()
-                                        .text_size(px(FS_12))
-                                        .font_weight(FW_STRONG)
-                                        .text_color(palette.text_muted())
-                                        .child("Effort"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .px(px(S_6))
-                                .py(px(1.0))
-                                .rounded(px(R_FULL))
-                                .bg(palette.wash())
-                                .text_size(px(FS_11))
+                                .text_size(px(FS_12))
                                 .font_weight(FW_STRONG)
-                                .text_color(active_accent)
-                                .child(active_effort.label()),
+                                .text_color(palette.text_muted())
+                                .child("推理强度"),
                         ),
                 )
                 .child(
@@ -1120,7 +1081,7 @@ pub(crate) fn render_model_menu(
                             let mut item = div()
                                 .id(SharedString::from(format!("nc-effort-{}", lvl.label())))
                                 .flex_1()
-                                .h(px(26.0))
+                                .h(px(24.0))
                                 .rounded(px(SEGMENT_RADIUS))
                                 .flex()
                                 .items_center()
@@ -1176,7 +1137,7 @@ pub(crate) fn render_model_menu(
             div()
                 .flex_1()
                 .px(px(10.0))
-                .py(px(S_8))
+                .py(px(6.0))
                 .rounded(px(R_8))
                 .bg(palette.wash())
                 .flex()
@@ -1187,30 +1148,17 @@ pub(crate) fn render_model_menu(
                     div()
                         .min_w_0()
                         .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(S_6))
-                                .text_size(px(FS_12))
-                                .font_weight(FW_STRONG)
-                                .text_color(palette.text())
-                                .child(icon(LucideIcon::Cpu, 13.0, palette.text_subtle()))
-                                .child("Fast mode"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FS_11))
-                                .text_color(palette.text_subtle())
-                                .truncate()
-                                .child("优先速度通道"),
-                        ),
+                        .items_center()
+                        .gap(px(S_6))
+                        .text_size(px(FS_12))
+                        .font_weight(FW_STRONG)
+                        .text_color(palette.text())
+                        .child(icon(LucideIcon::Cpu, 13.0, palette.text_subtle()))
+                        .child(div().truncate().child("极速模式")),
                 )
                 .child(
-                    switch("nc-fast-mode", "优先速度通道", fast_value, palette).on_click(
-                        cx.listener(move |this, _, _, cx| {
+                    switch("nc-fast-mode", "极速模式", fast_value, palette).on_click(cx.listener(
+                        move |this, _, _, cx| {
                             let is_chat = this.fm.active_tab().kind
                                 == crate::fm_state::TabKind::Workspace
                                 && this.fm.active_tab().agent.is_some();
@@ -1220,8 +1168,8 @@ pub(crate) fn render_model_menu(
                                 this.fm.new_chat.fast_mode = !this.fm.new_chat.fast_mode;
                                 cx.notify();
                             }
-                        }),
-                    ),
+                        },
+                    )),
                 )
                 .into_any_element(),
         );
@@ -1231,7 +1179,7 @@ pub(crate) fn render_model_menu(
             div()
                 .flex_1()
                 .px(px(10.0))
-                .py(px(S_8))
+                .py(px(6.0))
                 .rounded(px(R_8))
                 .bg(palette.wash())
                 .flex()
@@ -1242,29 +1190,16 @@ pub(crate) fn render_model_menu(
                     div()
                         .min_w_0()
                         .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(S_6))
-                                .text_size(px(FS_12))
-                                .font_weight(FW_STRONG)
-                                .text_color(palette.text())
-                                .child(icon(LucideIcon::Radio, 13.0, palette.text_subtle()))
-                                .child("Ultracode"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FS_11))
-                                .text_color(palette.text_subtle())
-                                .truncate()
-                                .child("最高强度推理"),
-                        ),
+                        .items_center()
+                        .gap(px(S_6))
+                        .text_size(px(FS_12))
+                        .font_weight(FW_STRONG)
+                        .text_color(palette.text())
+                        .child(icon(LucideIcon::Radio, 13.0, palette.text_subtle()))
+                        .child(div().truncate().child("超强推理")),
                 )
                 .child(
-                    switch("nc-ultracode", "最高强度推理", ultracode_value, palette).on_click(
+                    switch("nc-ultracode", "超强推理", ultracode_value, palette).on_click(
                         cx.listener(move |this, _, _, cx| {
                             let is_chat = this.fm.active_tab().kind
                                 == crate::fm_state::TabKind::Workspace
@@ -1299,8 +1234,10 @@ pub(crate) fn render_model_menu(
     };
     let detail = if in_active_chat {
         live_model
-            .clone()
-            .or_else(|| selected_info.map(|info| info.display_name.clone()))
+            .filter(|live| {
+                !live.eq_ignore_ascii_case(&selected_label)
+                    && !live.eq_ignore_ascii_case(&active_model)
+            })
             .map(SharedString::from)
     } else {
         None
@@ -1316,6 +1253,27 @@ pub(crate) fn render_model_menu(
         active_accent,
     ));
 
+    let filter_clear_btn = (!fm.model_menu_query.trim().is_empty()).then(|| {
+        div()
+            .id("nc-model-filter-clear")
+            .size(px(18.0))
+            .rounded(px(R_FULL))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(palette.wash_strong()))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.fm.model_menu_query.clear();
+                this.fm.model_menu_highlight = None;
+                cx.notify();
+            }))
+            .child(icon(LucideIcon::X, 11.0, palette.text_muted()))
+            .into_any_element()
+    });
+
     model_switcher_card(
         ModelSwitcherLayout {
             width: metrics.width,
@@ -1323,18 +1281,15 @@ pub(crate) fn render_model_menu(
                 title: SharedString::from(active_agent_title),
                 accent: active_accent,
                 badge: mode_badge,
-                subtitle: Some(SharedString::from(header_subtitle)),
+                subtitle: None,
                 meta: Some(SharedString::from(header_meta)),
             },
-            filter: Some(SharedString::from(fm.model_menu_query.clone())),
+            filter: show_filter.then(|| SharedString::from(fm.model_menu_query.clone())),
+            filter_clear_btn,
             rail_tabs,
             settings_btn,
             rows,
-            empty: Some(
-                div()
-                    .child("没有匹配的模型，按 Backspace 修改筛选")
-                    .into_any_element(),
-            ),
+            empty: Some(div().child("没有匹配的模型").into_any_element()),
             controls,
             footer,
             max_list_height: metrics.max_list_height,
@@ -1713,4 +1668,47 @@ pub(crate) fn render_project_menu(
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_filter_shows_only_for_large_catalogs_or_active_query() {
+        assert!(!should_show_model_filter(0, ""));
+        assert!(!should_show_model_filter(6, "   "));
+        assert!(should_show_model_filter(7, ""));
+        assert!(should_show_model_filter(3, "opus"));
+    }
+
+    #[test]
+    fn model_menu_metrics_stay_compact_and_clamped() {
+        let normal = model_menu_metrics(1280.0, 640.0);
+        assert_eq!(normal.width, 460.0);
+        assert_eq!(normal.max_list_height, 260.0);
+        assert_eq!(normal.height, 476.0);
+
+        let narrow = model_menu_metrics(380.0, 250.0);
+        assert_eq!(narrow.width, 360.0);
+        assert_eq!(narrow.max_list_height, 72.0);
+    }
+
+    #[test]
+    fn model_capability_chips_keep_only_fast_marker() {
+        let info = arcpi_contract::AgentModelInfo {
+            value: "sonnet".to_owned(),
+            resolved_model: None,
+            display_name: "Sonnet".to_owned(),
+            description: String::new(),
+            supports_effort: true,
+            supported_effort_levels: vec!["low".to_owned(), "max".to_owned()],
+            supports_fast_mode: true,
+            supports_auto_mode: true,
+        };
+        let chips = model_capability_chips(&info);
+        assert_eq!(chips.len(), 1);
+        assert_eq!(chips[0].label.as_ref(), "Fast");
+        assert!(chips[0].accent);
+    }
 }
