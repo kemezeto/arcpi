@@ -326,6 +326,15 @@ fn settings_categories_groups_search_and_reset_work() {
 }
 
 #[test]
+fn settings_placeholder_categories_are_marked() {
+    assert!(SettingsCategory::Memory.is_placeholder());
+    assert!(SettingsCategory::Bots.is_placeholder());
+    assert!(!SettingsCategory::Agents.is_placeholder());
+    assert!(!SettingsCategory::General.is_placeholder());
+    assert!(!SettingsCategory::Remote.is_placeholder());
+}
+
+#[test]
 fn tab_strip_place_and_unified_tabs_work() {
     let mut state = FmState::new();
     assert_eq!(state.settings.tab_strip_place, TabStripPlace::TitleBar);

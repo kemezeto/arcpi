@@ -1635,6 +1635,11 @@ impl SettingsCategory {
         }
     }
 
+    /// 尚未接入真实能力的占位分类，在设置侧栏中隐藏以减少噪音。
+    pub fn is_placeholder(self) -> bool {
+        matches!(self, Self::Memory | Self::Bots)
+    }
+
     pub fn keywords(self) -> &'static str {
         match self {
             Self::General => "通用 语言 启动 后台 托盘 重置",

@@ -521,9 +521,7 @@ impl ArcPiShell {
                     })
                     .into_any_element()
             }
-            SidebarSectionId::Bot => self
-                .sidebar_link("sec-bot", LucideIcon::Bot, "bot", "bot", false, palette, cx)
-                .into_any_element(),
+            SidebarSectionId::Bot => div().into_any_element(),
             SidebarSectionId::ThisPc => self
                 .render_host_section(HostKind::ThisPc, sec.expanded, palette, cx)
                 .into_any_element(),

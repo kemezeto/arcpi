@@ -18,6 +18,22 @@ pub(crate) fn map_approval_to_permission(mode: ApprovalMode) -> PermissionMode {
 }
 
 impl ArcPiShell {
+    /// 启动期静默探测尚未验证版本的 CLI Profile（不弹出成功/失败 Toast）。
+    pub(super) fn probe_unverified_profiles_silently(&mut self) {
+        let targets: Vec<(ProfileId, String)> = self
+            .fm
+            .profiles
+            .iter()
+            .filter(|profile| profile.detected_version.is_none())
+            .map(|profile| (profile.id.clone(), profile.executable.clone()))
+            .collect();
+        for (id, executable) in targets {
+            self.silent_probe_ids.insert(id.clone());
+            self.runtime
+                .probe_executable_async(id.as_str(), &executable);
+        }
+    }
+
     pub(crate) fn probe_profile(&mut self, profile_id: ProfileId, cx: &mut Context<Self>) {
         let Some(profile) = self
             .fm
@@ -243,7 +259,7 @@ impl ArcPiShell {
         }
 
         self.fm.toast = Some(ToastNotice {
-            message: "无法启动会话：当前仅支持本机存在的真实项目目录，请检查项目路径或重新添加项目"
+            message: "无法启动会话：项目目录不可用或已归档（本机目录不存在或 WSL 路径无效），请检查或重新添加项目"
                 .to_owned(),
             can_undo: false,
         });
@@ -670,38 +686,48 @@ impl ArcPiShell {
                         }
                         for (profile_id, result) in probe_results {
                             let target_id = ProfileId::from_raw(profile_id);
+                            let silent = shell.silent_probe_ids.remove(&target_id);
                             match result {
                                 Ok(version) => match shell
                                     .core
                                     .mark_profile_verified(&target_id, &version)
                                 {
                                     Ok(profile) => {
-                                        let warning = arcpi_contract::version_compat_warning(
-                                            profile.kind,
-                                            &version,
-                                        )
-                                        .map(|text| format!("；{text}"))
-                                        .unwrap_or_default();
-                                        shell.fm.toast = Some(ToastNotice {
-                                            message: format!(
-                                                "{} 检测通过：{}{warning}",
-                                                profile.name, version
-                                            ),
-                                            can_undo: false,
-                                        });
+                                        if !silent {
+                                            let warning = arcpi_contract::version_compat_warning(
+                                                profile.kind,
+                                                &version,
+                                            )
+                                            .map(|text| format!("；{text}"))
+                                            .unwrap_or_default();
+                                            shell.fm.toast = Some(ToastNotice {
+                                                message: format!(
+                                                    "{} 检测通过：{}{warning}",
+                                                    profile.name, version
+                                                ),
+                                                can_undo: false,
+                                            });
+                                        }
                                     }
                                     Err(err) => {
-                                        shell.fm.toast = Some(ToastNotice {
-                                            message: format!("保存检测结果失败：{}", err.message),
-                                            can_undo: false,
-                                        });
+                                        if !silent {
+                                            shell.fm.toast = Some(ToastNotice {
+                                                message: format!(
+                                                    "保存检测结果失败：{}",
+                                                    err.message
+                                                ),
+                                                can_undo: false,
+                                            });
+                                        }
                                     }
                                 },
                                 Err(err) => {
-                                    shell.fm.toast = Some(ToastNotice {
-                                        message: err.message,
-                                        can_undo: false,
-                                    });
+                                    if !silent {
+                                        shell.fm.toast = Some(ToastNotice {
+                                            message: err.message,
+                                            can_undo: false,
+                                        });
+                                    }
                                 }
                             }
                             shell.refresh_profiles();

@@ -332,6 +332,7 @@ pub struct ArcPiShell {
     pub(crate) git_worktrees: HashMap<String, Vec<arcpi_core::GitWorktreeInfo>>,
     last_persisted_snapshot: String,
     mention_req_seq: u64,
+    silent_probe_ids: HashSet<ProfileId>,
     /// 文本输入框右键菜单锚点（窗口坐标）。
     pub(crate) text_menu: Option<(f32, f32)>,
     close_hook_registered: bool,
@@ -436,12 +437,14 @@ impl ArcPiShell {
             git_worktrees: HashMap::new(),
             last_persisted_snapshot,
             mention_req_seq: 0,
+            silent_probe_ids: HashSet::new(),
             text_menu: None,
             close_hook_registered: false,
             activate_requested: false,
         };
         shell.sync_platform_settings();
         shell.hydrate_all_restored_transcripts();
+        shell.probe_unverified_profiles_silently();
         shell.ensure_runtime_poller(cx);
         shell
     }
@@ -1708,74 +1711,6 @@ impl ArcPiShell {
                     .truncate()
                     .child(label),
             )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn sidebar_link(
-        &self,
-        id: &'static str,
-        glyph: LucideIcon,
-        label: &'static str,
-        target: &'static str,
-        has_chevron: bool,
-        palette: FmPalette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let is_active = self.fm.current_path() == target;
-        let hover_bg = palette.wash();
-        let text_hi = palette.text();
-        div()
-            .id(id)
-            .h(px(H_ROW_SIDE))
-            .px(px(S_8))
-            .rounded(px(R_ROW))
-            .flex()
-            .items_center()
-            .gap(px(S_8))
-            .bg(if is_active {
-                palette.selection()
-            } else {
-                palette.clear().into()
-            })
-            .text_size(px(FS_14))
-            .text_color(if is_active {
-                palette.text()
-            } else {
-                palette.text_muted()
-            })
-            .cursor_pointer()
-            .when(!is_active, |el| {
-                el.hover(move |s| s.bg(hover_bg).text_color(text_hi))
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if target == "此电脑" || target == "WSL" {
-                    let sid = if target == "此电脑" {
-                        SidebarSectionId::ThisPc
-                    } else {
-                        SidebarSectionId::Wsl
-                    };
-                    if let Some(s) = this.fm.sidebar_sections.iter_mut().find(|x| x.id == sid) {
-                        s.expanded = !s.expanded;
-                    }
-                    this.fm.show_last_chat_or_new();
-                } else {
-                    this.fm.navigate_current(target);
-                }
-                cx.notify();
-            }))
-            .child(icon(
-                glyph,
-                16.0,
-                if is_active {
-                    palette.signal()
-                } else {
-                    palette.text_muted()
-                },
-            ))
-            .child(label)
-            .when(has_chevron, |el| {
-                el.child(icon(LucideIcon::ChevronRight, 12.0, palette.text_subtle()))
-            })
     }
 
     fn effective_sidebar_w(&self, window: &Window) -> f32 {

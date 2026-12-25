@@ -1,7 +1,7 @@
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context, Rgba, SharedString};
 
 use crate::components::{animated_chevron, badge, icon, BadgeTone};
-use crate::fm_state::{ChangedFileEntry, DiffLineKind, FileChangeSet, ToastNotice};
+use crate::fm_state::{ChangedFileEntry, DiffLineKind, FileChangeSet};
 use crate::icons::LucideIcon;
 use crate::shell::ArcPiShell;
 use crate::theme::{
@@ -221,7 +221,6 @@ pub fn render_file_changes_card(
 
     let key_toggle = tab_key.to_owned();
     let key_toggle_bottom = tab_key.to_owned();
-    let key_revert = tab_key.to_owned();
     let key_view = tab_key.to_owned();
 
     let count_accent = if palette.is_dark {
@@ -305,81 +304,24 @@ pub fn render_file_changes_card(
                         .child(diff_stat_pills(total_add, total_del, palette)),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(S_4))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("chg-revert-{msg_idx}")))
-                                .h(px(24.0))
-                                .px(px(S_8))
-                                .rounded(px(R_8))
-                                .flex()
-                                .items_center()
-                                .text_size(px(FS_12))
-                                .text_color(palette.text_muted())
-                                .cursor_pointer()
-                                .hover(|s| s.bg(palette.wash()).text_color(palette.text()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.fm.toggle_revert_change_set(&key_revert, msg_idx);
-                                    this.fm.toast = Some(ToastNotice {
-                                        message: "已切换撤销状态（当前仅更新界面标记）".to_owned(),
-                                        can_undo: false,
-                                    });
-                                    cx.notify();
-                                }))
-                                .child(if set.reverted {
-                                    "恢复更改"
-                                } else {
-                                    "撤销更改"
-                                }),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("chg-view-{msg_idx}")))
-                                .h(px(24.0))
-                                .px(px(S_8))
-                                .rounded(px(R_8))
-                                .flex()
-                                .items_center()
-                                .text_size(px(FS_12))
-                                .text_color(palette.text_muted())
-                                .cursor_pointer()
-                                .hover(|s| s.bg(palette.wash()).text_color(palette.text()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.fm.expand_all_changed_files(&key_view, msg_idx);
-                                    cx.notify();
-                                }))
-                                .child("查看"),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("chg-pr-{msg_idx}")))
-                                .h(px(24.0))
-                                .px(px(9.0))
-                                .rounded(px(R_8))
-                                .bg(palette.signal_wash())
-                                .border_1()
-                                .border_color(palette.signal_line())
-                                .flex()
-                                .items_center()
-                                .text_size(px(FS_12))
-                                .font_weight(FW_STRONG)
-                                .text_color(palette.signal())
-                                .cursor_pointer()
-                                .hover(|s| s.bg(palette.signal()).text_color(palette.on_accent))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.fm.toast = Some(ToastNotice {
-                                        message: "提交并创建 PR 流程将在接入真实 Git 操作后开放"
-                                            .to_owned(),
-                                        can_undo: false,
-                                    });
-                                    cx.notify();
-                                }))
-                                .child("提交并创建 PR"),
-                        ),
+                    div().flex().flex_none().items_center().gap(px(S_4)).child(
+                        div()
+                            .id(SharedString::from(format!("chg-view-{msg_idx}")))
+                            .h(px(24.0))
+                            .px(px(S_8))
+                            .rounded(px(R_8))
+                            .flex()
+                            .items_center()
+                            .text_size(px(FS_12))
+                            .text_color(palette.text_muted())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.wash()).text_color(palette.text()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.fm.expand_all_changed_files(&key_view, msg_idx);
+                                cx.notify();
+                            }))
+                            .child("查看"),
+                    ),
                 ),
         )
         // L2：文件列表（双向弹簧高度 + 透明度，与 `trace_view` 步骤容器风格一致）

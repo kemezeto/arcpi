@@ -46,7 +46,17 @@ pub fn render_settings_page(
     palette: FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
-    let groups = fm.settings.filtered_groups();
+    let groups: Vec<Vec<SettingsCategory>> = fm
+        .settings
+        .filtered_groups()
+        .into_iter()
+        .map(|g| {
+            g.into_iter()
+                .filter(|c| !c.is_placeholder())
+                .collect::<Vec<_>>()
+        })
+        .filter(|g| !g.is_empty())
+        .collect();
     let active_cat = if groups.iter().flatten().any(|c| *c == fm.settings.active) {
         fm.settings.active
     } else {
