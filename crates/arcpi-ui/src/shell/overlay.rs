@@ -1433,7 +1433,7 @@ impl ArcPiShell {
             FmOverlay::ViewMenu => Some((216.0, 296.0)),
             FmOverlay::WorkspaceMenu => Some((232.0, 328.0)),
             FmOverlay::LayoutMenu => Some((204.0, 128.0)),
-            FmOverlay::NewChatAttachMenu => Some((356.0, 224.0)),
+            FmOverlay::NewChatAttachMenu => Some((268.0, 156.0)),
             FmOverlay::PathMentionMenu { entries, .. } => {
                 Some((320.0, 42.0 + (entries.len().min(8) as f32 * 30.0)))
             }
@@ -1441,7 +1441,7 @@ impl ArcPiShell {
             FmOverlay::NewChatModelMenu => Some((model_metrics.width, model_metrics.height)),
             FmOverlay::SidebarSearchPopup => Some((440.0, 392.0)),
             FmOverlay::NewChatProfileMenu => Some((316.0, 252.0)),
-            FmOverlay::NewChatHostMenu => Some((272.0, 114.0)),
+            FmOverlay::NewChatHostMenu => Some((240.0, 108.0)),
             FmOverlay::NewChatProjectMenu => Some((296.0, 260.0)),
             FmOverlay::ChatGitMenu => Some((300.0, 290.0)),
             FmOverlay::ChatSpeedMenu => Some((308.0, 314.0)),

@@ -99,7 +99,7 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
             })
     };
 
-    menu_surface(356.0, palette)
+    menu_surface(268.0, palette)
         .child(row(
             "nc-att-file",
             LucideIcon::FileText,
@@ -120,38 +120,6 @@ pub(crate) fn render_attach_menu(palette: &FmPalette, cx: &mut Context<ArcPiShel
                 this.open_composer_attachment_picker(true, cx);
             }),
         ))
-        .child(row(
-            "nc-att-artifact",
-            LucideIcon::Star,
-            "添加产物...",
-            None,
-            false,
-            Box::new(|this, _cx| {
-                this.fm.toast = Some(ToastNotice {
-                    message: "产物引用暂未接入".to_owned(),
-                    can_undo: false,
-                });
-            }),
-        ))
-        .child(
-            div()
-                .h(px(32.0))
-                .px(px(S_8))
-                .rounded(px(R_8))
-                .flex()
-                .items_center()
-                .gap(px(S_8))
-                .text_size(px(FS_13))
-                .text_color(palette.text_disabled())
-                .child(icon(LucideIcon::Globe, 15.0, palette.text_disabled()))
-                .child("截取浏览器画面")
-                .child(
-                    div()
-                        .text_size(px(FS_12))
-                        .text_color(palette.text_disabled())
-                        .child("未打开网页"),
-                ),
-        )
         .child(div().h(px(1.0)).mx(px(S_6)).my(px(S_4)).bg(palette.line()))
         .child(row(
             "nc-att-mention",
@@ -1298,51 +1266,43 @@ pub(crate) fn render_model_menu(
     )
 }
 
-/// 图 4：左下角「本机 / WSL」按钮弹窗（含 CPU / 内存 Mock 占位列）。
+/// 图 4：左下角「本机 / WSL」运行环境切换弹窗（展示真实环境信息）。
 pub(crate) fn render_host_menu(
     fm: &FmState,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
+    let wsl_meta = if !fm.wsl_distros.is_empty() {
+        format!("{} 个发行版", fm.wsl_distros.len())
+    } else {
+        "Linux".to_owned()
+    };
     let hosts = [
         (
             HostKind::ThisPc,
             "本机",
             arcpi_kit::OsBrandIcon::Windows,
-            "—",
-            "—",
+            "Windows".to_owned(),
         ),
         (
             HostKind::Wsl,
             "WSL",
             arcpi_kit::OsBrandIcon::Linux,
-            "<1%",
-            "28%",
+            wsl_meta,
         ),
     ];
 
-    menu_surface(272.0, palette)
+    menu_surface(240.0, palette)
         .child(
             div()
                 .px(px(S_8))
                 .pt(px(S_4))
                 .pb(px(S_6))
-                .flex()
-                .items_center()
-                .justify_between()
                 .text_size(px(FS_12))
                 .text_color(palette.text_subtle())
-                .child("电脑")
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(S_8))
-                        .child(div().w(px(44.0)).flex().justify_end().child("CPU"))
-                        .child(div().w(px(44.0)).flex().justify_end().child("内存")),
-                ),
+                .child("运行环境"),
         )
-        .children(hosts.into_iter().map(|(host, label, brand, cpu, mem)| {
+        .children(hosts.into_iter().map(|(host, label, brand, meta)| {
             let selected = fm.new_chat.host == host;
             div()
                 .id(SharedString::from(format!("nc-host-opt-{label}")))
@@ -1357,6 +1317,7 @@ pub(crate) fn render_host_menu(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(S_8))
                 .cursor_pointer()
                 .when(!selected, |el| el.hover(|s| s.bg(palette.wash())))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1392,11 +1353,11 @@ pub(crate) fn render_host_menu(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(S_8))
+                        .gap(px(S_6))
                         .text_size(px(FS_12))
                         .text_color(palette.text_subtle())
-                        .child(div().w(px(44.0)).flex().justify_end().child(cpu))
-                        .child(div().w(px(44.0)).flex().justify_end().child(mem)),
+                        .child(meta)
+                        .when(selected, |el| el.child("✓")),
                 )
         }))
         .into_any_element()

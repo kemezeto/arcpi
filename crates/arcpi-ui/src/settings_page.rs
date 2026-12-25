@@ -1530,29 +1530,14 @@ fn render_category_body(
         }
         SettingsCategory::Updates => settings_group_card(
             Some("版本更新"),
-            vec![
-                setting_row(
-                    LucideIcon::RefreshCw,
-                    "自动检查更新（未接入）",
-                    Some("当前版本 v0.1.0；暂不联网检查更新，后续版本随发布渠道接入"),
-                    false,
-                    palette,
-                    switch_disabled(
-                        "st-upd-auto",
-                        "自动检查更新",
-                        fm.settings.auto_check_updates,
-                        palette,
-                    ),
-                ),
-                setting_row(
-                    LucideIcon::Info,
-                    "手动更新状态",
-                    Some("当前为本地手动发布模式：重新运行安装包即可覆盖升级"),
-                    false,
-                    palette,
-                    keycap("v0.1.0", palette),
-                ),
-            ],
+            vec![setting_row(
+                LucideIcon::Info,
+                "当前版本",
+                Some("当前为本地手动发布模式：重新运行安装包或新版 Release 可直接覆盖升级"),
+                false,
+                palette,
+                keycap("v0.1.0", palette),
+            )],
             palette,
         )
         .into_any_element(),
