@@ -7,7 +7,7 @@ mod runtime;
 use std::borrow::Cow;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -267,11 +267,67 @@ fn install_panic_hook() {
     }));
 }
 
-fn log_file_path() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
+/// 解析数据库与日志路径：若可执行文件同级存在 `data/` 目录则启用便携模式，
+/// 否则沿用 `%LOCALAPPDATA%\ArcPi\`（缺失时回退临时目录）。
+fn resolve_app_paths(exe_path: Option<&Path>, local_app_data: Option<&Path>) -> (PathBuf, PathBuf) {
+    if let Some(portable_data) = exe_path
+        .and_then(Path::parent)
+        .map(|dir| dir.join("data"))
+        .filter(|dir| dir.is_dir())
+    {
+        return (
+            portable_data.join("arcpi.db"),
+            portable_data.join("logs").join("arcpi.log"),
+        );
+    }
+    let base = local_app_data
+        .map(Path::to_path_buf)
         .unwrap_or_else(std::env::temp_dir);
-    Some(base.join("ArcPi").join("logs").join("arcpi.log"))
+    let root = base.join("ArcPi");
+    (
+        root.join("data").join("arcpi.db"),
+        root.join("logs").join("arcpi.log"),
+    )
+}
+
+/// 解析命令行首个位置目录参数（如 `arcpi .`），支持本机目录与 WSL UNC 路径。
+fn parse_startup_project_arg<I>(args: I, cwd: Option<&Path>) -> Option<PathBuf>
+where
+    I: IntoIterator<Item = String>,
+{
+    for arg in args.into_iter().skip(1) {
+        if arg.starts_with('-') {
+            continue;
+        }
+        let trimmed = arg.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if arcpi_contract::parse_wsl_unc_path(trimmed).is_some() {
+            return Some(PathBuf::from(trimmed));
+        }
+        let raw_path = PathBuf::from(trimmed);
+        let candidate = if raw_path.is_absolute() {
+            raw_path
+        } else {
+            cwd.map(|base| base.join(&raw_path)).unwrap_or(raw_path)
+        };
+        if candidate.is_dir() {
+            let resolved = candidate.canonicalize().unwrap_or(candidate);
+            let cleaned =
+                arcpi_contract::strip_windows_extended_prefix(&resolved.to_string_lossy());
+            return Some(PathBuf::from(cleaned));
+        }
+        return None;
+    }
+    None
+}
+
+fn log_file_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok();
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let (_, log_path) = resolve_app_paths(exe.as_deref(), local_app_data.as_deref());
+    Some(log_path)
 }
 
 fn open_log_file(path: &std::path::Path) -> io::Result<File> {
@@ -309,10 +365,10 @@ fn init_logging() {
 }
 
 fn default_db_path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("ArcPi").join("data").join("arcpi.db")
+    let exe = std::env::current_exe().ok();
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let (db_path, _) = resolve_app_paths(exe.as_deref(), local_app_data.as_deref());
+    db_path
 }
 
 fn seed_default_profiles(core: &mut AppCore) -> AppResult<()> {
@@ -354,9 +410,14 @@ fn bootstrap_core() -> AppResult<AppCore> {
     Ok(core)
 }
 
-fn launch_window(core: AppCore, remote_init: remote::RemoteIdentityInit) {
+fn launch_window(
+    core: AppCore,
+    remote_init: remote::RemoteIdentityInit,
+    startup_project: Option<PathBuf>,
+) {
     let mut core_slot = Some(core);
     let mut remote_slot = Some(remote_init);
+    let mut startup_project_slot = startup_project;
     gpui_platform::application()
         .with_assets(ArcPiAssetSource)
         .run(move |cx: &mut App| {
@@ -382,6 +443,7 @@ fn launch_window(core: AppCore, remote_init: remote::RemoteIdentityInit) {
             let Some(remote_init) = remote_slot.take() else {
                 return;
             };
+            let startup_project = startup_project_slot.take();
             let open_task = cx.open_window(options, move |window, cx| {
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
@@ -404,6 +466,9 @@ fn launch_window(core: AppCore, remote_init: remote::RemoteIdentityInit) {
                     let mut shell = ArcPiShell::new(core, runtime, focus, cx);
                     shell.attach_remote_bridge(bridge);
                     shell.attach_remote_access(controller);
+                    if let Some(dir) = startup_project.as_deref() {
+                        shell.open_startup_project_path(dir, cx);
+                    }
                     shell
                 })
             });
@@ -421,7 +486,9 @@ fn launch_window(core: AppCore, remote_init: remote::RemoteIdentityInit) {
 fn main() {
     init_logging();
     install_panic_hook();
-    let smoke_exit = std::env::args().any(|arg| arg == "--smoke-exit");
+    let args: Vec<String> = std::env::args().collect();
+    let smoke_exit = args.iter().any(|arg| arg == "--smoke-exit");
+    let startup_project = parse_startup_project_arg(args, std::env::current_dir().ok().as_deref());
 
     let mut core = match bootstrap_core() {
         Ok(core) => core,
@@ -443,7 +510,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    launch_window(core, remote_init);
+    launch_window(core, remote_init, startup_project);
 }
 
 #[cfg(test)]
@@ -602,5 +669,67 @@ mod tests {
             rc.contains(&format!("VALUE \"ProductVersion\", \"{version}\"")),
             "rc: {rc}"
         );
+    }
+
+    #[test]
+    fn resolve_app_paths_prefers_portable_data_dir_when_present() {
+        let base = std::env::temp_dir().join(format!("arcpi-portable-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let portable_data = base.join("data");
+        std::fs::create_dir_all(&portable_data).expect("create portable data dir");
+        let fake_exe = base.join("arcpi.exe");
+        let fallback_root = base.join("localappdata");
+
+        let (db, log) = resolve_app_paths(Some(&fake_exe), Some(&fallback_root));
+        assert_eq!(db, portable_data.join("arcpi.db"));
+        assert_eq!(log, portable_data.join("logs").join("arcpi.log"));
+
+        std::fs::remove_dir_all(&portable_data).expect("remove portable data dir");
+        let (db_fallback, log_fallback) = resolve_app_paths(Some(&fake_exe), Some(&fallback_root));
+        assert_eq!(
+            db_fallback,
+            fallback_root.join("ArcPi").join("data").join("arcpi.db")
+        );
+        assert_eq!(
+            log_fallback,
+            fallback_root.join("ArcPi").join("logs").join("arcpi.log")
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parse_startup_project_arg_handles_flags_relative_dirs_and_wsl() {
+        let base = std::env::temp_dir().join(format!("arcpi-cli-arg-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let sub = base.join("proj");
+        std::fs::create_dir_all(&sub).expect("create temp project dir");
+
+        let resolved = parse_startup_project_arg(
+            vec![
+                "arcpi.exe".to_owned(),
+                "--smoke-exit".to_owned(),
+                "proj".to_owned(),
+            ],
+            Some(&base),
+        )
+        .expect("relative existing dir should resolve");
+        assert!(resolved.ends_with("proj"));
+
+        assert!(parse_startup_project_arg(
+            vec!["arcpi.exe".to_owned(), "does-not-exist".to_owned()],
+            Some(&base),
+        )
+        .is_none());
+
+        let wsl_arg = r"\\wsl.localhost\Ubuntu\home\dev\app";
+        assert_eq!(
+            parse_startup_project_arg(
+                vec!["arcpi.exe".to_owned(), wsl_arg.to_owned()],
+                Some(&base)
+            ),
+            Some(PathBuf::from(wsl_arg))
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

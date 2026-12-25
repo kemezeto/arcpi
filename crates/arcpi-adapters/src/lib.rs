@@ -3,6 +3,7 @@ pub mod claude;
 pub mod claude_transcript;
 pub mod codex;
 mod common;
+mod job;
 pub mod pi;
 pub mod probe;
 pub mod process;

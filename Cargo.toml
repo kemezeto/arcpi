@@ -38,3 +38,31 @@ snow = { version = "=0.10.3", default-features = false, features = ["default-res
 base64 = "=0.22.1"
 getrandom = "=0.3.4"
 qrcode = { version = "=0.14.1", default-features = false }
+
+# 调试信息仅保留行号，依赖不开调试信息并开启 opt-level = 2，兼顾编译速度与开发期交互流畅度。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+# Release 启用 fat LTO + strip + panic=abort 压缩体积并保持热路径性能。
+[profile.release]
+opt-level = 2
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.release.package."*"]
+opt-level = "s"
+
+[profile.release.package.arcpi-ui]
+opt-level = "s"
+
+[profile.release.package.gpui]
+opt-level = 2
+
+[profile.release.package.gpui_renderer_d3d11]
+opt-level = 2

@@ -7,9 +7,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 /// 启动握手超时时间：超时后终止进程并上报原因。
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -147,6 +144,7 @@ pub struct ProcessSession {
     kind: AgentKind,
     session_id: SessionId,
     child: Child,
+    job: Option<crate::job::ProcessJob>,
     stdin: ChildStdin,
     codec: Arc<Mutex<Box<dyn ProtocolCodec>>>,
     events_rx: Receiver<AgentEventEnvelope>,
@@ -236,12 +234,7 @@ impl ProcessSession {
         for (key, value) in spawn_env {
             command.env(key, value);
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = command.spawn().map_err(|err| {
+        let (mut child, job) = crate::job::spawn_in_job(&mut command).map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {
                 AppError::new(
                     AppErrorCode::ProfileExecNotFound,
@@ -307,6 +300,7 @@ impl ProcessSession {
             kind,
             session_id,
             child,
+            job,
             stdin,
             codec: codec_shared,
             events_rx: rx,
@@ -426,6 +420,9 @@ impl ProcessSession {
     }
 
     pub fn terminate(&mut self) {
+        if let Some(job) = self.job.as_mut() {
+            job.terminate();
+        }
         crate::wsl::kill_process_tree(&mut self.child);
     }
 

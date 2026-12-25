@@ -1733,4 +1733,19 @@ impl ArcPiShell {
                 },
             )
     }
+
+    /// 命令行启动时传入目录参数（如 `arcpi .`），自动加入并聚焦对应项目的新对话页。
+    pub fn open_startup_project_path(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let raw = path.to_string_lossy();
+        let cleaned = arcpi_contract::strip_windows_extended_prefix(&raw);
+        if cleaned.trim().is_empty() {
+            return;
+        }
+        let host = HostKind::for_project_path(&cleaned);
+        if let Some(pid) = self.add_project_persisted(host, cleaned) {
+            self.fm.open_new_chat_tab(Some(pid));
+            self.persist_ui_state_if_dirty();
+            cx.notify();
+        }
+    }
 }
