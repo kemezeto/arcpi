@@ -10,6 +10,7 @@ pub mod chat_text;
 pub mod chat_window;
 pub mod code_architecture;
 pub mod composer_extras;
+pub(crate) mod composer_tray;
 pub mod decision_card;
 pub mod file_changes_view;
 pub mod fm_files;

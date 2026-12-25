@@ -7,14 +7,13 @@ use std::time::Duration;
 use crate::chat_text::truncate_parts_for_display;
 use crate::chat_window::DisplayItem;
 use crate::components::{
-    animated_arc_spinner, blinking_caret, button, circular_progress_ring, icon, icon_button,
-    ButtonSize, ButtonVariant, IconButtonSize,
+    animated_arc_spinner, blinking_caret, button, icon, icon_button, ButtonSize, ButtonVariant,
+    IconButtonSize,
 };
 use crate::file_changes_view::{render_file_changes_card, ChangeAnimState};
 use crate::fm_state::{
     format_elapsed, ComposerProbes, FmOverlay, FmState, HostKind, LivePhase, ToastNotice,
 };
-use crate::fm_views::render_folder_icon;
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::render_field_text_content;
 use crate::markdown_view::{render_assistant_markdown, render_assistant_plain};
@@ -103,6 +102,7 @@ pub fn render_active_chat_page(
     let active_approval_label =
         crate::chat_text::active_approval_label(thread, draft.approval.label());
 
+    let project_path = fm.project_path_for_chat_key(&tab_key);
     let (project_label, host_kind) = fm
         .active_thread_project_host(&tab_key)
         .or_else(|| {
@@ -111,29 +111,35 @@ pub fn render_active_chat_page(
                 .map(|(proj, _)| (proj.to_owned(), HostKind::ThisPc))
         })
         .or_else(|| {
-            fm.project_path_for_chat_key(&tab_key).map(|p| {
+            project_path.as_deref().map(|p| {
                 let name = p
                     .rsplit(['\\', '/'])
                     .find(|s| !s.is_empty())
-                    .unwrap_or(&p)
+                    .unwrap_or(p)
                     .to_owned();
                 (name, HostKind::ThisPc)
             })
         })
         .unwrap_or_else(|| ("未关联项目".to_owned(), draft.host));
 
-    let host_label = match host_kind {
-        HostKind::ThisPc => "本机",
-        HostKind::Wsl => "WSL",
-    };
+    let host_label =
+        crate::composer_tray::format_host_tray_label(host_kind, project_path.as_deref());
     let host_brand = match host_kind {
         HostKind::ThisPc => arcpi_kit::OsBrandIcon::Windows,
         HostKind::Wsl => arcpi_kit::OsBrandIcon::Linux,
     };
-    let show_context_btn = fm.settings.ext.show_context_indicator
-        && thread.context_pct >= 70
-        && (thread.telemetry.context_window.is_some()
-            || (!thread.is_live && thread.context_pct > 0));
+    let show_speed_btn = crate::composer_tray::should_show_speed_pill(
+        fm.settings.ext.show_speed_indicator,
+        thread.tok_per_sec,
+        thread.telemetry.turn_speed_requests,
+        thread.telemetry.session_speed_requests,
+    );
+    let show_context_btn = crate::composer_tray::should_show_context_pill(
+        fm.settings.ext.show_context_indicator,
+        thread.telemetry.context_window.is_some(),
+        thread.is_live,
+        thread.context_pct,
+    );
     let approval_tip = format!("审批模式：{}", active_approval_label);
     let chat_max_w = fm.settings.ext.conversation_width.max_width_px();
     let md_prefs = crate::markdown_view::MarkdownPrefs {
@@ -1420,16 +1426,42 @@ pub fn render_active_chat_page(
                                                         },
                                                     )),
                                                 )
-                                                .child(
+                                                .child({
+                                                    let is_full_access =
+                                                        active_approval_label == "完全访问";
+                                                    let is_auto = active_approval_label == "自动";
+                                                    let is_elevated = is_full_access || is_auto;
+                                                    let approval_color = if is_full_access {
+                                                        palette.danger
+                                                    } else if is_auto {
+                                                        if palette.is_dark {
+                                                            rgb(0xf59e0b)
+                                                        } else {
+                                                            rgb(0xd97706)
+                                                        }
+                                                    } else {
+                                                        palette.text_muted()
+                                                    };
+                                                    let approval_icon_color = if is_elevated {
+                                                        approval_color
+                                                    } else {
+                                                        palette.text_subtle()
+                                                    };
                                                     div()
                                                         .id("ac-approval-btn")
-                                                        .h(px(28.0))
-                                                        .w(px(28.0))
+                                                        .h(px(26.0))
+                                                        .px(px(S_8))
                                                         .rounded(px(R_8))
+                                                        .bg(if is_elevated {
+                                                            palette.wash()
+                                                        } else {
+                                                            palette.clear().into()
+                                                        })
                                                         .flex()
                                                         .items_center()
-                                                        .justify_center()
-                                                        .text_color(palette.text_muted())
+                                                        .gap(px(S_6))
+                                                        .text_size(px(FS_12))
+                                                        .text_color(approval_color)
                                                         .cursor_pointer()
                                                         .tooltip(move |_window, cx| {
                                                             crate::components::tooltip_view(
@@ -1439,8 +1471,12 @@ pub fn render_active_chat_page(
                                                             )
                                                         })
                                                         .hover(|s| {
-                                                            s.bg(palette.wash())
-                                                                .text_color(palette.text())
+                                                            if is_elevated {
+                                                                s.bg(palette.wash_strong())
+                                                            } else {
+                                                                s.bg(palette.wash())
+                                                                    .text_color(palette.text())
+                                                            }
                                                         })
                                                         .on_click(cx.listener(
                                                             |this, ev: &gpui::ClickEvent, _, cx| {
@@ -1466,10 +1502,11 @@ pub fn render_active_chat_page(
                                                         ))
                                                         .child(icon(
                                                             LucideIcon::Shield,
-                                                            14.0,
-                                                            palette.text_subtle(),
-                                                        )),
-                                                ),
+                                                            13.0,
+                                                            approval_icon_color,
+                                                        ))
+                                                        .child(active_approval_label)
+                                                }),
                                         )
                                         .child(
                                             div()
@@ -1618,215 +1655,30 @@ pub fn render_active_chat_page(
                                         ),
                                 ),
                         )
-                        // 托盘底部元信息条
-                        // 第 7 条：进入正式对话后「本机」与项目名变为静态不可弹窗标签
-                        // 第 8 条：有 Git 时显示分支按钮弹窗（纯 UI Mock）
-                        // 第 9/10 条：右侧速度和上下文按钮分别弹出图 9 / 图 10
-                        .child(
-                            div()
-                                .w_full()
-                                .px(px(S_12))
-                                .py(px(S_8))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(S_12))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(S_12))
-                                        // 静态项目上下文（简化合并为一个低干扰标签）
-                                        .child(
-                                            div()
-                                                .h(px(26.0))
-                                                .px(px(S_6))
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(S_6))
-                                                .text_size(px(FS_13))
-                                                .text_color(palette.text_muted())
-                                                .child(arcpi_kit::components::os_icon(
-                                                    host_brand, 13.0,
-                                                ))
-                                                .child(render_folder_icon(&palette, 13.0, false))
-                                                .child(format!("{host_label} · {project_label}")),
-                                        )
-                                        // 第 8 条 / 图 8：条件显示 Git 分支按钮（Mock UI）
-                                        .when_some(git_branch_opt, |el, branch| {
-                                            el.child(
-                                                div()
-                                                    .id("ac-git-btn")
-                                                    .h(px(26.0))
-                                                    .px(px(S_8))
-                                                    .rounded(px(R_8))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(S_6))
-                                                    .text_size(px(FS_13))
-                                                    .text_color(palette.text_muted())
-                                                    .cursor_pointer()
-                                                    .hover(|s| {
-                                                        s.bg(palette.wash())
-                                                            .text_color(palette.text())
-                                                    })
-                                                    .on_click(cx.listener(
-                                                        |this, ev: &gpui::ClickEvent, _, cx| {
-                                                            cx.stop_propagation();
-                                                            let pos = ev.position();
-                                                            this.fm.menu_anchor = Some((
-                                                                f32::from(pos.x),
-                                                                f32::from(pos.y),
-                                                            ));
-                                                            this.fm.overlay = match this.fm.overlay
-                                                            {
-                                                                Some(FmOverlay::ChatGitMenu) => {
-                                                                    None
-                                                                }
-                                                                _ => Some(FmOverlay::ChatGitMenu),
-                                                            };
-                                                            cx.notify();
-                                                        },
-                                                    ))
-                                                    .child(icon(
-                                                        LucideIcon::ArrowUpDown,
-                                                        13.0,
-                                                        palette.text_subtle(),
-                                                    ))
-                                                    .child(branch)
-                                                    .when(git_ahead > 0, |d| {
-                                                        d.child(
-                                                            div()
-                                                                .text_size(px(FS_12))
-                                                                .text_color(palette.text_subtle())
-                                                                .child(format!("↑{git_ahead}")),
-                                                        )
-                                                    }),
-                                            )
-                                        }),
-                                )
-                                // 右侧：默认仅保留一个「更多」入口；上下文接近上限时显示低干扰警告胶囊
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(S_6))
-                                        .when(show_context_btn, |el| {
-                                            let ctx_open = matches!(
-                                                fm.overlay,
-                                                Some(FmOverlay::ChatContextMenu)
-                                            );
-                                            let ring_fill = if thread.context_pct >= 90 {
-                                                palette.danger
-                                            } else if palette.is_dark {
-                                                rgb(0xf59e0b)
-                                            } else {
-                                                rgb(0xd97706)
-                                            };
-                                            el.child(
-                                                div()
-                                                    .id("ac-context-btn")
-                                                    .h(px(26.0))
-                                                    .px(px(S_8))
-                                                    .rounded(px(R_8))
-                                                    .bg(if ctx_open {
-                                                        palette.wash_strong()
-                                                    } else {
-                                                        palette.wash()
-                                                    })
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(S_6))
-                                                    .text_size(px(FS_13))
-                                                    .text_color(ring_fill)
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.bg(palette.wash_strong()))
-                                                    .on_click(cx.listener(
-                                                        |this, ev: &gpui::ClickEvent, _, cx| {
-                                                            cx.stop_propagation();
-                                                            let pos = ev.position();
-                                                            this.fm.menu_anchor = Some((
-                                                                f32::from(pos.x),
-                                                                f32::from(pos.y),
-                                                            ));
-                                                            this.fm.overlay = match this.fm.overlay
-                                                            {
-                                                                Some(
-                                                                    FmOverlay::ChatContextMenu,
-                                                                ) => None,
-                                                                _ => Some(
-                                                                    FmOverlay::ChatContextMenu,
-                                                                ),
-                                                            };
-                                                            cx.notify();
-                                                        },
-                                                    ))
-                                                    .child(circular_progress_ring(
-                                                        thread.context_pct,
-                                                        14.0,
-                                                        1.8,
-                                                        palette.line_strong(),
-                                                        ring_fill,
-                                                    ))
-                                                    .child(
-                                                        div()
-                                                            .ui_font()
-                                                            .child(format!("{}%", thread.context_pct)),
-                                                    ),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .id("ac-more-btn")
-                                                .h(px(26.0))
-                                                .w(px(26.0))
-                                                .rounded(px(R_8))
-                                                .bg(if matches!(
-                                                    fm.overlay,
-                                                    Some(FmOverlay::ChatMoreMenu)
-                                                ) {
-                                                    palette.wash_strong()
-                                                } else {
-                                                    palette.clear().into()
-                                                })
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .text_color(palette.text_muted())
-                                                .hover(|s| {
-                                                    s.bg(palette.wash()).text_color(palette.text())
-                                                })
-                                                .tooltip(move |_window, cx| {
-                                                    crate::components::tooltip_view(
-                                                        cx,
-                                                        "更多：导出 / 速度 / 上下文",
-                                                        palette,
-                                                    )
-                                                })
-                                                .on_click(cx.listener(
-                                                    |this, ev: &gpui::ClickEvent, _, cx| {
-                                                        cx.stop_propagation();
-                                                        let pos = ev.position();
-                                                        this.fm.menu_anchor = Some((
-                                                            f32::from(pos.x),
-                                                            f32::from(pos.y),
-                                                        ));
-                                                        this.fm.overlay = match this.fm.overlay {
-                                                            Some(FmOverlay::ChatMoreMenu) => None,
-                                                            _ => Some(FmOverlay::ChatMoreMenu),
-                                                        };
-                                                        cx.notify();
-                                                    },
-                                                ))
-                                                .child(icon(
-                                                    LucideIcon::Ellipsis,
-                                                    14.0,
-                                                    palette.text_muted(),
-                                                )),
-                                        ),
+                        // 托盘底部元信息条（统一委托给 `composer_tray`）
+                        .child(crate::composer_tray::render_active_chat_tray(
+                            crate::composer_tray::ActiveChatTrayProps {
+                                host_brand,
+                                host_label: SharedString::from(host_label),
+                                project_label: SharedString::from(project_label),
+                                project_path,
+                                git_branch: git_branch_opt,
+                                git_ahead,
+                                show_speed_btn,
+                                tok_per_sec: thread.tok_per_sec,
+                                show_context_btn,
+                                context_pct: thread.context_pct,
+                                git_open: matches!(fm.overlay, Some(FmOverlay::ChatGitMenu)),
+                                speed_open: matches!(fm.overlay, Some(FmOverlay::ChatSpeedMenu)),
+                                context_open: matches!(
+                                    fm.overlay,
+                                    Some(FmOverlay::ChatContextMenu)
                                 ),
-                        ),
+                                more_open: matches!(fm.overlay, Some(FmOverlay::ChatMoreMenu)),
+                            },
+                            &palette,
+                            cx,
+                        )),
                         )
                         // 悬浮回底按钮：距底部 <= 16px 或内容未超一屏时隐藏（复刻 Kettu `MessageScrollerButton`），弹窗打开时亦隐藏
                         .when(

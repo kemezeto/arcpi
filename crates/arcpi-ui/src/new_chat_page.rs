@@ -38,11 +38,11 @@ pub fn render_new_chat_page(
         palette.text_muted()
     };
 
-    let project_label = draft
-        .project_id
-        .and_then(|pid| fm.host_project_by_id(pid))
+    let selected_project = draft.project_id.and_then(|pid| fm.host_project_by_id(pid));
+    let project_label = selected_project
         .map(|p| p.name.clone())
         .unwrap_or_else(|| "选择项目".to_owned());
+    let selected_project_path = selected_project.map(|p| p.path.as_str());
     let profile_label = draft
         .profile_id
         .as_ref()
@@ -50,10 +50,8 @@ pub fn render_new_chat_page(
         .map(|p| p.name.clone())
         .unwrap_or_else(|| "自动模板".to_owned());
 
-    let host_label = match draft.host {
-        HostKind::ThisPc => "本机",
-        HostKind::Wsl => "WSL",
-    };
+    let host_label =
+        crate::composer_tray::format_host_tray_label(draft.host, selected_project_path);
     let host_brand = match draft.host {
         HostKind::ThisPc => arcpi_kit::OsBrandIcon::Windows,
         HostKind::Wsl => arcpi_kit::OsBrandIcon::Linux,
@@ -633,7 +631,7 @@ pub fn render_new_chat_page(
                                     div()
                                         .w_full()
                                         .px(px(S_12))
-                                        .py(px(S_8))
+                                        .py(px(6.0))
                                         .flex()
                                         .items_center()
                                         .gap(px(S_12))
