@@ -170,6 +170,19 @@ impl ArcPiShell {
                 &palette,
                 cx,
             ),
+            FmOverlay::ConfirmGitAction {
+                repo_path,
+                title,
+                detail,
+                confirm_label,
+                action,
+            } => self.render_confirm_git_action_modal(
+                repo_path.clone(),
+                (title, detail, confirm_label),
+                action.clone(),
+                &palette,
+                cx,
+            ),
             FmOverlay::ApprovalTextInput {
                 title,
                 secret,

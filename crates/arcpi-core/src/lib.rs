@@ -14,9 +14,14 @@ pub use models::{
     RemoteIdentityRecord, SessionRecord, SpaceRecord, ThemeMode, ToolCallRecord,
 };
 pub use services::git_service::{
-    checkout_or_create_branch, create_worktree, detect_git_repo, file_diff, list_worktrees,
-    parse_status_porcelain, parse_worktree_porcelain, remove_worktree, validate_branch_name,
-    GitBranchEntry, GitChangeEntry, GitRepoInfo, GitWorktreeInfo,
+    checkout_or_create_branch, commit_changes, commit_file_diff, commit_files, create_worktree,
+    detect_git_repo, detect_git_repo_fast, discard_path, file_diff, git_fetch, git_pull, git_push,
+    git_sync, init_repository, last_commit_message, list_branches, list_recent_commits,
+    list_worktrees, parse_commit_files, parse_numstat, parse_recent_commits, parse_stash_list,
+    parse_status_porcelain, parse_status_porcelain_v2, parse_worktree_porcelain, remove_worktree,
+    stage_all, stage_paths, stash_apply, stash_drop, stash_push, undo_last_commit, unstage_all,
+    unstage_paths, validate_branch_name, GitBranchEntry, GitChangeEntry, GitCommitFile,
+    GitCommitSummary, GitRepoInfo, GitStashEntry, GitWorktreeInfo, PorcelainV2Status,
 };
 pub use services::{AppCore, MAX_SPLIT_PANES};
 pub use state_machine::{next_session_status, SessionTransitionEvent};

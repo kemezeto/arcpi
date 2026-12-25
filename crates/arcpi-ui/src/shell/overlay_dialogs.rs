@@ -247,6 +247,86 @@ impl ArcPiShell {
             .into_any_element()
     }
 
+    pub(super) fn render_confirm_git_action_modal(
+        &self,
+        repo_path: String,
+        copy: (&str, &str, &str),
+        action: crate::fm_state::GitConfirmKind,
+        palette: &FmPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = copy.0.to_owned();
+        let detail = copy.1.to_owned();
+        let confirm_label = copy.2.to_owned();
+        dialog_surface(400.0, palette)
+            .p(px(S_20))
+            .gap(px(S_16))
+            .child(
+                div()
+                    .text_size(px(FS_15))
+                    .font_weight(FW_STRONG)
+                    .text_color(palette.text())
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(FS_13))
+                    .text_color(palette.text_muted())
+                    .child(detail),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(S_8))
+                    .child(
+                        button(
+                            "cga-cancel",
+                            "取消",
+                            None,
+                            ButtonVariant::Standard,
+                            ButtonSize::Regular,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.overlay = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        button(
+                            "cga-confirm",
+                            confirm_label,
+                            None,
+                            ButtonVariant::Primary,
+                            ButtonSize::Regular,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            match &action {
+                                crate::fm_state::GitConfirmKind::DiscardFile {
+                                    rel_path,
+                                    untracked,
+                                } => this.spawn_git_discard(
+                                    repo_path.clone(),
+                                    rel_path.clone(),
+                                    *untracked,
+                                    cx,
+                                ),
+                                crate::fm_state::GitConfirmKind::DiscardGroup { files } => this
+                                    .spawn_git_discard_many(repo_path.clone(), files.clone(), cx),
+                                crate::fm_state::GitConfirmKind::DropStash { stash_ref } => this
+                                    .spawn_git_stash_drop(repo_path.clone(), stash_ref.clone(), cx),
+                            }
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_approval_text_input_modal(
         &self,
         title: &str,

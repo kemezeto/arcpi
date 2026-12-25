@@ -1295,18 +1295,28 @@ fn git_info_applies_behind_and_working_tree_changes() {
     let mut thread = ChatThread::live_for("hi");
     let info = arcpi_core::GitRepoInfo {
         branch: "main".to_owned(),
+        upstream: Some("origin/main".to_owned()),
+        has_remote: true,
         ahead: 2,
         behind: 1,
+        last_commit_subject: Some("init".to_owned()),
         changes: vec![arcpi_core::GitChangeEntry {
             path: "src/main.rs".to_owned(),
             status_code: " M".to_owned(),
             status_label: "修改".to_owned(),
             staged: false,
+            additions: Some(3),
+            deletions: Some(1),
+            conflicted: false,
+            untracked: false,
+            short_code: 'M',
         }],
         branches: vec![arcpi_core::GitBranchEntry {
             name: "main".to_owned(),
             relative_time: "now".to_owned(),
         }],
+        recent_commits: Vec::new(),
+        stashes: Vec::new(),
     };
     thread.apply_git_info("E:\repo", Some(info));
     assert!(thread.git_probed);

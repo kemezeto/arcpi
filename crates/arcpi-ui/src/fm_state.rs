@@ -687,10 +687,15 @@ pub struct ChatThread {
     pub expanded_long_messages: HashSet<usize>,
     pub git_repo_path: Option<String>,
     pub git_branch: Option<String>,
+    pub git_upstream: Option<String>,
+    pub git_has_remote: bool,
     pub git_ahead: usize,
     pub git_behind: usize,
+    pub git_last_commit_subject: Option<String>,
     pub git_changes: Vec<arcpi_core::GitChangeEntry>,
     pub git_branches: Vec<(String, String)>,
+    pub git_recent_commits: Vec<arcpi_core::GitCommitSummary>,
+    pub git_stashes: Vec<arcpi_core::GitStashEntry>,
     pub git_probed: bool,
     pub git_search: TextFieldState,
     pub git_search_focused: bool,
@@ -1026,10 +1031,15 @@ impl ChatThread {
             expanded_long_messages: HashSet::new(),
             git_repo_path: None,
             git_branch: None,
+            git_upstream: None,
+            git_has_remote: false,
             git_ahead: 0,
             git_behind: 0,
+            git_last_commit_subject: None,
             git_changes: Vec::new(),
             git_branches: Vec::new(),
+            git_recent_commits: Vec::new(),
+            git_stashes: Vec::new(),
             git_probed: false,
             git_search: TextFieldState::new("查找或新建分支"),
             git_search_focused: false,
@@ -1087,10 +1097,15 @@ impl ChatThread {
             expanded_long_messages: HashSet::new(),
             git_repo_path: None,
             git_branch: None,
+            git_upstream: None,
+            git_has_remote: false,
             git_ahead: 0,
             git_behind: 0,
+            git_last_commit_subject: None,
             git_changes: Vec::new(),
             git_branches: Vec::new(),
+            git_recent_commits: Vec::new(),
+            git_stashes: Vec::new(),
             git_probed: false,
             git_search: TextFieldState::new("查找或新建分支"),
             git_search_focused: false,
@@ -1176,6 +1191,42 @@ impl ChatThread {
         }
     }
 
+    /// 快速刷新 Git 状态：更新分支/上游/ab/变更，同一仓库保留已懒加载的分支列表与提交历史。
+    pub fn apply_git_fast_info(&mut self, dir: &str, info: Option<arcpi_core::GitRepoInfo>) {
+        self.git_probed = true;
+        match info {
+            Some(repo) => {
+                let same_repo = self.git_repo_path.as_deref() == Some(dir);
+                self.git_repo_path = Some(dir.to_owned());
+                self.git_branch = Some(repo.branch);
+                self.git_upstream = repo.upstream;
+                self.git_has_remote = repo.has_remote;
+                self.git_ahead = repo.ahead;
+                self.git_behind = repo.behind;
+                self.git_changes = repo.changes;
+                if !same_repo {
+                    self.git_branches.clear();
+                    self.git_recent_commits.clear();
+                    self.git_stashes.clear();
+                    self.git_last_commit_subject = None;
+                }
+            }
+            None => {
+                self.git_repo_path = None;
+                self.git_branch = None;
+                self.git_upstream = None;
+                self.git_has_remote = false;
+                self.git_ahead = 0;
+                self.git_behind = 0;
+                self.git_last_commit_subject = None;
+                self.git_changes.clear();
+                self.git_branches.clear();
+                self.git_recent_commits.clear();
+                self.git_stashes.clear();
+            }
+        }
+    }
+
     /// 从真实本地 Git 仓库探测结果刷新分支信息（非 Git 目录自动隐藏按钮）。
     pub fn apply_git_info(&mut self, dir: &str, info: Option<arcpi_core::GitRepoInfo>) {
         self.git_probed = true;
@@ -1183,22 +1234,32 @@ impl ChatThread {
             Some(repo) => {
                 self.git_repo_path = Some(dir.to_owned());
                 self.git_branch = Some(repo.branch);
+                self.git_upstream = repo.upstream;
+                self.git_has_remote = repo.has_remote;
                 self.git_ahead = repo.ahead;
                 self.git_behind = repo.behind;
+                self.git_last_commit_subject = repo.last_commit_subject;
                 self.git_changes = repo.changes;
                 self.git_branches = repo
                     .branches
                     .into_iter()
                     .map(|b| (b.name, b.relative_time))
                     .collect();
+                self.git_recent_commits = repo.recent_commits;
+                self.git_stashes = repo.stashes;
             }
             None => {
                 self.git_repo_path = None;
                 self.git_branch = None;
+                self.git_upstream = None;
+                self.git_has_remote = false;
                 self.git_ahead = 0;
                 self.git_behind = 0;
+                self.git_last_commit_subject = None;
                 self.git_changes.clear();
                 self.git_branches.clear();
+                self.git_recent_commits.clear();
+                self.git_stashes.clear();
             }
         }
     }
@@ -1861,6 +1922,13 @@ pub enum FmOverlay {
         session_id: u64,
         action: SessionConfirmAction,
     },
+    ConfirmGitAction {
+        repo_path: String,
+        title: String,
+        detail: String,
+        confirm_label: String,
+        action: GitConfirmKind,
+    },
     ProfileEditorModal(Box<ProfileEditorState>),
     AgentInstallModal(AgentInstallModalState),
     PathMentionMenu {
@@ -1929,6 +1997,13 @@ pub struct AgentInstallModalState {
 pub enum SessionConfirmAction {
     Archive,
     Delete,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitConfirmKind {
+    DiscardFile { rel_path: String, untracked: bool },
+    DiscardGroup { files: Vec<(String, bool)> },
+    DropStash { stash_ref: String },
 }
 
 /// 仿文件管理器 Mock 状态机（独立于 arcpi-core，方便后期替换为 Agent 会话数据源）。

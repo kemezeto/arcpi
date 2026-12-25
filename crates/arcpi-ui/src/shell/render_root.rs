@@ -403,6 +403,7 @@ impl Render for ArcPiShell {
                                 | FmOverlay::RenameSessionModal { .. }
                                 | FmOverlay::NewFolderModal { .. }
                                 | FmOverlay::ConfirmSessionAction { .. }
+                                | FmOverlay::ConfirmGitAction { .. }
                                 | FmOverlay::ProfileEditorModal(_)
                         )
                     );
@@ -430,6 +431,7 @@ impl Render for ArcPiShell {
                                 tab.list_focused = false;
                                 tab.term_search_focused = false;
                                 tab.git_search_focused = false;
+                                tab.git_commit_focused = false;
                                 tab.web_focused = false;
                             }
                             for thread in this.fm.chat_threads.values_mut() {
@@ -626,6 +628,7 @@ impl Render for ArcPiShell {
                                             crate::git_panel_ext::GitPanelView {
                                                 diff_view: self.git_diff_view.as_ref(),
                                                 worktrees: &self.git_worktrees,
+                                                commit_files: &self.git_commit_files_cache,
                                             },
                                             window,
                                             &palette,
@@ -688,6 +691,7 @@ impl Render for ArcPiShell {
                                                     crate::git_panel_ext::GitPanelView {
                                                         diff_view: self.git_diff_view.as_ref(),
                                                         worktrees: &self.git_worktrees,
+                                                        commit_files: &self.git_commit_files_cache,
                                                     },
                                                     window,
                                                     &palette,
@@ -756,6 +760,7 @@ impl Render for ArcPiShell {
                                                     crate::git_panel_ext::GitPanelView {
                                                         diff_view: self.git_diff_view.as_ref(),
                                                         worktrees: &self.git_worktrees,
+                                                        commit_files: &self.git_commit_files_cache,
                                                     },
                                                     window,
                                                     &palette,

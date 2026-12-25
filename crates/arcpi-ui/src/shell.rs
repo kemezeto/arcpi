@@ -333,6 +333,7 @@ pub struct ArcPiShell {
     pub(crate) decision_selections: HashMap<String, HashMap<usize, usize>>,
     pub(crate) git_diff_view: Option<(String, String)>,
     pub(crate) git_worktrees: HashMap<String, Vec<arcpi_core::GitWorktreeInfo>>,
+    pub(crate) git_commit_files_cache: HashMap<String, Vec<arcpi_core::GitCommitFile>>,
     last_persisted_snapshot: String,
     mention_req_seq: u64,
     silent_probe_ids: HashSet<ProfileId>,
@@ -439,6 +440,7 @@ impl ArcPiShell {
             decision_selections: HashMap::new(),
             git_diff_view: None,
             git_worktrees: HashMap::new(),
+            git_commit_files_cache: HashMap::new(),
             last_persisted_snapshot,
             mention_req_seq: 0,
             silent_probe_ids: HashSet::new(),
@@ -1456,6 +1458,9 @@ impl ArcPiShell {
                 if tab.git_search_focused {
                     return Some(&tab.git_search);
                 }
+                if tab.git_commit_focused {
+                    return Some(&tab.git_commit_input);
+                }
             }
         }
         if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Web {
@@ -1587,17 +1592,25 @@ impl ArcPiShell {
                 .map(|tab| &mut tab.file_search);
         }
         if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Git {
-            let focused = self
+            let (search_focused, commit_focused) = self
                 .fm
                 .right_panel
                 .active_tab()
-                .is_some_and(|tab| tab.git_search_focused);
-            if focused {
+                .map(|tab| (tab.git_search_focused, tab.git_commit_focused))
+                .unwrap_or((false, false));
+            if search_focused {
                 return self
                     .fm
                     .right_panel
                     .active_tab_mut()
                     .map(|tab| &mut tab.git_search);
+            }
+            if commit_focused {
+                return self
+                    .fm
+                    .right_panel
+                    .active_tab_mut()
+                    .map(|tab| &mut tab.git_commit_input);
             }
         }
         if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Web {

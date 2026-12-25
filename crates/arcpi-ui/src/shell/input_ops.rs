@@ -1469,9 +1469,36 @@ impl ArcPiShell {
                 .fm
                 .right_panel
                 .active_tab()
-                .is_some_and(|tab| tab.git_search_focused)
+                .is_some_and(|tab| tab.git_search_focused || tab.git_commit_focused)
         {
-            if key == "escape" {
+            let commit_focused = self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.git_commit_focused);
+            if commit_focused {
+                if key == "escape" {
+                    if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                        tab.git_commit_focused = false;
+                    }
+                } else if key == "enter" && ctrl {
+                    self.spawn_git_commit(false, cx);
+                } else if key == "enter" {
+                    if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                        tab.git_commit_input.insert_newline();
+                    }
+                } else if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                    Self::handle_text_key(
+                        &mut tab.git_commit_input,
+                        key,
+                        shift,
+                        ctrl,
+                        alt,
+                        window,
+                        cx,
+                    );
+                }
+            } else if key == "escape" {
                 if let Some(tab) = self.fm.right_panel.active_tab_mut() {
                     tab.git_search_focused = false;
                     tab.git_search.clear();
