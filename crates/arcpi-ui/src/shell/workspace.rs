@@ -151,6 +151,7 @@ impl ArcPiShell {
                             nav_open_t: open_t,
                             outline_glide: (0.0, 0.0, 0.0),
                             rail_compact: true,
+                            fixed_content_w: None,
                             changes,
                             traces,
                             find: &self.session_find,

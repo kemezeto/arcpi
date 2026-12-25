@@ -433,14 +433,15 @@ pub fn get_or_build_flat_cache(
         collapsed_dirs,
     );
     {
-        let borrowed = slot.borrow();
-        if let Some(cache) = borrowed.as_ref() {
-            if cache.key == key {
-                return (
-                    Rc::clone(&cache.rows),
-                    cache.staged_count,
-                    cache.total_count,
-                );
+        if let Ok(borrowed) = slot.try_borrow() {
+            if let Some(cache) = borrowed.as_ref() {
+                if cache.key == key {
+                    return (
+                        Rc::clone(&cache.rows),
+                        cache.staged_count,
+                        cache.total_count,
+                    );
+                }
             }
         }
     }
@@ -450,7 +451,9 @@ pub fn get_or_build_flat_cache(
         built.staged_count,
         built.total_count,
     );
-    *slot.borrow_mut() = Some(built);
+    if let Ok(mut guard) = slot.try_borrow_mut() {
+        *guard = Some(built);
+    }
     out
 }
 

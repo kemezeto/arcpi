@@ -54,6 +54,21 @@ impl FmState {
         }
     }
 
+    /// 展开右侧拓展面板：保留已有标签与当前激活页；若无任何标签则自动创建启动页（新建面板）。
+    pub fn open_right_panel(&mut self) {
+        self.right_panel.open = true;
+        self.right_panel.ensure_non_empty();
+        if self.right_panel.active_mode() == RightPanelMode::Files
+            && self
+                .right_panel
+                .active_tab()
+                .is_some_and(|t| t.browse_path.is_none())
+        {
+            let root = self.active_project_path();
+            self.refresh_right_panel_files(root);
+        }
+    }
+
     /// 面板顶栏 `+` 按钮：复用已有空启动页标签，否则新建一个启动页标签并激活。
     pub fn open_right_panel_launcher(&mut self) {
         self.right_panel.open = true;

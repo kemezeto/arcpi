@@ -34,6 +34,7 @@ pub struct ChatAnimFrame<'a> {
     pub nav_open_t: f32,
     pub outline_glide: (f32, f32, f32),
     pub rail_compact: bool,
+    pub fixed_content_w: Option<f32>,
     pub changes: &'a [(usize, ChangeAnimState)],
     pub traces: &'a [(u64, TraceAnimState)],
     pub find: &'a crate::session_find::SessionFindState,
@@ -244,6 +245,7 @@ pub fn render_active_chat_page(
     let _ = nav_item_count;
     let outline_glide = anim.outline_glide;
     let rail_compact = anim.rail_compact;
+    let fixed_content_w = anim.fixed_content_w;
 
     div()
         .relative()
@@ -270,7 +272,8 @@ pub fn render_active_chat_page(
                 })
                 .flex_1()
                 .min_h_0()
-                .w_full()
+                .when_some(fixed_content_w, |el, w| el.w(px(w)))
+                .when(fixed_content_w.is_none(), |el| el.w_full())
                 .overflow_y_scroll()
                 .pl(px(40.0))
                 .pr(px(S_24))
@@ -580,10 +583,12 @@ pub fn render_active_chat_page(
                                 .child(
                                     canvas(
                                         move |bounds, _w, _cx| {
-                                            probe.borrow_mut().insert(
-                                                measured_idx,
-                                                f32::from(bounds.size.height) + S_20,
-                                            );
+                                            if let Ok(mut map) = probe.try_borrow_mut() {
+                                                map.insert(
+                                                    measured_idx,
+                                                    f32::from(bounds.size.height) + S_20,
+                                                );
+                                            }
                                         },
                                         |_bounds, (), _w, _cx| {},
                                     )
@@ -1791,6 +1796,28 @@ pub fn render_active_chat_page(
         }))
 }
 
+/// 右侧面板弹簧动画期间锁定主对话区内容目标宽度，避免逐帧折行抖动；
+/// 静止或手动拖拽分隔线时返回 `None` 保持自适应。
+pub(crate) fn resolve_chat_fixed_content_width(
+    container_w: f32,
+    right_panel_open: bool,
+    right_panel_target: f32,
+    splitter_w: f32,
+    min_main_w: f32,
+    is_dragging_rp: bool,
+    is_animating_rp: bool,
+) -> Option<f32> {
+    if is_dragging_rp || !is_animating_rp {
+        return None;
+    }
+    let target_w = if right_panel_open {
+        (container_w - right_panel_target - splitter_w).max(min_main_w)
+    } else {
+        container_w.max(min_main_w)
+    };
+    Some(target_w)
+}
+
 /// 内容超出视口且距底部超过 16px 时显示回底箭头（复刻 Kettu `MessageScrollerButton` 可见性条件）。
 pub(crate) fn should_show_scroll_bottom(offset_y: f32, max_offset_y: f32) -> bool {
     let max_y = max_offset_y.max(0.0);
@@ -1821,5 +1848,34 @@ mod tests {
         assert!(joined.chars().count() <= 15);
         assert!(joined.ends_with('…'));
         assert!(clipped.iter().all(|(_, text)| text.is_char_boundary(0)));
+    }
+
+    #[test]
+    fn fixed_content_width_locks_to_target_only_during_right_panel_animation() {
+        // 静止时保持自适应
+        assert_eq!(
+            resolve_chat_fixed_content_width(1000.0, true, 344.0, 8.0, 360.0, false, false),
+            None
+        );
+        // 拖拽分隔线时保持自适应
+        assert_eq!(
+            resolve_chat_fixed_content_width(1000.0, true, 344.0, 8.0, 360.0, true, true),
+            None
+        );
+        // 展开动画期间锁定为目标宽度
+        assert_eq!(
+            resolve_chat_fixed_content_width(1000.0, true, 344.0, 8.0, 360.0, false, true),
+            Some(648.0)
+        );
+        // 收起动画期间锁定为完整容器宽度
+        assert_eq!(
+            resolve_chat_fixed_content_width(1000.0, false, 0.0, 8.0, 360.0, false, true),
+            Some(1000.0)
+        );
+        // 窄视口下受最小主区宽度保护
+        assert_eq!(
+            resolve_chat_fixed_content_width(500.0, true, 344.0, 8.0, 360.0, false, true),
+            Some(360.0)
+        );
     }
 }

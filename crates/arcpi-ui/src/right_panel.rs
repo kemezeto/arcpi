@@ -106,8 +106,7 @@ pub fn render_chat_corner_actions(
                     palette,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.fm.toggle_right_panel_mode(RightPanelMode::Launcher);
-                    cx.notify();
+                    this.open_right_panel_preserving_tab(cx);
                 })),
             )
         })
@@ -274,6 +273,25 @@ impl ArcPiShell {
         .left_0()
         .size_full()
         .into_any_element()
+    }
+
+    /// 展开右侧面板并恢复收起前的激活标签（补齐 Git 探测、终端重启与焦点同步）。
+    pub(crate) fn open_right_panel_preserving_tab(&mut self, cx: &mut Context<Self>) {
+        self.fm.open_right_panel();
+        match self.fm.right_panel.active_mode() {
+            RightPanelMode::Git => {
+                self.spawn_git_probe_if_needed(cx);
+            }
+            RightPanelMode::Terminal => {
+                if let Some(tab_id) = self.fm.right_panel.active_tab().map(|tab| tab.id) {
+                    self.ensure_right_terminal_started(tab_id, cx);
+                }
+            }
+            _ => {}
+        }
+        self.fm.right_terminal_focused = self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Terminal;
+        cx.notify();
     }
 
     /// 从启动页或新建标签菜单打开指定右侧模式（统一收口焦点与异步探测）。

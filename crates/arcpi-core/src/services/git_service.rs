@@ -581,8 +581,8 @@ pub fn parse_status_porcelain_v2(output: &str, limit: usize) -> Option<Porcelain
         Some("(detached)") => {
             let short = oid
                 .as_deref()
-                .map(|s| &s[..s.len().min(7)])
-                .unwrap_or("HEAD");
+                .map(|s| s.chars().take(7).collect::<String>())
+                .unwrap_or_else(|| "HEAD".to_owned());
             format!("({short})")
         }
         Some(name) => name.to_owned(),
@@ -1659,5 +1659,13 @@ u UU N... 100644 100644 100644 100644 aa bb cc src/conflict.rs
             .any(|c| c.path == "b.txt" && c.staged));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_porcelain_v2_detached_non_ascii_oid_does_not_panic() {
+        let raw = "# branch.oid 中文哈希测试值\n# branch.head (detached)\n";
+        let parsed = parse_status_porcelain_v2(raw, 50);
+        assert!(parsed.is_some());
+        assert_eq!(parsed.unwrap().branch, "(中文哈希测试值)");
     }
 }

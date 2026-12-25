@@ -479,7 +479,7 @@ impl FmState {
     }
 
     pub fn open_new_chat_tab(&mut self, project_id: Option<u64>) {
-        let old_key = self.active_tab().chat_key().to_owned();
+        let old_key = (!self.tabs.is_empty()).then(|| self.active_tab().chat_key().to_owned());
         match project_id {
             Some(pid) => {
                 if let Some(proj) = self.host_project_by_id(pid).cloned() {
@@ -496,7 +496,7 @@ impl FmState {
         self.next_id += 1;
         self.tabs.push(PaneTab::new_chat(id));
         self.active_tab_idx = self.tabs.len() - 1;
-        self.switch_chat_draft(Some(&old_key), self.active_tab_idx);
+        self.switch_chat_draft(old_key.as_deref(), self.active_tab_idx);
         self.last_chat_tab_id = Some(id);
         self.clear_split();
         self.focused_secondary = false;
@@ -531,8 +531,10 @@ impl FmState {
         self.new_chat.focused = false;
         self.chat_reply_focused = true;
 
-        let active_idx = self.active_tab_idx.min(self.tabs.len() - 1);
-        if self.tabs[active_idx].kind == TabKind::NewChat {
+        if let Some(active_idx) = (!self.tabs.is_empty())
+            .then(|| self.active_tab_idx.min(self.tabs.len() - 1))
+            .filter(|&idx| self.tabs[idx].kind == TabKind::NewChat)
+        {
             let tab_id = self.tabs[active_idx].id;
             self.tabs[active_idx] = PaneTab::new_session(tab_id, &proj_name, &title, &agent);
         } else {
@@ -586,8 +588,10 @@ impl FmState {
         self.new_chat.focused = false;
         self.chat_reply_focused = true;
 
-        let active_idx = self.active_tab_idx.min(self.tabs.len() - 1);
-        if self.tabs[active_idx].kind == TabKind::NewChat {
+        if let Some(active_idx) = (!self.tabs.is_empty())
+            .then(|| self.active_tab_idx.min(self.tabs.len() - 1))
+            .filter(|&idx| self.tabs[idx].kind == TabKind::NewChat)
+        {
             let tab_id = self.tabs[active_idx].id;
             self.tabs[active_idx] = PaneTab::new_session(tab_id, &proj.name, &title, agent)
                 .with_thread_key(tab_key.clone());

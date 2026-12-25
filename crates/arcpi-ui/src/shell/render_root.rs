@@ -84,6 +84,15 @@ impl Render for ArcPiShell {
         } else {
             None
         };
+        let chat_fixed_inner_w = crate::active_chat_page::resolve_chat_fixed_content_width(
+            container_w,
+            self.fm.right_panel.open,
+            right_panel_target,
+            SPLITTER_W,
+            MAIN_MIN_WIDTH,
+            is_dragging_rp,
+            self.right_panel_spring.is_animating(),
+        );
         let splitter_w = if self.fm.right_panel.open {
             SPLITTER_W
         } else {
@@ -233,10 +242,14 @@ impl Render for ArcPiShell {
                             - 8.0 * (drag.start_ratios.len().saturating_sub(1)) as f32)
                             .max(100.0);
                         let total_pair = drag.start_ratios[idx] + drag.start_ratios[idx + 1];
-                        let min_ratio = (120.0 / avail).min(total_pair * 0.45);
+                        if !total_pair.is_finite() || total_pair <= 0.01 {
+                            return;
+                        }
+                        let min_ratio = (120.0 / avail).min(total_pair * 0.45).max(0.0);
+                        let max_ratio = (total_pair - min_ratio).max(min_ratio);
                         let delta = f32::from(ev.position.x) - drag.start_x;
-                        let left = (drag.start_ratios[idx] + delta / avail)
-                            .clamp(min_ratio, total_pair - min_ratio);
+                        let left =
+                            (drag.start_ratios[idx] + delta / avail).clamp(min_ratio, max_ratio);
                         this.fm.pane_ratios[idx] = left;
                         this.fm.pane_ratios[idx + 1] = total_pair - left;
                         cx.notify();
@@ -740,6 +753,7 @@ impl Render for ArcPiShell {
                                                         window.viewport_size().width,
                                                     ) < 980.0
                                                         || show_right_panel,
+                                                    fixed_content_w: chat_fixed_inner_w,
                                                     changes: &changes_anim,
                                                     traces: &trace_anim,
                                                     find: &self.session_find,

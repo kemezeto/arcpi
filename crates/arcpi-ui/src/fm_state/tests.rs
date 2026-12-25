@@ -637,6 +637,61 @@ fn active_chat_trace_toggle_and_reply_append_work() {
 }
 
 #[test]
+fn open_right_panel_preserves_existing_tabs_and_falls_back_to_launcher() {
+    let mut state = FmState::new();
+    // 1. 首次打开：默认仅有 Launcher（新建面板）
+    state.open_right_panel();
+    assert!(state.right_panel.open);
+    assert_eq!(state.right_panel.tabs.len(), 1);
+    assert_eq!(state.right_panel.active_mode(), RightPanelMode::Launcher);
+
+    // 2. 切到 Git 后收起再展开：恢复 Git，不新增新建面板标签
+    state.set_right_panel_mode(RightPanelMode::Git);
+    assert_eq!(state.right_panel.tabs.len(), 1);
+    assert_eq!(state.right_panel.active_mode(), RightPanelMode::Git);
+    state.close_right_panel();
+    assert!(!state.right_panel.open);
+    state.open_right_panel();
+    assert!(state.right_panel.open);
+    assert_eq!(state.right_panel.tabs.len(), 1);
+    assert_eq!(state.right_panel.active_mode(), RightPanelMode::Git);
+
+    // 3. 多标签收起再展开：保留原 active_tab_idx 与标签列表
+    state.open_right_panel_launcher();
+    state.set_right_panel_mode(RightPanelMode::Files);
+    assert_eq!(state.right_panel.tabs.len(), 2);
+    state.select_right_panel_tab(0);
+    assert_eq!(state.right_panel.active_tab_idx, 0);
+    state.close_right_panel();
+    state.open_right_panel();
+    assert!(state.right_panel.open);
+    assert_eq!(state.right_panel.tabs.len(), 2);
+    assert_eq!(state.right_panel.active_tab_idx, 0);
+    assert_eq!(state.right_panel.active_mode(), RightPanelMode::Git);
+
+    // 4. 关闭全部标签后再展开：自动回退创建 Launcher（新建面板）
+    while !state.right_panel.tabs.is_empty() {
+        state.close_right_panel_tab(0);
+    }
+    assert!(!state.right_panel.open);
+    assert!(state.right_panel.tabs.is_empty());
+    state.open_right_panel();
+    assert!(state.right_panel.open);
+    assert_eq!(state.right_panel.tabs.len(), 1);
+    assert_eq!(state.right_panel.active_mode(), RightPanelMode::Launcher);
+}
+
+#[test]
+fn open_new_chat_tab_recovers_when_tabs_empty() {
+    let mut state = FmState::new();
+    state.tabs.clear();
+    state.open_new_chat_tab(None);
+    assert_eq!(state.tabs.len(), 1);
+    assert_eq!(state.active_tab_idx, 0);
+    assert_eq!(state.active_tab().kind, TabKind::NewChat);
+}
+
+#[test]
 fn session_config_event_updates_model_catalog_permission_and_fast_state() {
     let mut state = FmState::new();
     let key = "cfg-test";
