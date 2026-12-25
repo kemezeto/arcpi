@@ -113,7 +113,7 @@ fn git_path_arg(repo_dir: &Path, target: &Path) -> String {
     raw
 }
 
-fn git_command(dir: &Path) -> Command {
+fn git_command_inner(dir: &Path, readonly: bool) -> Command {
     let mut cmd = if let Some((distro, posix_cwd)) = wsl_target_for_dir(dir) {
         let mut cmd = Command::new(resolve_wsl_executable());
         cmd.args([
@@ -125,9 +125,15 @@ fn git_command(dir: &Path) -> Command {
             "git",
         ])
         .env("WSL_UTF8", "1");
+        if readonly {
+            cmd.arg("--no-optional-locks");
+        }
         cmd
     } else {
         let mut cmd = Command::new("git");
+        if readonly {
+            cmd.arg("--no-optional-locks");
+        }
         cmd.arg("-C").arg(dir);
         cmd
     };
@@ -137,6 +143,15 @@ fn git_command(dir: &Path) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+fn git_command(dir: &Path) -> Command {
+    git_command_inner(dir, false)
+}
+
+/// 只读 Git 查询命令：附加 `--no-optional-locks` 避免与后台 Agent 的 git 进程争抢 index.lock。
+fn git_readonly_command(dir: &Path) -> Command {
+    git_command_inner(dir, true)
 }
 
 fn validate_rel_path(raw: &str) -> AppResult<&str> {
@@ -186,14 +201,22 @@ fn ensure_git_dir(dir: &Path) -> AppResult<()> {
     Ok(())
 }
 
-fn run_git_checked(dir: &Path, args: &[&str], fallback_err: &str) -> AppResult<String> {
+fn run_git_checked_inner(
+    dir: &Path,
+    args: &[&str],
+    fallback_err: &str,
+    readonly: bool,
+) -> AppResult<String> {
     ensure_git_dir(dir)?;
-    let out = git_command(dir).args(args).output().map_err(|e| {
-        AppError::new(
-            AppErrorCode::AdapterSpawnFailed,
-            format!("执行 git 失败：{e}"),
-        )
-    })?;
+    let out = git_command_inner(dir, readonly)
+        .args(args)
+        .output()
+        .map_err(|e| {
+            AppError::new(
+                AppErrorCode::AdapterSpawnFailed,
+                format!("执行 git 失败：{e}"),
+            )
+        })?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -207,6 +230,14 @@ fn run_git_checked(dir: &Path, args: &[&str], fallback_err: &str) -> AppResult<S
         return Err(AppError::new(AppErrorCode::AdapterProtocolError, msg));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn run_git_checked(dir: &Path, args: &[&str], fallback_err: &str) -> AppResult<String> {
+    run_git_checked_inner(dir, args, fallback_err, false)
+}
+
+fn run_git_readonly_checked(dir: &Path, args: &[&str], fallback_err: &str) -> AppResult<String> {
+    run_git_checked_inner(dir, args, fallback_err, true)
 }
 
 /// 严格校验 Git 分支名，防止参数注入（禁止前导 `-`、空白、`..` 与特殊 ref 字符）。
@@ -569,7 +600,7 @@ pub fn parse_status_porcelain_v2(output: &str, limit: usize) -> Option<Porcelain
 
 /// 按需读取最近分支列表（供分支切换菜单懒加载）。
 pub fn list_branches(dir: &Path) -> AppResult<Vec<GitBranchEntry>> {
-    let out = run_git_checked(
+    let out = run_git_readonly_checked(
         dir,
         &[
             "for-each-ref",
@@ -603,7 +634,7 @@ pub fn list_recent_commits(
     limit: usize,
 ) -> AppResult<Vec<GitCommitSummary>> {
     let lim = limit.clamp(1, 100).to_string();
-    let out = run_git_checked(
+    let out = run_git_readonly_checked(
         dir,
         &["log", "-n", &lim, "--format=%H%x1f%h%x1f%s%x1f%cr%x1f%an"],
         "读取提交历史失败",
@@ -612,7 +643,7 @@ pub fn list_recent_commits(
 }
 
 fn read_numstat(dir: &Path, cached: bool) -> HashMap<String, (usize, usize)> {
-    let mut cmd = git_command(dir);
+    let mut cmd = git_readonly_command(dir);
     cmd.arg("diff");
     if cached {
         cmd.arg("--cached");
@@ -654,7 +685,7 @@ pub fn detect_git_repo_fast(dir: &Path) -> Option<GitRepoInfo> {
     if wsl_target_for_dir(dir).is_none() && !has_dot_git_upwards(dir, 6) {
         return None;
     }
-    let out = git_command(dir)
+    let out = git_readonly_command(dir)
         .args([
             "status",
             "--porcelain=v2",
@@ -676,7 +707,7 @@ pub fn detect_git_repo_fast(dir: &Path) -> Option<GitRepoInfo> {
         let st = need_staged.then(|| s.spawn(|| read_numstat(dir, true)));
         let r = need_remote.then(|| {
             s.spawn(|| {
-                git_command(dir)
+                git_readonly_command(dir)
                     .arg("remote")
                     .output()
                     .ok()
@@ -863,7 +894,7 @@ pub fn file_diff(dir: &Path, rel_path: &str, staged: bool) -> AppResult<String> 
             "无效的文件路径".to_owned(),
         ));
     }
-    let mut cmd = git_command(dir);
+    let mut cmd = git_readonly_command(dir);
     cmd.arg("diff");
     if staged {
         cmd.arg("--cached");
@@ -1149,7 +1180,7 @@ pub fn discard_path(dir: &Path, rel_path: &str, untracked: bool) -> AppResult<()
 
 /// 读取最近一次提交的完整说明（用于 Amend 回填）。
 pub fn last_commit_message(dir: &Path) -> AppResult<String> {
-    let out = run_git_checked(dir, &["log", "-1", "--format=%B"], "读取上次提交信息失败")?;
+    let out = run_git_readonly_checked(dir, &["log", "-1", "--format=%B"], "读取上次提交信息失败")?;
     Ok(out.trim_end().to_owned())
 }
 
@@ -1260,12 +1291,12 @@ pub fn init_repository(dir: &Path) -> AppResult<()> {
 /// 读取指定提交变更的文件列表与增删行数。
 pub fn commit_files(dir: &Path, raw_oid: &str) -> AppResult<Vec<GitCommitFile>> {
     let oid = validate_commit_oid(raw_oid)?;
-    let name_status = run_git_checked(
+    let name_status = run_git_readonly_checked(
         dir,
         &["show", "--pretty=format:", "--name-status", oid],
         "读取提交文件列表失败",
     )?;
-    let numstat = run_git_checked(
+    let numstat = run_git_readonly_checked(
         dir,
         &["show", "--pretty=format:", "--numstat", oid],
         "读取提交增删行数失败",
@@ -1277,7 +1308,7 @@ pub fn commit_files(dir: &Path, raw_oid: &str) -> AppResult<Vec<GitCommitFile>> 
 pub fn commit_file_diff(dir: &Path, raw_oid: &str, raw_path: &str) -> AppResult<String> {
     let oid = validate_commit_oid(raw_oid)?;
     let clean = validate_rel_path(raw_path)?;
-    run_git_checked(
+    run_git_readonly_checked(
         dir,
         &["show", "--pretty=format:", oid, "--", clean],
         "读取提交差异失败",

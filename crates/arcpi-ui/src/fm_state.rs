@@ -697,6 +697,7 @@ pub struct ChatThread {
     pub git_recent_commits: Vec<arcpi_core::GitCommitSummary>,
     pub git_stashes: Vec<arcpi_core::GitStashEntry>,
     pub git_probed: bool,
+    pub git_revision: u64,
     pub git_search: TextFieldState,
     pub git_search_focused: bool,
     pub context_detail_open: bool,
@@ -1041,6 +1042,7 @@ impl ChatThread {
             git_recent_commits: Vec::new(),
             git_stashes: Vec::new(),
             git_probed: false,
+            git_revision: 0,
             git_search: TextFieldState::new("查找或新建分支"),
             git_search_focused: false,
             context_detail_open: false,
@@ -1107,6 +1109,7 @@ impl ChatThread {
             git_recent_commits: Vec::new(),
             git_stashes: Vec::new(),
             git_probed: false,
+            git_revision: 0,
             git_search: TextFieldState::new("查找或新建分支"),
             git_search_focused: false,
             context_detail_open: false,
@@ -1194,6 +1197,7 @@ impl ChatThread {
     /// 快速刷新 Git 状态：更新分支/上游/ab/变更，同一仓库保留已懒加载的分支列表与提交历史。
     pub fn apply_git_fast_info(&mut self, dir: &str, info: Option<arcpi_core::GitRepoInfo>) {
         self.git_probed = true;
+        self.git_revision = self.git_revision.wrapping_add(1);
         match info {
             Some(repo) => {
                 let same_repo = self.git_repo_path.as_deref() == Some(dir);
@@ -1230,6 +1234,7 @@ impl ChatThread {
     /// 从真实本地 Git 仓库探测结果刷新分支信息（非 Git 目录自动隐藏按钮）。
     pub fn apply_git_info(&mut self, dir: &str, info: Option<arcpi_core::GitRepoInfo>) {
         self.git_probed = true;
+        self.git_revision = self.git_revision.wrapping_add(1);
         match info {
             Some(repo) => {
                 self.git_repo_path = Some(dir.to_owned());

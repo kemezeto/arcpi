@@ -70,9 +70,14 @@ impl ArcPiShell {
     }
 
     pub(crate) fn spawn_git_probe_if_needed(&mut self, cx: &mut Context<Self>) {
+        if self.git_probe_in_flight {
+            self.git_probe_pending = true;
+            return;
+        }
         let Some((thread_key, dir_str)) = self.fm.pending_git_probe_for_active() else {
             return;
         };
+        self.git_probe_in_flight = true;
         if let Some(t) = self.fm.chat_threads.get_mut(&thread_key) {
             // 先标记已发起探测，避免连续点击或渲染重复触发
             t.git_probed = true;
@@ -87,10 +92,15 @@ impl ArcPiShell {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.git_probe_in_flight = false;
                 if let Some(t) = this.fm.chat_threads.get_mut(&thread_key) {
                     t.apply_git_fast_info(&dir_str, info);
                 }
                 this.spawn_git_refresh_history_if_open(cx);
+                if this.git_probe_pending {
+                    this.git_probe_pending = false;
+                    this.spawn_git_probe_if_needed(cx);
+                }
                 cx.notify();
             });
         })
@@ -148,12 +158,15 @@ impl ArcPiShell {
         cx.spawn(async move |this, cx| {
             let diff = cx
                 .background_executor()
-                .spawn(async move { arcpi_core::file_diff(&repo_dir, &rel_path, staged) })
+                .spawn(async move {
+                    arcpi_core::file_diff(&repo_dir, &rel_path, staged)
+                        .map(|text| crate::git_panel_tree::GitDiffDoc::parse(file_for_ui, &text))
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match diff {
-                    Ok(text) => {
-                        this.git_diff_view = Some((file_for_ui, text));
+                    Ok(doc) => {
+                        this.git_diff_view = Some(doc);
                     }
                     Err(err) => {
                         this.fm.toast = Some(ToastNotice {
@@ -605,12 +618,13 @@ impl ArcPiShell {
                 .background_executor()
                 .spawn(async move {
                     arcpi_core::commit_file_diff(std::path::Path::new(&repo_path), &oid, &rel_path)
+                        .map(|diff| crate::git_panel_tree::GitDiffDoc::parse(label, &diff))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match res {
-                    Ok(diff) => {
-                        this.git_diff_view = Some((label, diff));
+                    Ok(doc) => {
+                        this.git_diff_view = Some(doc);
                     }
                     Err(err) => {
                         this.fm.toast = Some(ToastNotice {

@@ -288,6 +288,7 @@ pub fn restore_thread_from_core(
         git_recent_commits: Vec::new(),
         git_stashes: Vec::new(),
         git_probed: false,
+        git_revision: 0,
         git_search: TextFieldState::new("查找或新建分支"),
         git_search_focused: false,
         context_detail_open: false,

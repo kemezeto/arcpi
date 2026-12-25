@@ -383,6 +383,7 @@ impl ArcPiShell {
                         diff_view: self.git_diff_view.as_ref(),
                         worktrees: &self.git_worktrees,
                         commit_files: &self.git_commit_files_cache,
+                        flat_cache: &self.git_flat_cache,
                     },
                     window,
                     &palette,

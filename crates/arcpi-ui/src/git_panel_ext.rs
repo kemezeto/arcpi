@@ -1,34 +1,39 @@
-//! 极简高速版 Git 侧栏（参考 Winc）：单行上下文栏、四组平铺/目录树变更列表、增删行数统计、
-//! 暂存/取消暂存/确认回滚、内联 Diff、底部提交卡（Amend/撤销/Ctrl+Enter）与按需懒加载提交历史抽屉。
+//! 极简高速版 Git 侧栏（参考 Winc）：零克隆借用、预计算扁平索引缓存、`gpui::uniform_list` 虚拟滚动、
+//! 后台单遍预解析 `GitDiffDoc`、单行上下文栏、悬停无重排操作与按需懒加载提交历史抽屉。
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use arcpi_core::{GitChangeEntry, GitCommitFile, GitCommitSummary, GitWorktreeInfo};
-use gpui::{div, prelude::*, px, rgb, AnyElement, Context, MouseButton, SharedString, Window};
+use arcpi_core::{GitCommitFile, GitCommitSummary, GitWorktreeInfo};
+use gpui::{
+    div, prelude::*, px, rgb, uniform_list, AnyElement, Context, MouseButton, SharedString, Window,
+};
 
 use crate::components::{blinking_caret, icon, icon_button, IconButtonSize};
 use crate::fm_state::{FmOverlay, FmState, GitConfirmKind};
 use crate::git_panel_tree::{
-    build_group_rows, commit_button_label, commit_message_hint, compute_sync_next_step,
-    group_line_totals, GitGroupKind, GitTreeRow,
+    commit_button_label, commit_message_hint, compute_sync_next_step, get_or_build_flat_cache,
+    DiffLineKind, GitDiffDoc, GitFlatCache, GitFlatRow, GitGroupKind,
 };
 use crate::icons::LucideIcon;
 use crate::input::render_field_text_content;
 use crate::right_panel::with_tooltip;
 use crate::shell::ArcPiShell;
 use crate::theme::{
-    FmPalette, UiFont as _, FS_11, FS_12, FS_13, FS_15, FW_STRONG, R_4, R_8, S_12, S_2, S_20, S_4,
-    S_6, S_8,
+    FmPalette, UiFont as _, FS_11, FS_12, FS_13, FS_15, FW_STRONG, R_12, R_4, R_8, S_12, S_2, S_20,
+    S_4, S_6, S_8,
 };
 
 /// 右侧 Git 面板外部只读视图快照（保持 `render_right_panel` 参数精简）。
 pub struct GitPanelView<'a> {
-    pub diff_view: Option<&'a (String, String)>,
+    pub diff_view: Option<&'a GitDiffDoc>,
     pub worktrees: &'a HashMap<String, Vec<GitWorktreeInfo>>,
     pub commit_files: &'a HashMap<String, Vec<GitCommitFile>>,
+    pub flat_cache: &'a RefCell<Option<GitFlatCache>>,
 }
 
-/// 渲染极简高速版右侧 Git 侧边栏（默认仅跑 1~2 次 git 命令；分支列表与提交历史按需懒加载）。
+/// 渲染极简高速版右侧 Git 侧边栏（零克隆 + 预计算扁平缓存 + `uniform_list` 虚拟滚动）。
 pub fn render_git_panel(
     fm: &FmState,
     view: GitPanelView<'_>,
@@ -39,37 +44,41 @@ pub fn render_git_panel(
     let active_tab = fm.right_panel.active_tab();
     let tree_mode = active_tab.is_some_and(|tab| tab.git_tree_mode);
     let history_collapsed = active_tab.is_none_or(|tab| tab.git_history_collapsed);
-    let expanded_commit = active_tab.and_then(|tab| tab.git_expanded_commit.clone());
-    let collapsed_groups = active_tab
-        .map(|tab| tab.git_collapsed_groups.clone())
-        .unwrap_or_default();
-    let collapsed_dirs = active_tab
-        .map(|tab| tab.git_collapsed_dirs.clone())
-        .unwrap_or_default();
-    let busy_label = active_tab.and_then(|tab| tab.git_busy_label.clone());
+    let expanded_commit = active_tab.and_then(|tab| tab.git_expanded_commit.as_deref());
+    let busy_label = active_tab.and_then(|tab| tab.git_busy_label.as_deref());
     let is_busy = busy_label.is_some();
     let amend = active_tab.is_some_and(|tab| tab.git_amend);
     let commit_focused = active_tab.is_some_and(|tab| tab.git_commit_focused);
     let commit_msg = active_tab
-        .map(|tab| tab.git_commit_input.value.clone())
-        .unwrap_or_default();
-    let last_committed = active_tab.and_then(|tab| tab.git_last_committed.clone());
+        .map(|tab| tab.git_commit_input.value.as_str())
+        .unwrap_or("");
+    let last_committed = active_tab.and_then(|tab| tab.git_last_committed.as_ref());
 
-    let tab_key = fm.active_tab().chat_key().to_owned();
-    let thread = fm.chat_threads.get(&tab_key);
+    let tab_key = fm.active_tab().chat_key();
+    let thread = fm.chat_threads.get(tab_key);
+    let fallback_repo = if thread.and_then(|t| t.git_repo_path.as_deref()).is_none() {
+        fm.active_project_path()
+    } else {
+        None
+    };
     let repo_path = thread
-        .and_then(|t| t.git_repo_path.clone())
-        .or_else(|| fm.active_project_path());
+        .and_then(|t| t.git_repo_path.as_deref())
+        .or(fallback_repo.as_deref());
     let probed = thread.is_some_and(|t| t.git_probed);
-    let branch = thread.and_then(|t| t.git_branch.clone());
-    let upstream = thread.and_then(|t| t.git_upstream.clone());
+    let branch = thread.and_then(|t| t.git_branch.as_deref());
+    let upstream = thread.and_then(|t| t.git_upstream.as_deref());
     let has_remote = thread.is_some_and(|t| t.git_has_remote);
     let ahead = thread.map(|t| t.git_ahead).unwrap_or(0);
     let behind = thread.map(|t| t.git_behind).unwrap_or(0);
-    let changes: Vec<GitChangeEntry> = thread.map(|t| t.git_changes.clone()).unwrap_or_default();
-    let recent_commits: Vec<GitCommitSummary> = thread
-        .map(|t| t.git_recent_commits.clone())
-        .unwrap_or_default();
+    let git_revision = thread.map(|t| t.git_revision).unwrap_or(0);
+    let changes = thread.map(|t| t.git_changes.as_slice()).unwrap_or(&[]);
+    let recent_commits: &[GitCommitSummary] = if history_collapsed {
+        &[]
+    } else {
+        thread
+            .map(|t| t.git_recent_commits.as_slice())
+            .unwrap_or(&[])
+    };
 
     let Some(branch_name) = branch else {
         return div()
@@ -79,37 +88,19 @@ pub fn render_git_panel(
             .flex()
             .flex_col()
             .child(render_compact_top_bar(
-                None,
-                probed,
-                busy_label.as_deref(),
-                false,
-                None,
-                tree_mode,
-                is_busy,
-                palette,
-                cx,
+                None, probed, busy_label, false, None, tree_mode, is_busy, palette, cx,
             ))
             .child(render_no_repo_or_loading(
-                repo_path.as_deref(),
-                probed,
-                is_busy,
-                palette,
-                cx,
+                repo_path, probed, is_busy, palette, cx,
             ))
             .into_any_element();
     };
 
-    let sync_step = compute_sync_next_step(
-        has_remote,
-        upstream.as_deref(),
-        ahead,
-        behind,
-        changes.is_empty(),
-    );
+    let sync_step = compute_sync_next_step(has_remote, upstream, ahead, behind, changes.is_empty());
     let top_bar = render_compact_top_bar(
-        Some(&branch_name),
+        Some(branch_name),
         probed,
-        busy_label.as_deref(),
+        busy_label,
         has_remote,
         Some(&sync_step),
         tree_mode,
@@ -118,58 +109,73 @@ pub fn render_git_panel(
         cx,
     );
 
-    let staged_count = changes.iter().filter(|c| c.staged).count();
-    let total_count = changes.len();
-    let mut group_map: [Vec<usize>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-    for (idx, change) in changes.iter().enumerate() {
-        let slot = match GitGroupKind::classify(change) {
-            GitGroupKind::Conflicts => 0,
-            GitGroupKind::Staged => 1,
-            GitGroupKind::Changes => 2,
-            GitGroupKind::Untracked => 3,
-        };
-        group_map[slot].push(idx);
-    }
-
-    let mut list_elements: Vec<AnyElement> = Vec::new();
-    if changes.is_empty() {
-        list_elements.push(render_clean_empty_state(
-            upstream.as_deref(),
-            &sync_step,
-            is_busy,
-            palette,
-            cx,
-        ));
+    let (flat_rows, staged_count, total_count) = if let Some(tab) = active_tab {
+        get_or_build_flat_cache(
+            view.flat_cache,
+            tab_key,
+            git_revision,
+            tree_mode,
+            changes,
+            &tab.git_collapsed_groups,
+            &tab.git_collapsed_dirs,
+        )
     } else {
-        for (slot, group_kind) in GitGroupKind::ALL.into_iter().enumerate() {
-            let indices = &group_map[slot];
-            if indices.is_empty() {
-                continue;
-            }
-            let gkey = group_kind.key().to_owned();
-            let is_open = !collapsed_groups.contains(&gkey);
-            list_elements.push(render_change_group(
-                repo_path.as_deref(),
-                group_kind,
-                &changes,
-                indices,
-                is_open,
-                tree_mode,
-                &collapsed_dirs,
-                is_busy,
-                palette,
-                cx,
-            ));
-        }
-    }
+        (Rc::from([]), 0, 0)
+    };
 
-    let undo_bar = last_committed
-        .as_ref()
-        .map(|(oid, subject)| render_undo_bar(oid, subject, is_busy, palette, cx));
+    let list_body: AnyElement = if total_count == 0 {
+        div()
+            .id("rp-git-empty-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .child(render_clean_empty_state(
+                upstream, &sync_step, is_busy, palette, cx,
+            ))
+            .into_any_element()
+    } else {
+        let rows_for_ul = Rc::clone(&flat_rows);
+        let row_count = rows_for_ul.len();
+        let repo_for_ul = repo_path.map(SharedString::from);
+        let pal = *palette;
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .px(px(S_6))
+            .py(px(S_4))
+            .child(
+                uniform_list(
+                    "rp-git-changes-ul",
+                    row_count,
+                    cx.processor(move |_this, range: std::ops::Range<usize>, _window, cx| {
+                        range
+                            .map(|idx| {
+                                render_flat_row(
+                                    repo_for_ul.as_ref(),
+                                    &rows_for_ul[idx],
+                                    idx,
+                                    is_busy,
+                                    &pal,
+                                    cx,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .size_full(),
+            )
+            .into_any_element()
+    };
+
+    let undo_bar =
+        last_committed.map(|(oid, subject)| render_undo_bar(oid, subject, is_busy, palette, cx));
 
     let compose_card = render_compose_card(
         active_tab,
-        &commit_msg,
+        commit_msg,
         commit_focused,
         amend,
         staged_count,
@@ -188,38 +194,30 @@ pub fn render_git_panel(
         .flex()
         .flex_col()
         .child(top_bar)
-        .child(
-            div()
-                .id("rp-git-changes-scroll")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_y_scroll()
-                .px(px(S_6))
-                .py(px(S_4))
-                .flex()
-                .flex_col()
-                .gap(px(S_2))
-                .children(list_elements)
-                .when_some(view.diff_view, |el, (fp, diff)| {
-                    el.child(div().pt(px(S_6)).child(render_git_diff_preview(
-                        fp,
-                        diff,
+        .child(list_body)
+        .when_some(view.diff_view, |el, doc| {
+            el.child(
+                div()
+                    .flex_none()
+                    .px(px(S_6))
+                    .pb(px(S_4))
+                    .child(render_git_diff_preview(
+                        doc,
                         fm.settings.git_diff_expanded,
                         palette,
                         cx,
-                    )))
-                })
-                .child(render_history_drawer(
-                    repo_path.as_deref(),
-                    &recent_commits,
-                    history_collapsed,
-                    expanded_commit.as_deref(),
-                    view.commit_files,
-                    palette,
-                    cx,
-                )),
-        )
+                    )),
+            )
+        })
+        .child(render_history_drawer(
+            repo_path,
+            recent_commits,
+            history_collapsed,
+            expanded_commit,
+            view.commit_files,
+            palette,
+            cx,
+        ))
         .when_some(undo_bar, |el, bar| el.child(bar))
         .child(compose_card)
         .into_any_element()
@@ -241,8 +239,8 @@ fn render_compact_top_bar(
     let status_text = busy_label.or((!probed).then_some("刷新中…"));
     div()
         .w_full()
-        .px(px(S_8))
-        .py(px(S_6))
+        .h(px(40.0))
+        .px(px(10.0))
         .border_b_1()
         .border_color(palette.line())
         .flex()
@@ -255,14 +253,20 @@ fn render_compact_top_bar(
                 .id("rp-git-branch-pick")
                 .flex_1()
                 .min_w_0()
-                .h(px(26.0))
-                .px(px(S_6))
+                .h(px(28.0))
+                .px(px(S_8))
                 .rounded(px(R_8))
+                .bg(palette.wash())
+                .border_1()
+                .border_color(palette.line())
                 .flex()
                 .items_center()
                 .gap(px(S_4))
                 .cursor_pointer()
-                .hover(|s| s.bg(palette.wash()))
+                .hover(|s| {
+                    s.bg(palette.wash_strong())
+                        .border_color(palette.line_strong())
+                })
                 .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
                     cx.stop_propagation();
                     let pos = ev.position();
@@ -281,7 +285,7 @@ fn render_compact_top_bar(
                         .font_weight(FW_STRONG)
                         .text_color(palette.text())
                         .truncate()
-                        .child(name.to_owned()),
+                        .child(SharedString::from(name.to_owned())),
                 )
                 .child(icon(LucideIcon::ChevronDown, 12.0, palette.text_subtle()))
                 .when_some(status_text, |el, text| {
@@ -290,7 +294,7 @@ fn render_compact_top_bar(
                             .flex_none()
                             .text_size(px(FS_11))
                             .text_color(palette.text_subtle())
-                            .child(text.to_owned()),
+                            .child(SharedString::from(text.to_owned())),
                     )
                 })
                 .into_any_element(),
@@ -312,7 +316,7 @@ fn render_compact_top_bar(
                         div()
                             .text_size(px(FS_11))
                             .text_color(palette.text_subtle())
-                            .child(text.to_owned()),
+                            .child(SharedString::from(text.to_owned())),
                     )
                 })
                 .into_any_element(),
@@ -343,7 +347,7 @@ fn render_compact_top_bar(
                         div()
                             .id("rp-git-sync-btn")
                             .flex_none()
-                            .h(px(24.0))
+                            .h(px(26.0))
                             .px(px(S_8))
                             .rounded(px(R_8))
                             .bg(if accent_sync {
@@ -351,9 +355,16 @@ fn render_compact_top_bar(
                             } else {
                                 palette.wash()
                             })
+                            .border_1()
+                            .border_color(if accent_sync {
+                                palette.signal_line()
+                            } else {
+                                palette.line()
+                            })
                             .flex()
                             .items_center()
                             .text_size(px(FS_11))
+                            .when(accent_sync, |b| b.font_weight(FW_STRONG))
                             .text_color(if !has_remote || is_busy {
                                 palette.text_disabled()
                             } else if accent_sync {
@@ -450,7 +461,18 @@ fn render_no_repo_or_loading(
         .items_center()
         .justify_center()
         .gap(px(S_8))
-        .child(icon(LucideIcon::GitFork, 24.0, palette.fav_music))
+        .child(
+            div()
+                .size(px(44.0))
+                .rounded_full()
+                .bg(palette.wash())
+                .border_1()
+                .border_color(palette.line())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(LucideIcon::GitFork, 20.0, palette.fav_music)),
+        )
         .child(
             div()
                 .text_size(px(FS_15))
@@ -507,7 +529,19 @@ fn render_clean_empty_state(
         .flex_col()
         .items_center()
         .gap(px(S_6))
-        .child(icon(LucideIcon::SquareCheck, 20.0, palette.success))
+        .child(
+            div()
+                .size(px(44.0))
+                .rounded_full()
+                .bg(palette.wash())
+                .border_1()
+                .border_color(palette.line())
+                .flex()
+                .items_center()
+                .justify_center()
+                .mb(px(S_2))
+                .child(icon(LucideIcon::SquareCheck, 20.0, palette.success)),
+        )
         .child(
             div()
                 .text_size(px(FS_13))
@@ -537,8 +571,8 @@ fn render_clean_empty_state(
                 div()
                     .id("rp-git-empty-next")
                     .mt(px(S_4))
-                    .h(px(28.0))
-                    .px(px(S_12))
+                    .h(px(30.0))
+                    .px(px(14.0))
                     .rounded(px(R_8))
                     .bg(palette.signal())
                     .text_size(px(FS_12))
@@ -598,538 +632,585 @@ fn render_count_pill(count: usize, palette: &FmPalette) -> AnyElement {
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_change_group(
-    repo_path: Option<&str>,
-    group: GitGroupKind,
-    changes: &[GitChangeEntry],
-    indices: &[usize],
-    is_open: bool,
-    tree_mode: bool,
-    collapsed_dirs: &std::collections::HashSet<String>,
+/// 单行虚拟滚动渲染分发器（每行固定 `h(px(26.0))`，严禁使用 `.hidden()` 防止 GPUI `prepaint` panic）。
+fn render_flat_row(
+    repo_path: Option<&SharedString>,
+    row: &GitFlatRow,
+    row_idx: usize,
     is_busy: bool,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let gkey = group.key();
-    let (add_total, del_total) = group_line_totals(changes, indices);
-    let grp_id: SharedString = format!("rp-git-grp-{gkey}").into();
-    let paths: Vec<String> = indices.iter().map(|&i| changes[i].path.clone()).collect();
-    let discard_files: Vec<(String, bool)> = indices
-        .iter()
-        .map(|&i| (changes[i].path.clone(), changes[i].untracked))
-        .collect();
-    let repo_owned = repo_path.map(str::to_owned);
-    let show_group_actions = group != GitGroupKind::Conflicts && !is_busy && repo_owned.is_some();
-
-    let header = div()
-        .id(SharedString::from(format!("rp-git-group-hd-{gkey}")))
-        .group(grp_id.clone())
-        .w_full()
-        .h(px(26.0))
-        .px(px(S_6))
-        .rounded(px(R_8))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(S_6))
-        .cursor_pointer()
-        .hover(|s| s.bg(palette.wash()))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if let Some(tab) = this.fm.right_panel.active_tab_mut() {
-                if !tab.git_collapsed_groups.remove(gkey) {
-                    tab.git_collapsed_groups.insert(gkey.to_owned());
-                }
-            }
-            cx.notify();
-        }))
-        .child(
+    match row {
+        GitFlatRow::GroupHeader {
+            group,
+            expanded,
+            add_total,
+            del_total,
+            count,
+            paths,
+            discard_files,
+        } => {
+            let group = *group;
+            let gkey = group.key();
+            let grp_id: SharedString = format!("rp-git-grp-{gkey}").into();
+            let show_actions = group != GitGroupKind::Conflicts && !is_busy && repo_path.is_some();
+            let dot_color = match group {
+                GitGroupKind::Conflicts => palette.danger,
+                GitGroupKind::Staged => palette.diff_add_fg(),
+                GitGroupKind::Changes => palette.signal(),
+                GitGroupKind::Untracked => palette.text_disabled(),
+            };
             div()
+                .id(SharedString::from(format!("rp-git-group-hd-{gkey}")))
+                .group(grp_id.clone())
+                .w_full()
+                .h(px(28.0))
+                .px(px(S_6))
+                .rounded(px(R_8))
                 .flex()
                 .items_center()
-                .gap(px(S_4))
-                .min_w_0()
-                .child(icon(
-                    if is_open {
-                        LucideIcon::ChevronDown
-                    } else {
-                        LucideIcon::ChevronRight
-                    },
-                    12.0,
-                    palette.text_subtle(),
-                ))
-                .child(
-                    div()
-                        .text_size(px(FS_12))
-                        .text_color(palette.text_muted())
-                        .truncate()
-                        .child(group.title()),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
+                .justify_between()
                 .gap(px(S_6))
+                .cursor_pointer()
+                .hover(|s| s.bg(palette.wash()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(tab) = this.fm.right_panel.active_tab_mut() {
+                        if !tab.git_collapsed_groups.remove(gkey) {
+                            tab.git_collapsed_groups.insert(gkey.to_owned());
+                        }
+                    }
+                    cx.notify();
+                }))
                 .child(
                     div()
-                        .group_hover(grp_id.clone(), |s| s.hidden())
-                        .child(render_line_stat(add_total, del_total, palette)),
-                )
-                .when(show_group_actions, |el| {
-                    let repo_stage = repo_owned.clone().unwrap_or_default();
-                    let repo_discard = repo_owned.clone().unwrap_or_default();
-                    let paths_act = paths.clone();
-                    let disc_act = discard_files.clone();
-                    el.child(
-                        div()
-                            .hidden()
-                            .group_hover(grp_id.clone(), |s| s.flex())
-                            .items_center()
-                            .gap(px(S_2))
-                            .when(group != GitGroupKind::Staged, |row| {
-                                let count = disc_act.len();
-                                row.child(
-                                    div()
-                                        .id(SharedString::from(format!("rp-git-gdisc-{gkey}")))
-                                        .size(px(20.0))
-                                        .rounded(px(R_4))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(px(FS_12))
-                                        .text_color(palette.text_muted())
-                                        .hover(|s| {
-                                            s.bg(palette.wash_strong()).text_color(palette.danger)
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.fm.overlay = Some(FmOverlay::ConfirmGitAction {
-                                                repo_path: repo_discard.clone(),
-                                                title: format!("回滚 {count} 个文件的更改？"),
-                                                detail: "已跟踪文件将恢复到上次提交，未跟踪文件将被删除。"
-                                                    .to_owned(),
-                                                confirm_label: "回滚".to_owned(),
-                                                action: GitConfirmKind::DiscardGroup {
-                                                    files: disc_act.clone(),
-                                                },
-                                            });
-                                            cx.notify();
-                                        }))
-                                        .child("↺"),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("rp-git-gstage-{gkey}")))
-                                    .size(px(20.0))
-                                    .rounded(px(R_4))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .hover(|s| s.bg(palette.wash_strong()))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        if group == GitGroupKind::Staged {
-                                            this.spawn_git_unstage_paths(
-                                                repo_stage.clone(),
-                                                paths_act.clone(),
-                                                cx,
-                                            );
-                                        } else {
-                                            this.spawn_git_stage_paths(
-                                                repo_stage.clone(),
-                                                paths_act.clone(),
-                                                cx,
-                                            );
-                                        }
-                                    }))
-                                    .child(icon(
-                                        if group == GitGroupKind::Staged {
-                                            LucideIcon::Minus
-                                        } else {
-                                            LucideIcon::Plus
-                                        },
-                                        12.0,
-                                        palette.text_muted(),
-                                    )),
-                            ),
-                    )
-                })
-                .child(render_count_pill(indices.len(), palette)),
-        );
-
-    let rows: Vec<AnyElement> = if is_open {
-        build_group_rows(changes, indices, tree_mode, collapsed_dirs, gkey)
-            .into_iter()
-            .enumerate()
-            .map(|(row_idx, row)| match row {
-                GitTreeRow::Dir {
-                    key,
-                    label,
-                    depth,
-                    expanded,
-                    file_indices,
-                } => {
-                    let dir_paths: Vec<String> = file_indices
-                        .iter()
-                        .map(|&i| changes[i].path.clone())
-                        .collect();
-                    let dir_id: SharedString = format!("rp-git-dir-{gkey}-{row_idx}").into();
-                    let repo_dir = repo_owned.clone();
-                    div()
-                        .id(SharedString::from(format!("rp-git-drow-{gkey}-{row_idx}")))
-                        .group(dir_id.clone())
-                        .w_full()
-                        .h(px(26.0))
-                        .pl(px(14.0 + depth as f32 * 12.0))
-                        .pr(px(S_6))
-                        .rounded(px(R_8))
                         .flex()
                         .items_center()
-                        .justify_between()
                         .gap(px(S_6))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(palette.wash()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(tab) = this.fm.right_panel.active_tab_mut() {
-                                if !tab.git_collapsed_dirs.remove(&key) {
-                                    tab.git_collapsed_dirs.insert(key.clone());
-                                }
-                            }
-                            cx.notify();
-                        }))
+                        .min_w_0()
+                        .child(icon(
+                            if *expanded {
+                                LucideIcon::ChevronDown
+                            } else {
+                                LucideIcon::ChevronRight
+                            },
+                            12.0,
+                            palette.text_subtle(),
+                        ))
+                        .child(div().flex_none().size(px(6.0)).rounded_full().bg(dot_color))
+                        .child(
+                            div()
+                                .text_size(px(FS_12))
+                                .font_weight(FW_STRONG)
+                                .text_color(palette.text())
+                                .truncate()
+                                .child(group.title()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(S_6))
+                        .child(
+                            div()
+                                .relative()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .min_w(px(44.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .when(show_actions, |el| {
+                                            el.group_hover(grp_id.clone(), |s| s.invisible())
+                                        })
+                                        .child(render_line_stat(*add_total, *del_total, palette)),
+                                )
+                                .when(show_actions, |el| {
+                                    let repo_stage =
+                                        repo_path.map(|s| s.to_string()).unwrap_or_default();
+                                    let repo_discard = repo_stage.clone();
+                                    let paths_act = Rc::clone(paths);
+                                    let disc_act = Rc::clone(discard_files);
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .right_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(S_2))
+                                            .invisible()
+                                            .group_hover(grp_id.clone(), |s| s.visible())
+                                            .when(group != GitGroupKind::Staged, |row| {
+                                                let cnt = disc_act.len();
+                                                row.child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "rp-git-gdisc-{gkey}"
+                                                        )))
+                                                        .size(px(20.0))
+                                                        .rounded(px(R_4))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .text_size(px(FS_12))
+                                                        .text_color(palette.text_muted())
+                                                        .hover(|s| {
+                                                            s.bg(palette.wash_strong())
+                                                                .text_color(palette.danger)
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.fm.overlay = Some(
+                                                                    FmOverlay::ConfirmGitAction {
+                                                                        repo_path: repo_discard
+                                                                            .clone(),
+                                                                        title: format!(
+                                                                            "回滚 {cnt} 个文件的更改？"
+                                                                        ),
+                                                                        detail: "已跟踪文件将恢复到上次提交，未跟踪文件将被删除。"
+                                                                            .to_owned(),
+                                                                        confirm_label: "回滚"
+                                                                            .to_owned(),
+                                                                        action:
+                                                                            GitConfirmKind::DiscardGroup {
+                                                                                files: disc_act
+                                                                                    .to_vec(),
+                                                                            },
+                                                                    },
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child("↺"),
+                                                )
+                                            })
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "rp-git-gstage-{gkey}"
+                                                    )))
+                                                    .size(px(20.0))
+                                                    .rounded(px(R_4))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(FS_13))
+                                                    .text_color(palette.text_muted())
+                                                    .hover(|s| {
+                                                        s.bg(palette.wash_strong())
+                                                            .text_color(palette.text())
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            if group == GitGroupKind::Staged {
+                                                                this.spawn_git_unstage_paths(
+                                                                    repo_stage.clone(),
+                                                                    paths_act.to_vec(),
+                                                                    cx,
+                                                                );
+                                                            } else {
+                                                                this.spawn_git_stage_paths(
+                                                                    repo_stage.clone(),
+                                                                    paths_act.to_vec(),
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    ))
+                                                    .child(if group == GitGroupKind::Staged {
+                                                        "−"
+                                                    } else {
+                                                        "+"
+                                                    }),
+                                            ),
+                                    )
+                                }),
+                        )
+                        .child(render_count_pill(*count, palette)),
+                )
+                .into_any_element()
+        }
+        GitFlatRow::DirHeader {
+            group,
+            key,
+            label,
+            depth,
+            expanded,
+            count,
+            paths,
+        } => {
+            let group = *group;
+            let gkey = group.key();
+            let dir_id: SharedString = format!("rp-git-dir-{gkey}-{row_idx}").into();
+            let key_toggle = key.to_string();
+            let show_actions = group != GitGroupKind::Conflicts && !is_busy && repo_path.is_some();
+            div()
+                .id(SharedString::from(format!("rp-git-drow-{gkey}-{row_idx}")))
+                .group(dir_id.clone())
+                .w_full()
+                .h(px(28.0))
+                .pl(px(14.0 + *depth as f32 * 12.0))
+                .pr(px(S_6))
+                .rounded(px(R_8))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(S_6))
+                .cursor_pointer()
+                .hover(|s| s.bg(palette.wash()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(tab) = this.fm.right_panel.active_tab_mut() {
+                        if !tab.git_collapsed_dirs.remove(&key_toggle) {
+                            tab.git_collapsed_dirs.insert(key_toggle.clone());
+                        }
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(S_4))
+                        .child(icon(
+                            if *expanded {
+                                LucideIcon::ChevronDown
+                            } else {
+                                LucideIcon::ChevronRight
+                            },
+                            11.0,
+                            palette.text_subtle(),
+                        ))
+                        .child(icon(LucideIcon::Folder, 13.0, palette.text_subtle()))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(S_4))
-                                .child(icon(
-                                    if expanded {
-                                        LucideIcon::ChevronDown
-                                    } else {
-                                        LucideIcon::ChevronRight
-                                    },
-                                    11.0,
-                                    palette.text_subtle(),
-                                ))
-                                .child(icon(LucideIcon::Folder, 13.0, palette.text_subtle()))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(FS_12))
-                                        .text_color(palette.text_muted())
-                                        .truncate()
-                                        .child(label),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .gap(px(S_4))
-                                .when(show_group_actions && repo_dir.is_some(), |el| {
-                                    let r = repo_dir.unwrap_or_default();
-                                    let p = dir_paths.clone();
-                                    el.child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "rp-git-dstage-{gkey}-{row_idx}"
-                                            )))
-                                            .hidden()
-                                            .group_hover(dir_id.clone(), |s| s.flex())
-                                            .size(px(20.0))
-                                            .rounded(px(R_4))
-                                            .items_center()
-                                            .justify_center()
-                                            .hover(|s| s.bg(palette.wash_strong()))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                if group == GitGroupKind::Staged {
-                                                    this.spawn_git_unstage_paths(
-                                                        r.clone(),
-                                                        p.clone(),
-                                                        cx,
-                                                    );
-                                                } else {
-                                                    this.spawn_git_stage_paths(
-                                                        r.clone(),
-                                                        p.clone(),
-                                                        cx,
-                                                    );
-                                                }
-                                            }))
-                                            .child(icon(
-                                                if group == GitGroupKind::Staged {
-                                                    LucideIcon::Minus
-                                                } else {
-                                                    LucideIcon::Plus
-                                                },
-                                                12.0,
-                                                palette.text_muted(),
-                                            )),
-                                    )
-                                })
-                                .child(render_count_pill(file_indices.len(), palette)),
-                        )
-                        .into_any_element()
-                }
-                GitTreeRow::File {
-                    index,
-                    depth,
-                    file_name,
-                    parent_dir,
-                } => render_git_change_row(
-                    repo_path,
-                    group,
-                    &changes[index],
-                    index,
-                    depth,
-                    &file_name,
-                    &parent_dir,
-                    is_busy,
-                    palette,
-                    cx,
-                ),
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(1.0))
-        .child(header)
-        .children(rows)
-        .into_any_element()
-}
-
-/// Winc 风格文件行：文件名（平铺时淡色附所在目录）、右端增删行数与着色状态字母，悬停时替换为行尾按钮。
-#[allow(clippy::too_many_arguments)]
-fn render_git_change_row(
-    repo_path: Option<&str>,
-    group: GitGroupKind,
-    change: &GitChangeEntry,
-    idx: usize,
-    depth: usize,
-    file_name: &str,
-    parent_dir: &str,
-    is_busy: bool,
-    palette: &FmPalette,
-    cx: &mut Context<ArcPiShell>,
-) -> AnyElement {
-    let status_color = match change.short_code {
-        'D' | 'U' => palette.danger,
-        'A' => palette.diff_add_fg(),
-        '?' => palette.text_subtle(),
-        _ => palette.signal(),
-    };
-    let repo_owned = repo_path.map(str::to_owned);
-    let full_path = match repo_path {
-        Some(repo) if !repo.is_empty() => std::path::Path::new(repo)
-            .join(&change.path)
-            .to_string_lossy()
-            .into_owned(),
-        _ => change.path.clone(),
-    };
-    let row_id: SharedString = format!("rp-git-fgrp-{}-{idx}", group.key()).into();
-    let (rp_clk, path_clk, staged_clk) = (repo_owned.clone(), change.path.clone(), change.staged);
-    let menu_path = full_path;
-    let menu_name = change.path.clone();
-    let add = change.additions.unwrap_or(0);
-    let del = change.deletions.unwrap_or(0);
-    let has_stats = change.additions.is_some() || change.deletions.is_some();
-    let can_act = group != GitGroupKind::Conflicts && !is_busy && repo_owned.is_some();
-
-    div()
-        .id(SharedString::from(format!(
-            "rp-git-change-{}-{idx}",
-            group.key()
-        )))
-        .group(row_id.clone())
-        .w_full()
-        .h(px(26.0))
-        .pl(px(16.0 + depth as f32 * 16.0))
-        .pr(px(S_6))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(S_6))
-        .rounded(px(R_8))
-        .cursor_pointer()
-        .hover(|s| s.bg(palette.wash()))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if let Some(ref repo) = rp_clk {
-                this.open_git_file_diff(repo.clone(), path_clk.clone(), staged_clk, cx);
-            }
-        }))
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                let pos = ev.position;
-                this.fm.menu_anchor = Some((f32::from(pos.x), f32::from(pos.y)));
-                this.fm.overlay = Some(FmOverlay::RightPanelFileMenu {
-                    path: menu_path.clone(),
-                    name: menu_name.clone(),
-                    is_dir: false,
-                });
-                cx.notify();
-            }),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(S_6))
+                                .text_size(px(FS_12))
+                                .text_color(palette.text_muted())
+                                .truncate()
+                                .child(label.clone()),
+                        ),
+                )
                 .child(
                     div()
+                        .flex()
                         .flex_none()
-                        .text_size(px(FS_12))
-                        .text_color(palette.text())
-                        .child(file_name.to_owned()),
-                )
-                .when(!parent_dir.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(FS_11))
-                            .text_color(palette.text_disabled())
-                            .truncate()
-                            .child(parent_dir.to_owned()),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(S_6))
-                .when(has_stats, |el| {
-                    el.child(
-                        div()
-                            .group_hover(row_id.clone(), |s| s.hidden())
-                            .child(render_line_stat(add, del, palette)),
-                    )
-                })
-                .when(can_act, |el| {
-                    let repo_stage = repo_owned.clone().unwrap_or_default();
-                    let repo_disc = repo_owned.clone().unwrap_or_default();
-                    let rel_stage = change.path.clone();
-                    let rel_disc = change.path.clone();
-                    let untracked = change.untracked;
-                    el.child(
-                        div()
-                            .hidden()
-                            .group_hover(row_id.clone(), |s| s.flex())
-                            .items_center()
-                            .gap(px(S_2))
-                            .when(!change.staged, |r| {
-                                let name_display = file_name.to_owned();
-                                r.child(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "rp-git-fdisc-{}-{idx}",
-                                            group.key()
-                                        )))
-                                        .size(px(20.0))
-                                        .rounded(px(R_4))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(px(FS_12))
-                                        .text_color(palette.text_muted())
-                                        .hover(|s| {
-                                            s.bg(palette.wash_strong()).text_color(palette.danger)
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.fm.overlay = Some(FmOverlay::ConfirmGitAction {
-                                                repo_path: repo_disc.clone(),
-                                                title: format!("回滚「{name_display}」的更改？"),
-                                                detail: if untracked {
-                                                    "该未跟踪文件将被永久删除，无法恢复。"
-                                                        .to_owned()
-                                                } else {
-                                                    "该文件未暂存的修改将恢复为上次提交内容。"
-                                                        .to_owned()
-                                                },
-                                                confirm_label: "回滚".to_owned(),
-                                                action: GitConfirmKind::DiscardFile {
-                                                    rel_path: rel_disc.clone(),
-                                                    untracked,
-                                                },
-                                            });
-                                            cx.notify();
-                                        }))
-                                        .child("↺"),
-                                )
-                            })
-                            .child(
+                        .items_center()
+                        .gap(px(S_4))
+                        .when(show_actions, |el| {
+                            let r = repo_path.map(|s| s.to_string()).unwrap_or_default();
+                            let p = Rc::clone(paths);
+                            el.child(
                                 div()
                                     .id(SharedString::from(format!(
-                                        "rp-git-fstage-{}-{idx}",
-                                        group.key()
+                                        "rp-git-dstage-{gkey}-{row_idx}"
                                     )))
+                                    .flex()
+                                    .invisible()
+                                    .group_hover(dir_id.clone(), |s| s.visible())
                                     .size(px(20.0))
                                     .rounded(px(R_4))
-                                    .flex()
                                     .items_center()
                                     .justify_center()
-                                    .hover(|s| s.bg(palette.wash_strong()))
+                                    .text_size(px(FS_13))
+                                    .text_color(palette.text_muted())
+                                    .hover(|s| {
+                                        s.bg(palette.wash_strong()).text_color(palette.text())
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         if group == GitGroupKind::Staged {
-                                            this.spawn_git_unstage_paths(
-                                                repo_stage.clone(),
-                                                vec![rel_stage.clone()],
-                                                cx,
-                                            );
+                                            this.spawn_git_unstage_paths(r.clone(), p.to_vec(), cx);
                                         } else {
-                                            this.spawn_git_stage_paths(
-                                                repo_stage.clone(),
-                                                vec![rel_stage.clone()],
-                                                cx,
-                                            );
+                                            this.spawn_git_stage_paths(r.clone(), p.to_vec(), cx);
                                         }
                                     }))
-                                    .child(icon(
-                                        if group == GitGroupKind::Staged {
-                                            LucideIcon::Minus
-                                        } else {
-                                            LucideIcon::Plus
-                                        },
-                                        12.0,
-                                        palette.text_muted(),
-                                    )),
-                            ),
+                                    .child(if group == GitGroupKind::Staged {
+                                        "−"
+                                    } else {
+                                        "+"
+                                    }),
+                            )
+                        })
+                        .child(render_count_pill(*count, palette)),
+                )
+                .into_any_element()
+        }
+        GitFlatRow::FileRow {
+            group,
+            index,
+            depth,
+            file_name,
+            parent_dir,
+            rel_path,
+            staged,
+            untracked,
+            additions,
+            deletions,
+            short_code,
+        } => {
+            let group = *group;
+            let idx = *index;
+            let staged = *staged;
+            let untracked = *untracked;
+            let (status_color, status_bg) = match short_code.as_ref() {
+                "D" | "U" => (palette.danger, palette.danger.alpha(0.14)),
+                "A" => (palette.diff_add_fg(), palette.diff_add_fg().alpha(0.14)),
+                "?" => (palette.text_subtle(), palette.wash_strong()),
+                _ => (palette.signal(), palette.signal_wash()),
+            };
+            let row_id: SharedString = format!("rp-git-fgrp-{}-{idx}", group.key()).into();
+            let rp_clk = repo_path.map(|s| s.to_string());
+            let path_clk = rel_path.to_string();
+            let menu_path = match repo_path {
+                Some(repo) if !repo.is_empty() => std::path::Path::new(repo.as_ref())
+                    .join(rel_path.as_ref())
+                    .to_string_lossy()
+                    .into_owned(),
+                _ => rel_path.to_string(),
+            };
+            let menu_name = rel_path.to_string();
+            let add = additions.unwrap_or(0);
+            let del = deletions.unwrap_or(0);
+            let has_stats = additions.is_some() || deletions.is_some();
+            let can_act = group != GitGroupKind::Conflicts && !is_busy && repo_path.is_some();
+
+            div()
+                .id(SharedString::from(format!(
+                    "rp-git-change-{}-{idx}",
+                    group.key()
+                )))
+                .group(row_id.clone())
+                .relative()
+                .w_full()
+                .h(px(28.0))
+                .pl(px(16.0 + *depth as f32 * 16.0))
+                .pr(px(S_6))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(S_6))
+                .rounded(px(R_8))
+                .cursor_pointer()
+                .hover(|s| s.bg(palette.wash()))
+                .when(*depth > 0, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(px(18.0))
+                            .top_0()
+                            .bottom_0()
+                            .w(px(1.0))
+                            .bg(palette.line()),
                     )
                 })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(ref repo) = rp_clk {
+                        this.open_git_file_diff(repo.clone(), path_clk.clone(), staged, cx);
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let pos = ev.position;
+                        this.fm.menu_anchor = Some((f32::from(pos.x), f32::from(pos.y)));
+                        this.fm.overlay = Some(FmOverlay::RightPanelFileMenu {
+                            path: menu_path.clone(),
+                            name: menu_name.clone(),
+                            is_dir: false,
+                        });
+                        cx.notify();
+                    }),
+                )
                 .child(
                     div()
-                        .w(px(14.0))
+                        .flex_1()
+                        .min_w_0()
                         .flex()
-                        .justify_center()
-                        .mono_font()
-                        .text_size(px(FS_11))
-                        .font_weight(FW_STRONG)
-                        .text_color(status_color)
-                        .child(change.short_code.to_string()),
-                ),
-        )
-        .into_any_element()
+                        .items_center()
+                        .gap(px(S_6))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(FS_12))
+                                .text_color(palette.text())
+                                .child(file_name.clone()),
+                        )
+                        .when(!parent_dir.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(FS_11))
+                                    .text_color(palette.text_disabled())
+                                    .truncate()
+                                    .child(parent_dir.clone()),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(S_6))
+                        .child(
+                            div()
+                                .relative()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .min_w(px(44.0))
+                                .when(has_stats, |el| {
+                                    el.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .when(can_act, |d| {
+                                                d.group_hover(row_id.clone(), |s| s.invisible())
+                                            })
+                                            .child(render_line_stat(add, del, palette)),
+                                    )
+                                })
+                                .when(can_act, |el| {
+                                    let repo_stage =
+                                        repo_path.map(|s| s.to_string()).unwrap_or_default();
+                                    let repo_disc = repo_stage.clone();
+                                    let rel_stage = rel_path.to_string();
+                                    let rel_disc = rel_stage.clone();
+                                    let name_display = file_name.to_string();
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .right_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(S_2))
+                                            .invisible()
+                                            .group_hover(row_id.clone(), |s| s.visible())
+                                            .when(!staged, |r| {
+                                                r.child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "rp-git-fdisc-{}-{idx}",
+                                                            group.key()
+                                                        )))
+                                                        .size(px(20.0))
+                                                        .rounded(px(R_4))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .text_size(px(FS_12))
+                                                        .text_color(palette.text_muted())
+                                                        .hover(|s| {
+                                                            s.bg(palette.wash_strong())
+                                                                .text_color(palette.danger)
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.fm.overlay = Some(
+                                                                    FmOverlay::ConfirmGitAction {
+                                                                        repo_path: repo_disc
+                                                                            .clone(),
+                                                                        title: format!(
+                                                                            "回滚「{name_display}」的更改？"
+                                                                        ),
+                                                                        detail: if untracked {
+                                                                            "该未跟踪文件将被永久删除，无法恢复。"
+                                                                                .to_owned()
+                                                                        } else {
+                                                                            "该文件未暂存的修改将恢复为上次提交内容。"
+                                                                                .to_owned()
+                                                                        },
+                                                                        confirm_label: "回滚"
+                                                                            .to_owned(),
+                                                                        action:
+                                                                            GitConfirmKind::DiscardFile {
+                                                                                rel_path: rel_disc
+                                                                                    .clone(),
+                                                                                untracked,
+                                                                            },
+                                                                    },
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child("↺"),
+                                                )
+                                            })
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "rp-git-fstage-{}-{idx}",
+                                                        group.key()
+                                                    )))
+                                                    .size(px(20.0))
+                                                    .rounded(px(R_4))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(FS_13))
+                                                    .text_color(palette.text_muted())
+                                                    .hover(|s| {
+                                                        s.bg(palette.wash_strong())
+                                                            .text_color(palette.text())
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            if group == GitGroupKind::Staged {
+                                                                this.spawn_git_unstage_paths(
+                                                                    repo_stage.clone(),
+                                                                    vec![rel_stage.clone()],
+                                                                    cx,
+                                                                );
+                                                            } else {
+                                                                this.spawn_git_stage_paths(
+                                                                    repo_stage.clone(),
+                                                                    vec![rel_stage.clone()],
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    ))
+                                                    .child(if group == GitGroupKind::Staged {
+                                                        "−"
+                                                    } else {
+                                                        "+"
+                                                    }),
+                                            ),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(18.0))
+                                .rounded(px(5.0))
+                                .bg(status_bg)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .mono_font()
+                                .text_size(px(10.5))
+                                .font_weight(FW_STRONG)
+                                .text_color(status_color)
+                                .child(short_code.clone()),
+                        ),
+                )
+                .into_any_element()
+        }
+    }
 }
 
 fn render_undo_bar(
@@ -1141,10 +1222,12 @@ fn render_undo_bar(
 ) -> AnyElement {
     div()
         .flex_none()
-        .w_full()
-        .px(px(S_12))
+        .mx(px(S_8))
+        .mb(px(S_4))
+        .px(px(S_8))
         .py(px(S_6))
-        .border_t_1()
+        .rounded(px(R_8))
+        .border_1()
         .border_color(palette.line())
         .bg(palette.wash())
         .flex()
@@ -1155,18 +1238,36 @@ fn render_undo_bar(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(FS_11))
-                .text_color(palette.text_muted())
-                .truncate()
-                .child(format!("已提交 {oid}：{subject}")),
+                .flex()
+                .items_center()
+                .gap(px(S_6))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(6.0))
+                        .rounded_full()
+                        .bg(palette.success),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(FS_11))
+                        .text_color(palette.text_muted())
+                        .truncate()
+                        .child(format!("已提交 {oid}：{subject}")),
+                ),
         )
         .child(
             div()
                 .id("rp-git-undo-commit")
                 .flex_none()
-                .px(px(S_6))
+                .px(px(S_8))
                 .py(px(2.0))
                 .rounded(px(R_4))
+                .bg(palette.card())
+                .border_1()
+                .border_color(palette.line())
                 .text_size(px(FS_11))
                 .text_color(if is_busy {
                     palette.text_disabled()
@@ -1243,235 +1344,251 @@ fn render_compose_card(
     div()
         .flex_none()
         .w_full()
-        .p(px(S_8))
-        .border_t_1()
-        .border_color(palette.line())
-        .bg(palette.surface())
-        .flex()
-        .flex_col()
-        .gap(px(S_6))
+        .px(px(S_8))
+        .pb(px(S_8))
+        .pt(px(S_4))
         .child(
             div()
-                .id("rp-git-commit-input")
-                .role(gpui::Role::TextInput)
-                .aria_label("Git 提交信息")
-                .relative()
                 .w_full()
-                .min_h(px(58.0))
-                .max_h(px(120.0))
-                .overflow_y_scroll()
-                .px(px(S_8))
-                .py(px(S_6))
-                .rounded(px(R_8))
-                .bg(palette.wash())
+                .rounded(px(R_12))
+                .bg(palette.card())
                 .border_1()
                 .border_color(if commit_focused {
                     palette.signal_line()
                 } else {
                     palette.line()
                 })
-                .text_size(px(FS_12))
-                .text_color(if commit_empty {
-                    palette.text_subtle()
-                } else {
-                    palette.text()
-                })
-                .cursor_text()
-                .when_some(commit_layout_paint, |el, layout_paint| {
-                    el.child(
-                        gpui::canvas(
-                            move |bounds, _w, _cx| {
-                                let l = f32::from(bounds.origin.x) + 8.0;
-                                let t = f32::from(bounds.origin.y) + 6.0;
-                                let w = (f32::from(bounds.size.width) - 16.0).max(0.0);
-                                let h = (f32::from(bounds.size.height) - 12.0).max(0.0);
-                                let mut info = layout_paint.get().unwrap_or_default();
-                                info.left = l;
-                                info.top = t;
-                                info.width = w;
-                                info.height = h;
-                                layout_paint.set(Some(info));
-                            },
-                            |_bounds, (), _w, _cx| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                    )
-                })
-                .child(input_inner)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.fm.right_terminal_focused = false;
-                        this.fm.chat_reply_focused = false;
-                        this.fm.new_chat.focused = false;
-                        this.fm.search_focused = false;
-                        this.fm.settings.search_focused = false;
-                        this.fm.overlay = None;
-                        this.text_menu = None;
-                        if let Some(tab) = this.fm.right_panel.active_tab_mut() {
-                            tab.git_search_focused = false;
-                            tab.git_commit_focused = true;
-                            let byte = tab
-                                .git_commit_input
-                                .byte_at_point(
-                                    window,
-                                    f32::from(ev.position.x),
-                                    f32::from(ev.position.y),
-                                )
-                                .unwrap_or(tab.git_commit_input.value.len());
-                            if ev.click_count >= 3 {
-                                tab.git_commit_input.select_all();
-                            } else if ev.click_count == 2 {
-                                tab.git_commit_input.select_word_at_byte(byte);
-                            } else {
-                                tab.git_commit_input
-                                    .set_caret_byte(byte, ev.modifiers.shift);
-                            }
-                            tab.git_commit_input.dragging = true;
-                        }
-                        cx.notify();
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        if let Some(tab) = this.fm.right_panel.active_tab_mut() {
-                            tab.git_search_focused = false;
-                            tab.git_commit_focused = true;
-                        }
-                        this.fm.right_terminal_focused = false;
-                        this.fm.overlay = None;
-                        this.text_menu = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
-                        cx.notify();
-                    }),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
+                .overflow_hidden()
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(S_6))
+                .flex_col()
                 .child(
                     div()
-                        .id("rp-git-amend-toggle")
-                        .flex()
-                        .items_center()
-                        .gap(px(S_6))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.spawn_git_toggle_amend(cx);
-                        }))
-                        .child(
-                            div()
-                                .size(px(14.0))
-                                .rounded(px(3.0))
-                                .border_1()
-                                .border_color(if amend {
-                                    palette.signal()
-                                } else {
-                                    palette.line_strong()
-                                })
-                                .bg(if amend {
-                                    palette.signal()
-                                } else {
-                                    palette.clear().into()
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(10.0))
-                                .text_color(palette.on_accent)
-                                .when(amend, |el| el.child("✓")),
+                        .id("rp-git-commit-input")
+                        .role(gpui::Role::TextInput)
+                        .aria_label("Git 提交信息")
+                        .relative()
+                        .w_full()
+                        .min_h(px(62.0))
+                        .max_h(px(124.0))
+                        .overflow_y_scroll()
+                        .px(px(S_12))
+                        .py(px(S_8))
+                        .text_size(px(FS_12))
+                        .text_color(if commit_empty {
+                            palette.text_subtle()
+                        } else {
+                            palette.text()
+                        })
+                        .cursor_text()
+                        .when_some(commit_layout_paint, |el, layout_paint| {
+                            el.child(
+                                gpui::canvas(
+                                    move |bounds, _w, _cx| {
+                                        let l = f32::from(bounds.origin.x) + 8.0;
+                                        let t = f32::from(bounds.origin.y) + 6.0;
+                                        let w = (f32::from(bounds.size.width) - 16.0).max(0.0);
+                                        let h = (f32::from(bounds.size.height) - 12.0).max(0.0);
+                                        let mut info = layout_paint.get().unwrap_or_default();
+                                        info.left = l;
+                                        info.top = t;
+                                        info.width = w;
+                                        info.height = h;
+                                        layout_paint.set(Some(info));
+                                    },
+                                    |_bounds, (), _w, _cx| {},
+                                )
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                            )
+                        })
+                        .child(input_inner)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.fm.right_terminal_focused = false;
+                                this.fm.chat_reply_focused = false;
+                                this.fm.new_chat.focused = false;
+                                this.fm.search_focused = false;
+                                this.fm.settings.search_focused = false;
+                                this.fm.overlay = None;
+                                this.text_menu = None;
+                                if let Some(tab) = this.fm.right_panel.active_tab_mut() {
+                                    tab.git_search_focused = false;
+                                    tab.git_commit_focused = true;
+                                    let byte = tab
+                                        .git_commit_input
+                                        .byte_at_point(
+                                            window,
+                                            f32::from(ev.position.x),
+                                            f32::from(ev.position.y),
+                                        )
+                                        .unwrap_or(tab.git_commit_input.value.len());
+                                    if ev.click_count >= 3 {
+                                        tab.git_commit_input.select_all();
+                                    } else if ev.click_count == 2 {
+                                        tab.git_commit_input.select_word_at_byte(byte);
+                                    } else {
+                                        tab.git_commit_input
+                                            .set_caret_byte(byte, ev.modifiers.shift);
+                                    }
+                                    tab.git_commit_input.dragging = true;
+                                }
+                                cx.notify();
+                            }),
                         )
-                        .child(
-                            div()
-                                .text_size(px(FS_11))
-                                .text_color(palette.text_muted())
-                                .child("修改上次提交"),
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(tab) = this.fm.right_panel.active_tab_mut() {
+                                    tab.git_search_focused = false;
+                                    tab.git_commit_focused = true;
+                                }
+                                this.fm.right_terminal_focused = false;
+                                this.fm.overlay = None;
+                                this.text_menu =
+                                    Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                                cx.notify();
+                            }),
                         ),
                 )
-                .when_some(hint, |el, text| {
-                    el.child(
-                        div()
-                            .flex_none()
-                            .text_size(px(FS_11))
-                            .text_color(palette.warning)
-                            .child(text),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(S_6))
                 .child(
                     div()
-                        .id("rp-git-commit-btn")
-                        .flex_1()
-                        .h(px(30.0))
-                        .rounded(px(R_8))
-                        .bg(if ready {
-                            palette.signal()
-                        } else {
-                            palette.wash_strong()
-                        })
+                        .w_full()
+                        .px(px(S_8))
+                        .py(px(S_6))
+                        .bg(palette.wash())
+                        .border_t_1()
+                        .border_color(palette.line())
                         .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(FS_12))
-                        .font_weight(FW_STRONG)
-                        .text_color(if ready {
-                            palette.on_accent
-                        } else {
-                            palette.text_disabled()
-                        })
-                        .when(ready, |el| {
-                            el.cursor_pointer()
-                                .hover(|s| s.opacity(0.9))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.spawn_git_commit(false, cx);
-                                }))
-                        })
-                        .child(btn_label),
-                )
-                .when(has_remote, |el| {
-                    el.child(
-                        div()
-                            .id("rp-git-commit-push-btn")
-                            .flex_none()
-                            .h(px(30.0))
-                            .px(px(S_8))
-                            .rounded(px(R_8))
-                            .bg(palette.wash())
-                            .border_1()
-                            .border_color(palette.line())
-                            .flex()
-                            .items_center()
-                            .text_size(px(FS_12))
-                            .text_color(if ready {
-                                palette.text()
-                            } else {
-                                palette.text_disabled()
-                            })
-                            .when(ready, |b| {
-                                b.cursor_pointer()
-                                    .hover(|s| s.bg(palette.wash_strong()))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.spawn_git_commit(true, cx);
-                                    }))
-                            })
-                            .child("提交并推送"),
-                    )
-                }),
+                        .flex_col()
+                        .gap(px(S_6))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(S_6))
+                                .child(
+                                    div()
+                                        .id("rp-git-amend-toggle")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(S_6))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.spawn_git_toggle_amend(cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .size(px(14.0))
+                                                .rounded(px(4.0))
+                                                .border_1()
+                                                .border_color(if amend {
+                                                    palette.signal()
+                                                } else {
+                                                    palette.line_strong()
+                                                })
+                                                .bg(if amend {
+                                                    palette.signal()
+                                                } else {
+                                                    palette.card()
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(10.0))
+                                                .text_color(palette.on_accent)
+                                                .when(amend, |el| el.child("✓")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(FS_11))
+                                                .text_color(palette.text_muted())
+                                                .child("修改上次提交"),
+                                        ),
+                                )
+                                .when_some(hint, |el, text| {
+                                    el.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(FS_11))
+                                            .text_color(palette.warning)
+                                            .child(text),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_6))
+                                .child(
+                                    div()
+                                        .id("rp-git-commit-btn")
+                                        .flex_1()
+                                        .h(px(32.0))
+                                        .rounded(px(R_8))
+                                        .bg(if ready {
+                                            palette.signal()
+                                        } else {
+                                            palette.wash_strong()
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(FS_12))
+                                        .font_weight(FW_STRONG)
+                                        .text_color(if ready {
+                                            palette.on_accent
+                                        } else {
+                                            palette.text_disabled()
+                                        })
+                                        .when(ready, |el| {
+                                            el.cursor_pointer().hover(|s| s.opacity(0.9)).on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.spawn_git_commit(false, cx);
+                                                }),
+                                            )
+                                        })
+                                        .child(btn_label),
+                                )
+                                .when(has_remote, |el| {
+                                    el.child(
+                                        div()
+                                            .id("rp-git-commit-push-btn")
+                                            .flex_none()
+                                            .h(px(32.0))
+                                            .px(px(S_8))
+                                            .rounded(px(R_8))
+                                            .bg(palette.card())
+                                            .border_1()
+                                            .border_color(palette.line())
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(FS_12))
+                                            .text_color(if ready {
+                                                palette.text()
+                                            } else {
+                                                palette.text_disabled()
+                                            })
+                                            .when(ready, |b| {
+                                                b.cursor_pointer()
+                                                    .hover(|s| s.bg(palette.wash_strong()))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.spawn_git_commit(true, cx);
+                                                    }))
+                                            })
+                                            .child("提交并推送"),
+                                    )
+                                }),
+                        ),
+                ),
         )
         .into_any_element()
 }
@@ -1486,14 +1603,13 @@ fn render_history_drawer(
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let repo_owned = repo_path.map(str::to_owned);
     div()
+        .flex_none()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(S_2))
-        .pt(px(S_6))
-        .mt(px(S_4))
+        .px(px(S_6))
+        .py(px(S_4))
         .border_t_1()
         .border_color(palette.line())
         .child(
@@ -1546,177 +1662,197 @@ fn render_history_drawer(
                     .child("正在读取提交历史…"),
             )
         })
-        .when(!collapsed, |el| {
-            el.children(commits.iter().enumerate().map(|(idx, commit)| {
-                let is_expanded = expanded_oid == Some(commit.oid.as_str());
-                let oid_clk = commit.oid.clone();
-                let repo_clk = repo_owned.clone();
-                let files_opt = is_expanded
-                    .then(|| commit_files_cache.get(&commit.oid))
-                    .flatten();
+        .when(!collapsed && !commits.is_empty(), |el| {
+            el.child(
                 div()
+                    .id("rp-git-history-scroll")
                     .w_full()
+                    .max_h(px(200.0))
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
-                    .child(
+                    .children(commits.iter().enumerate().map(|(idx, commit)| {
+                        let is_expanded = expanded_oid == Some(commit.oid.as_str());
+                        let oid_clk = commit.oid.clone();
+                        let repo_clk = repo_path.map(str::to_owned);
+                        let files_opt = is_expanded
+                            .then(|| commit_files_cache.get(&commit.oid))
+                            .flatten();
                         div()
-                            .id(SharedString::from(format!("rp-git-commit-row-{idx}")))
                             .w_full()
-                            .h(px(26.0))
-                            .pl(px(14.0))
-                            .pr(px(S_6))
-                            .rounded(px(R_8))
-                            .bg(if is_expanded {
-                                palette.wash()
-                            } else {
-                                palette.clear().into()
-                            })
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(S_6))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(palette.wash()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(ref repo) = repo_clk {
-                                    this.spawn_git_toggle_commit_expand(
-                                        repo.clone(),
-                                        oid_clk.clone(),
-                                        cx,
-                                    );
-                                }
-                            }))
+                            .flex_col()
+                            .gap(px(1.0))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
+                                    .id(SharedString::from(format!("rp-git-commit-row-{idx}")))
+                                    .w_full()
+                                    .h(px(28.0))
+                                    .pl(px(12.0))
+                                    .pr(px(S_6))
+                                    .rounded(px(R_8))
+                                    .bg(if is_expanded {
+                                        palette.wash()
+                                    } else {
+                                        palette.clear().into()
+                                    })
                                     .flex()
                                     .items_center()
+                                    .justify_between()
                                     .gap(px(S_6))
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .mono_font()
-                                            .text_size(px(FS_11))
-                                            .text_color(if commit.unpushed {
-                                                palette.signal()
-                                            } else {
-                                                palette.text_disabled()
-                                            })
-                                            .child(commit.oid.clone()),
-                                    )
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(palette.wash()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(ref repo) = repo_clk {
+                                            this.spawn_git_toggle_commit_expand(
+                                                repo.clone(),
+                                                oid_clk.clone(),
+                                                cx,
+                                            );
+                                        }
+                                    }))
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(FS_12))
-                                            .text_color(palette.text())
-                                            .truncate()
-                                            .child(commit.subject.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(S_4))
-                                    .when(commit.unpushed, |d| {
-                                        d.child(
-                                            div()
-                                                .text_size(px(FS_11))
-                                                .text_color(palette.signal())
-                                                .child("↑"),
-                                        )
-                                    })
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(S_6))
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .size(px(6.0))
+                                                    .rounded_full()
+                                                    .when(commit.unpushed, |d| {
+                                                        d.bg(palette.signal())
+                                                    })
+                                                    .when(!commit.unpushed, |d| {
+                                                        d.border_1()
+                                                            .border_color(palette.text_disabled())
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .mono_font()
+                                                    .text_size(px(FS_11))
+                                                    .text_color(if commit.unpushed {
+                                                        palette.signal()
+                                                    } else {
+                                                        palette.text_disabled()
+                                                    })
+                                                    .child(SharedString::from(commit.oid.clone())),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_size(px(FS_12))
+                                                    .text_color(palette.text())
+                                                    .truncate()
+                                                    .child(SharedString::from(
+                                                        commit.subject.clone(),
+                                                    )),
+                                            ),
+                                    )
                                     .child(
                                         div()
-                                            .text_size(px(FS_11))
-                                            .text_color(palette.text_disabled())
-                                            .child(commit.relative_time.clone()),
+                                            .flex_none()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(S_4))
+                                            .when(commit.unpushed, |d| {
+                                                d.child(
+                                                    div()
+                                                        .text_size(px(FS_11))
+                                                        .text_color(palette.signal())
+                                                        .child("↑"),
+                                                )
+                                            })
+                                            .child(
+                                                div()
+                                                    .text_size(px(FS_11))
+                                                    .text_color(palette.text_disabled())
+                                                    .child(SharedString::from(
+                                                        commit.relative_time.clone(),
+                                                    )),
+                                            ),
                                     ),
-                            ),
-                    )
-                    .when(is_expanded, |col| match files_opt {
-                        None => col.child(
-                            div()
-                                .pl(px(28.0))
-                                .py(px(S_4))
-                                .text_size(px(FS_11))
-                                .text_color(palette.text_subtle())
-                                .child("读取文件中…"),
-                        ),
-                        Some(files) => col.children(files.iter().enumerate().map(|(fi, file)| {
-                            let repo_diff = repo_owned.clone();
-                            let oid_diff = commit.oid.clone();
-                            let path_diff = file.path.clone();
-                            div()
-                                .id(SharedString::from(format!("rp-git-cf-{idx}-{fi}")))
-                                .w_full()
-                                .h(px(24.0))
-                                .pl(px(28.0))
-                                .pr(px(S_6))
-                                .rounded(px(R_4))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(S_6))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(palette.wash()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(ref repo) = repo_diff {
-                                        this.open_git_commit_file_diff(
-                                            repo.clone(),
-                                            oid_diff.clone(),
-                                            path_diff.clone(),
-                                            cx,
-                                        );
-                                    }
-                                }))
-                                .child(
+                            )
+                            .when(is_expanded, |col| match files_opt {
+                                None => col.child(
                                     div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .mono_font()
+                                        .pl(px(28.0))
+                                        .py(px(S_4))
                                         .text_size(px(FS_11))
-                                        .text_color(palette.text_muted())
-                                        .truncate()
-                                        .child(file.path.clone()),
-                                )
-                                .child(render_line_stat(
-                                    file.additions.unwrap_or(0),
-                                    file.deletions.unwrap_or(0),
-                                    palette,
-                                ))
-                        })),
-                    })
-            }))
+                                        .text_color(palette.text_subtle())
+                                        .child("读取文件中…"),
+                                ),
+                                Some(files) => {
+                                    col.children(files.iter().enumerate().map(|(fi, file)| {
+                                        let repo_diff = repo_path.map(str::to_owned);
+                                        let oid_diff = commit.oid.clone();
+                                        let path_diff = file.path.clone();
+                                        div()
+                                            .id(SharedString::from(format!("rp-git-cf-{idx}-{fi}")))
+                                            .w_full()
+                                            .h(px(24.0))
+                                            .pl(px(28.0))
+                                            .pr(px(S_6))
+                                            .rounded(px(R_4))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(S_6))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(palette.wash()))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(ref repo) = repo_diff {
+                                                    this.open_git_commit_file_diff(
+                                                        repo.clone(),
+                                                        oid_diff.clone(),
+                                                        path_diff.clone(),
+                                                        cx,
+                                                    );
+                                                }
+                                            }))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .mono_font()
+                                                    .text_size(px(FS_11))
+                                                    .text_color(palette.text_muted())
+                                                    .truncate()
+                                                    .child(SharedString::from(file.path.clone())),
+                                            )
+                                            .child(render_line_stat(
+                                                file.additions.unwrap_or(0),
+                                                file.deletions.unwrap_or(0),
+                                                palette,
+                                            ))
+                                    }))
+                                }
+                            })
+                    })),
+            )
         })
         .into_any_element()
 }
 
-/// 渲染选中变更文件的内联 `git diff` 预览（增行绿底、删行红底、hunk 头蓝字，支持展开完整行数）。
+/// 渲染后台单遍预解析后的 `GitDiffDoc`（零 `.lines()` 重扫描与字符串拷贝）。
 pub fn render_git_diff_preview(
-    file_path: &str,
-    diff_text: &str,
+    doc: &GitDiffDoc,
     expanded: bool,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let total_lines = diff_text.lines().count();
-    let additions = diff_text
-        .lines()
-        .filter(|line| line.starts_with('+') && !line.starts_with("+++"))
-        .count();
-    let deletions = diff_text
-        .lines()
-        .filter(|line| line.starts_with('-') && !line.starts_with("---"))
-        .count();
-    let truncated = !expanded && total_lines > 240;
-    let limit = if expanded { total_lines } else { 240 };
-    let lines: Vec<String> = diff_text.lines().take(limit).map(str::to_owned).collect();
-    let empty = lines.is_empty();
+    let total_lines = doc.total_lines;
+    let truncated = !expanded && total_lines > 120;
+    let limit = if expanded { total_lines } else { 120 };
+    let visible_lines = &doc.lines[..doc.lines.len().min(limit)];
+    let empty = visible_lines.is_empty();
     let dark = palette.is_dark;
     let add_bg = if dark { rgb(0x132b1c) } else { rgb(0xe7f6ec) };
     let del_bg = if dark { rgb(0x351a1c) } else { rgb(0xfceaea) };
@@ -1727,18 +1863,18 @@ pub fn render_git_diff_preview(
     div()
         .id("rp-git-diff-card")
         .w_full()
-        .rounded(px(R_8))
+        .rounded(px(10.0))
         .bg(palette.card())
         .border_1()
         .border_color(palette.line())
+        .overflow_hidden()
         .flex()
         .flex_col()
         .child(
             div()
                 .w_full()
                 .px(px(S_8))
-                .py(px(S_4))
-                .rounded_t(px(R_8 - 1.0))
+                .py(px(6.0))
                 .bg(palette.wash())
                 .border_b_1()
                 .border_color(palette.line())
@@ -1754,7 +1890,7 @@ pub fn render_git_diff_preview(
                         .text_size(px(FS_12))
                         .text_color(palette.text())
                         .truncate()
-                        .child(file_path.to_owned()),
+                        .child(doc.file_path.clone()),
                 )
                 .child(
                     div()
@@ -1766,16 +1902,24 @@ pub fn render_git_diff_preview(
                         .text_size(px(FS_11))
                         .child(
                             div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(R_4))
+                                .bg(palette.diff_add_fg().alpha(0.14))
                                 .text_color(palette.diff_add_fg())
-                                .child(format!("+{additions}")),
+                                .child(format!("+{}", doc.additions)),
                         )
                         .child(
                             div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(R_4))
+                                .bg(palette.danger.alpha(0.14))
                                 .text_color(palette.danger)
-                                .child(format!("-{deletions}")),
+                                .child(format!("-{}", doc.deletions)),
                         ),
                 )
-                .when(total_lines > 240, |el| {
+                .when(total_lines > 120, |el| {
                     el.child(
                         div()
                             .id("rp-git-diff-expand")
@@ -1794,7 +1938,7 @@ pub fn render_git_diff_preview(
                             .child(if truncated {
                                 format!("展开全部 {total_lines} 行")
                             } else {
-                                "收起至 240 行".to_owned()
+                                "收起至 120 行".to_owned()
                             }),
                     )
                 })
@@ -1816,7 +1960,7 @@ pub fn render_git_diff_preview(
             div()
                 .id("rp-git-diff-scroll")
                 .w_full()
-                .max_h(px(260.0))
+                .max_h(px(220.0))
                 .overflow_y_scroll()
                 .overflow_x_scroll()
                 .p(px(S_4))
@@ -1831,15 +1975,12 @@ pub fn render_git_diff_preview(
                             .child("无文本差异（可能是未跟踪新文件或二进制文件）。"),
                     )
                 })
-                .children(lines.into_iter().map(|line| {
-                    let (bg, fg) = if line.starts_with('+') && !line.starts_with("+++") {
-                        (add_bg, add_fg)
-                    } else if line.starts_with('-') && !line.starts_with("---") {
-                        (del_bg, del_fg)
-                    } else if line.starts_with("@@") {
-                        (gpui::rgba(0x00000000), hunk_fg)
-                    } else {
-                        (gpui::rgba(0x00000000), palette.text_muted())
+                .children(visible_lines.iter().map(|(kind, line)| {
+                    let (bg, fg) = match kind {
+                        DiffLineKind::Added => (add_bg, add_fg),
+                        DiffLineKind::Deleted => (del_bg, del_fg),
+                        DiffLineKind::Hunk => (gpui::rgba(0x00000000), hunk_fg),
+                        DiffLineKind::Context => (gpui::rgba(0x00000000), palette.text_muted()),
                     };
                     div()
                         .w_full()
@@ -1849,7 +1990,7 @@ pub fn render_git_diff_preview(
                         .text_size(px(FS_12))
                         .line_height(px(18.0))
                         .text_color(fg)
-                        .child(line)
+                        .child(line.clone())
                 })),
         )
         .into_any_element()

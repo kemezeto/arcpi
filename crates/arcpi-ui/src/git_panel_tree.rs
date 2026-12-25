@@ -1,8 +1,12 @@
-//! Winc 风格 Git 侧栏纯逻辑模型：变更分组、平铺/目录树构建、同步状态推导、提交提示与按钮文案。
+//! Winc 风格 Git 侧栏纯逻辑模型：变更分组、平铺/目录树扁平虚拟行缓存、
+//! Diff 单遍预解析文档、同步状态推导、提交提示与按钮文案。
 
 use std::collections::{BTreeMap, HashSet};
+use std::hash::{Hash as _, Hasher as _};
+use std::rc::Rc;
 
 use arcpi_core::GitChangeEntry;
+use gpui::SharedString;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GitGroupKind {
@@ -47,6 +51,55 @@ impl GitGroupKind {
             Self::Untracked
         } else {
             Self::Changes
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffLineKind {
+    Added,
+    Deleted,
+    Hunk,
+    Context,
+}
+
+/// 后台线程单遍预解析后的 Diff 文档（渲染帧 `O(1)` 复用 `SharedString`，零重扫描与字符串分配）。
+#[derive(Debug, Clone)]
+pub struct GitDiffDoc {
+    pub file_path: SharedString,
+    pub additions: usize,
+    pub deletions: usize,
+    pub total_lines: usize,
+    pub lines: Vec<(DiffLineKind, SharedString)>,
+}
+
+impl GitDiffDoc {
+    /// 单遍 `O(L)` 扫描原始 unified diff 文本并统计增删行。
+    pub fn parse(file_path: impl Into<SharedString>, diff_text: &str) -> Self {
+        let mut additions = 0usize;
+        let mut deletions = 0usize;
+        let mut lines = Vec::new();
+        for raw in diff_text.lines() {
+            let kind = if raw.starts_with('+') && !raw.starts_with("+++") {
+                additions += 1;
+                DiffLineKind::Added
+            } else if raw.starts_with('-') && !raw.starts_with("---") {
+                deletions += 1;
+                DiffLineKind::Deleted
+            } else if raw.starts_with("@@") {
+                DiffLineKind::Hunk
+            } else {
+                DiffLineKind::Context
+            };
+            lines.push((kind, SharedString::from(raw.to_owned())));
+        }
+        let total_lines = lines.len();
+        Self {
+            file_path: file_path.into(),
+            additions,
+            deletions,
+            total_lines,
+            lines,
         }
     }
 }
@@ -170,6 +223,235 @@ pub enum GitTreeRow {
         file_name: String,
         parent_dir: String,
     },
+}
+
+/// 供 `gpui::uniform_list` 虚拟滚动消费的扁平预计算可见行（全部使用引用计数字符串与切片）。
+#[derive(Debug, Clone)]
+pub enum GitFlatRow {
+    GroupHeader {
+        group: GitGroupKind,
+        expanded: bool,
+        add_total: usize,
+        del_total: usize,
+        count: usize,
+        paths: Rc<[String]>,
+        discard_files: Rc<[(String, bool)]>,
+    },
+    DirHeader {
+        group: GitGroupKind,
+        key: SharedString,
+        label: SharedString,
+        depth: usize,
+        expanded: bool,
+        count: usize,
+        paths: Rc<[String]>,
+    },
+    FileRow {
+        group: GitGroupKind,
+        index: usize,
+        depth: usize,
+        file_name: SharedString,
+        parent_dir: SharedString,
+        rel_path: SharedString,
+        staged: bool,
+        untracked: bool,
+        additions: Option<usize>,
+        deletions: Option<usize>,
+        short_code: SharedString,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitFlatCacheKey {
+    pub thread_key: String,
+    pub git_revision: u64,
+    pub tree_mode: bool,
+    pub collapsed_groups_hash: u64,
+    pub collapsed_dirs_hash: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct GitFlatCache {
+    pub key: GitFlatCacheKey,
+    pub rows: Rc<[GitFlatRow]>,
+    pub staged_count: usize,
+    pub total_count: usize,
+}
+
+fn hash_str_set(set: &HashSet<String>) -> u64 {
+    // 顺序无关哈希（XOR 叠加），避免每帧分配排序 Vec。
+    let mut acc = (set.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    for item in set {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        item.hash(&mut h);
+        acc ^= h.finish();
+    }
+    acc
+}
+
+pub fn make_flat_cache_key(
+    thread_key: &str,
+    git_revision: u64,
+    tree_mode: bool,
+    collapsed_groups: &HashSet<String>,
+    collapsed_dirs: &HashSet<String>,
+) -> GitFlatCacheKey {
+    GitFlatCacheKey {
+        thread_key: thread_key.to_owned(),
+        git_revision,
+        tree_mode,
+        collapsed_groups_hash: hash_str_set(collapsed_groups),
+        collapsed_dirs_hash: hash_str_set(collapsed_dirs),
+    }
+}
+
+/// 一次性预计算四组分类、行数求和、平铺/目录树扁平可见行列表。
+pub fn build_flat_cache(
+    key: GitFlatCacheKey,
+    changes: &[GitChangeEntry],
+    collapsed_groups: &HashSet<String>,
+    collapsed_dirs: &HashSet<String>,
+) -> GitFlatCache {
+    let mut group_map: [Vec<usize>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut staged_count = 0usize;
+    for (idx, change) in changes.iter().enumerate() {
+        if change.staged {
+            staged_count += 1;
+        }
+        let slot = match GitGroupKind::classify(change) {
+            GitGroupKind::Conflicts => 0,
+            GitGroupKind::Staged => 1,
+            GitGroupKind::Changes => 2,
+            GitGroupKind::Untracked => 3,
+        };
+        group_map[slot].push(idx);
+    }
+
+    let mut rows = Vec::with_capacity(changes.len() + 4);
+    for (slot, group) in GitGroupKind::ALL.into_iter().enumerate() {
+        let indices = &group_map[slot];
+        if indices.is_empty() {
+            continue;
+        }
+        let gkey = group.key();
+        let expanded = !collapsed_groups.contains(gkey);
+        let (add_total, del_total) = group_line_totals(changes, indices);
+        let paths: Rc<[String]> = indices
+            .iter()
+            .map(|&i| changes[i].path.clone())
+            .collect::<Vec<_>>()
+            .into();
+        let discard_files: Rc<[(String, bool)]> = indices
+            .iter()
+            .map(|&i| (changes[i].path.clone(), changes[i].untracked))
+            .collect::<Vec<_>>()
+            .into();
+        rows.push(GitFlatRow::GroupHeader {
+            group,
+            expanded,
+            add_total,
+            del_total,
+            count: indices.len(),
+            paths,
+            discard_files,
+        });
+        if !expanded {
+            continue;
+        }
+        for tree_row in build_group_rows(changes, indices, key.tree_mode, collapsed_dirs, gkey) {
+            match tree_row {
+                GitTreeRow::Dir {
+                    key: dir_key,
+                    label,
+                    depth,
+                    expanded: dir_open,
+                    file_indices,
+                } => {
+                    let dir_paths: Rc<[String]> = file_indices
+                        .iter()
+                        .map(|&i| changes[i].path.clone())
+                        .collect::<Vec<_>>()
+                        .into();
+                    rows.push(GitFlatRow::DirHeader {
+                        group,
+                        key: SharedString::from(dir_key),
+                        label: SharedString::from(label),
+                        depth,
+                        expanded: dir_open,
+                        count: file_indices.len(),
+                        paths: dir_paths,
+                    });
+                }
+                GitTreeRow::File {
+                    index,
+                    depth,
+                    file_name,
+                    parent_dir,
+                } => {
+                    let entry = &changes[index];
+                    rows.push(GitFlatRow::FileRow {
+                        group,
+                        index,
+                        depth,
+                        file_name: SharedString::from(file_name),
+                        parent_dir: SharedString::from(parent_dir),
+                        rel_path: SharedString::from(entry.path.clone()),
+                        staged: entry.staged,
+                        untracked: entry.untracked,
+                        additions: entry.additions,
+                        deletions: entry.deletions,
+                        short_code: SharedString::from(entry.short_code.to_string()),
+                    });
+                }
+            }
+        }
+    }
+
+    GitFlatCache {
+        key,
+        rows: rows.into(),
+        staged_count,
+        total_count: changes.len(),
+    }
+}
+
+/// 命中缓存时 `O(1)` 直接复用 `Rc<[GitFlatRow]>`，仅在 `git_revision` 或折叠态变化时重建。
+pub fn get_or_build_flat_cache(
+    slot: &std::cell::RefCell<Option<GitFlatCache>>,
+    thread_key: &str,
+    git_revision: u64,
+    tree_mode: bool,
+    changes: &[GitChangeEntry],
+    collapsed_groups: &HashSet<String>,
+    collapsed_dirs: &HashSet<String>,
+) -> (Rc<[GitFlatRow]>, usize, usize) {
+    let key = make_flat_cache_key(
+        thread_key,
+        git_revision,
+        tree_mode,
+        collapsed_groups,
+        collapsed_dirs,
+    );
+    {
+        let borrowed = slot.borrow();
+        if let Some(cache) = borrowed.as_ref() {
+            if cache.key == key {
+                return (
+                    Rc::clone(&cache.rows),
+                    cache.staged_count,
+                    cache.total_count,
+                );
+            }
+        }
+    }
+    let built = build_flat_cache(key, changes, collapsed_groups, collapsed_dirs);
+    let out = (
+        Rc::clone(&built.rows),
+        built.staged_count,
+        built.total_count,
+    );
+    *slot.borrow_mut() = Some(built);
+    out
 }
 
 /// 按分组生成平铺行或可折叠目录树行。
@@ -392,5 +674,43 @@ mod tests {
         assert_eq!(commit_button_label(0, 5, false, false), "提交全部");
         assert_eq!(commit_button_label(0, 0, true, false), "修改提交");
         assert_eq!(commit_button_label(2, 2, false, true), "正在提交…");
+    }
+
+    #[test]
+    fn diff_doc_single_pass_parses_counts_and_kinds() {
+        let raw = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,3 @@\n-old\n+new1\n+new2\n ctx\n";
+        let doc = GitDiffDoc::parse("src/lib.rs", raw);
+        assert_eq!(doc.additions, 2);
+        assert_eq!(doc.deletions, 1);
+        assert_eq!(doc.total_lines, 7);
+        assert_eq!(doc.lines[0].0, DiffLineKind::Context);
+        assert_eq!(doc.lines[2].0, DiffLineKind::Hunk);
+        assert_eq!(doc.lines[3].0, DiffLineKind::Deleted);
+        assert_eq!(doc.lines[4].0, DiffLineKind::Added);
+    }
+
+    #[test]
+    fn build_flat_cache_handles_groups_tree_and_collapse() {
+        let changes = vec![
+            sample_change("src/a.rs", true, false, false),
+            sample_change("src/b.rs", false, false, false),
+            sample_change("src/c.rs", false, false, false),
+        ];
+        let slot = std::cell::RefCell::new(None);
+        let empty = HashSet::new();
+        let (rows1, staged1, total1) =
+            get_or_build_flat_cache(&slot, "k", 1, true, &changes, &empty, &empty);
+        assert_eq!((staged1, total1), (1, 3));
+        // 2 个组头 + 2 个目录头 + 3 个文件行 = 7
+        assert_eq!(rows1.len(), 7);
+        // 再次调用命中缓存，返回同一 Rc 指针
+        let (rows2, _, _) = get_or_build_flat_cache(&slot, "k", 1, true, &changes, &empty, &empty);
+        assert!(Rc::ptr_eq(&rows1, &rows2));
+
+        let mut cg = HashSet::new();
+        cg.insert("changes".to_owned());
+        let (rows3, _, _) = get_or_build_flat_cache(&slot, "k", 1, true, &changes, &cg, &empty);
+        // changes 折叠后只剩 staged(组+目录+文件) + changes(组头) = 4
+        assert_eq!(rows3.len(), 4);
     }
 }
