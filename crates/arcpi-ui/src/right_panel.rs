@@ -308,8 +308,7 @@ impl ArcPiShell {
 
     pub(super) fn refresh_active_right_files_if_needed(&mut self, cx: &mut Context<Self>) {
         if self.fm.right_panel.open && self.fm.right_panel.active_mode() == RightPanelMode::Files {
-            self.fm.refresh_right_panel_files(None);
-            cx.notify();
+            self.spawn_right_panel_files_refresh(None, cx);
         }
     }
 }

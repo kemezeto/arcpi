@@ -2010,7 +2010,7 @@ impl Default for FmState {
 
 mod chat_ops;
 mod popover;
-mod workspace_ops;
+pub(crate) mod workspace_ops;
 pub use popover::*;
 
 #[cfg(test)]

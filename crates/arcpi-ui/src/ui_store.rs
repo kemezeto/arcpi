@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use arcpi_contract::{
@@ -384,7 +384,7 @@ pub struct PersistedUiState {
     pub secondary_path: String,
     pub secondary_history: Vec<String>,
     pub secondary_history_idx: usize,
-    pub folder_prefs: HashMap<String, PersistedFolderPrefs>,
+    pub folder_prefs: BTreeMap<String, PersistedFolderPrefs>,
     pub right_panel_open: bool,
     pub right_panel_expanded: bool,
     pub right_panel_width: Option<f32>,
@@ -393,14 +393,14 @@ pub struct PersistedUiState {
     pub tiled_pane_tabs: Vec<String>,
     pub pane_ratios: Vec<f32>,
     pub maximized_pane_tab: Option<String>,
-    pub project_prefs: HashMap<String, ProjectUiPrefs>,
-    pub session_launch: HashMap<String, PersistedSessionLaunch>,
-    pub session_telemetry: HashMap<String, PersistedSessionTelemetry>,
-    pub pending_agent_handoffs: HashMap<String, String>,
+    pub project_prefs: BTreeMap<String, ProjectUiPrefs>,
+    pub session_launch: BTreeMap<String, PersistedSessionLaunch>,
+    pub session_telemetry: BTreeMap<String, PersistedSessionTelemetry>,
+    pub pending_agent_handoffs: BTreeMap<String, String>,
 }
 
 pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
-    let mut project_prefs = HashMap::new();
+    let mut project_prefs = BTreeMap::new();
     for project in &fm.host_projects {
         project_prefs.insert(
             project.path.clone(),
@@ -514,7 +514,11 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
                 )
             })
             .collect(),
-        pending_agent_handoffs: fm.pending_agent_handoff.clone(),
+        pending_agent_handoffs: fm
+            .pending_agent_handoff
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
     }
 }
 
@@ -557,6 +561,16 @@ pub fn build_layout_record(fm: &FmState, sidebar_width: f32) -> LayoutStateRecor
     }
 }
 
+pub fn persist_ui_state_json(
+    core: &mut AppCore,
+    ui_json: &str,
+    layout: &LayoutStateRecord,
+) -> AppResult<()> {
+    core.set_setting(UI_STATE_KEY, ui_json)?;
+    core.save_layout(layout)?;
+    Ok(())
+}
+
 pub fn persist_ui_state(
     core: &mut AppCore,
     ui: &PersistedUiState,
@@ -568,9 +582,7 @@ pub fn persist_ui_state(
             format!("序列化 UI 状态失败: {err}"),
         )
     })?;
-    core.set_setting(UI_STATE_KEY, &json)?;
-    core.save_layout(layout)?;
-    Ok(())
+    persist_ui_state_json(core, &json, layout)
 }
 
 pub struct LoadedUi {
@@ -708,7 +720,12 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
         fm.apply_launch_snapshot_to_thread(key);
     }
 
-    fm.pending_agent_handoff = loaded.ui.pending_agent_handoffs.clone();
+    fm.pending_agent_handoff = loaded
+        .ui
+        .pending_agent_handoffs
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
 
     for (key, p) in &loaded.ui.session_telemetry {
         let tel = crate::fm_state::SessionTelemetry {
@@ -1682,5 +1699,44 @@ mod tests {
         restored.reset_all();
         assert!(!restored.remote_enabled);
         assert!(!restored.remote_allow_lan);
+    }
+
+    #[test]
+    fn persisted_ui_state_snapshot_is_deterministic_with_multiple_entries() {
+        let mut fm = FmState::new();
+        for i in 0..4 {
+            let path = format!(r"C:\proj_{i}");
+            fm.add_host_project(HostKind::ThisPc, path.clone());
+            fm.folder_prefs.insert(path.clone(), FolderPrefs::default());
+            fm.launch_snapshots.insert(
+                format!("key_{i}"),
+                SessionLaunchSnapshot {
+                    profile_id: Some(ProfileId::from_raw(format!("prof_{i}"))),
+                    model: Some(format!("model-{i}")),
+                    permission: Some(PermissionMode::Manual),
+                    effort: Some("medium".to_owned()),
+                    fast_mode: Some(i % 2 == 0),
+                    ultracode: Some(false),
+                    fork_session: false,
+                },
+            );
+            fm.telemetry_snapshots.insert(
+                format!("key_{i}"),
+                crate::fm_state::SessionTelemetry {
+                    live_model: Some(format!("claude-{i}")),
+                    total_input_tokens: 100 * i as u64,
+                    ..Default::default()
+                },
+            );
+            fm.pending_agent_handoff
+                .insert(format!("key_{i}"), format!("handoff_{i}"));
+        }
+        let baseline =
+            serde_json::to_string(&snapshot_ui_state(&fm, 240.0)).expect("serialize baseline");
+        for _ in 0..20 {
+            let next =
+                serde_json::to_string(&snapshot_ui_state(&fm, 240.0)).expect("serialize repeat");
+            assert_eq!(next, baseline);
+        }
     }
 }

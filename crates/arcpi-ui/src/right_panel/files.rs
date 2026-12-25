@@ -16,8 +16,7 @@ impl ArcPiShell {
             return;
         };
         if entry.is_dir {
-            self.fm.refresh_right_panel_files(Some(path));
-            cx.notify();
+            self.spawn_right_panel_files_refresh(Some(path), cx);
             return;
         }
         let preview = crate::fm_state::read_text_preview(&entry.full_path(), 64 * 1024);
@@ -181,7 +180,7 @@ impl ArcPiShell {
                         this.fm.right_terminal_focused = false;
                         this.fm.overlay = None;
                         if is_dir {
-                            this.fm.refresh_right_panel_files(Some(next_path.clone()));
+                            this.spawn_right_panel_files_refresh(Some(next_path.clone()), cx);
                         } else if ev.click_count() >= 2 {
                             this.open_right_panel_file_preview(next_path.clone(), cx);
                         }
@@ -389,7 +388,7 @@ impl ArcPiShell {
                             .hover(|s| s.bg(palette.wash_strong()).text_color(palette.text()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.fm.refresh_right_panel_files(Some(path_click.clone()));
+                                this.spawn_right_panel_files_refresh(Some(path_click.clone()), cx);
                                 cx.notify();
                             }))
                             .child(label),
@@ -598,7 +597,7 @@ impl ArcPiShell {
                             palette,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.fm.refresh_right_panel_files(None);
+                            this.spawn_right_panel_files_refresh(None, cx);
                             this.fm.toast = Some(ToastNotice {
                                 message: "已刷新文件列表".to_owned(),
                                 can_undo: false,
@@ -999,7 +998,7 @@ pub fn render_right_panel_file_menu(
             .on_click(cx.listener(|this, _, _, cx| {
                 this.fm.overlay = None;
                 this.fm.menu_anchor = None;
-                this.fm.refresh_right_panel_files(None);
+                this.spawn_right_panel_files_refresh(None, cx);
                 cx.notify();
             })),
         )
@@ -1204,7 +1203,7 @@ pub fn render_right_panel_files_menu(
             .on_click(cx.listener(|this, _, _, cx| {
                 this.fm.overlay = None;
                 this.fm.menu_anchor = None;
-                this.fm.refresh_right_panel_files(None);
+                this.spawn_right_panel_files_refresh(None, cx);
                 cx.notify();
             })),
         );

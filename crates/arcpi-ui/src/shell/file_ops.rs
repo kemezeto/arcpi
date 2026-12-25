@@ -45,6 +45,78 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    /// 异步刷新右侧文件面板（把磁盘 / WSL UNC 目录读取移出 UI 主线程）。
+    pub(crate) fn spawn_right_panel_files_refresh(
+        &mut self,
+        target_dir: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.fm.right_panel.ensure_non_empty();
+        let tab_id = self.fm.right_panel.active_tab().map(|t| t.id);
+        let cur_dir = self
+            .fm
+            .right_panel
+            .active_tab()
+            .and_then(|t| t.browse_path.clone());
+        let Some(dir_str) = target_dir
+            .or(cur_dir)
+            .or_else(|| self.fm.active_project_path())
+        else {
+            if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                tab.browse_path = None;
+                tab.entries.clear();
+                tab.load_error = Some("当前未关联本地项目目录".to_owned());
+            }
+            cx.notify();
+            return;
+        };
+        let dir_worker = dir_str.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::fm_files::read_local_dir_limited(std::path::Path::new(&dir_worker))
+                })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                let target_idx = tab_id
+                    .and_then(|id| {
+                        shell
+                            .fm
+                            .right_panel
+                            .tabs
+                            .iter()
+                            .position(|tab| tab.id == id)
+                    })
+                    .unwrap_or(shell.fm.right_panel.active_tab_idx);
+                if let Some(tab) = shell.fm.right_panel.tabs.get_mut(target_idx) {
+                    match result {
+                        Ok((entries, truncated)) => {
+                            tab.browse_path = Some(dir_str);
+                            tab.entries = entries;
+                            tab.file_truncated = truncated;
+                            tab.load_error = None;
+                            if let Some(selected) = &tab.selected_path {
+                                if !tab.entries.iter().any(|entry| entry.path == *selected) {
+                                    tab.selected_path = None;
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tab.browse_path = Some(dir_str);
+                            tab.entries.clear();
+                            tab.file_truncated = false;
+                            tab.selected_path = None;
+                            tab.load_error = Some(err);
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn open_path_in_right_files(&mut self, path: String, cx: &mut Context<Self>) {
         let path_buf = PathBuf::from(&path);
         let dir = if path_buf.is_dir() || arcpi_contract::wsl_target_for_path(&path).is_some() {
@@ -56,7 +128,7 @@ impl ArcPiShell {
                 .unwrap_or(path)
         };
         self.fm.set_right_panel_mode(RightPanelMode::Files);
-        self.fm.refresh_right_panel_files(Some(dir.clone()));
+        self.spawn_right_panel_files_refresh(Some(dir.clone()), cx);
         self.fm.toast = Some(ToastNotice {
             message: format!("已在右侧文件面板打开：{dir}"),
             can_undo: false,

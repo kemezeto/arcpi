@@ -193,7 +193,7 @@ impl ArcPiShell {
                 self.spawn_git_probe_if_needed(cx);
             }
             if mode == RightPanelMode::Files {
-                self.fm.refresh_right_panel_files(None);
+                self.spawn_right_panel_files_refresh(None, cx);
             }
             cx.notify();
             return;
@@ -1029,7 +1029,7 @@ impl ArcPiShell {
                     window,
                     cx,
                 );
-                self.update_mention_overlay(MentionTarget::Chat);
+                self.update_mention_overlay(MentionTarget::Chat, cx);
             }
             cx.notify();
             return;
@@ -1066,7 +1066,7 @@ impl ArcPiShell {
                     window,
                     cx,
                 );
-                self.update_mention_overlay(MentionTarget::NewChat);
+                self.update_mention_overlay(MentionTarget::NewChat, cx);
             }
             cx.notify();
             return;
@@ -1170,7 +1170,7 @@ impl ArcPiShell {
                 if target.is_empty() {
                     // 保持当前目录不变
                 } else if std::path::Path::new(&target).is_dir() {
-                    self.fm.refresh_right_panel_files(Some(target));
+                    self.spawn_right_panel_files_refresh(Some(target), cx);
                     if let Some(tab) = self.fm.right_panel.active_tab_mut() {
                         tab.list_focused = true;
                     }

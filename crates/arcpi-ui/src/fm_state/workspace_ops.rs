@@ -1354,49 +1354,56 @@ impl FmState {
             can_undo: false,
         });
     }
+}
 
+/// 纯函数：基于指定项目根目录异步/离线安全地列出 `@路径` 补全候选。
+pub(crate) fn mention_candidates_for_root(root: &str, query: &str, limit: usize) -> Vec<String> {
+    let root_path = std::path::Path::new(root);
+    if !root_path.is_dir() {
+        return Vec::new();
+    }
+    let normalized = query.replace('\\', "/");
+    let (dir_part, name_part) = match normalized.rfind('/') {
+        Some(idx) => (&normalized[..=idx], &normalized[idx + 1..]),
+        None => ("", normalized.as_str()),
+    };
+    let base = if dir_part.is_empty() {
+        root_path.to_path_buf()
+    } else {
+        root_path.join(dir_part.trim_end_matches('/'))
+    };
+    if !base.is_dir() {
+        return Vec::new();
+    }
+    let Ok(entries) = read_local_dir(&base) else {
+        return Vec::new();
+    };
+    let needle = name_part.to_lowercase();
+    let mut out: Vec<String> = entries
+        .into_iter()
+        .filter(|entry| {
+            !entry.name.starts_with('.')
+                && (needle.is_empty() || entry.name.to_lowercase().contains(&needle))
+        })
+        .map(|entry| {
+            let mut rel = format!("{dir_part}{}", entry.name);
+            if entry.is_dir {
+                rel.push('/');
+            }
+            rel
+        })
+        .collect();
+    out.truncate(limit);
+    out
+}
+
+impl FmState {
     /// 输入框 `@路径` 补全：基于当前项目根目录列出匹配的相对路径。
     pub fn mention_candidates(&self, query: &str, limit: usize) -> Vec<String> {
         let Some(root) = self.active_project_path() else {
             return Vec::new();
         };
-        let root_path = std::path::Path::new(&root);
-        if !root_path.is_dir() {
-            return Vec::new();
-        }
-        let normalized = query.replace('\\', "/");
-        let (dir_part, name_part) = match normalized.rfind('/') {
-            Some(idx) => (&normalized[..=idx], &normalized[idx + 1..]),
-            None => ("", normalized.as_str()),
-        };
-        let base = if dir_part.is_empty() {
-            root_path.to_path_buf()
-        } else {
-            root_path.join(dir_part.trim_end_matches('/'))
-        };
-        if !base.is_dir() {
-            return Vec::new();
-        }
-        let Ok(entries) = read_local_dir(&base) else {
-            return Vec::new();
-        };
-        let needle = name_part.to_lowercase();
-        let mut out: Vec<String> = entries
-            .into_iter()
-            .filter(|entry| {
-                !entry.name.starts_with('.')
-                    && (needle.is_empty() || entry.name.to_lowercase().contains(&needle))
-            })
-            .map(|entry| {
-                let mut rel = format!("{dir_part}{}", entry.name);
-                if entry.is_dir {
-                    rel.push('/');
-                }
-                rel
-            })
-            .collect();
-        out.truncate(limit);
-        out
+        mention_candidates_for_root(&root, query, limit)
     }
 
     /// 对齐 `arke-app-src/palette.rs`：以 `>` 开头搜索命令，否则模糊匹配常用位置与工作区。

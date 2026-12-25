@@ -82,12 +82,15 @@ actions!(
     ]
 );
 
+mod agent_switch_ops;
 mod commands;
 mod file_ops;
 mod git_ops;
 mod input_ops;
 mod overlay;
+mod overlay_dialogs;
 mod panels;
+mod remote_ops;
 mod render_root;
 mod sidebar;
 mod split_ops;
@@ -328,6 +331,7 @@ pub struct ArcPiShell {
     pub(crate) git_diff_view: Option<(String, String)>,
     pub(crate) git_worktrees: HashMap<String, Vec<arcpi_core::GitWorktreeInfo>>,
     last_persisted_snapshot: String,
+    mention_req_seq: u64,
     /// 文本输入框右键菜单锚点（窗口坐标）。
     pub(crate) text_menu: Option<(f32, f32)>,
     close_hook_registered: bool,
@@ -431,6 +435,7 @@ impl ArcPiShell {
             git_diff_view: None,
             git_worktrees: HashMap::new(),
             last_persisted_snapshot,
+            mention_req_seq: 0,
             text_menu: None,
             close_hook_registered: false,
             activate_requested: false,
@@ -506,13 +511,17 @@ impl ArcPiShell {
         if self.sidebar_drag.is_some() || self.right_panel_drag.is_some() {
             return;
         }
-        let key = ui_snapshot_key(&self.fm, self.sidebar_width);
+        let ui = ui_store::snapshot_ui_state(&self.fm, self.sidebar_width);
+        let layout = ui_store::build_layout_record(&self.fm, self.sidebar_width);
+        let Ok(ui_json) = serde_json::to_string(&ui) else {
+            return;
+        };
+        let layout_json = serde_json::to_string(&layout).unwrap_or_default();
+        let key = format!("{ui_json}|{layout_json}");
         if key == self.last_persisted_snapshot {
             return;
         }
-        let ui = ui_store::snapshot_ui_state(&self.fm, self.sidebar_width);
-        let layout = ui_store::build_layout_record(&self.fm, self.sidebar_width);
-        match ui_store::persist_ui_state(&mut self.core, &ui, &layout) {
+        match ui_store::persist_ui_state_json(&mut self.core, &ui_json, &layout) {
             Ok(()) => self.last_persisted_snapshot = key,
             Err(err) => {
                 tracing::warn!(error = %err.message, "persist ui state failed");
@@ -856,7 +865,7 @@ impl ArcPiShell {
         }
     }
 
-    fn update_mention_overlay(&mut self, target: MentionTarget) {
+    fn update_mention_overlay(&mut self, target: MentionTarget, cx: &mut Context<Self>) {
         let (value, focused) = match target {
             MentionTarget::NewChat => (
                 self.fm.new_chat.input.value.clone(),
@@ -868,39 +877,69 @@ impl ArcPiShell {
             ),
         };
         if !focused {
+            self.mention_req_seq = self.mention_req_seq.wrapping_add(1);
             if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
                 self.fm.overlay = None;
             }
             return;
         }
         let Some(at) = value.rfind('@') else {
+            self.mention_req_seq = self.mention_req_seq.wrapping_add(1);
             if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
                 self.fm.overlay = None;
             }
             return;
         };
         let before_ok = at == 0 || value[..at].chars().last().is_some_and(char::is_whitespace);
-        let query = &value[at + 1..];
+        let query = value[at + 1..].to_owned();
         if !before_ok || query.chars().any(char::is_whitespace) || query.len() > 160 {
+            self.mention_req_seq = self.mention_req_seq.wrapping_add(1);
             if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
                 self.fm.overlay = None;
             }
             return;
         }
-        let entries = self.fm.mention_candidates(query, 40);
-        if entries.is_empty() {
+        let Some(root) = self.fm.active_project_path() else {
+            self.mention_req_seq = self.mention_req_seq.wrapping_add(1);
             if matches!(self.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
                 self.fm.overlay = None;
             }
             return;
-        }
-        self.fm.overlay = Some(FmOverlay::PathMentionMenu {
-            target,
-            query: query.to_owned(),
-            entries,
-            selected: 0,
-            start_byte: at,
-        });
+        };
+        self.mention_req_seq = self.mention_req_seq.wrapping_add(1);
+        let req_seq = self.mention_req_seq;
+        let query_bg = query.clone();
+        cx.spawn(async move |this, cx| {
+            let entries = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::fm_state::workspace_ops::mention_candidates_for_root(
+                        &root, &query_bg, 40,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.mention_req_seq != req_seq {
+                    return;
+                }
+                if entries.is_empty() {
+                    if matches!(shell.fm.overlay, Some(FmOverlay::PathMentionMenu { .. })) {
+                        shell.fm.overlay = None;
+                        cx.notify();
+                    }
+                    return;
+                }
+                shell.fm.overlay = Some(FmOverlay::PathMentionMenu {
+                    target,
+                    query,
+                    entries,
+                    selected: 0,
+                    start_byte: at,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn apply_mention(&mut self, target: MentionTarget, start_byte: usize, entry: &str) {
