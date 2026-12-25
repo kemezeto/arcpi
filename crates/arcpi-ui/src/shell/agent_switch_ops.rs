@@ -104,6 +104,8 @@ impl ArcPiShell {
             thread.pending_resume = false;
             thread.pending_approvals.clear();
             thread.last_error = None;
+            thread.missing_cli = None;
+            thread.prompt_suggestion = None;
             thread.model_catalog.clear();
             thread.config_model = None;
             thread.config_permission = None;

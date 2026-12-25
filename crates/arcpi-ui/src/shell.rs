@@ -1662,13 +1662,15 @@ impl ArcPiShell {
         &self,
         id: String,
         label: String,
+        target_path: String,
         icon_color: Rgba,
         palette: FmPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let is_active = self.fm.current_path() == label;
+        let cur = self.fm.current_path();
+        let is_active = cur == target_path || cur == label;
         let hover_bg = palette.wash();
-        let nav_label = label.clone();
+        let nav_target = target_path;
         div()
             .id(SharedString::from(id))
             .flex_1()
@@ -1689,7 +1691,7 @@ impl ArcPiShell {
             .cursor_pointer()
             .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.fm.navigate_current(nav_label.clone());
+                this.fm.navigate_current(nav_target.clone());
                 cx.notify();
             }))
             .child(icon(

@@ -706,6 +706,10 @@ pub struct ChatThread {
     pub pending_approvals: Vec<PendingApproval>,
     pub queued_prompts: Vec<crate::prompt_queue::QueuedPrompt>,
     pub last_error: Option<String>,
+    /// 当启动失败原因为 `ProfileExecNotFound` 时记录缺失 CLI 上下文，供对话页展示安装引导条。
+    pub missing_cli: Option<MissingCliContext>,
+    /// 回合结束空闲后 Agent 推送的下一条对话提示语（空输入框按 `Tab` 填入）。
+    pub prompt_suggestion: Option<String>,
     /// 对应 SQLite `sessions.id`；`Some` 表示真实 Claude Code 会话（可落库与恢复）。
     pub db_session_id: Option<SessionId>,
     /// 会话启动快照：Profile / 模型 / 权限模式（恢复时保持一致）。
@@ -1040,6 +1044,8 @@ impl ChatThread {
             pending_approvals: Vec::new(),
             queued_prompts: Vec::new(),
             last_error: None,
+            missing_cli: None,
+            prompt_suggestion: None,
             db_session_id: None,
             launch_profile_id: None,
             launch_model: None,
@@ -1099,6 +1105,8 @@ impl ChatThread {
             pending_approvals: Vec::new(),
             queued_prompts: Vec::new(),
             last_error: None,
+            missing_cli: None,
+            prompt_suggestion: None,
             db_session_id: None,
             launch_profile_id: None,
             launch_model: None,
@@ -1854,6 +1862,7 @@ pub enum FmOverlay {
         action: SessionConfirmAction,
     },
     ProfileEditorModal(Box<ProfileEditorState>),
+    AgentInstallModal(AgentInstallModalState),
     PathMentionMenu {
         target: MentionTarget,
         query: String,
@@ -1887,6 +1896,32 @@ pub struct ProfileEditorState {
     pub permission_mode: PermissionMode,
     pub focus: usize,
     pub error: Option<String>,
+}
+
+/// 安装前置依赖的异步探测状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallDepStatus {
+    Checking,
+    Available(String),
+    Missing,
+}
+
+/// 对话启动遇到 `ProfileExecNotFound` 时保存的引导上下文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingCliContext {
+    pub kind: AgentKind,
+    pub profile_id: Option<ProfileId>,
+    pub wsl_distro: Option<String>,
+    pub error: String,
+}
+
+/// Agent 安装确认弹窗状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentInstallModalState {
+    pub kind: AgentKind,
+    pub profile_id: Option<ProfileId>,
+    pub wsl_distro: Option<String>,
+    pub selected_route_id: String,
 }
 
 /// 运行中会话需要二次确认的归档/删除操作。
@@ -1966,6 +2001,16 @@ pub struct FmState {
     pub right_terminal_focused: bool,
     /// 正在异步检测的 Agent 模板。
     pub probing_profile: Option<ProfileId>,
+    /// 启动期首次静默 CLI 探测是否已完成（避免启动瞬间误闪空态引导卡）。
+    pub initial_probe_done: bool,
+    /// 本会话用户是否已关闭新用户安装引导卡。
+    pub install_guide_dismissed: bool,
+    /// 安装弹窗前置依赖的异步探测结果（键如 `"local:powershell"` / `"wsl:Ubuntu:curl"`）。
+    pub install_dep_probes: std::collections::BTreeMap<String, InstallDepStatus>,
+    /// 是否正在执行「全部检测」。
+    pub probing_all_profiles: bool,
+    /// 「全部检测」尚未返回的 Profile ID 集合。
+    pub probing_batch_ids: HashSet<ProfileId>,
     /// 分屏/会话切换时按会话线程键保存的输入草稿。
     pub chat_drafts: HashMap<String, TextFieldState>,
     dir_cache: Rc<RefCell<HashMap<String, CachedDir>>>,
@@ -2002,6 +2047,10 @@ pub struct FmState {
     pub chat_text_block_probes: RefCell<HashMap<String, crate::chat_window::ChatTextBlockProbe>>,
     /// 当前正文文本选区（单块内字符级选择）。
     pub chat_text_selection: Option<crate::text_selection::ChatTextSelection>,
+    /// `/` 斜杠命令补全菜单当前高亮索引（瞬态）。
+    pub slash_menu_selected: usize,
+    /// 用户显式 Esc 或确认后抑制重复弹出的 `/` 起始字节位置（瞬态）。
+    pub slash_menu_dismissed_start: Option<usize>,
 }
 
 #[derive(Clone)]

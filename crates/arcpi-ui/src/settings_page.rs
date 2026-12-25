@@ -1040,6 +1040,24 @@ fn render_category_body(
                             cx.notify();
                         })),
                     ),
+                    setting_row(
+                        LucideIcon::MessageSquare,
+                        "建议下一条消息（Tab 填入）",
+                        Some("回合结束后在空输入框中显示下一条消息建议，按 Tab 一键填入（Claude Code 原生支持）"),
+                        !fm.settings.ext.prompt_suggestions,
+                        palette,
+                        switch(
+                            "st-prompt-suggestions",
+                            "建议下一条消息",
+                            fm.settings.ext.prompt_suggestions,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.settings.ext.prompt_suggestions =
+                                !this.fm.settings.ext.prompt_suggestions;
+                            cx.notify();
+                        })),
+                    ),
                 ],
                 palette,
             ))
@@ -1565,6 +1583,12 @@ fn info_module_card(
 fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>) -> AnyElement {
     use arcpi_contract::AgentKind;
 
+    let active_wsl_distro = fm
+        .active_project_path()
+        .and_then(|path| arcpi_contract::wsl_target_for_path(&path))
+        .map(|(distro, _)| distro);
+    let probing_all = fm.probing_all_profiles;
+
     let rows: Vec<AnyElement> = fm
         .profiles
         .iter()
@@ -1574,6 +1598,7 @@ fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>
                 AgentKind::Codex => "Codex",
                 AgentKind::Pi => "Pi",
             };
+            let missing_version = profile.detected_version.is_none();
             let version = profile
                 .detected_version
                 .clone()
@@ -1584,7 +1609,11 @@ fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>
                 profile.permission_mode.as_str()
             );
             let probe_id = profile.id.clone();
-            let probing = fm.probing_profile.as_ref() == Some(&profile.id);
+            let probing = fm.probing_profile.as_ref() == Some(&profile.id)
+                || fm.probing_batch_ids.contains(&profile.id);
+            let install_kind = profile.kind;
+            let install_id = profile.id.clone();
+            let install_wsl = active_wsl_distro.clone();
             let edit_for_click = profile.clone();
             let delete_id = profile.id.clone();
             div()
@@ -1627,6 +1656,28 @@ fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>
                         .flex()
                         .items_center()
                         .gap(px(S_6))
+                        .when(missing_version, |el| {
+                            el.child(
+                                button(
+                                    format!("profile-install-{}", profile.id.as_str()),
+                                    "安装",
+                                    Some(LucideIcon::Terminal),
+                                    ButtonVariant::Primary,
+                                    ButtonSize::Small,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.open_agent_install_guide(
+                                            install_kind,
+                                            Some(install_id.clone()),
+                                            install_wsl.clone(),
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            )
+                        })
                         .child(
                             button(
                                 format!("profile-probe-{}", profile.id.as_str()),
@@ -1682,20 +1733,43 @@ fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>
         .flex_col()
         .gap(px(S_8))
         .child(
-            div().flex().justify_end().child(
-                button(
-                    "profile-add",
-                    "新增模板",
-                    Some(LucideIcon::Plus),
-                    ButtonVariant::Standard,
-                    ButtonSize::Small,
-                    palette,
+            div()
+                .flex()
+                .justify_end()
+                .gap(px(S_6))
+                .child(
+                    button(
+                        "profile-probe-all",
+                        if probing_all {
+                            "检测中…"
+                        } else {
+                            "全部检测"
+                        },
+                        Some(LucideIcon::RefreshCw),
+                        ButtonVariant::Standard,
+                        ButtonSize::Small,
+                        palette,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.fm.probing_all_profiles {
+                            this.probe_all_profiles(cx);
+                        }
+                    })),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.fm.open_profile_editor(None);
-                    cx.notify();
-                })),
-            ),
+                .child(
+                    button(
+                        "profile-add",
+                        "新增模板",
+                        Some(LucideIcon::Plus),
+                        ButtonVariant::Standard,
+                        ButtonSize::Small,
+                        palette,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.fm.open_profile_editor(None);
+                        cx.notify();
+                    })),
+                ),
         )
         .child(settings_group_card(
             Some("已配置的 Agent 模板"),

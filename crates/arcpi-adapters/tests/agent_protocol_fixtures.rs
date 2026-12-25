@@ -22,6 +22,7 @@ fn start_cmd(session_id: &SessionId, executable: &str) -> AgentCommand {
         effort: None,
         fast_mode: None,
         ultracode: None,
+        prompt_suggestions: false,
     }
 }
 

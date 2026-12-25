@@ -83,6 +83,9 @@ impl ArcPiShell {
             FmOverlay::ProfileEditorModal(state) => {
                 self.render_profile_editor_modal(state, &palette, window, cx)
             }
+            FmOverlay::AgentInstallModal(state) => {
+                crate::agent_install_ui::render_agent_install_modal(&self.fm, state, &palette, cx)
+            }
             FmOverlay::ConfirmSessionAction {
                 project_id,
                 session_id,

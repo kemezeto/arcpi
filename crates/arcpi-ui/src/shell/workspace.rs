@@ -1542,6 +1542,7 @@ impl ArcPiShell {
             })
             .when(is_bot, |el| {
                 let entity_settings = cx.entity().clone();
+                let entity_install = cx.entity().clone();
                 el.child(crate::workspace_places::render_bot_place_view(
                     id_prefix,
                     &profiles,
@@ -1551,6 +1552,11 @@ impl ArcPiShell {
                             this.fm.open_settings_page();
                             this.fm.settings.active = crate::fm_state::SettingsCategory::Agents;
                             cx.notify();
+                        });
+                    },
+                    move |kind, profile_id, _w, cx| {
+                        entity_install.update(cx, |this, cx| {
+                            this.open_agent_install_guide(kind, profile_id, None, cx);
                         });
                     },
                 ))

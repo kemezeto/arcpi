@@ -296,6 +296,8 @@ pub fn restore_thread_from_core(
         pending_approvals,
         queued_prompts: Vec::new(),
         last_error: session.last_error,
+        missing_cli: None,
+        prompt_suggestion: None,
         db_session_id: Some(session_id.clone()),
         launch_profile_id: None,
         launch_model: None,

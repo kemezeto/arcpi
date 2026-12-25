@@ -7,8 +7,8 @@ use std::time::Duration;
 use crate::chat_text::truncate_parts_for_display;
 use crate::chat_window::DisplayItem;
 use crate::components::{
-    animated_arc_spinner, blinking_caret, button, icon, icon_button, ButtonSize, ButtonVariant,
-    IconButtonSize,
+    animated_arc_spinner, blinking_caret, button, icon, icon_button, keycap, ButtonSize,
+    ButtonVariant, IconButtonSize,
 };
 use crate::file_changes_view::{render_file_changes_card, ChangeAnimState};
 use crate::fm_state::{
@@ -78,6 +78,9 @@ pub fn render_active_chat_page(
     };
     let background_dock =
         crate::background_dock::render_background_dock(&tab_key, thread, &palette, cx);
+    let missing_cli_banner = thread.missing_cli.as_ref().map(|missing| {
+        crate::agent_install_ui::render_missing_cli_banner(fm, &tab_key, missing, &palette, cx)
+    });
     let render_limit = thread.render_limit.max(40);
     let expanded_long = thread.expanded_long_messages.clone();
     let current_turn_plan = crate::plan_progress::extract_current_turn_plan(&thread.items);
@@ -97,6 +100,14 @@ pub fn render_active_chat_page(
         thread.agent_label.as_str()
     };
     let agent_color = palette.agent_color(active_agent_label);
+    let reply_placeholder = crate::slash_commands::resolve_reply_placeholder(
+        thread,
+        active_agent_label,
+        fm.settings.ext.running_send_mode,
+        fm.settings.ext.prompt_suggestions,
+    );
+    let reply_caret = fm.chat_reply_input.selection_bytes().end;
+    let tab_key_for_suggest = tab_key.clone();
     let default_model_label = draft.model_button_label();
     let active_model_label = crate::chat_text::active_model_label(thread, &default_model_label);
     let active_approval_label =
@@ -777,6 +788,7 @@ pub fn render_active_chat_page(
                 cx,
             )
         })
+        .when_some(missing_cli_banner, |el, banner| el.child(banner))
         .when_some(background_dock, |el, dock| el.child(dock))
         // 非聚焦分屏栏保留底部操作提示（输入草稿按会话线程键独立保存）
         .when(!pane_focused, |el| {
@@ -1060,10 +1072,14 @@ pub fn render_active_chat_page(
                                 )
                                 .into_any_element()
                         }))
-                        .when(input_focused && reply_value.trim_start().starts_with('/'), |el| {
+                        .when(input_focused, |el| {
                             el.child(crate::slash_commands::render_slash_menu(
+                                crate::slash_commands::SlashMenuTarget::Chat,
                                 reply_value,
+                                reply_caret,
                                 &live_commands,
+                                fm.slash_menu_selected,
+                                fm.slash_menu_dismissed_start,
                                 &palette,
                                 cx,
                             ))
@@ -1338,18 +1354,64 @@ pub fn render_active_chat_page(
                                                     .size_full(),
                                                 )
                                                 .when(reply_value.is_empty(), |el| {
-                                                    el.flex().items_center().when(input_focused, |d| {
-                                                        d.child(blinking_caret(
-                                                            "ac-caret-empty",
-                                                            17.0,
-                                                            palette.signal(),
-                                                        ))
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .text_color(palette.text_subtle())
-                                                            .child("回复..."),
-                                                    )
+                                                    el.flex()
+                                                        .flex_wrap()
+                                                        .items_center()
+                                                        .gap(px(S_6))
+                                                        .when(input_focused, |d| {
+                                                            d.child(blinking_caret(
+                                                                "ac-caret-empty",
+                                                                17.0,
+                                                                palette.signal(),
+                                                            ))
+                                                        })
+                                                        .child(match reply_placeholder.clone() {
+                                                            crate::slash_commands::ReplyPlaceholder::Plain(text) => div()
+                                                                .text_color(palette.text_subtle())
+                                                                .child(text)
+                                                                .into_any_element(),
+                                                            crate::slash_commands::ReplyPlaceholder::Suggestion {
+                                                                preview,
+                                                                full,
+                                                            } => {
+                                                                let tab_accept = tab_key_for_suggest.clone();
+                                                                div()
+                                                                    .flex()
+                                                                    .flex_wrap()
+                                                                    .items_center()
+                                                                    .gap(px(S_6))
+                                                                    .child(
+                                                                        div()
+                                                                            .text_color(palette.text_subtle())
+                                                                            .child(preview),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id("ac-suggestion-tab-btn")
+                                                                            .cursor_pointer()
+                                                                            .on_click(cx.listener(
+                                                                                move |this, _, _, cx| {
+                                                                                    this.fm
+                                                                                        .chat_reply_input
+                                                                                        .set_value(full.clone());
+                                                                                    this.fm.chat_reply_focused =
+                                                                                        true;
+                                                                                    if let Some(t) = this
+                                                                                        .fm
+                                                                                        .chat_threads
+                                                                                        .get_mut(&tab_accept)
+                                                                                    {
+                                                                                        t.prompt_suggestion =
+                                                                                            None;
+                                                                                    }
+                                                                                    cx.notify();
+                                                                                },
+                                                                            ))
+                                                                            .child(keycap("Tab", &palette)),
+                                                                    )
+                                                                    .into_any_element()
+                                                            }
+                                                        })
                                                 })
                                                 .when(!reply_value.is_empty(), |el| {
                                                     el.child(render_field_text_content(

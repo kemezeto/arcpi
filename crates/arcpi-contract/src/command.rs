@@ -63,6 +63,9 @@ pub enum AgentCommand {
         /// 为 true 时以 resume_external_id 为源创建原生 fork 会话（Claude --fork-session / Codex thread/fork / Pi --fork）。
         #[serde(default)]
         fork_session: bool,
+        /// 为 true 时向支持原生预测的 Agent（如 Claude Code）开启下一条消息提示语。
+        #[serde(default)]
+        prompt_suggestions: bool,
     },
     SendUserMessage {
         session_id: SessionId,

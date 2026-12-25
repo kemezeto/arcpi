@@ -383,8 +383,7 @@ impl ArcPiShell {
                                         },
                                     ))
                                     .child("设置"),
-                            )
-                            .child(keycap("Ctrl+T", &palette)),
+                            ),
                     ),
             )
     }
@@ -435,6 +434,10 @@ impl ArcPiShell {
                 .child("主页")
                 .into_any_element(),
             SidebarSectionId::Favorites => {
+                let pinned = self.fm.global_pinned_projects();
+                if pinned.is_empty() {
+                    return div().into_any_element();
+                }
                 div()
                     .flex()
                     .flex_col()
@@ -469,42 +472,18 @@ impl ArcPiShell {
                             .child("常用"),
                     )
                     .when(sec.expanded, |el| {
-                        let mut tiles: Vec<(String, String, Rgba)> = vec![
-                            (
-                                "fav-proj-1".to_owned(),
-                                "项目1".to_owned(),
-                                palette.fav_desktop,
-                            ),
-                            (
-                                "fav-proj-2".to_owned(),
-                                "项目2".to_owned(),
-                                palette.fav_downloads,
-                            ),
-                            (
-                                "fav-proj-3".to_owned(),
-                                "项目3".to_owned(),
-                                palette.fav_docs,
-                            ),
-                            (
-                                "fav-proj-4".to_owned(),
-                                "项目4".to_owned(),
-                                palette.fav_pictures,
-                            ),
-                            (
-                                "fav-proj-5".to_owned(),
-                                "项目5".to_owned(),
-                                palette.fav_music,
-                            ),
-                            (
-                                "fav-proj-6".to_owned(),
-                                "项目6".to_owned(),
-                                palette.fav_videos,
-                            ),
-                        ];
-                        for p in self.fm.global_pinned_projects() {
-                            tiles.push((format!("fav-pin-{}", p.id), p.name, palette.signal()));
-                        }
-                        let rows: Vec<Vec<(String, String, Rgba)>> =
+                        let tiles: Vec<(String, String, String, Rgba)> = pinned
+                            .into_iter()
+                            .map(|p| {
+                                (
+                                    format!("fav-pin-{}", p.id),
+                                    p.name,
+                                    p.path,
+                                    palette.signal(),
+                                )
+                            })
+                            .collect();
+                        let rows: Vec<Vec<(String, String, String, Rgba)>> =
                             tiles.chunks(3).map(|chunk| chunk.to_vec()).collect();
                         el.child(div().flex().flex_col().gap(px(S_4)).children(
                             rows.into_iter().map(|row| {
@@ -512,9 +491,18 @@ impl ArcPiShell {
                                 div()
                                     .flex()
                                     .gap(px(S_4))
-                                    .children(row.into_iter().map(|(id, label, color)| {
-                                        self.fav_tile_dyn(id, label, color, palette, cx)
-                                    }))
+                                    .children(row.into_iter().map(
+                                        |(id, label, target_path, color)| {
+                                            self.fav_tile_dyn(
+                                                id,
+                                                label,
+                                                target_path,
+                                                color,
+                                                palette,
+                                                cx,
+                                            )
+                                        },
+                                    ))
                                     .children((0..pad).map(|_| div().flex_1()))
                             }),
                         ))
@@ -563,6 +551,7 @@ impl ArcPiShell {
             .into_iter()
             .filter(|project| project_visible(&self.fm, project, &search_query, sidebar_filter))
             .collect();
+        let project_count = projects.len();
         let id_prefix = match host {
             HostKind::ThisPc => "pc",
             HostKind::Wsl => "wsl",
@@ -619,8 +608,25 @@ impl ArcPiShell {
                                 this.fm.show_last_chat_or_new();
                                 cx.notify();
                             }))
+                            .child(icon(
+                                if expanded {
+                                    LucideIcon::ChevronDown
+                                } else {
+                                    LucideIcon::ChevronRight
+                                },
+                                12.0,
+                                palette.text_subtle(),
+                            ))
                             .child(arcpi_kit::components::os_icon(host_brand, 15.0))
-                            .child(host_label),
+                            .child(host_label)
+                            .when(project_count > 0, |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(FS_11))
+                                        .text_color(palette.text_subtle())
+                                        .child(project_count.to_string()),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -680,6 +686,26 @@ impl ArcPiShell {
                     ),
             )
             // 展开的项目列表（每行左侧带箭头 + 拖动手柄，右侧放「置顶 + ···」）
+            .when(expanded && projects.is_empty(), |el| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("host-empty-{id_prefix}")))
+                        .h(px(26.0))
+                        .pl(px(28.0))
+                        .pr(px(S_8))
+                        .rounded(px(R_ROW))
+                        .flex()
+                        .items_center()
+                        .text_size(px(FS_12))
+                        .text_color(palette.text_subtle())
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg).text_color(text_hi))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_project_picker(host, cx);
+                        }))
+                        .child("暂无项目 · 打开目录"),
+                )
+            })
             .when(expanded, |el| {
                 el.children(projects.into_iter().map(|proj| {
                     let proj_id = proj.id;
@@ -774,6 +800,20 @@ impl ArcPiShell {
                                         }
                                     },
                                 ))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        let pos = ev.position;
+                                        this.fm.menu_anchor =
+                                            Some((f32::from(pos.x), f32::from(pos.y)));
+                                        this.fm.overlay = Some(FmOverlay::ProjectMenu {
+                                            project_id: proj_id,
+                                            sort_submenu_open: false,
+                                        });
+                                        cx.notify();
+                                    }),
+                                )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.fm.toggle_host_project_expand(proj_id);
                                     this.fm.show_last_chat_or_new();
@@ -834,6 +874,17 @@ impl ArcPiShell {
                                                 .into_any_element()
                                         })
                                         .child(div().ml(px(S_6)).truncate().child(proj_name))
+                                        .when(proj.pinned_local || proj.pinned_global, |el| {
+                                            el.child(div().flex_none().ml(px(S_4)).child(icon(
+                                                LucideIcon::Pin,
+                                                11.0,
+                                                if proj.pinned_global {
+                                                    palette.signal()
+                                                } else {
+                                                    palette.text_subtle()
+                                                },
+                                            )))
+                                        })
                                         .when(status_summary.any(), |el| {
                                             el.child(
                                                 div()
@@ -957,7 +1008,31 @@ impl ArcPiShell {
                                             )
                                     })
                                     .collect();
-                            el.children(sessions.into_iter().map(|sess| {
+                            let no_sessions = sessions.is_empty();
+                            el.when(no_sessions, |el| {
+                                el.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "proj-empty-sess-{proj_id}"
+                                        )))
+                                        .h(px(24.0))
+                                        .pl(px(30.0))
+                                        .pr(px(S_8))
+                                        .rounded(px(R_ROW))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text_subtle())
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(hover_bg).text_color(text_hi))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.fm.open_new_chat_tab(Some(proj_id));
+                                            cx.notify();
+                                        }))
+                                        .child("暂无会话 · 点击新建"),
+                                )
+                            })
+                            .children(sessions.into_iter().map(|sess| {
                                 let sess_id = sess.id;
                                 let target = FmState::session_chat_key(
                                     &proj.name,
@@ -1069,6 +1144,20 @@ impl ArcPiShell {
                                     .when(!is_sess_active, |el| {
                                         el.hover(move |s| s.bg(hover_bg).text_color(text_hi))
                                     })
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            let pos = ev.position;
+                                            this.fm.menu_anchor =
+                                                Some((f32::from(pos.x), f32::from(pos.y)));
+                                            this.fm.overlay = Some(FmOverlay::SessionMenu {
+                                                project_id: proj_id,
+                                                session_id: sess_id,
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(db_id) = sess_db_id_tab.clone() {
                                             this.open_persisted_session(
@@ -1137,68 +1226,88 @@ impl ArcPiShell {
                                             .flex_none()
                                             .items_center()
                                             .gap(px(S_2))
-                                            .when(!sess_menu_open, |el| {
-                                                el.invisible()
-                                                    .group_hover(sess_group, |s| s.visible())
-                                            })
                                             .child(
-                                                icon_button(
-                                                    format!("sess-more-{sess_id}"),
-                                                    LucideIcon::Ellipsis,
-                                                    IconButtonSize::Small,
-                                                    sess_menu_open,
-                                                    true,
-                                                    &palette,
-                                                )
-                                                .on_click(cx.listener(
-                                                    move |this, ev: &gpui::ClickEvent, _, cx| {
-                                                        cx.stop_propagation();
-                                                        let pos = ev.position();
-                                                        let same_open = matches!(
-                                                            this.fm.overlay,
-                                                            Some(FmOverlay::SessionMenu {
-                                                                project_id,
-                                                                session_id,
-                                                            }) if project_id == proj_id
-                                                                && session_id == sess_id
-                                                        );
-                                                        if same_open {
-                                                            this.fm.overlay = None;
-                                                            this.fm.menu_anchor = None;
-                                                        } else {
-                                                            this.fm.menu_anchor = Some((
-                                                                f32::from(pos.x),
-                                                                f32::from(pos.y),
-                                                            ));
-                                                            this.fm.overlay =
-                                                                Some(FmOverlay::SessionMenu {
-                                                                    project_id: proj_id,
-                                                                    session_id: sess_id,
-                                                                });
-                                                        }
-                                                        cx.notify();
-                                                    },
-                                                )),
+                                                div()
+                                                    .when(!sess_menu_open, |el| {
+                                                        el.invisible().group_hover(
+                                                            sess_group.clone(),
+                                                            |s| s.visible(),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        icon_button(
+                                                            format!("sess-more-{sess_id}"),
+                                                            LucideIcon::Ellipsis,
+                                                            IconButtonSize::Small,
+                                                            sess_menu_open,
+                                                            true,
+                                                            &palette,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this,
+                                                                  ev: &gpui::ClickEvent,
+                                                                  _,
+                                                                  cx| {
+                                                                cx.stop_propagation();
+                                                                let pos = ev.position();
+                                                                let same_open = matches!(
+                                                                    this.fm.overlay,
+                                                                    Some(FmOverlay::SessionMenu {
+                                                                        project_id,
+                                                                        session_id,
+                                                                    }) if project_id == proj_id
+                                                                        && session_id == sess_id
+                                                                );
+                                                                if same_open {
+                                                                    this.fm.overlay = None;
+                                                                    this.fm.menu_anchor = None;
+                                                                } else {
+                                                                    this.fm.menu_anchor = Some((
+                                                                        f32::from(pos.x),
+                                                                        f32::from(pos.y),
+                                                                    ));
+                                                                    this.fm.overlay = Some(
+                                                                        FmOverlay::SessionMenu {
+                                                                            project_id: proj_id,
+                                                                            session_id: sess_id,
+                                                                        },
+                                                                    );
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    ),
                                             )
                                             .child(
-                                                icon_button(
-                                                    format!("sess-pin-{sess_id}"),
-                                                    LucideIcon::Pin,
-                                                    IconButtonSize::Small,
-                                                    sess.pinned,
-                                                    true,
-                                                    &palette,
-                                                )
-                                                .when(sess.pinned, |b| {
-                                                    b.text_color(palette.signal())
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.toggle_session_pin_persisted(
-                                                        proj_id, sess_id,
-                                                    );
-                                                    cx.notify();
-                                                })),
+                                                div()
+                                                    .when(!sess.pinned && !sess_menu_open, |el| {
+                                                        el.invisible().group_hover(
+                                                            sess_group,
+                                                            |s| s.visible(),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        icon_button(
+                                                            format!("sess-pin-{sess_id}"),
+                                                            LucideIcon::Pin,
+                                                            IconButtonSize::Small,
+                                                            sess.pinned,
+                                                            true,
+                                                            &palette,
+                                                        )
+                                                        .when(sess.pinned, |b| {
+                                                            b.text_color(palette.signal())
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.toggle_session_pin_persisted(
+                                                                    proj_id, sess_id,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    ),
                                             ),
                                     )
                             }))

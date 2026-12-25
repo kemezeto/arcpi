@@ -179,6 +179,7 @@ pub struct ExtendedSettings {
     pub auto_collapse_after_turn: bool,
     pub running_send_mode: RunningSendMode,
     pub restore_prompt_on_cancel: bool,
+    pub prompt_suggestions: bool,
     pub show_speed_indicator: bool,
     pub show_context_indicator: bool,
     pub conversation_width: ConversationWidth,
@@ -198,6 +199,7 @@ impl Default for ExtendedSettings {
             auto_collapse_after_turn: false,
             running_send_mode: RunningSendMode::Queue,
             restore_prompt_on_cancel: true,
+            prompt_suggestions: true,
             show_speed_indicator: true,
             show_context_indicator: true,
             conversation_width: ConversationWidth::Standard,
@@ -230,6 +232,7 @@ impl ExtendedSettings {
             + usize::from(self.auto_collapse_after_turn != def.auto_collapse_after_turn)
             + usize::from(self.running_send_mode != def.running_send_mode)
             + usize::from(self.restore_prompt_on_cancel != def.restore_prompt_on_cancel)
+            + usize::from(self.prompt_suggestions != def.prompt_suggestions)
             + usize::from(self.show_speed_indicator != def.show_speed_indicator)
             + usize::from(self.show_context_indicator != def.show_context_indicator)
     }

@@ -615,6 +615,7 @@ impl PiAdapter {
                                     name,
                                     description,
                                     source,
+                                    argument_hint: None,
                                 })
                             })
                             .collect()
@@ -1339,6 +1340,7 @@ mod tests {
             effort: None,
             fast_mode: None,
             ultracode: None,
+            prompt_suggestions: false,
         }
     }
 

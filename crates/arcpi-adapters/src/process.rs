@@ -23,31 +23,94 @@ pub fn resolve_windows_claude_exe_in_dir(dir: &Path) -> Option<String> {
         .then(|| candidate.to_string_lossy().into_owned())
 }
 
-/// 解析可执行文件路径；若传入 `"claude"` 且本机存在 npm 原生 `bin\claude.exe`，则直接返回其绝对路径。
-pub fn resolve_executable(executable: &str) -> String {
+/// 返回 Windows 下常见官方安装目录的候选回退列表（仅保留已存在且不重复的目录）。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn windows_fallback_search_dirs() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        candidates.push(profile.join(".local").join("bin"));
+        candidates.push(profile.join(".pi").join("agent").join("bin"));
+    }
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        candidates.push(
+            local_app_data
+                .join("Programs")
+                .join("OpenAI")
+                .join("Codex")
+                .join("bin"),
+        );
+    }
+    if let Some(app_data) = std::env::var_os("APPDATA").map(PathBuf::from) {
+        candidates.push(app_data.join("npm"));
+    }
+    if let Some(program_files) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+        candidates.push(program_files.join("nodejs"));
+    }
+    let mut result = Vec::new();
+    for dir in candidates {
+        if dir.is_dir() && !result.iter().any(|existing: &PathBuf| existing == &dir) {
+            result.push(dir);
+        }
+    }
+    result
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn collect_windows_search_dirs(explicit_dir: Option<PathBuf>) -> Vec<PathBuf> {
+    if let Some(dir) = explicit_dir {
+        return vec![dir];
+    }
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path_var| std::env::split_paths(&path_var).collect())
+        .unwrap_or_default();
+    for fallback in windows_fallback_search_dirs() {
+        if !dirs.iter().any(|existing| existing == &fallback) {
+            dirs.push(fallback);
+        }
+    }
+    dirs
+}
+
+/// 在给定目录列表中解析可执行文件路径（优先匹配 npm 原生 `claude.exe`）。
+pub fn resolve_executable_in_dirs(executable: &str, dirs: &[PathBuf]) -> String {
     let trimmed = executable.trim();
-    if cfg!(windows) {
-        let lower = trimmed.to_ascii_lowercase();
-        let is_claude_alias = lower == "claude" || lower == "claude.cmd" || lower == "claude.ps1";
-        if is_claude_alias {
-            if let Some(path_var) = std::env::var_os("PATH") {
-                for dir in std::env::split_paths(&path_var) {
-                    if let Some(native) = resolve_windows_claude_exe_in_dir(&dir) {
-                        return native;
-                    }
-                    let direct = dir.join("claude.exe");
-                    if direct.is_file() {
-                        return direct.to_string_lossy().into_owned();
-                    }
-                }
+    let lower = trimmed.to_ascii_lowercase();
+    let is_claude_alias = lower == "claude" || lower == "claude.cmd" || lower == "claude.ps1";
+    if is_claude_alias {
+        for dir in dirs {
+            if let Some(native) = resolve_windows_claude_exe_in_dir(dir) {
+                return native;
+            }
+            let direct = dir.join("claude.exe");
+            if direct.is_file() {
+                return direct.to_string_lossy().into_owned();
             }
         }
     }
     trimmed.to_owned()
 }
 
-#[cfg(windows)]
-fn resolve_windows_npm_entry(dir: &Path, stem: &str) -> Option<(String, String)> {
+/// 解析可执行文件路径；若传入 `"claude"` 且本机存在 npm 原生 `bin\claude.exe`，则直接返回其绝对路径。
+/// 在 Windows 上若当前 `PATH` 未命中，会继续扫描官方常见安装目录以实现免重启发现。
+pub fn resolve_executable(executable: &str) -> String {
+    let trimmed = executable.trim();
+    if cfg!(windows) {
+        let explicit_dir = Path::new(trimmed)
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+        let dirs = collect_windows_search_dirs(explicit_dir);
+        return resolve_executable_in_dirs(trimmed, &dirs);
+    }
+    trimmed.to_owned()
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn resolve_windows_npm_entry_in_dirs(
+    dir: &Path,
+    all_dirs: &[PathBuf],
+    stem: &str,
+) -> Option<(String, String)> {
     let relative: &[&str] = match stem {
         "codex" => &["node_modules", "@openai", "codex", "bin", "codex.js"],
         "pi" => &[
@@ -58,6 +121,7 @@ fn resolve_windows_npm_entry(dir: &Path, stem: &str) -> Option<(String, String)>
             "bundle",
             "cli.js",
         ],
+        "npm" => &["node_modules", "npm", "bin", "npm-cli.js"],
         _ => return None,
     };
     let mut script = dir.to_path_buf();
@@ -70,13 +134,19 @@ fn resolve_windows_npm_entry(dir: &Path, stem: &str) -> Option<(String, String)>
     let local_node = dir.join("node.exe");
     let program = if local_node.is_file() {
         local_node.to_string_lossy().into_owned()
+    } else if let Some(found) = all_dirs
+        .iter()
+        .map(|d| d.join("node.exe"))
+        .find(|p| p.is_file())
+    {
+        found.to_string_lossy().into_owned()
     } else {
         "node".to_owned()
     };
     Some((program, script.to_string_lossy().into_owned()))
 }
 
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn windows_executable_stem(executable: &str) -> String {
     let trimmed = executable.trim();
     let path = Path::new(trimmed);
@@ -86,43 +156,51 @@ fn windows_executable_stem(executable: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// 在给定目录列表中解析实际启动命令与数组参数（Windows npm 垫片直连 `node.exe`）。
+pub fn resolve_command_in_dirs(
+    executable: &str,
+    args: &[String],
+    dirs: &[PathBuf],
+) -> (String, Vec<String>) {
+    let trimmed = executable.trim();
+    let stem = windows_executable_stem(trimmed);
+    if matches!(stem.as_str(), "codex" | "pi" | "npm" | "node") {
+        for dir in dirs {
+            if let Some((program, script)) = resolve_windows_npm_entry_in_dirs(dir, dirs, &stem) {
+                let mut full_args = Vec::with_capacity(args.len() + 1);
+                full_args.push(script);
+                full_args.extend(args.iter().cloned());
+                return (program, full_args);
+            }
+            let direct = dir.join(format!("{stem}.exe"));
+            if direct.is_file() {
+                return (direct.to_string_lossy().into_owned(), args.to_vec());
+            }
+        }
+    }
+    (resolve_executable_in_dirs(trimmed, dirs), args.to_vec())
+}
+
 /// 解析实际启动命令与参数。
 ///
-/// Windows 上 npm 全局安装的 `codex` / `pi` 是 `.cmd` 垫片，`CreateProcess` 无法直接执行；
-/// 若在可执行文件同目录（PATH 中的 node 安装目录）找到对应 npm 包的 JS 入口，则改用
-/// 本地 `node.exe` 直接运行脚本，既避免 `cmd.exe` 黑框与 shell 拼接，又保持数组传参。
+/// Windows 上 npm 全局安装的 `codex` / `pi` / `npm` 是 `.cmd` 垫片，`CreateProcess` 无法直接执行；
+/// 若在 `PATH` 或官方安装回退目录中找到对应 npm 包的 JS 入口，则改用本地 `node.exe` 直接运行脚本，
+/// 既避免 `cmd.exe` 黑框与 shell 拼接，又保持数组传参且支持安装后免重启发现。
 pub fn resolve_command(executable: &str, args: &[String]) -> (String, Vec<String>) {
     let trimmed = executable.trim();
     #[cfg(windows)]
     {
-        let stem = windows_executable_stem(trimmed);
-        if matches!(stem.as_str(), "codex" | "pi") {
-            let explicit_dir = Path::new(trimmed)
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-                .map(Path::to_path_buf);
-            let dirs: Vec<PathBuf> = match explicit_dir {
-                Some(dir) => vec![dir],
-                None => std::env::var_os("PATH")
-                    .map(|path_var| std::env::split_paths(&path_var).collect())
-                    .unwrap_or_default(),
-            };
-            for dir in dirs {
-                if let Some((program, script)) = resolve_windows_npm_entry(&dir, &stem) {
-                    let mut full_args = Vec::with_capacity(args.len() + 1);
-                    full_args.push(script);
-                    full_args.extend(args.iter().cloned());
-                    return (program, full_args);
-                }
-                let direct = dir.join(format!("{stem}.exe"));
-                if direct.is_file() {
-                    return (direct.to_string_lossy().into_owned(), args.to_vec());
-                }
-            }
-        }
+        let explicit_dir = Path::new(trimmed)
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+        let dirs = collect_windows_search_dirs(explicit_dir);
+        resolve_command_in_dirs(trimmed, args, &dirs)
     }
-    let _ = trimmed;
-    (resolve_executable(executable), args.to_vec())
+    #[cfg(not(windows))]
+    {
+        (resolve_executable(trimmed), args.to_vec())
+    }
 }
 
 use arcpi_contract::{
@@ -588,6 +666,7 @@ mod tests {
             effort: None,
             fast_mode: None,
             ultracode: None,
+            prompt_suggestions: false,
         };
         let mut session = ProcessSession::spawn(session_id, Box::new(ExitCodeCodec), &start_cmd)
             .expect("spawn short-lived process");
@@ -627,6 +706,7 @@ mod tests {
             effort: None,
             fast_mode: None,
             ultracode: None,
+            prompt_suggestions: false,
         };
         let mut session = ProcessSession::spawn(session_id, Box::new(ExitCodeCodec), &start_cmd)
             .expect("spawn short-lived process");
@@ -728,6 +808,7 @@ mod tests {
             effort: None,
             fast_mode: None,
             ultracode: None,
+            prompt_suggestions: false,
         };
         let mut session =
             ProcessSession::spawn(session_id, Box::new(NeverHandshakeCodec), &start_cmd)
@@ -758,5 +839,81 @@ mod tests {
             "expected handshake timeout reason"
         );
         assert!(!session.is_running());
+    }
+
+    #[test]
+    fn fallback_dirs_resolve_claude_codex_pi_and_npm_without_path() {
+        let root = std::env::temp_dir().join(format!(
+            "arcpi-fallback-resolve-{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        let local_bin = root.join("local_bin");
+        let codex_bin = root.join("codex_bin");
+        let npm_dir = root.join("npm_dir");
+        let node_dir = root.join("node_dir");
+        std::fs::create_dir_all(&local_bin).expect("local_bin");
+        std::fs::create_dir_all(&codex_bin).expect("codex_bin");
+        std::fs::create_dir_all(npm_dir.join("node_modules/@openai/codex/bin"))
+            .expect("codex js dir");
+        std::fs::create_dir_all(
+            npm_dir.join("node_modules/@earendil-works/pi-coding-agent/dist/bundle"),
+        )
+        .expect("pi js dir");
+        std::fs::create_dir_all(node_dir.join("node_modules/npm/bin")).expect("npm js dir");
+
+        let claude_exe = local_bin.join("claude.exe");
+        let codex_exe = codex_bin.join("codex.exe");
+        let codex_js = npm_dir
+            .join("node_modules")
+            .join("@openai")
+            .join("codex")
+            .join("bin")
+            .join("codex.js");
+        let pi_js = npm_dir
+            .join("node_modules")
+            .join("@earendil-works")
+            .join("pi-coding-agent")
+            .join("dist")
+            .join("bundle")
+            .join("cli.js");
+        let npm_js = node_dir
+            .join("node_modules")
+            .join("npm")
+            .join("bin")
+            .join("npm-cli.js");
+        let node_exe = node_dir.join("node.exe");
+
+        std::fs::write(&claude_exe, b"").expect("claude.exe");
+        std::fs::write(&codex_exe, b"").expect("codex.exe");
+        std::fs::write(&codex_js, b"").expect("codex.js");
+        std::fs::write(&pi_js, b"").expect("pi cli.js");
+        std::fs::write(&npm_js, b"").expect("npm-cli.js");
+        std::fs::write(&node_exe, b"").expect("node.exe");
+
+        let dirs = vec![local_bin, codex_bin, npm_dir, node_dir];
+
+        assert_eq!(
+            resolve_executable_in_dirs("claude", &dirs),
+            claude_exe.to_string_lossy()
+        );
+        let (codex_prog, codex_args) =
+            resolve_command_in_dirs("codex", &["--version".to_owned()], &dirs);
+        assert_eq!(codex_prog, codex_exe.to_string_lossy());
+        assert_eq!(codex_args, vec!["--version"]);
+
+        let (pi_prog, pi_args) = resolve_command_in_dirs("pi", &["--mode".to_owned()], &dirs);
+        assert_eq!(pi_prog, node_exe.to_string_lossy());
+        assert_eq!(pi_args[0], pi_js.to_string_lossy());
+        assert_eq!(pi_args[1], "--mode");
+
+        let (npm_prog, npm_args) = resolve_command_in_dirs("npm", &["--version".to_owned()], &dirs);
+        assert_eq!(npm_prog, node_exe.to_string_lossy());
+        assert_eq!(npm_args[0], npm_js.to_string_lossy());
+        assert_eq!(npm_args[1], "--version");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

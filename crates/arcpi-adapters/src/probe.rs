@@ -4,7 +4,26 @@ use arcpi_contract::{AppError, AppErrorCode, AppResult};
 
 use crate::process::resolve_command;
 
-/// 安全检测 Agent 可执行文件版本（AC-02-1 / AC-02-2），数组传参无 shell 拼接。
+/// 根据目标可执行文件构造版本探测的数组参数（Windows PowerShell 5.1 不支持 `--version`）。
+pub(crate) fn build_probe_args(executable: &str) -> Vec<String> {
+    let stem = std::path::Path::new(executable.trim())
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(executable.trim())
+        .to_ascii_lowercase();
+    if stem == "powershell" {
+        vec![
+            "-NoProfile".to_owned(),
+            "-NonInteractive".to_owned(),
+            "-Command".to_owned(),
+            "$PSVersionTable.PSVersion.ToString()".to_owned(),
+        ]
+    } else {
+        vec!["--version".to_owned()]
+    }
+}
+
+/// 安全检测 Agent 或前置依赖可执行文件版本（AC-02-1 / AC-02-2），数组传参无 shell 拼接。
 pub fn probe_executable_version(executable: &str) -> AppResult<String> {
     if executable.trim().is_empty() {
         return Err(AppError::new(
@@ -12,7 +31,8 @@ pub fn probe_executable_version(executable: &str) -> AppResult<String> {
             "未找到可执行文件：路径为空",
         ));
     }
-    let (exec, args) = resolve_command(executable, &["--version".to_owned()]);
+    let probe_args = build_probe_args(executable);
+    let (exec, args) = resolve_command(executable, &probe_args);
 
     let mut command = Command::new(&exec);
     command
@@ -91,5 +111,31 @@ mod tests {
         let err = probe_executable_version("__arcpi_missing_cli_xyz__")
             .expect_err("missing cli must return error");
         assert_eq!(err.code, AppErrorCode::ProfileExecNotFound);
+    }
+
+    #[test]
+    fn probe_args_use_psversion_for_powershell_and_version_otherwise() {
+        let ps_args = build_probe_args("powershell");
+        assert_eq!(
+            ps_args,
+            vec![
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$PSVersionTable.PSVersion.ToString()",
+            ]
+        );
+        let ps_exe_args =
+            build_probe_args(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        assert_eq!(ps_exe_args, ps_args);
+        assert_eq!(build_probe_args("node"), vec!["--version"]);
+        assert_eq!(build_probe_args("winget"), vec!["--version"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn probe_powershell_returns_non_empty_version_on_windows() {
+        let version = probe_executable_version("powershell").expect("powershell probe");
+        assert!(!version.trim().is_empty());
     }
 }

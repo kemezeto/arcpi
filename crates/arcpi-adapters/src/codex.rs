@@ -1331,6 +1331,7 @@ mod tests {
             effort: None,
             fast_mode: None,
             ultracode: None,
+            prompt_suggestions: false,
         }
     }
 

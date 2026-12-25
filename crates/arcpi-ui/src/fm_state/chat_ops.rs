@@ -30,7 +30,7 @@ impl FmState {
                 SidebarSectionConfig {
                     id: SidebarSectionId::ThisPc,
                     visible: true,
-                    expanded: false,
+                    expanded: true,
                 },
                 SidebarSectionConfig {
                     id: SidebarSectionId::Wsl,
@@ -69,6 +69,8 @@ impl FmState {
             chat_view_caches: RefCell::new(HashMap::new()),
             chat_text_block_probes: RefCell::new(HashMap::new()),
             chat_text_selection: None,
+            slash_menu_selected: 0,
+            slash_menu_dismissed_start: None,
             project_rank_seq: 400,
             tabs,
             active_tab_idx: 0,
@@ -114,6 +116,11 @@ impl FmState {
             composer_drag: None,
             right_terminal_focused: false,
             probing_profile: None,
+            initial_probe_done: false,
+            install_guide_dismissed: false,
+            install_dep_probes: std::collections::BTreeMap::new(),
+            probing_all_profiles: false,
+            probing_batch_ids: HashSet::new(),
             chat_drafts: HashMap::new(),
             dir_cache: Rc::new(RefCell::new(HashMap::new())),
             dir_ui: RefCell::new(HashMap::new()),
@@ -898,6 +905,8 @@ impl FmState {
         thread.telemetry.turn_speed_requests = 0;
         thread.telemetry.first_token_at = None;
         thread.last_error = None;
+        thread.missing_cli = None;
+        thread.prompt_suggestion = None;
         thread.sync_nav_items();
     }
 
@@ -931,6 +940,8 @@ impl FmState {
                 }
                 thread.is_live = true;
                 thread.is_streaming = true;
+                thread.missing_cli = None;
+                thread.prompt_suggestion = None;
                 if thread.live_phase != LivePhase::Replying {
                     thread.live_phase = LivePhase::Processing;
                     thread.live_status_hint = "会话已就绪，正在处理指令…".to_owned();
@@ -938,6 +949,7 @@ impl FmState {
             }
             AgentEvent::ThinkingDelta { text } => {
                 thread.is_streaming = true;
+                thread.prompt_suggestion = None;
                 thread
                     .telemetry
                     .first_token_at
@@ -978,6 +990,7 @@ impl FmState {
             }
             AgentEvent::MessageDelta { text } => {
                 thread.is_streaming = true;
+                thread.prompt_suggestion = None;
                 thread
                     .telemetry
                     .first_token_at
@@ -1380,6 +1393,15 @@ impl FmState {
                 }
                 sync_tel = Some(thread.telemetry.clone());
             }
+            AgentEvent::PromptSuggestion { text } => {
+                let trimmed = text.trim();
+                if !trimmed.is_empty()
+                    && !thread.is_streaming
+                    && thread.pending_approvals.is_empty()
+                {
+                    thread.prompt_suggestion = Some(trimmed.to_owned());
+                }
+            }
             AgentEvent::SessionConfig {
                 models,
                 current_model,
@@ -1576,6 +1598,46 @@ impl FmState {
             .iter()
             .position(|p| p.external_request_id == external_request_id)?;
         Some(thread.pending_approvals.remove(pos))
+    }
+
+    /// 判断本机是否至少有一个已检测到版本的 Agent Profile。
+    pub fn has_any_verified_local_agent(&self) -> bool {
+        self.profiles.iter().any(|p| p.detected_version.is_some())
+    }
+
+    /// 新建对话页是否应展示新用户 Agent 安装引导卡。
+    pub fn should_show_new_chat_install_guide(&self) -> bool {
+        self.initial_probe_done
+            && !self.install_guide_dismissed
+            && !self.has_any_verified_local_agent()
+    }
+
+    /// 打开指定 Agent 的安装确认弹窗，自动选中推荐路线。
+    pub fn open_agent_install_modal(
+        &mut self,
+        kind: AgentKind,
+        profile_id: Option<ProfileId>,
+        wsl_distro: Option<String>,
+    ) {
+        let env = if wsl_distro.is_some() {
+            arcpi_contract::AgentInstallEnv::Wsl
+        } else {
+            arcpi_contract::AgentInstallEnv::Windows
+        };
+        let guide = arcpi_contract::agent_install_guide(kind, env);
+        let default_route = guide
+            .routes
+            .iter()
+            .find(|r| r.recommended)
+            .or_else(|| guide.routes.first())
+            .map(|r| r.id.to_owned())
+            .unwrap_or_default();
+        self.overlay = Some(FmOverlay::AgentInstallModal(AgentInstallModalState {
+            kind,
+            profile_id,
+            wsl_distro,
+            selected_route_id: default_route,
+        }));
     }
 
     pub fn record_live_error(&mut self, key: &str, message: String) {

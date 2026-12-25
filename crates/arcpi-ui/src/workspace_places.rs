@@ -630,12 +630,21 @@ pub fn render_bot_place_view(
     profiles: &[AgentProfileRecord],
     palette: &FmPalette,
     on_open_settings: impl Fn(&mut Window, &mut gpui::App) + 'static + Clone,
+    on_open_install: impl Fn(
+            arcpi_contract::AgentKind,
+            Option<arcpi_contract::ProfileId>,
+            &mut Window,
+            &mut gpui::App,
+        )
+        + 'static
+        + Clone,
 ) -> AnyElement {
     let open_settings = on_open_settings.clone();
     let cards: Vec<AnyElement> = profiles
         .iter()
         .enumerate()
         .map(|(i, profile)| {
+            let missing_version = profile.detected_version.is_none();
             let version = profile
                 .detected_version
                 .clone()
@@ -644,9 +653,12 @@ pub fn render_bot_place_view(
                 .default_model
                 .clone()
                 .unwrap_or_else(|| "默认模型".to_owned());
+            let install_cb = on_open_install.clone();
+            let install_kind = profile.kind;
+            let install_id = profile.id.clone();
             card(palette)
                 .id(SharedString::from(format!("{id_prefix}-bot-profile-{i}")))
-                .w(px(300.0))
+                .w(px(320.0))
                 .p(px(S_12))
                 .flex()
                 .items_center()
@@ -697,6 +709,21 @@ pub fn render_bot_place_view(
                                 )),
                         ),
                 )
+                .when(missing_version, |el| {
+                    el.child(
+                        button(
+                            format!("{id_prefix}-bot-install-{i}"),
+                            "安装",
+                            None,
+                            ButtonVariant::Standard,
+                            ButtonSize::Small,
+                            palette,
+                        )
+                        .on_click(move |_, w, cx| {
+                            install_cb(install_kind, Some(install_id.clone()), w, cx);
+                        }),
+                    )
+                })
                 .into_any_element()
         })
         .collect();

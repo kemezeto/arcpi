@@ -27,11 +27,104 @@ impl ArcPiShell {
             .filter(|profile| profile.detected_version.is_none())
             .map(|profile| (profile.id.clone(), profile.executable.clone()))
             .collect();
+        if targets.is_empty() || self.fm.has_any_verified_local_agent() {
+            self.fm.initial_probe_done = true;
+        }
         for (id, executable) in targets {
             self.silent_probe_ids.insert(id.clone());
             self.runtime
                 .probe_executable_async(id.as_str(), &executable);
         }
+    }
+
+    /// 批量检测本机全部 Agent 模板（点击「全部检测」/「全部重新检测」）。
+    pub(crate) fn probe_all_profiles(&mut self, cx: &mut Context<Self>) {
+        let targets: Vec<(ProfileId, String)> = self
+            .fm
+            .profiles
+            .iter()
+            .map(|profile| (profile.id.clone(), profile.executable.clone()))
+            .collect();
+        if targets.is_empty() {
+            self.fm.initial_probe_done = true;
+            self.fm.probing_all_profiles = false;
+            self.fm.probing_batch_ids.clear();
+            self.fm.toast = Some(ToastNotice {
+                message: "当前没有可检测的 Agent 模板".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        }
+        self.fm.probing_batch_ids.clear();
+        self.fm.probing_all_profiles = true;
+        self.fm.toast = Some(ToastNotice {
+            message: format!("正在检测全部 {} 个 Agent 模板…", targets.len()),
+            can_undo: false,
+        });
+        for (id, executable) in targets {
+            self.fm.probing_batch_ids.insert(id.clone());
+            self.runtime
+                .probe_executable_async(id.as_str(), &executable);
+        }
+        self.ensure_runtime_poller(cx);
+        cx.notify();
+    }
+
+    /// 异步探测指定 Agent 在目标环境下的全部前置依赖。
+    pub(crate) fn probe_install_deps_for(
+        &mut self,
+        kind: AgentKind,
+        wsl_distro: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let env = if wsl_distro.is_some() {
+            arcpi_contract::AgentInstallEnv::Wsl
+        } else {
+            arcpi_contract::AgentInstallEnv::Windows
+        };
+        let guide = arcpi_contract::agent_install_guide(kind, env);
+        let mut seen = HashSet::new();
+        for route in guide.routes {
+            for dep in route.deps {
+                if !seen.insert(*dep) {
+                    continue;
+                }
+                let dep_key = dep.key();
+                let exec = dep.probe_executable();
+                if let Some(distro) = wsl_distro {
+                    let state_key = format!("wsl:{distro}:{dep_key}");
+                    let req_id = format!("install-dep:{state_key}");
+                    self.fm
+                        .install_dep_probes
+                        .insert(state_key, crate::fm_state::InstallDepStatus::Checking);
+                    self.runtime
+                        .probe_wsl_executable_async(&req_id, distro, exec);
+                } else {
+                    let state_key = format!("local:{dep_key}");
+                    let req_id = format!("install-dep:{state_key}");
+                    self.fm
+                        .install_dep_probes
+                        .insert(state_key, crate::fm_state::InstallDepStatus::Checking);
+                    self.runtime.probe_executable_async(&req_id, exec);
+                }
+            }
+        }
+        self.ensure_runtime_poller(cx);
+        cx.notify();
+    }
+
+    /// 打开 Agent 安装确认弹窗，并触发对应环境的前置依赖异步探测。
+    pub(crate) fn open_agent_install_guide(
+        &mut self,
+        kind: AgentKind,
+        profile_id: Option<ProfileId>,
+        wsl_distro: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.fm
+            .open_agent_install_modal(kind, profile_id, wsl_distro.clone());
+        self.probe_install_deps_for(kind, wsl_distro.as_deref(), cx);
     }
 
     /// 在指定 WSL 发行版内独立检测 `claude` / `codex` / `pi` 版本，结果存入 `fm.wsl_agent_versions`，不污染本机 Profile。
@@ -714,6 +807,20 @@ impl ArcPiShell {
                             probe_updated = true;
                         }
                         for (profile_id, result) in probe_results {
+                            if let Some(state_key) = profile_id.strip_prefix("install-dep:") {
+                                let status = match result {
+                                    Ok(version) => {
+                                        crate::fm_state::InstallDepStatus::Available(version)
+                                    }
+                                    Err(_) => crate::fm_state::InstallDepStatus::Missing,
+                                };
+                                shell
+                                    .fm
+                                    .install_dep_probes
+                                    .insert(state_key.to_owned(), status);
+                                probe_updated = true;
+                                continue;
+                            }
                             if let Some(rest) = profile_id.strip_prefix("wsl-agent:") {
                                 if let Some((distro, bin)) = rest.split_once(':') {
                                     let entry = shell
@@ -743,13 +850,15 @@ impl ArcPiShell {
                             }
                             let target_id = ProfileId::from_raw(profile_id);
                             let silent = shell.silent_probe_ids.remove(&target_id);
+                            let in_batch = shell.fm.probing_batch_ids.remove(&target_id);
+                            let suppress_toast = silent || in_batch;
                             match result {
                                 Ok(version) => match shell
                                     .core
                                     .mark_profile_verified(&target_id, &version)
                                 {
                                     Ok(profile) => {
-                                        if !silent {
+                                        if !suppress_toast {
                                             let warning = arcpi_contract::version_compat_warning(
                                                 profile.kind,
                                                 &version,
@@ -766,7 +875,7 @@ impl ArcPiShell {
                                         }
                                     }
                                     Err(err) => {
-                                        if !silent {
+                                        if !suppress_toast {
                                             shell.fm.toast = Some(ToastNotice {
                                                 message: format!(
                                                     "保存检测结果失败：{}",
@@ -778,7 +887,7 @@ impl ArcPiShell {
                                     }
                                 },
                                 Err(err) => {
-                                    if !silent {
+                                    if !suppress_toast {
                                         shell.fm.toast = Some(ToastNotice {
                                             message: err.message,
                                             can_undo: false,
@@ -787,6 +896,23 @@ impl ArcPiShell {
                                 }
                             }
                             shell.refresh_profiles();
+                            if shell.silent_probe_ids.is_empty() {
+                                shell.fm.initial_probe_done = true;
+                            }
+                            if in_batch && shell.fm.probing_batch_ids.is_empty() {
+                                shell.fm.probing_all_profiles = false;
+                                let verified = shell
+                                    .fm
+                                    .profiles
+                                    .iter()
+                                    .filter(|p| p.detected_version.is_some())
+                                    .count();
+                                let total = shell.fm.profiles.len();
+                                shell.fm.toast = Some(ToastNotice {
+                                    message: format!("检测完成：{verified}/{total} 个 Agent 可用"),
+                                    can_undo: false,
+                                });
+                            }
                             if shell.fm.probing_profile.as_ref() == Some(&target_id) {
                                 shell.fm.probing_profile = None;
                             }
@@ -1581,6 +1707,8 @@ impl ArcPiShell {
                     .as_ref()
                     .is_some_and(|snapshot| snapshot.fork_session);
             let attempted_resume = resume_id.is_some();
+            let wsl_distro_for_err =
+                arcpi_contract::wsl_target_for_path(&project_dir.to_string_lossy()).map(|(d, _)| d);
             let start_cmd = AgentCommand::StartSession {
                 session_id: session_id.clone(),
                 cwd: project_dir,
@@ -1593,11 +1721,22 @@ impl ArcPiShell {
                 effort,
                 fast_mode,
                 ultracode,
+                prompt_suggestions: self.fm.settings.ext.prompt_suggestions,
             };
             let label = agent_display_label(kind);
             if let Err(err) = self.runtime.ensure_started(kind, &start_cmd) {
                 let message = format!("启动 {label} 失败：{}", err.message);
                 self.fm.record_live_error(&tab_key, message.clone());
+                if err.code == arcpi_contract::AppErrorCode::ProfileExecNotFound {
+                    if let Some(thread) = self.fm.chat_threads.get_mut(&tab_key) {
+                        thread.missing_cli = Some(crate::fm_state::MissingCliContext {
+                            kind,
+                            profile_id: profile.as_ref().map(|p| p.id.clone()),
+                            wsl_distro: wsl_distro_for_err,
+                            error: err.message.clone(),
+                        });
+                    }
+                }
                 if let Err(persist_err) =
                     self.live_store
                         .fail_session(&mut self.core, &session_id, &message)
@@ -1611,6 +1750,7 @@ impl ArcPiShell {
             }
             if let Some(thread) = self.fm.chat_threads.get_mut(&tab_key) {
                 thread.pending_resume = attempted_resume;
+                thread.missing_cli = None;
             }
             if let Some(warning) = profile
                 .as_ref()

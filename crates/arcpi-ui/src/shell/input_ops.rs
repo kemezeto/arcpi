@@ -901,11 +901,92 @@ impl ArcPiShell {
                 cx.notify();
                 return;
             }
+            let chat_key = self.fm.active_tab().chat_key().to_owned();
+            let live_commands: Vec<arcpi_contract::AgentCommandInfo> = self
+                .fm
+                .chat_threads
+                .get(&chat_key)
+                .map(|t| t.commands.clone())
+                .unwrap_or_default();
+            let caret_now = self.fm.chat_reply_input.selection_bytes().end;
+            let active_slash = crate::slash_commands::active_slash_trigger(
+                &self.fm.chat_reply_input.value,
+                caret_now,
+                self.fm.slash_menu_dismissed_start,
+            )
+            .and_then(|trigger| {
+                let items = crate::slash_commands::matching_slash_entries_for_query(
+                    &trigger.query,
+                    &live_commands,
+                );
+                (!items.is_empty()).then_some((trigger, items))
+            });
+            if let Some((trigger, items)) = active_slash {
+                if !shift && !ctrl && !alt && self.fm.overlay.is_none() {
+                    if key == "up" {
+                        let len = items.len();
+                        let cur = self.fm.slash_menu_selected.min(len - 1);
+                        self.fm.slash_menu_selected = if cur == 0 { len - 1 } else { cur - 1 };
+                        cx.notify();
+                        return;
+                    }
+                    if key == "down" {
+                        let len = items.len();
+                        let cur = self.fm.slash_menu_selected.min(len - 1);
+                        self.fm.slash_menu_selected = (cur + 1) % len;
+                        cx.notify();
+                        return;
+                    }
+                    if key == "escape" {
+                        self.fm.slash_menu_dismissed_start = Some(trigger.start);
+                        self.fm.slash_menu_selected = 0;
+                        cx.notify();
+                        return;
+                    }
+                    if key == "tab" || key == "enter" {
+                        let idx = self.fm.slash_menu_selected.min(items.len() - 1);
+                        let chosen = &items[idx].command;
+                        let (next, new_caret) = crate::slash_commands::apply_slash_choice(
+                            &self.fm.chat_reply_input.value,
+                            &trigger,
+                            chosen,
+                        );
+                        self.fm.chat_reply_input.set_value(next);
+                        self.fm.chat_reply_input.set_caret_byte(new_caret, false);
+                        self.fm.slash_menu_selected = 0;
+                        self.fm.slash_menu_dismissed_start = Some(trigger.start);
+                        cx.notify();
+                        return;
+                    }
+                }
+            } else if key == "tab"
+                && !shift
+                && !ctrl
+                && !alt
+                && self.fm.overlay.is_none()
+                && self.fm.chat_reply_input.value.is_empty()
+                && self.fm.settings.ext.prompt_suggestions
+            {
+                let suggestion = self
+                    .fm
+                    .chat_threads
+                    .get_mut(&chat_key)
+                    .filter(|t| !t.is_streaming && t.pending_approvals.is_empty())
+                    .and_then(|t| t.prompt_suggestion.take());
+                if let Some(text) = suggestion {
+                    self.fm.chat_reply_input.set_value(text);
+                    cx.notify();
+                    return;
+                }
+            }
+            let prev_value = self.fm.chat_reply_input.value.clone();
             if key == "enter" && !ev.keystroke.modifiers.alt {
                 let broadcast = ctrl && self.fm.is_split_active();
                 if broadcast
                     || enter_sends_message(self.fm.settings.enter_to_send, shift, ctrl, alt)
                 {
+                    self.fm.slash_menu_selected = 0;
+                    self.fm.slash_menu_dismissed_start = None;
                     self.submit_active_chat_reply_with_broadcast(broadcast, cx);
                 } else {
                     Self::insert_newline_with_list(&mut self.fm.chat_reply_input);
@@ -1031,6 +1112,18 @@ impl ArcPiShell {
                 );
                 self.update_mention_overlay(MentionTarget::Chat, cx);
             }
+            if self.fm.chat_reply_input.value != prev_value {
+                self.fm.slash_menu_selected = 0;
+            }
+            let cur_trigger = crate::slash_commands::slash_at(
+                &self.fm.chat_reply_input.value,
+                self.fm.chat_reply_input.selection_bytes().end,
+            );
+            if self.fm.slash_menu_dismissed_start.is_some()
+                && cur_trigger.as_ref().map(|t| t.start) != self.fm.slash_menu_dismissed_start
+            {
+                self.fm.slash_menu_dismissed_start = None;
+            }
             cx.notify();
             return;
         }
@@ -1050,8 +1143,61 @@ impl ArcPiShell {
                 cx.notify();
                 return;
             }
+            let caret_now = self.fm.new_chat.input.selection_bytes().end;
+            let active_slash = crate::slash_commands::active_slash_trigger(
+                &self.fm.new_chat.input.value,
+                caret_now,
+                self.fm.slash_menu_dismissed_start,
+            )
+            .and_then(|trigger| {
+                let items =
+                    crate::slash_commands::matching_slash_entries_for_query(&trigger.query, &[]);
+                (!items.is_empty()).then_some((trigger, items))
+            });
+            if let Some((trigger, items)) = active_slash {
+                if !shift && !ctrl && !alt && self.fm.overlay.is_none() {
+                    if key == "up" {
+                        let len = items.len();
+                        let cur = self.fm.slash_menu_selected.min(len - 1);
+                        self.fm.slash_menu_selected = if cur == 0 { len - 1 } else { cur - 1 };
+                        cx.notify();
+                        return;
+                    }
+                    if key == "down" {
+                        let len = items.len();
+                        let cur = self.fm.slash_menu_selected.min(len - 1);
+                        self.fm.slash_menu_selected = (cur + 1) % len;
+                        cx.notify();
+                        return;
+                    }
+                    if key == "escape" {
+                        self.fm.slash_menu_dismissed_start = Some(trigger.start);
+                        self.fm.slash_menu_selected = 0;
+                        cx.notify();
+                        return;
+                    }
+                    if key == "tab" || key == "enter" {
+                        let idx = self.fm.slash_menu_selected.min(items.len() - 1);
+                        let chosen = &items[idx].command;
+                        let (next, new_caret) = crate::slash_commands::apply_slash_choice(
+                            &self.fm.new_chat.input.value,
+                            &trigger,
+                            chosen,
+                        );
+                        self.fm.new_chat.input.set_value(next);
+                        self.fm.new_chat.input.set_caret_byte(new_caret, false);
+                        self.fm.slash_menu_selected = 0;
+                        self.fm.slash_menu_dismissed_start = Some(trigger.start);
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+            let prev_value = self.fm.new_chat.input.value.clone();
             if key == "enter" && !ev.keystroke.modifiers.alt {
                 if enter_sends_message(self.fm.settings.enter_to_send, shift, ctrl, alt) {
+                    self.fm.slash_menu_selected = 0;
+                    self.fm.slash_menu_dismissed_start = None;
                     self.submit_new_chat_and_dispatch(cx);
                 } else {
                     Self::insert_newline_with_list(&mut self.fm.new_chat.input);
@@ -1067,6 +1213,18 @@ impl ArcPiShell {
                     cx,
                 );
                 self.update_mention_overlay(MentionTarget::NewChat, cx);
+            }
+            if self.fm.new_chat.input.value != prev_value {
+                self.fm.slash_menu_selected = 0;
+            }
+            let cur_trigger = crate::slash_commands::slash_at(
+                &self.fm.new_chat.input.value,
+                self.fm.new_chat.input.selection_bytes().end,
+            );
+            if self.fm.slash_menu_dismissed_start.is_some()
+                && cur_trigger.as_ref().map(|t| t.start) != self.fm.slash_menu_dismissed_start
+            {
+                self.fm.slash_menu_dismissed_start = None;
             }
             cx.notify();
             return;

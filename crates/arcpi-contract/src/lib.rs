@@ -8,8 +8,9 @@ pub mod terminal;
 pub mod wsl;
 
 pub use agent::{
-    minimum_supported_version, parse_version_triplet, version_compat_warning, AgentCapabilities,
-    ImageTransport, MIN_CLAUDE_VERSION, MIN_CODEX_VERSION, MIN_PI_VERSION,
+    agent_install_guide, minimum_supported_version, parse_version_triplet, version_compat_warning,
+    AgentCapabilities, AgentInstallEnv, AgentInstallGuide, AgentInstallRoute, ImageTransport,
+    InstallDepKind, InstallShellKind, MIN_CLAUDE_VERSION, MIN_CODEX_VERSION, MIN_PI_VERSION,
 };
 pub use command::{AgentAttachment, AgentCommand, PermissionMode, StreamingBehavior};
 pub use error::{AppError, AppErrorCode, AppResult};

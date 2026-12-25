@@ -552,6 +552,7 @@ fn ensure_session_process(ctx: &mut HostContext<'_>, session_id: &SessionId) -> 
         fast_mode: None,
         ultracode: None,
         fork_session: false,
+        prompt_suggestions: false,
     };
     ctx.runtime.ensure_started(session.agent_kind, &start_cmd)
 }

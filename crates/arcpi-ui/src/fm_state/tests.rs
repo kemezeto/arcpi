@@ -661,6 +661,7 @@ fn session_config_event_updates_model_catalog_permission_and_fast_state() {
                 name: "compact".to_owned(),
                 description: "压缩上下文".to_owned(),
                 source: Some("builtin".to_owned()),
+                argument_hint: None,
             }],
         },
     );
@@ -1627,4 +1628,185 @@ fn workspace_secondary_history_and_display_cache_behave() {
         .visible_entries_for_display("C:\\missing", "", false)
         .is_empty());
     let _ = std::fs::remove_dir_all(&demo);
+}
+
+#[test]
+fn new_chat_install_guide_visibility_lifecycle() {
+    let mut state = FmState::new();
+    // 启动探测未完成前不误闪引导卡
+    assert!(!state.should_show_new_chat_install_guide());
+
+    // 探测完成且无已验证 Agent 时展示引导卡
+    state.initial_probe_done = true;
+    assert!(state.should_show_new_chat_install_guide());
+
+    // 点击「稍后再说」后隐藏
+    state.install_guide_dismissed = true;
+    assert!(!state.should_show_new_chat_install_guide());
+
+    // 恢复未关闭标志，一旦任一 Agent 检测到版本即自动隐藏
+    state.install_guide_dismissed = false;
+    assert!(state.should_show_new_chat_install_guide());
+    state.profiles.push(AgentProfileRecord {
+        id: ProfileId::new_v7(),
+        kind: AgentKind::Claude,
+        name: "Claude Code".to_owned(),
+        executable: "claude".to_owned(),
+        default_model: None,
+        permission_mode: PermissionMode::Manual,
+        extra_args: Vec::new(),
+        detected_version: Some("2.1.332".to_owned()),
+        last_verified_at: Some(1),
+        created_at: 1,
+        updated_at: 1,
+    });
+    assert!(state.has_any_verified_local_agent());
+    assert!(!state.should_show_new_chat_install_guide());
+}
+
+#[test]
+fn open_agent_install_modal_selects_recommended_route_for_local_and_wsl() {
+    let mut state = FmState::new();
+    state.open_agent_install_modal(AgentKind::Claude, None, None);
+    match &state.overlay {
+        Some(FmOverlay::AgentInstallModal(modal)) => {
+            assert_eq!(modal.kind, AgentKind::Claude);
+            assert!(modal.wsl_distro.is_none());
+            assert_eq!(modal.selected_route_id, "ps-script");
+        }
+        other => panic!("expected AgentInstallModal, got {other:?}"),
+    }
+
+    state.open_agent_install_modal(AgentKind::Codex, None, Some("Ubuntu".to_owned()));
+    match &state.overlay {
+        Some(FmOverlay::AgentInstallModal(modal)) => {
+            assert_eq!(modal.kind, AgentKind::Codex);
+            assert_eq!(modal.wsl_distro.as_deref(), Some("Ubuntu"));
+            assert_eq!(modal.selected_route_id, "wsl-script");
+        }
+        other => panic!("expected AgentInstallModal, got {other:?}"),
+    }
+
+    state.open_agent_install_modal(AgentKind::Pi, None, None);
+    match &state.overlay {
+        Some(FmOverlay::AgentInstallModal(modal)) => {
+            assert_eq!(modal.selected_route_id, "npm");
+        }
+        other => panic!("expected AgentInstallModal, got {other:?}"),
+    }
+}
+
+#[test]
+fn missing_cli_context_clears_on_recovery() {
+    let mut state = FmState::new();
+    let key = "proj/sess-1";
+    let mut thread = ChatThread::live_for("hi");
+    thread.missing_cli = Some(MissingCliContext {
+        kind: AgentKind::Codex,
+        profile_id: None,
+        wsl_distro: None,
+        error: "未找到可执行文件: codex".to_owned(),
+    });
+    state.chat_threads.insert(key.to_owned(), thread);
+    assert!(state
+        .chat_threads
+        .get(key)
+        .and_then(|t| t.missing_cli.as_ref())
+        .is_some());
+
+    state.apply_agent_event(
+        key,
+        &arcpi_contract::AgentEvent::SessionStarted {
+            external_session_id: "ext-1".to_owned(),
+            model: None,
+        },
+    );
+    assert!(state
+        .chat_threads
+        .get(key)
+        .and_then(|t| t.missing_cli.as_ref())
+        .is_none());
+}
+
+#[test]
+fn sidebar_defaults_expand_this_pc_and_hide_empty_favorites() {
+    let mut state = FmState::new();
+    let this_pc = state
+        .sidebar_sections
+        .iter()
+        .find(|s| s.id == SidebarSectionId::ThisPc)
+        .expect("ThisPc section");
+    let wsl = state
+        .sidebar_sections
+        .iter()
+        .find(|s| s.id == SidebarSectionId::Wsl)
+        .expect("Wsl section");
+    assert!(this_pc.expanded);
+    assert!(!wsl.expanded);
+    assert!(state.global_pinned_projects().is_empty());
+
+    let project = state
+        .host_projects
+        .first()
+        .expect("default test project")
+        .clone();
+    state.toggle_project_pin_global(project.id);
+    let pinned = state.global_pinned_projects();
+    assert_eq!(pinned.len(), 1);
+    assert_eq!(pinned[0].name, project.name);
+    assert_eq!(pinned[0].path, project.path);
+}
+
+#[test]
+fn prompt_suggestion_only_stores_when_idle_and_clears_on_activity() {
+    let mut state = FmState::new();
+    let key = "proj/sess-suggest";
+    let mut thread = ChatThread::live_for("hi");
+    thread.is_streaming = true;
+    state.chat_threads.insert(key.to_owned(), thread);
+
+    // 流式进行中忽略延迟到达的建议语
+    state.apply_agent_event(
+        key,
+        &arcpi_contract::AgentEvent::PromptSuggestion {
+            text: "旧建议".to_owned(),
+        },
+    );
+    assert!(state
+        .chat_threads
+        .get(key)
+        .and_then(|t| t.prompt_suggestion.as_ref())
+        .is_none());
+
+    // 空闲后写入建议语
+    if let Some(t) = state.chat_threads.get_mut(key) {
+        t.is_streaming = false;
+        t.live_phase = LivePhase::Idle;
+    }
+    state.apply_agent_event(
+        key,
+        &arcpi_contract::AgentEvent::PromptSuggestion {
+            text: "运行 cargo test 验证改动".to_owned(),
+        },
+    );
+    assert_eq!(
+        state
+            .chat_threads
+            .get(key)
+            .and_then(|t| t.prompt_suggestion.as_deref()),
+        Some("运行 cargo test 验证改动")
+    );
+
+    // 新一轮输出开始自动清空
+    state.apply_agent_event(
+        key,
+        &arcpi_contract::AgentEvent::MessageDelta {
+            text: "好的".to_owned(),
+        },
+    );
+    assert!(state
+        .chat_threads
+        .get(key)
+        .and_then(|t| t.prompt_suggestion.as_ref())
+        .is_none());
 }

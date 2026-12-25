@@ -109,6 +109,18 @@ pub fn render_new_chat_page(
                                 .text_color(palette.text())
                                 .child("早上好"),
                         )
+                        .when(input_focused, |el| {
+                            el.child(crate::slash_commands::render_slash_menu(
+                                crate::slash_commands::SlashMenuTarget::NewChat,
+                                &draft.input.value,
+                                draft.input.selection_bytes().end,
+                                &[],
+                                fm.slash_menu_selected,
+                                fm.slash_menu_dismissed_start,
+                                &palette,
+                                cx,
+                            ))
+                        })
                         .child(
                             // 外层一体式托盘：上方纯白/亮面输入卡 + 下方微 tinted 底座（含「本机 / 项目」），对齐参考图
                             div()
@@ -727,7 +739,12 @@ pub fn render_new_chat_page(
                                                 .child(project_label),
                                         ),
                                 ),
-                        ),
+                        )
+                        .when(fm.should_show_new_chat_install_guide(), |el| {
+                            el.child(crate::agent_install_ui::render_new_chat_install_guide_card(
+                                fm, &palette, cx,
+                            ))
+                        }),
                 ),
         )
 }

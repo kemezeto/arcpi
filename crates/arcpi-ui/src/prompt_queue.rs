@@ -206,6 +206,8 @@ impl FmState {
         forked.pending_approvals.clear();
         forked.queued_prompts.clear();
         forked.last_error = None;
+        forked.missing_cli = None;
+        forked.prompt_suggestion = None;
         forked.db_session_id = None;
         forked.sync_nav_items();
 

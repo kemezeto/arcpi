@@ -498,4 +498,81 @@ impl ArcPiShell {
             tab.term_viewport_cells = (0, 0);
         }
     }
+
+    /// 打开独立的右侧内置终端标签并执行 `arcpi-contract` 中静态白名单安装命令。
+    pub(crate) fn run_agent_install_in_terminal(
+        &mut self,
+        kind: arcpi_contract::AgentKind,
+        route_id: &str,
+        wsl_distro: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let env = if wsl_distro.is_some() {
+            arcpi_contract::AgentInstallEnv::Wsl
+        } else {
+            arcpi_contract::AgentInstallEnv::Windows
+        };
+        let guide = arcpi_contract::agent_install_guide(kind, env);
+        let Some(route) = guide.routes.iter().find(|r| r.id == route_id) else {
+            self.fm.toast = Some(ToastNotice {
+                message: "未找到对应的白名单安装路线".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        };
+        let term_shell = match route.shell {
+            arcpi_contract::InstallShellKind::PowerShell => Some("powershell".to_owned()),
+            arcpi_contract::InstallShellKind::Cmd => Some("cmd".to_owned()),
+            arcpi_contract::InstallShellKind::WslSh => None,
+        };
+        let term_cwd = if let Some(distro) = wsl_distro.as_deref() {
+            let active = self.fm.active_project_path();
+            if active
+                .as_deref()
+                .and_then(arcpi_contract::wsl_target_for_path)
+                .is_some_and(|(d, _)| d.eq_ignore_ascii_case(distro))
+            {
+                active
+            } else {
+                Some(format!(r"\\wsl.localhost\{distro}"))
+            }
+        } else {
+            self.fm.active_project_path()
+        };
+
+        self.fm.overlay = None;
+        self.fm.right_panel.open = true;
+        let idx = self.fm.right_panel.alloc_tab(RightPanelMode::Terminal);
+        let tab_id = self.fm.right_panel.tabs[idx].id;
+        if let Some(tab) = self.fm.right_panel.tabs.get_mut(idx) {
+            tab.term_shell = term_shell;
+            tab.term_cwd = term_cwd;
+        }
+        self.fm.right_terminal_focused = true;
+        self.ensure_right_terminal_started(tab_id, cx);
+
+        let term_id = format!("right-term-{tab_id}");
+        if let Err(err) = self.runtime.terminal_send_line(&term_id, route.command) {
+            self.fm.toast = Some(ToastNotice {
+                message: format!("启动安装命令失败：{}", err.message),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        }
+        if let Some(tab) = self.fm.right_panel.tabs.iter_mut().find(|t| t.id == tab_id) {
+            tab.term_output.push_str(&format!("> {}\n", route.command));
+        }
+        self.fm.toast = Some(ToastNotice {
+            message: format!(
+                "已在右侧终端启动 {} 安装；完成后运行 `{}` 登录，再点击“重新检测”",
+                kind.display_label(),
+                guide.login_command
+            ),
+            can_undo: false,
+        });
+        self.ensure_runtime_poller(cx);
+        cx.notify();
+    }
 }

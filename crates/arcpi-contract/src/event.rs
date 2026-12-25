@@ -49,6 +49,8 @@ pub struct AgentCommandInfo {
     pub name: String,
     pub description: String,
     pub source: Option<String>,
+    #[serde(default)]
+    pub argument_hint: Option<String>,
 }
 
 /// 单个模型的累计用量快照（对应 Claude Code `modelUsage[model]` / `cost-state`）。
@@ -194,5 +196,9 @@ pub enum AgentEvent {
         /// Agent 实时暴露的斜杠命令 / 模板 / 技能（可为空）。
         #[serde(default)]
         commands: Vec<AgentCommandInfo>,
+    },
+    /// 回合结束空闲后 Agent 推送的下一条对话提示语（如 Claude Code `prompt_suggestion`）。
+    PromptSuggestion {
+        text: String,
     },
 }

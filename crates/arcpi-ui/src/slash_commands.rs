@@ -1,113 +1,214 @@
-//! `/` 斜杠命令自动补全菜单（借鉴 Kettu composer slash menu，复用 `prompt_queue::is_slash_control_command`）。
+//! `/` 斜杠命令自动补全与输入框情境提示语 / `Tab` 建议（参考 Kettu composer slash & suggestion）。
 
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
 
+use crate::fm_state::{ChatThread, LivePhase};
+use crate::settings_extras::RunningSendMode;
 use crate::shell::ArcPiShell;
-use crate::theme::{FmPalette, UiFont as _, FS_12, FS_13, R_8, S_12, S_2, S_6, S_8};
+use crate::theme::{FmPalette, UiFont as _, FS_11, FS_12, FS_13, R_8, S_12, S_2, S_4, S_6, S_8};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlashCommandSpec {
     pub command: &'static str,
     pub description: &'static str,
+    pub argument_hint: Option<&'static str>,
 }
 
 pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         command: "/compact",
         description: "压缩当前上下文以释放窗口",
+        argument_hint: Some("[关注点]"),
     },
     SlashCommandSpec {
         command: "/model",
         description: "切换当前会话使用的模型",
+        argument_hint: Some("[模型名]"),
     },
     SlashCommandSpec {
         command: "/permissions",
         description: "查看或调整工具执行权限",
+        argument_hint: None,
     },
     SlashCommandSpec {
         command: "/context",
         description: "查看当前上下文 Token 分布",
+        argument_hint: None,
     },
     SlashCommandSpec {
         command: "/cost",
         description: "查看本会话 Token 与费用",
+        argument_hint: None,
     },
     SlashCommandSpec {
         command: "/status",
         description: "检查会话与工具连接状态",
+        argument_hint: None,
     },
     SlashCommandSpec {
         command: "/memory",
         description: "查看或更新项目记忆",
+        argument_hint: None,
     },
     SlashCommandSpec {
         command: "/mcp",
         description: "管理已连接的 MCP 服务",
+        argument_hint: None,
     },
     SlashCommandSpec {
         command: "/skills",
         description: "列出可用 Skills",
+        argument_hint: None,
     },
     SlashCommandSpec {
         command: "/resume",
         description: "恢复历史会话",
+        argument_hint: None,
     },
     SlashCommandSpec {
         command: "/rewind",
         description: "回退到上一检查点",
+        argument_hint: None,
     },
     SlashCommandSpec {
         command: "/clear",
         description: "清空当前上下文重新开始",
+        argument_hint: None,
     },
     SlashCommandSpec {
         command: "/help",
         description: "显示可用斜杠命令帮助",
+        argument_hint: None,
     },
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlashMenuTarget {
+    Chat,
+    NewChat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashTrigger {
+    pub start: usize,
+    pub end: usize,
+    pub query: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlashMenuEntry {
     pub command: String,
     pub description: String,
+    pub argument_hint: Option<String>,
+    pub source_label: &'static str,
 }
 
-fn slash_query(input: &str) -> Option<String> {
-    let trimmed = input.trim_start();
-    if !trimmed.starts_with('/') || trimmed.contains(' ') {
+fn clamp_char_boundary(text: &str, mut byte: usize) -> usize {
+    byte = byte.min(text.len());
+    while byte > 0 && !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    byte
+}
+
+fn starts_slash_word(text: &str, start_byte: usize) -> bool {
+    if start_byte == 0 {
+        return true;
+    }
+    text[..start_byte]
+        .chars()
+        .next_back()
+        .is_some_and(|ch| ch.is_whitespace() || !ch.is_ascii())
+}
+
+fn source_badge_label(source: Option<&str>) -> &'static str {
+    let lower = source.unwrap_or("").to_ascii_lowercase();
+    if lower.contains("skill") {
+        "Skill"
+    } else if lower.contains("prompt") || lower.contains("template") {
+        "模板"
+    } else if lower == "builtin" {
+        "内置"
+    } else {
+        "Agent"
+    }
+}
+
+/// 光标感知的 `/word` 触发识别：开头、空白或非 ASCII（如中文）后可触发，排除路径 `a/b`、`https://`、`/Users/...`。
+pub fn slash_at(text: &str, caret_byte: usize) -> Option<SlashTrigger> {
+    let caret = clamp_char_boundary(text, caret_byte);
+    let prefix = &text[..caret];
+    let mut slash_pos = None;
+    for (idx, ch) in prefix.char_indices().rev() {
+        if ch.is_whitespace() {
+            break;
+        }
+        if ch == '/' && starts_slash_word(text, idx) {
+            slash_pos = Some(idx);
+            break;
+        }
+    }
+    let start = slash_pos?;
+    let mut end = caret;
+    for (rel, ch) in text[caret..].char_indices() {
+        if ch.is_whitespace() {
+            break;
+        }
+        end = caret + rel + ch.len_utf8();
+    }
+    let word = &text[start + 1..end];
+    if word.contains('/') || word.contains('\\') {
         return None;
     }
-    if trimmed[1..].contains('/') || trimmed[1..].contains('\\') {
+    Some(SlashTrigger {
+        start,
+        end,
+        query: word.to_owned(),
+    })
+}
+
+/// 返回当前应展开弹窗的触发词（已被用户 Esc 或选定关闭的同一位置不重复弹出）。
+pub fn active_slash_trigger(
+    text: &str,
+    caret_byte: usize,
+    dismissed_start: Option<usize>,
+) -> Option<SlashTrigger> {
+    let trigger = slash_at(text, caret_byte)?;
+    if dismissed_start == Some(trigger.start) {
         return None;
     }
-    Some(trimmed.to_ascii_lowercase())
+    Some(trigger)
 }
 
 /// 当输入以单个 `/` 开头且不含后续路径分隔符时，返回匹配的内置命令补全列表。
 pub fn matching_slash_commands(input: &str) -> Vec<&'static SlashCommandSpec> {
-    let Some(lower) = slash_query(input) else {
+    let trimmed = input.trim_start();
+    if !trimmed.starts_with('/') || trimmed.contains(' ') {
         return Vec::new();
-    };
+    }
+    if trimmed[1..].contains('/') || trimmed[1..].contains('\\') {
+        return Vec::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
     SLASH_COMMANDS
         .iter()
         .filter(|spec| spec.command.starts_with(&lower))
         .collect()
 }
 
-/// 合并内置命令与 Agent 实时暴露的命令/模板/技能，按输入前缀过滤并去重。
-pub fn matching_slash_entries(
-    input: &str,
+/// 按斜杠查询词（不含前导 `/`）合并内置命令与 Agent 实时命令，前缀命中优先、子串命中次之并去重。
+pub fn matching_slash_entries_for_query(
+    query: &str,
     live_commands: &[arcpi_contract::AgentCommandInfo],
 ) -> Vec<SlashMenuEntry> {
-    let Some(lower) = slash_query(input) else {
-        return Vec::new();
-    };
-    let mut out: Vec<SlashMenuEntry> = SLASH_COMMANDS
+    let needle = query.trim().trim_start_matches('/').to_ascii_lowercase();
+    let mut all: Vec<SlashMenuEntry> = SLASH_COMMANDS
         .iter()
-        .filter(|spec| spec.command.starts_with(&lower))
         .map(|spec| SlashMenuEntry {
             command: spec.command.to_owned(),
             description: spec.description.to_owned(),
+            argument_hint: spec.argument_hint.map(str::to_owned),
+            source_label: "内置",
         })
         .collect();
     for command in live_commands {
@@ -116,10 +217,7 @@ pub fn matching_slash_entries(
             continue;
         }
         let full = format!("/{name}");
-        if !full.to_ascii_lowercase().starts_with(&lower) {
-            continue;
-        }
-        if out
+        if all
             .iter()
             .any(|entry| entry.command.eq_ignore_ascii_case(&full))
         {
@@ -130,74 +228,288 @@ pub fn matching_slash_entries(
         } else {
             command.description.clone()
         };
-        out.push(SlashMenuEntry {
+        all.push(SlashMenuEntry {
             command: full,
             description,
+            argument_hint: command.argument_hint.clone(),
+            source_label: source_badge_label(command.source.as_deref()),
         });
     }
-    out
+    if needle.is_empty() {
+        return all;
+    }
+    let mut starts = Vec::new();
+    let mut contains = Vec::new();
+    for entry in all {
+        let bare = entry.command.trim_start_matches('/').to_ascii_lowercase();
+        if bare.starts_with(&needle) {
+            starts.push(entry);
+        } else if bare.contains(&needle) {
+            contains.push(entry);
+        }
+    }
+    starts.extend(contains);
+    starts
 }
 
-/// 渲染输入框上方紧凑的 `/` 斜杠命令补全菜单。
-pub fn render_slash_menu(
+/// 兼容旧签名：从整行输入提取 `/` 触发词并返回合并补全项。
+pub fn matching_slash_entries(
     input: &str,
     live_commands: &[arcpi_contract::AgentCommandInfo],
+) -> Vec<SlashMenuEntry> {
+    let trimmed = input.trim_start();
+    if !trimmed.starts_with('/') || trimmed.contains(' ') {
+        return Vec::new();
+    }
+    if trimmed[1..].contains('/') || trimmed[1..].contains('\\') {
+        return Vec::new();
+    }
+    matching_slash_entries_for_query(&trimmed[1..], live_commands)
+}
+
+/// 就地替换触发词 `text[trigger.start..trigger.end]` 为 `command`，保留前后正文并返回新光标字节位置。
+pub fn apply_slash_choice(text: &str, trigger: &SlashTrigger, command: &str) -> (String, usize) {
+    let start = clamp_char_boundary(text, trigger.start);
+    let end = clamp_char_boundary(text, trigger.end).max(start);
+    let normalized = format!("/{}", command.trim().trim_start_matches('/'));
+    let before = &text[..start];
+    let after = &text[end..];
+    let needs_space = !after.starts_with(char::is_whitespace);
+    let mut next = String::with_capacity(
+        before.len() + normalized.len() + usize::from(needs_space) + after.len(),
+    );
+    next.push_str(before);
+    next.push_str(&normalized);
+    if needs_space {
+        next.push(' ');
+    }
+    let new_caret = next.len();
+    next.push_str(after);
+    (next, new_caret)
+}
+
+/// 回复输入框空态展示内容：纯情境占位或带 `Tab` 键帽的预测建议语。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplyPlaceholder {
+    Plain(String),
+    Suggestion { preview: String, full: String },
+}
+
+/// 规范化建议语预览文本：折叠换行与多余空白，并按字符安全截断至 ≤ 120 字符。
+pub fn normalize_suggestion_preview(raw: &str) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let preview: String = chars.by_ref().take(120).collect();
+    if chars.next().is_some() {
+        format!("{preview}…")
+    } else {
+        preview
+    }
+}
+
+/// 根据会话实时状态计算空输入框占位文案或下一条 `Tab` 建议语。
+pub fn resolve_reply_placeholder(
+    thread: &ChatThread,
+    agent_label: &str,
+    running_mode: RunningSendMode,
+    suggestions_enabled: bool,
+) -> ReplyPlaceholder {
+    if thread.live_phase == LivePhase::StartingSession {
+        return ReplyPlaceholder::Plain(format!("正在启动 {agent_label}…"));
+    }
+    if !thread.pending_approvals.is_empty() {
+        let has_user_input = thread
+            .pending_approvals
+            .iter()
+            .any(|p| p.kind_label == "用户输入");
+        return ReplyPlaceholder::Plain(if has_user_input {
+            "等待你的回答".to_owned()
+        } else {
+            "等待你的审批".to_owned()
+        });
+    }
+    if thread.is_streaming {
+        return ReplyPlaceholder::Plain(match running_mode {
+            RunningSendMode::Queue => "排队一条消息 · Esc 停止".to_owned(),
+            RunningSendMode::Interrupt => "立即发送一条消息 · Esc 停止".to_owned(),
+        });
+    }
+    if suggestions_enabled {
+        if let Some(full) = thread
+            .prompt_suggestion
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return ReplyPlaceholder::Suggestion {
+                preview: normalize_suggestion_preview(full),
+                full: full.to_owned(),
+            };
+        }
+    }
+    ReplyPlaceholder::Plain("回复…（/ 命令，@ 文件）".to_owned())
+}
+
+/// 渲染输入框上方紧凑的 `/` 斜杠命令补全菜单（支持键盘高亮、参数提示与来源徽标）。
+#[allow(clippy::too_many_arguments)]
+pub fn render_slash_menu(
+    target: SlashMenuTarget,
+    text: &str,
+    caret: usize,
+    live_commands: &[arcpi_contract::AgentCommandInfo],
+    selected_idx: usize,
+    dismissed_start: Option<usize>,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let items = matching_slash_entries(input, live_commands);
+    let Some(trigger) = active_slash_trigger(text, caret, dismissed_start) else {
+        return div().into_any_element();
+    };
+    let items = matching_slash_entries_for_query(&trigger.query, live_commands);
     if items.is_empty() {
         return div().into_any_element();
     }
+    let active_idx = selected_idx.min(items.len() - 1);
+    let prefix = match target {
+        SlashMenuTarget::Chat => "ac",
+        SlashMenuTarget::NewChat => "nc",
+    };
     div()
-        .id("ac-slash-menu")
+        .id(SharedString::from(format!("{prefix}-slash-menu")))
         .w_full()
-        .max_h(px(210.0))
-        .overflow_y_scroll()
-        .p(px(S_6))
         .rounded(px(10.0))
         .bg(palette.overlay())
         .border_1()
         .border_color(palette.line_strong())
         .shadow(palette.elev_menu())
+        .overflow_hidden()
         .flex()
         .flex_col()
-        .gap(px(S_2))
-        .children(items.into_iter().map(|spec| {
-            let fill_cmd = format!("{} ", spec.command);
+        .child(
             div()
-                .id(SharedString::from(format!("slash-opt-{}", spec.command)))
-                .h(px(28.0))
-                .px(px(S_8))
-                .rounded(px(R_8))
+                .id(SharedString::from(format!("{prefix}-slash-list")))
+                .w_full()
+                .max_h(px(210.0))
+                .overflow_y_scroll()
+                .p(px(S_6))
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(S_12))
-                .cursor_pointer()
-                .hover(|s| s.bg(palette.wash_strong()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.fm.chat_reply_input.set_value(fill_cmd.clone());
-                    this.fm.chat_reply_focused = true;
-                    cx.notify();
-                }))
-                .child(
+                .flex_col()
+                .gap(px(S_2))
+                .children(items.into_iter().enumerate().map(|(idx, spec)| {
+                    let is_selected = idx == active_idx;
+                    let trigger_click = trigger.clone();
+                    let cmd_click = spec.command.clone();
+                    let arg_hint = spec.argument_hint.clone();
                     div()
-                        .mono_font()
-                        .text_size(px(FS_13))
-                        .text_color(palette.text())
-                        .child(SharedString::from(spec.command.clone())),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(FS_12))
-                        .text_color(palette.text_subtle())
-                        .truncate()
-                        .child(SharedString::from(spec.description.clone())),
-                )
-        }))
+                        .id(SharedString::from(format!(
+                            "{prefix}-slash-opt-{}-{}",
+                            idx, spec.command
+                        )))
+                        .h(px(30.0))
+                        .px(px(S_8))
+                        .rounded(px(R_8))
+                        .bg(if is_selected {
+                            palette.selection()
+                        } else {
+                            palette.clear().into()
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(S_12))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(palette.wash_strong()))
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered && this.fm.slash_menu_selected != idx {
+                                this.fm.slash_menu_selected = idx;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let field = match target {
+                                SlashMenuTarget::Chat => &mut this.fm.chat_reply_input,
+                                SlashMenuTarget::NewChat => &mut this.fm.new_chat.input,
+                            };
+                            let (next, new_caret) =
+                                apply_slash_choice(&field.value, &trigger_click, &cmd_click);
+                            field.set_value(next);
+                            field.set_caret_byte(new_caret, false);
+                            match target {
+                                SlashMenuTarget::Chat => this.fm.chat_reply_focused = true,
+                                SlashMenuTarget::NewChat => this.fm.new_chat.focused = true,
+                            }
+                            this.fm.slash_menu_selected = 0;
+                            this.fm.slash_menu_dismissed_start = Some(trigger_click.start);
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_6))
+                                .child(
+                                    div()
+                                        .mono_font()
+                                        .text_size(px(FS_13))
+                                        .text_color(if is_selected {
+                                            palette.text()
+                                        } else {
+                                            palette.text_muted()
+                                        })
+                                        .child(SharedString::from(spec.command)),
+                                )
+                                .when_some(arg_hint, |el, hint| {
+                                    el.child(
+                                        div()
+                                            .mono_font()
+                                            .text_size(px(FS_11))
+                                            .text_color(palette.text_disabled())
+                                            .child(hint),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(S_8))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text_subtle())
+                                        .truncate()
+                                        .child(SharedString::from(spec.description)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .px(px(S_4))
+                                        .rounded(px(4.0))
+                                        .bg(palette.wash())
+                                        .text_size(px(FS_11))
+                                        .text_color(palette.text_subtle())
+                                        .child(spec.source_label),
+                                ),
+                        )
+                })),
+        )
+        .child(
+            div()
+                .w_full()
+                .px(px(S_8))
+                .py(px(S_4))
+                .border_t_1()
+                .border_color(palette.line())
+                .text_size(px(FS_11))
+                .text_color(palette.text_disabled())
+                .child("↑↓ 选择 · Tab/Enter 填入 · Esc 关闭"),
+        )
         .into_any_element()
 }
 
@@ -223,13 +535,114 @@ mod tests {
             name: "fix-tests".to_owned(),
             description: "Fix failing tests".to_owned(),
             source: Some("prompt".to_owned()),
+            argument_hint: Some("[filter]".to_owned()),
         }];
         let entries = matching_slash_entries("/fix", &live);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].command, "/fix-tests");
         assert_eq!(entries[0].description, "Fix failing tests");
+        assert_eq!(entries[0].argument_hint.as_deref(), Some("[filter]"));
+        assert_eq!(entries[0].source_label, "模板");
         assert!(matching_slash_entries("/co", &live)
             .iter()
             .any(|entry| entry.command == "/compact"));
+    }
+
+    #[test]
+    fn slash_at_handles_boundaries_cjk_and_excludes_paths_and_urls() {
+        let start = slash_at("/co", 3).expect("leading slash");
+        assert_eq!((start.start, start.end, start.query.as_str()), (0, 3, "co"));
+
+        let after_space = slash_at("先检查 /re 后继续", "先检查 /re".len()).expect("after space");
+        assert_eq!(after_space.query, "re");
+
+        let after_cjk = slash_at("请执行/sk", "请执行/sk".len()).expect("after CJK");
+        assert_eq!(after_cjk.query, "sk");
+
+        assert!(slash_at("foo/bar", 7).is_none());
+        assert!(slash_at("https://example.com", 10).is_none());
+        assert!(slash_at("/Users/dev/file.rs", 18).is_none());
+        assert!(active_slash_trigger("/co", 3, Some(0)).is_none());
+        assert!(active_slash_trigger("/co", 3, Some(5)).is_some());
+    }
+
+    #[test]
+    fn apply_slash_choice_replaces_in_place_and_keeps_surrounding_text() {
+        let text = "请先 /co 一下上下文";
+        let trigger = slash_at(text, "请先 /co".len()).expect("trigger");
+        let (next, caret) = apply_slash_choice(text, &trigger, "/compact");
+        assert_eq!(next, "请先 /compact 一下上下文");
+        assert_eq!(&next[..caret], "请先 /compact");
+
+        let end_text = "/mo";
+        let end_trigger = slash_at(end_text, 3).expect("end trigger");
+        let (end_next, end_caret) = apply_slash_choice(end_text, &end_trigger, "/model");
+        assert_eq!(end_next, "/model ");
+        assert_eq!(end_caret, "/model ".len());
+    }
+
+    #[test]
+    fn slash_entries_rank_prefix_before_substring() {
+        let live = vec![
+            arcpi_contract::AgentCommandInfo {
+                name: "x-compact-all".to_owned(),
+                description: "substring hit".to_owned(),
+                source: Some("skill".to_owned()),
+                argument_hint: None,
+            },
+            arcpi_contract::AgentCommandInfo {
+                name: "com-check".to_owned(),
+                description: "prefix hit".to_owned(),
+                source: Some("agent".to_owned()),
+                argument_hint: None,
+            },
+        ];
+        let entries = matching_slash_entries_for_query("com", &live);
+        assert_eq!(entries[0].command, "/compact");
+        assert_eq!(entries[1].command, "/com-check");
+        assert_eq!(entries.last().expect("last").command, "/x-compact-all");
+    }
+
+    #[test]
+    fn placeholder_and_suggestion_preview_follow_session_state() {
+        let collapsed = normalize_suggestion_preview("  先跑单测\n\t再看   diff ");
+        assert_eq!(collapsed, "先跑单测 再看 diff");
+        let long = "测".repeat(130);
+        let truncated = normalize_suggestion_preview(&long);
+        assert!(truncated.ends_with('…'));
+        assert_eq!(truncated.chars().count(), 121);
+
+        let mut thread = ChatThread::live_for("hi");
+        thread.live_phase = LivePhase::StartingSession;
+        assert_eq!(
+            resolve_reply_placeholder(&thread, "Claude Code", RunningSendMode::Queue, true),
+            ReplyPlaceholder::Plain("正在启动 Claude Code…".to_owned())
+        );
+
+        thread.live_phase = LivePhase::Processing;
+        thread.is_streaming = true;
+        assert_eq!(
+            resolve_reply_placeholder(&thread, "Claude Code", RunningSendMode::Queue, true),
+            ReplyPlaceholder::Plain("排队一条消息 · Esc 停止".to_owned())
+        );
+        assert_eq!(
+            resolve_reply_placeholder(&thread, "Claude Code", RunningSendMode::Interrupt, true),
+            ReplyPlaceholder::Plain("立即发送一条消息 · Esc 停止".to_owned())
+        );
+
+        thread.is_streaming = false;
+        thread.live_phase = LivePhase::Idle;
+        thread.prompt_suggestion = Some("继续补充集成测试\n并提交".to_owned());
+        assert_eq!(
+            resolve_reply_placeholder(&thread, "Claude Code", RunningSendMode::Queue, true),
+            ReplyPlaceholder::Suggestion {
+                preview: "继续补充集成测试 并提交".to_owned(),
+                full: "继续补充集成测试\n并提交".to_owned(),
+            }
+        );
+        assert_eq!(
+            resolve_reply_placeholder(&thread, "Claude Code", RunningSendMode::Queue, false),
+            ReplyPlaceholder::Plain("回复…（/ 命令，@ 文件）".to_owned())
+        );
     }
 }

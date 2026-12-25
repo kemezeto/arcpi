@@ -306,7 +306,8 @@ impl ClaudeLiveStore {
             AgentEvent::SubagentStarted { .. }
             | AgentEvent::SubagentActivity { .. }
             | AgentEvent::SubagentFinished { .. }
-            | AgentEvent::ContextCompaction { .. } => {}
+            | AgentEvent::ContextCompaction { .. }
+            | AgentEvent::PromptSuggestion { .. } => {}
             AgentEvent::ProcessExited {
                 exit_code,
                 stderr_summary,

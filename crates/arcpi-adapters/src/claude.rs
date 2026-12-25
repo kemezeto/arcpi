@@ -180,10 +180,18 @@ impl ClaudeAdapter {
                                     .filter(|builtin| *builtin)
                                     .map(|_| "builtin".to_owned())
                             });
+                        let argument_hint = entry
+                            .get("argumentHint")
+                            .or_else(|| entry.get("argument_hint"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|hint| !hint.is_empty())
+                            .map(str::to_owned);
                         Some(AgentCommandInfo {
                             name,
                             description,
                             source,
+                            argument_hint,
                         })
                     })
                     .collect()
@@ -412,6 +420,7 @@ impl ProtocolCodec for ClaudeAdapter {
             resume_external_id,
             fork_session,
             effort,
+            prompt_suggestions,
             ..
         } = cmd
         else {
@@ -440,6 +449,10 @@ impl ProtocolCodec for ClaudeAdapter {
         ];
         if *permission_mode == PermissionMode::FullAccess {
             args.push("--allow-dangerously-skip-permissions".to_owned());
+        }
+        if *prompt_suggestions {
+            args.push("--prompt-suggestions".to_owned());
+            args.push("true".to_owned());
         }
         if let Some(m) = model
             .as_deref()
@@ -710,6 +723,18 @@ impl ProtocolCodec for ClaudeAdapter {
 
         let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
         match event_type {
+            "prompt_suggestion" => {
+                let text = val
+                    .get("suggestion")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                match text {
+                    Some(text) => vec![AgentEvent::PromptSuggestion { text }],
+                    None => Vec::new(),
+                }
+            }
             "system" => match val.get("subtype").and_then(Value::as_str).unwrap_or("") {
                 // 仅 Init 帧代表会话启动；hook 等后续 system 帧不能重置 UI 状态
                 "init" => {
@@ -1128,6 +1153,7 @@ mod tests {
             effort: None,
             fast_mode: None,
             ultracode: None,
+            prompt_suggestions: false,
         };
         let (exec, args) = adapter.build_spawn_args(&start).expect("build args");
         assert_eq!(exec, "claude");
@@ -1156,12 +1182,14 @@ mod tests {
             effort: Some("high".to_owned()),
             fast_mode: None,
             ultracode: None,
+            prompt_suggestions: true,
         };
         let (_, args) = adapter
             .build_spawn_args(&full_access)
             .expect("full access args");
         assert!(args.contains(&"bypassPermissions".to_owned()));
         assert!(args.contains(&"--allow-dangerously-skip-permissions".to_owned()));
+        assert!(args.contains(&"--prompt-suggestions".to_owned()));
         assert!(args.contains(&"--effort".to_owned()));
         assert!(args.contains(&"high".to_owned()));
         assert!(!args.contains(&"--model".to_owned()));
@@ -1178,6 +1206,7 @@ mod tests {
             effort: None,
             fast_mode: None,
             ultracode: None,
+            prompt_suggestions: false,
         };
         let err = adapter
             .build_spawn_args(&bad)
@@ -1201,6 +1230,7 @@ mod tests {
                 effort: Some("medium".to_owned()),
                 fast_mode: Some(true),
                 ultracode: Some(false),
+                prompt_suggestions: false,
             })
             .expect("encode start");
         assert_eq!(frames.len(), 2);
@@ -1231,6 +1261,7 @@ mod tests {
                 effort: None,
                 fast_mode: None,
                 ultracode: None,
+                prompt_suggestions: false,
             })
             .expect("encode start");
         assert!(!adapter.handshake_complete());
@@ -1258,6 +1289,7 @@ mod tests {
                 effort: None,
                 fast_mode: None,
                 ultracode: None,
+                prompt_suggestions: false,
             })
             .expect("encode start");
         let init: Value = serde_json::from_str(&frames[0]).expect("init json");
@@ -1289,6 +1321,7 @@ mod tests {
                 effort: None,
                 fast_mode: None,
                 ultracode: None,
+                prompt_suggestions: false,
             })
             .expect("encode start");
         let init: Value = serde_json::from_str(&frames[0]).expect("init json");
@@ -1702,5 +1735,34 @@ mod tests {
                     && status == "completed"
                     && summary.as_deref() == Some("Found it")
         ));
+    }
+
+    #[test]
+    fn claude_parses_prompt_suggestion_and_command_argument_hint() {
+        let mut adapter = ClaudeAdapter::new();
+        let events = adapter.parse_line(
+            r#"{"type":"prompt_suggestion","suggestion":"  运行测试验证改动  ","session_id":"s1"}"#,
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::PromptSuggestion { text }] if text == "运行测试验证改动"
+        ));
+        assert!(adapter
+            .parse_line(r#"{"type":"prompt_suggestion","suggestion":"   ","session_id":"s1"}"#)
+            .is_empty());
+
+        let commands = ClaudeAdapter::parse_commands(&serde_json::json!({
+            "commands": [
+                {
+                    "name": "/review",
+                    "description": "Review changes",
+                    "source": "skill",
+                    "argumentHint": "<path>"
+                }
+            ]
+        }));
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].name, "review");
+        assert_eq!(commands[0].argument_hint.as_deref(), Some("<path>"));
     }
 }
