@@ -34,6 +34,26 @@ impl ArcPiShell {
         }
     }
 
+    /// 在指定 WSL 发行版内独立检测 `claude` / `codex` / `pi` 版本，结果存入 `fm.wsl_agent_versions`，不污染本机 Profile。
+    pub(crate) fn probe_wsl_distro_agents(&mut self, distro: &str, cx: &mut Context<Self>) {
+        let distro = distro.trim();
+        if distro.is_empty() || self.fm.wsl_probing_distros.contains(distro) {
+            return;
+        }
+        self.fm.wsl_probing_distros.insert(distro.to_owned());
+        self.fm.toast = Some(ToastNotice {
+            message: format!("正在检测 WSL ({distro}) 内的 Agent CLI…"),
+            can_undo: false,
+        });
+        for bin in ["claude", "codex", "pi"] {
+            let req_id = format!("wsl-agent:{distro}:{bin}");
+            self.runtime
+                .probe_wsl_executable_async(&req_id, distro, bin);
+        }
+        self.ensure_runtime_poller(cx);
+        cx.notify();
+    }
+
     pub(crate) fn probe_profile(&mut self, profile_id: ProfileId, cx: &mut Context<Self>) {
         let Some(profile) = self
             .fm
@@ -64,8 +84,10 @@ impl ArcPiShell {
             };
             let executable =
                 arcpi_contract::normalize_wsl_agent_executable(&profile.executable, default_bin);
+            let req_id = format!("wsl-agent:{distro}:{default_bin}");
+            self.fm.wsl_probing_distros.insert(distro.clone());
             self.runtime
-                .probe_wsl_executable_async(profile_id.as_str(), &distro, &executable);
+                .probe_wsl_executable_async(&req_id, &distro, &executable);
         } else {
             self.runtime
                 .probe_executable_async(profile_id.as_str(), &profile.executable);
@@ -608,15 +630,22 @@ impl ArcPiShell {
                                             cx,
                                         );
                                     } else {
-                                        let ctx_pct = shell
+                                        let (agent_kind, ctx_pct) = shell
                                             .fm
                                             .chat_threads
                                             .get(&tab_key)
-                                            .map(|t| t.context_pct)
-                                            .unwrap_or(0);
+                                            .map(|t| {
+                                                (
+                                                    arcpi_contract::AgentKind::from_label(
+                                                        &t.agent_label,
+                                                    ),
+                                                    t.context_pct,
+                                                )
+                                            })
+                                            .unwrap_or((arcpi_contract::AgentKind::Claude, 0));
                                         let plan = crate::idle_compact::plan_idle_compact(
                                             crate::idle_compact::IdleCompactInput {
-                                                agent: arcpi_contract::AgentKind::Claude,
+                                                agent: agent_kind,
                                                 context_pct: ctx_pct,
                                                 cache_ttl_secs:
                                                     crate::idle_compact::DEFAULT_CLAUDE_CACHE_TTL_SECS,
@@ -685,6 +714,33 @@ impl ArcPiShell {
                             probe_updated = true;
                         }
                         for (profile_id, result) in probe_results {
+                            if let Some(rest) = profile_id.strip_prefix("wsl-agent:") {
+                                if let Some((distro, bin)) = rest.split_once(':') {
+                                    let entry = shell
+                                        .fm
+                                        .wsl_agent_versions
+                                        .entry(distro.to_owned())
+                                        .or_default();
+                                    let msg = match result {
+                                        Ok(version) => {
+                                            entry.insert(bin.to_owned(), version.clone());
+                                            format!("WSL ({distro}) {bin} 检测通过：{version}")
+                                        }
+                                        Err(_) => {
+                                            entry.insert(bin.to_owned(), "未安装".to_owned());
+                                            format!("WSL ({distro}) 未检测到 {bin}")
+                                        }
+                                    };
+                                    shell.fm.wsl_probing_distros.remove(distro);
+                                    shell.fm.toast = Some(ToastNotice {
+                                        message: msg,
+                                        can_undo: false,
+                                    });
+                                    shell.fm.probing_profile = None;
+                                    probe_updated = true;
+                                    continue;
+                                }
+                            }
                             let target_id = ProfileId::from_raw(profile_id);
                             let silent = shell.silent_probe_ids.remove(&target_id);
                             match result {

@@ -1915,6 +1915,11 @@ pub struct FmState {
     pub wsl_distros_error: Option<String>,
     pub wsl_selected_distro: Option<String>,
     pub wsl_browser: crate::wsl_browser_ui::WslBrowserState,
+    /// 各 WSL 发行版独立的 CLI 探测结果（`distro -> { "claude"|"codex"|"pi" -> 版本或"未安装" }`），与 Windows 本机 `profiles` 隔离。
+    pub wsl_agent_versions:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    /// 正在执行 CLI 探测的 WSL 发行版名称集合。
+    pub wsl_probing_distros: std::collections::HashSet<String>,
     pub project_rank_seq: u64,
     pub tabs: Vec<PaneTab>,
     pub active_tab_idx: usize,

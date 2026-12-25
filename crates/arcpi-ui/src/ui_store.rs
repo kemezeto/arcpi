@@ -397,6 +397,7 @@ pub struct PersistedUiState {
     pub session_launch: BTreeMap<String, PersistedSessionLaunch>,
     pub session_telemetry: BTreeMap<String, PersistedSessionTelemetry>,
     pub pending_agent_handoffs: BTreeMap<String, String>,
+    pub wsl_agent_versions: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
@@ -519,6 +520,7 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
+        wsl_agent_versions: fm.wsl_agent_versions.clone(),
     }
 }
 
@@ -726,6 +728,8 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+
+    fm.wsl_agent_versions = loaded.ui.wsl_agent_versions.clone();
 
     for (key, p) in &loaded.ui.session_telemetry {
         let tel = crate::fm_state::SessionTelemetry {
@@ -1738,5 +1742,39 @@ mod tests {
                 serde_json::to_string(&snapshot_ui_state(&fm, 240.0)).expect("serialize repeat");
             assert_eq!(next, baseline);
         }
+    }
+
+    #[test]
+    fn wsl_agent_versions_persist_roundtrip_without_touching_local_profiles() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let mut fm = FmState::new();
+        fm.wsl_agent_versions
+            .entry("Ubuntu-24.04".to_owned())
+            .or_default()
+            .insert("claude".to_owned(), "2.1.332 (Claude Code)".to_owned());
+        fm.wsl_agent_versions
+            .entry("Ubuntu-24.04".to_owned())
+            .or_default()
+            .insert("codex".to_owned(), "未安装".to_owned());
+
+        let ui = snapshot_ui_state(&fm, 240.0);
+        let layout = build_layout_record(&fm, 240.0);
+        persist_ui_state(&mut core, &ui, &layout).expect("persist ui");
+
+        let mut restored = FmState::new();
+        let _ = restore_ui_state(&core, &mut restored);
+        let versions = restored
+            .wsl_agent_versions
+            .get("Ubuntu-24.04")
+            .expect("restored ubuntu versions");
+        assert_eq!(
+            versions.get("claude").map(String::as_str),
+            Some("2.1.332 (Claude Code)")
+        );
+        assert_eq!(versions.get("codex").map(String::as_str), Some("未安装"));
+        assert!(restored
+            .profiles
+            .iter()
+            .all(|p| p.detected_version.is_none()));
     }
 }

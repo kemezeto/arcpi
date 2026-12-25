@@ -3,6 +3,45 @@
 use super::*;
 
 impl ArcPiShell {
+    /// 在标题栏全局态势角标点击后循环跳转到下一个运行中或异常会话。
+    pub(super) fn jump_to_next_status_session(&mut self, streaming: bool, cx: &mut Context<Self>) {
+        let mut keys: Vec<String> = self
+            .fm
+            .chat_threads
+            .iter()
+            .filter(|(_, thread)| {
+                if streaming {
+                    thread.is_streaming
+                } else {
+                    !thread.is_streaming && thread.last_error.is_some()
+                }
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.sort();
+        if keys.is_empty() {
+            return;
+        }
+        let current = self.fm.active_tab().chat_key();
+        let next_idx = keys
+            .iter()
+            .position(|k| k.as_str() == current)
+            .map(|i| (i + 1) % keys.len())
+            .unwrap_or(0);
+        let target_key = keys[next_idx].clone();
+        if !self.open_chat_key(&target_key, cx) {
+            self.fm.toast = Some(ToastNotice {
+                message: if streaming {
+                    "存在运行中的会话，请从侧栏打开".to_owned()
+                } else {
+                    "存在异常会话，请从侧栏打开".to_owned()
+                },
+                can_undo: false,
+            });
+            cx.notify();
+        }
+    }
+
     fn render_global_search_bar(
         &self,
         width: f32,
@@ -479,6 +518,18 @@ impl ArcPiShell {
             .values()
             .filter(|thread| !thread.pending_approvals.is_empty())
             .count();
+        let running_sessions = self
+            .fm
+            .chat_threads
+            .values()
+            .filter(|thread| thread.is_streaming)
+            .count();
+        let errored_sessions = self
+            .fm
+            .chat_threads
+            .values()
+            .filter(|thread| !thread.is_streaming && thread.last_error.is_some())
+            .count();
 
         div()
             .h(px(H_BAR))
@@ -679,6 +730,64 @@ impl ArcPiShell {
                         .flex_1()
                         .h_full()
                         .window_control_area(WindowControlArea::Drag),
+                )
+            })
+            .when(running_sessions > 0, |el| {
+                el.child(
+                    div()
+                        .id("title-running-sessions")
+                        .h(px(H_CTL_SM))
+                        .px(px(S_8))
+                        .mr(px(S_6))
+                        .rounded(px(R_FULL))
+                        .bg(palette.wash())
+                        .border_1()
+                        .border_color(palette.line())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(S_4))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(palette.wash_strong()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.jump_to_next_status_session(true, cx);
+                        }))
+                        .child(div().size(px(6.0)).rounded_full().bg(palette.signal()))
+                        .child(
+                            div()
+                                .text_size(px(FS_12))
+                                .text_color(palette.text_muted())
+                                .child(format!("运行中 {running_sessions}")),
+                        ),
+                )
+            })
+            .when(errored_sessions > 0, |el| {
+                el.child(
+                    div()
+                        .id("title-errored-sessions")
+                        .h(px(H_CTL_SM))
+                        .px(px(S_8))
+                        .mr(px(S_6))
+                        .rounded(px(R_FULL))
+                        .bg(palette.wash())
+                        .border_1()
+                        .border_color(palette.danger)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(S_4))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(palette.wash_strong()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.jump_to_next_status_session(false, cx);
+                        }))
+                        .child(div().size(px(6.0)).rounded_full().bg(palette.danger))
+                        .child(
+                            div()
+                                .text_size(px(FS_12))
+                                .text_color(palette.danger)
+                                .child(format!("异常 {errored_sessions}")),
+                        ),
                 )
             })
             .when(pending_approvals > 0, |el| {

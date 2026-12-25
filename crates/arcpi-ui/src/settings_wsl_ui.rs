@@ -90,6 +90,44 @@ pub(crate) fn render_wsl_settings(
             arcpi_contract::WslDistroState::Installing => palette.warning,
             _ => palette.text_disabled(),
         };
+        let probing = fm.wsl_probing_distros.contains(&d.name);
+        let name_click = d.name.clone();
+        let cli_badges: Vec<AnyElement> = fm
+            .wsl_agent_versions
+            .get(&d.name)
+            .map(|versions| {
+                ["claude", "codex", "pi"]
+                    .into_iter()
+                    .filter_map(|key| {
+                        let status = versions.get(key)?;
+                        let label = match key {
+                            "claude" => "Claude",
+                            "codex" => "Codex",
+                            _ => "Pi",
+                        };
+                        let installed = status != "未安装";
+                        let short = status.split_whitespace().next().unwrap_or(status);
+                        Some(
+                            div()
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(palette.wash())
+                                .border_1()
+                                .border_color(palette.line())
+                                .text_size(px(11.0))
+                                .text_color(if installed {
+                                    palette.text_muted()
+                                } else {
+                                    palette.text_disabled()
+                                })
+                                .child(format!("{label}: {short}"))
+                                .into_any_element(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         rows.push(
             div()
                 .w_full()
@@ -99,35 +137,80 @@ pub(crate) fn render_wsl_settings(
                 .border_t_1()
                 .border_color(palette.line())
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(S_12))
+                .flex_col()
+                .gap(px(6.0))
                 .child(
                     div()
+                        .w_full()
                         .flex()
                         .items_center()
+                        .justify_between()
                         .gap(px(S_12))
-                        .child(icon(LucideIcon::Terminal, 15.0, palette.text_muted()))
                         .child(
                             div()
                                 .flex()
-                                .flex_col()
-                                .gap(px(2.0))
+                                .items_center()
+                                .gap(px(S_12))
+                                .child(icon(LucideIcon::Terminal, 15.0, palette.text_muted()))
                                 .child(
                                     div()
-                                        .text_size(px(FS_13))
-                                        .text_color(palette.text())
-                                        .child(d.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(FS_12))
-                                        .text_color(palette.text_subtle())
-                                        .child(desc),
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(FS_13))
+                                                .text_color(palette.text())
+                                                .child(d.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(FS_12))
+                                                .text_color(palette.text_subtle())
+                                                .child(desc),
+                                        ),
                                 ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    button(
+                                        gpui::SharedString::from(format!(
+                                            "st-wsl-probe-agents-{}",
+                                            d.name
+                                        )),
+                                        if probing {
+                                            "检测中…"
+                                        } else {
+                                            "检测 CLI"
+                                        },
+                                        Some(LucideIcon::Cpu),
+                                        ButtonVariant::Standard,
+                                        ButtonSize::Small,
+                                        palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.probe_wsl_distro_agents(&name_click, cx);
+                                        },
+                                    )),
+                                )
+                                .child(div().size(px(8.0)).rounded_full().bg(dot_color)),
                         ),
                 )
-                .child(div().size(px(8.0)).rounded_full().bg(dot_color))
+                .when(!cli_badges.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .pl(px(27.0))
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .children(cli_badges),
+                    )
+                })
                 .into_any_element(),
         );
     }

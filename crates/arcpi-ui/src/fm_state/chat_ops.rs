@@ -56,6 +56,8 @@ impl FmState {
             wsl_distros_error: None,
             wsl_selected_distro: None,
             wsl_browser: crate::wsl_browser_ui::WslBrowserState::default(),
+            wsl_agent_versions: std::collections::BTreeMap::new(),
+            wsl_probing_distros: std::collections::HashSet::new(),
             claude_models: Vec::new(),
             codex_models: Vec::new(),
             pi_models: Vec::new(),
