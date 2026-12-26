@@ -12,6 +12,9 @@ pub enum ThemeMode {
     Dark,
     Gray,
     Light,
+    Jade,
+    Paper,
+    Mist,
 }
 
 impl ThemeMode {
@@ -20,6 +23,9 @@ impl ThemeMode {
             Self::Dark => "dark",
             Self::Gray => "gray",
             Self::Light => "light",
+            Self::Jade => "jade",
+            Self::Paper => "paper",
+            Self::Mist => "mist",
         }
     }
 }

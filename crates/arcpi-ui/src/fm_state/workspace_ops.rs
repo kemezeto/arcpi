@@ -1541,6 +1541,9 @@ impl FmState {
             ("theme_dark", "主题：深邃暗色 (Dark)", "主题"),
             ("theme_gray", "主题：经典柔灰 (Gray)", "主题"),
             ("theme_light", "主题：明亮浅色 (Light)", "主题"),
+            ("theme_jade", "主题：墨玉 (Jade)", "主题"),
+            ("theme_paper", "主题：宣纸 (Paper)", "主题"),
+            ("theme_mist", "主题：雾蓝 (Mist)", "主题"),
         ];
         if let Some(cmd_q) = trimmed.strip_prefix('>') {
             let needle = cmd_q.trim().to_lowercase();

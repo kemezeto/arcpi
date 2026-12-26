@@ -1203,6 +1203,18 @@ impl ArcPiShell {
                 self.set_arke_theme(ArkeTheme::Light, cx);
                 return;
             }
+            PaletteTarget::Command("theme_jade") => {
+                self.set_arke_theme(ArkeTheme::Jade, cx);
+                return;
+            }
+            PaletteTarget::Command("theme_paper") => {
+                self.set_arke_theme(ArkeTheme::Paper, cx);
+                return;
+            }
+            PaletteTarget::Command("theme_mist") => {
+                self.set_arke_theme(ArkeTheme::Mist, cx);
+                return;
+            }
             PaletteTarget::Command(_) => {}
             PaletteTarget::OpenSession {
                 project_id,

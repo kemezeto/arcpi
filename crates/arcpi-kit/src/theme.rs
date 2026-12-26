@@ -8,6 +8,9 @@ pub enum KitThemeMode {
     Gray,
     #[default]
     Dark,
+    Jade,
+    Paper,
+    Mist,
 }
 
 // --- Arke Typography (from arke-ui-src/theme.rs) ---
@@ -155,6 +158,12 @@ pub enum ArkeTheme {
     Dark,
     Gray,
     Light,
+    /// 墨玉：深蓝黑底 + 青玉强调
+    Jade,
+    /// 宣纸：暖纸底 + 柿褐强调
+    Paper,
+    /// 雾蓝：冷灰蓝底 + 钴蓝强调
+    Mist,
 }
 
 impl ArkeTheme {
@@ -163,6 +172,20 @@ impl ArkeTheme {
             Self::Dark => "深邃暗色",
             Self::Gray => "经典柔灰",
             Self::Light => "明亮浅色",
+            Self::Jade => "墨玉",
+            Self::Paper => "宣纸",
+            Self::Mist => "雾蓝",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Dark => "石墨黑与暖橙",
+            Self::Gray => "中性灰与暖橙",
+            Self::Light => "明亮纸面与赭橙",
+            Self::Jade => "深蓝黑与青玉",
+            Self::Paper => "暖纸与柿褐",
+            Self::Mist => "冷灰蓝与钴蓝",
         }
     }
 
@@ -171,6 +194,9 @@ impl ArkeTheme {
             KitThemeMode::Dark => Self::Dark,
             KitThemeMode::Gray => Self::Gray,
             KitThemeMode::Light => Self::Light,
+            KitThemeMode::Jade => Self::Jade,
+            KitThemeMode::Paper => Self::Paper,
+            KitThemeMode::Mist => Self::Mist,
         }
     }
 
@@ -179,14 +205,24 @@ impl ArkeTheme {
             Self::Light => KitThemeMode::Light,
             Self::Gray => KitThemeMode::Gray,
             Self::Dark => KitThemeMode::Dark,
+            Self::Jade => KitThemeMode::Jade,
+            Self::Paper => KitThemeMode::Paper,
+            Self::Mist => KitThemeMode::Mist,
         }
     }
 
     pub fn is_dark(self) -> bool {
-        !matches!(self, Self::Light)
+        !matches!(self, Self::Light | Self::Paper | Self::Mist)
     }
 
-    pub const ALL: [Self; 3] = [Self::Dark, Self::Gray, Self::Light];
+    pub const ALL: [Self; 6] = [
+        Self::Dark,
+        Self::Gray,
+        Self::Light,
+        Self::Jade,
+        Self::Paper,
+        Self::Mist,
+    ];
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -348,6 +384,78 @@ impl FmPalette {
                 a_selected: 0.12,
                 selection: 0.10,
             },
+            ArkeTheme::Jade => RawPalette {
+                ground: rgb(0x0d1117),
+                surface: rgb(0x151b23),
+                overlay: rgb(0x1d2631),
+                ink: rgb(0xd7dee8),
+                signal: rgb(0x4fb3a5),
+                danger: rgb(0xf07178),
+                danger_surface: rgb(0x2e1a20),
+                synced: rgb(0x7bd88f),
+                diff_unique: rgb(0x7aa2f7),
+                diff_changed: rgb(0xe0af68),
+                on_signal: rgb(0x071411),
+                veil: rgb(0x000000),
+                a_muted: 0.76,
+                a_subtle: 0.57,
+                a_disabled: 0.34,
+                a_line: 0.09,
+                a_line_strong: 0.17,
+                a_wash: 0.05,
+                a_wash_strong: 0.09,
+                a_signal_wash: 0.12,
+                a_selected: 0.20,
+                selection: 0.11,
+            },
+            ArkeTheme::Paper => RawPalette {
+                ground: rgb(0xf4efe6),
+                surface: rgb(0xfcf9f2),
+                overlay: rgb(0xffffff),
+                ink: rgb(0x2b2620),
+                signal: rgb(0xb45309),
+                danger: rgb(0xb4233c),
+                danger_surface: rgb(0xfbe9ec),
+                synced: rgb(0x2e7d4f),
+                diff_unique: rgb(0x2f5d8a),
+                diff_changed: rgb(0x8a5a00),
+                on_signal: rgb(0xffffff),
+                veil: rgb(0x141414),
+                a_muted: 0.78,
+                a_subtle: 0.62,
+                a_disabled: 0.36,
+                a_line: 0.10,
+                a_line_strong: 0.22,
+                a_wash: 0.045,
+                a_wash_strong: 0.08,
+                a_signal_wash: 0.12,
+                a_selected: 0.12,
+                selection: 0.10,
+            },
+            ArkeTheme::Mist => RawPalette {
+                ground: rgb(0xe9eff5),
+                surface: rgb(0xf6f9fc),
+                overlay: rgb(0xffffff),
+                ink: rgb(0x1d2935),
+                signal: rgb(0x2563eb),
+                danger: rgb(0xc93c55),
+                danger_surface: rgb(0xfbe7eb),
+                synced: rgb(0x1f8a70),
+                diff_unique: rgb(0x0f6cbd),
+                diff_changed: rgb(0x8a6100),
+                on_signal: rgb(0xffffff),
+                veil: rgb(0x141414),
+                a_muted: 0.78,
+                a_subtle: 0.62,
+                a_disabled: 0.36,
+                a_line: 0.10,
+                a_line_strong: 0.22,
+                a_wash: 0.04,
+                a_wash_strong: 0.075,
+                a_signal_wash: 0.11,
+                a_selected: 0.12,
+                selection: 0.10,
+            },
         };
 
         let is_dark = theme.is_dark();
@@ -377,10 +485,12 @@ impl FmPalette {
             is_dark,
             raw,
             brand: raw.signal,
-            folder_yellow: if is_dark {
-                rgb(0xe5a94c)
-            } else {
-                rgb(0xd4922a)
+            folder_yellow: match theme {
+                ArkeTheme::Jade => rgb(0xd9b25f),
+                ArkeTheme::Paper => rgb(0xd4922a),
+                ArkeTheme::Mist => rgb(0xd9a441),
+                ArkeTheme::Dark | ArkeTheme::Gray => rgb(0xe5a94c),
+                ArkeTheme::Light => rgb(0xd4922a),
             },
             on_accent: raw.on_signal,
             success: raw.synced,
@@ -793,6 +903,36 @@ mod tests {
         assert_eq!(light.frame(), rgb(0xf3f3f3));
         assert_eq!(light.signal(), rgb(0xc2410c));
         assert_eq!(light.elev_2().len(), 2);
+
+        let jade = FmPalette::for_arke_theme(ArkeTheme::Jade);
+        assert!(jade.is_dark);
+        assert_eq!(jade.frame(), rgb(0x0d1117));
+        assert_eq!(jade.surface(), rgb(0x151b23));
+        assert_eq!(jade.overlay(), rgb(0x1d2631));
+        assert_eq!(jade.signal(), rgb(0x4fb3a5));
+        assert_eq!(jade.folder_yellow, rgb(0xd9b25f));
+
+        let paper = FmPalette::for_arke_theme(ArkeTheme::Paper);
+        assert!(!paper.is_dark);
+        assert_eq!(paper.frame(), rgb(0xf4efe6));
+        assert_eq!(paper.surface(), rgb(0xfcf9f2));
+        assert_eq!(paper.signal(), rgb(0xb45309));
+
+        let mist = FmPalette::for_arke_theme(ArkeTheme::Mist);
+        assert!(!mist.is_dark);
+        assert_eq!(mist.frame(), rgb(0xe9eff5));
+        assert_eq!(mist.surface(), rgb(0xf6f9fc));
+        assert_eq!(mist.signal(), rgb(0x2563eb));
+
+        let mut frames = std::collections::HashSet::new();
+        for theme in ArkeTheme::ALL {
+            let palette = FmPalette::for_arke_theme(theme);
+            assert!(frames.insert(format!("{:?}", palette.frame())));
+            assert_ne!(palette.signal(), palette.frame());
+            assert_ne!(palette.on_accent, palette.signal());
+            assert!(!theme.label().is_empty());
+            assert!(!theme.description().is_empty());
+        }
     }
 
     #[test]

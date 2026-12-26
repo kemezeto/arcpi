@@ -397,6 +397,9 @@ impl ArcPiShell {
                 ThemeMode::Dark => ArkeTheme::Dark,
                 ThemeMode::Gray => ArkeTheme::Gray,
                 ThemeMode::Light => ArkeTheme::Light,
+                ThemeMode::Jade => ArkeTheme::Jade,
+                ThemeMode::Paper => ArkeTheme::Paper,
+                ThemeMode::Mist => ArkeTheme::Mist,
             },
             fm,
             chat_scroll: ScrollHandle::new(),
@@ -823,6 +826,9 @@ impl ArcPiShell {
             ArkeTheme::Light => ThemeMode::Light,
             ArkeTheme::Gray => ThemeMode::Gray,
             ArkeTheme::Dark => ThemeMode::Dark,
+            ArkeTheme::Jade => ThemeMode::Jade,
+            ArkeTheme::Paper => ThemeMode::Paper,
+            ArkeTheme::Mist => ThemeMode::Mist,
         };
         let _ = self.core.set_theme(mode);
         cx.notify();

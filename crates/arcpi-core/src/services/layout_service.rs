@@ -182,6 +182,22 @@ mod tests {
     }
 
     #[test]
+    fn theme_extended_palettes_persist_and_serialize() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        for (mode, raw) in [
+            (ThemeMode::Jade, "jade"),
+            (ThemeMode::Paper, "paper"),
+            (ThemeMode::Mist, "mist"),
+        ] {
+            core.set_theme(mode).expect("set theme");
+            assert_eq!(core.get_theme().expect("re-read"), mode);
+            assert_eq!(mode.as_str(), raw);
+            let json = serde_json::to_string(&mode).expect("serialize");
+            assert_eq!(json, format!("\"{raw}\""));
+        }
+    }
+
+    #[test]
     fn ac_08_03_theme_gray_setting_persists() {
         let mut core = AppCore::open_in_memory().expect("open core");
         core.set_theme(ThemeMode::Gray).expect("set gray");

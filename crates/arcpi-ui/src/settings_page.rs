@@ -748,31 +748,7 @@ fn render_category_body(
             .child(settings_group_card(
                 Some("主题与显示"),
                 vec![
-                    setting_row(
-                        LucideIcon::Palette,
-                        "界面主题",
-                        Some("Arke 三套配色方案（Dark / Gray / Light）"),
-                        false,
-                        palette,
-                        segmented_track(palette).children(ArkeTheme::ALL.into_iter().map(|t| {
-                            segment_item(
-                                format!("theme-opt-{}", t.label()),
-                                match t {
-                                    ArkeTheme::Light => Some(LucideIcon::Sun),
-                                    _ => Some(LucideIcon::Moon),
-                                },
-                                Some(t.label()),
-                                theme == t,
-                                palette,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.set_arke_theme_pub(t, cx);
-                                },
-                            ))
-                        })),
-                    ),
-                    setting_row(
+                    crate::settings_theme::render_theme_picker(theme, palette, cx),                    setting_row(
                         LucideIcon::Columns2,
                         "标签栏位置",
                         Some("控制已打开的对话与设置页标签栏显示在标题栏还是独立一行"),

@@ -40,6 +40,7 @@ pub mod settings_extras;
 pub mod settings_page;
 pub mod settings_remote_ui;
 pub mod settings_storage_ui;
+pub mod settings_theme;
 pub mod settings_wsl_ui;
 pub mod shell;
 pub mod sidebar_model;

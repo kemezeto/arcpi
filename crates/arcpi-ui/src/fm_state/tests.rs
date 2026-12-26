@@ -118,8 +118,17 @@ fn palette_candidates_switch_between_places_and_commands() {
         .any(|c| matches!(&c.target, PaletteTarget::Navigate(p) if p == "主页")));
 
     let cmds = state.palette_candidates(">主题");
-    assert_eq!(cmds.len(), 3);
+    assert_eq!(cmds.len(), 6);
     assert!(matches!(cmds[0].target, PaletteTarget::Command(_)));
+    assert!(cmds
+        .iter()
+        .any(|c| { matches!(c.target, PaletteTarget::Command("theme_jade")) }));
+    assert!(cmds
+        .iter()
+        .any(|c| { matches!(c.target, PaletteTarget::Command("theme_paper")) }));
+    assert!(cmds
+        .iter()
+        .any(|c| { matches!(c.target, PaletteTarget::Command("theme_mist")) }));
     assert!(state
         .palette_candidates(">终端")
         .iter()
