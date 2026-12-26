@@ -932,32 +932,52 @@ impl ArcPiShell {
                             cx.notify();
                         }
                         let mut terminal_updated = false;
+                        let active_rp_tab_id = if shell.fm.right_panel.open {
+                            shell
+                                .fm
+                                .right_panel
+                                .active_tab()
+                                .filter(|t| t.mode == RightPanelMode::Terminal)
+                                .map(|t| t.id)
+                        } else {
+                            None
+                        };
+                        let can_resize_term = !shell.right_panel_spring.is_animating()
+                            && shell.right_panel_drag.is_none();
                         for tab in &mut shell.fm.right_panel.tabs {
                             if tab.mode != RightPanelMode::Terminal || !tab.term_started {
                                 continue;
                             }
+                            let is_visible = Some(tab.id) == active_rp_tab_id;
                             let term_id = format!("right-term-{}", tab.id);
-                            let vp = shell
-                                .right_terminal_viewports
-                                .borrow()
-                                .get(&tab.id)
-                                .map(|c| c.get())
-                                .unwrap_or((0.0, 0.0));
-                            if vp.0 > 32.0 && vp.1 > 32.0 {
-                                let (cols, rows) =
-                                    crate::right_panel::terminal_pty::compute_terminal_grid_size(
-                                        vp.0, vp.1,
-                                    );
-                                if (cols, rows) != tab.term_viewport_cells
-                                    && shell.runtime.terminal_resize(&term_id, cols, rows).is_ok()
-                                {
-                                    tab.term_viewport_cells = (cols, rows);
+                            if is_visible && can_resize_term {
+                                let vp = shell
+                                    .right_terminal_viewports
+                                    .borrow()
+                                    .get(&tab.id)
+                                    .map(|c| c.get())
+                                    .unwrap_or((0.0, 0.0));
+                                if vp.0 > 32.0 && vp.1 > 32.0 {
+                                    let (cols, rows) =
+                                        crate::right_panel::terminal_pty::compute_terminal_grid_size(
+                                            vp.0, vp.1,
+                                        );
+                                    if (cols, rows) != tab.term_viewport_cells
+                                        && shell
+                                            .runtime
+                                            .terminal_resize(&term_id, cols, rows)
+                                            .is_ok()
+                                    {
+                                        tab.term_viewport_cells = (cols, rows);
+                                    }
                                 }
                             }
-                            if let Some(snap) = shell.runtime.terminal_snapshot(&term_id) {
-                                if tab.term_snapshot.as_ref() != Some(&snap) {
-                                    tab.term_snapshot = Some(snap);
-                                    terminal_updated = true;
+                            if is_visible {
+                                if let Some(snap) = shell.runtime.terminal_snapshot(&term_id) {
+                                    if tab.term_snapshot.as_ref() != Some(&snap) {
+                                        tab.term_snapshot = Some(snap);
+                                        terminal_updated = true;
+                                    }
                                 }
                             }
                             let chunk = shell.runtime.terminal_drain(&term_id);

@@ -87,6 +87,7 @@ impl FmState {
             focused_secondary: false,
             aux_panel: AuxiliaryPanel::None,
             right_panel: RightPanelState::default(),
+            right_panels: HashMap::new(),
             show_hidden: false,
             search_query: TextFieldState::new(""),
             search_focused: false,
@@ -274,6 +275,15 @@ impl FmState {
                 );
                 self.chat_drafts.insert(old_key.to_owned(), draft);
             }
+        }
+        if !same_key {
+            crate::fm_files::swap_right_panel_for_session(
+                &mut self.right_panel,
+                &mut self.right_panels,
+                old_key,
+                &new_key,
+            );
+            self.right_terminal_focused = false;
         }
         if new_is_chat {
             if !same_key {
@@ -465,10 +475,12 @@ impl FmState {
             self.select_tab(idx);
             return;
         }
+        let old_key = (!self.tabs.is_empty()).then(|| self.active_tab().chat_key().to_owned());
         let id = self.next_id;
         self.next_id += 1;
         self.tabs.push(PaneTab::new(id, path));
         self.active_tab_idx = self.tabs.len() - 1;
+        self.switch_chat_draft(old_key.as_deref(), self.active_tab_idx);
         self.clear_split();
         self.focused_secondary = false;
         self.settings_open = false;

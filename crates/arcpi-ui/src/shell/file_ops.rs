@@ -52,6 +52,7 @@ impl ArcPiShell {
         cx: &mut Context<Self>,
     ) {
         self.fm.right_panel.ensure_non_empty();
+        let session_key = self.fm.active_tab().chat_key().to_owned();
         let tab_id = self.fm.right_panel.active_tab().map(|t| t.id);
         let cur_dir = self
             .fm
@@ -79,17 +80,17 @@ impl ArcPiShell {
                 })
                 .await;
             let _ = this.update(cx, |shell, cx| {
+                let panel = if shell.fm.active_tab().chat_key() == session_key {
+                    &mut shell.fm.right_panel
+                } else if let Some(saved) = shell.fm.right_panels.get_mut(&session_key) {
+                    saved
+                } else {
+                    return;
+                };
                 let target_idx = tab_id
-                    .and_then(|id| {
-                        shell
-                            .fm
-                            .right_panel
-                            .tabs
-                            .iter()
-                            .position(|tab| tab.id == id)
-                    })
-                    .unwrap_or(shell.fm.right_panel.active_tab_idx);
-                if let Some(tab) = shell.fm.right_panel.tabs.get_mut(target_idx) {
+                    .and_then(|id| panel.tabs.iter().position(|tab| tab.id == id))
+                    .unwrap_or(panel.active_tab_idx);
+                if let Some(tab) = panel.tabs.get_mut(target_idx) {
                     match result {
                         Ok((entries, truncated)) => {
                             tab.browse_path = Some(dir_str);

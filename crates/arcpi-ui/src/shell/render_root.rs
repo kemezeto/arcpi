@@ -71,7 +71,21 @@ impl Render for ArcPiShell {
         } else {
             0.0
         };
-        let right_panel_w = if is_dragging_rp {
+        let active_session_key = self.fm.active_tab().chat_key().to_owned();
+        let session_switched = self.last_right_panel_session_key != active_session_key;
+        if session_switched {
+            self.last_right_panel_session_key = active_session_key;
+            self.right_panel_glide.clear();
+            self.git_diff_view = None;
+            self.git_flat_cache.borrow_mut().take();
+            if in_chat_view
+                && self.fm.right_panel.open
+                && self.fm.right_panel.active_mode() == RightPanelMode::Git
+            {
+                self.spawn_git_probe_if_needed(cx);
+            }
+        }
+        let right_panel_w = if is_dragging_rp || session_switched {
             self.right_panel_spring.snap_to(right_panel_target);
             right_panel_target
         } else {

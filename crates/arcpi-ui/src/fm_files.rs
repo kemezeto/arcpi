@@ -1,6 +1,14 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::input::TextFieldState;
+
+/// 进程级单调递增右侧面板标签 ID，确保不同会话的 ConPTY 终端（`right-term-{id}`）互不冲突。
+static NEXT_RIGHT_PANEL_TAB_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_right_panel_tab_id() -> u64 {
+    NEXT_RIGHT_PANEL_TAB_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
@@ -307,13 +315,14 @@ pub struct RightPanelState {
 
 impl Default for RightPanelState {
     fn default() -> Self {
+        let id = next_right_panel_tab_id();
         Self {
             open: false,
             expanded: false,
             solo_mode: false,
             custom_width: None,
-            next_tab_id: 2,
-            tabs: vec![RightPanelTab::new(1, RightPanelMode::Launcher)],
+            next_tab_id: id + 1,
+            tabs: vec![RightPanelTab::new(id, RightPanelMode::Launcher)],
             active_tab_idx: 0,
         }
     }
@@ -335,8 +344,8 @@ impl RightPanelState {
     }
 
     pub(crate) fn alloc_tab(&mut self, mode: RightPanelMode) -> usize {
-        let id = self.next_tab_id;
-        self.next_tab_id += 1;
+        let id = next_right_panel_tab_id();
+        self.next_tab_id = id + 1;
         self.tabs.push(RightPanelTab::new(id, mode));
         self.active_tab_idx = self.tabs.len() - 1;
         self.active_tab_idx
@@ -348,6 +357,22 @@ impl RightPanelState {
         } else if self.active_tab_idx >= self.tabs.len() {
             self.active_tab_idx = self.tabs.len() - 1;
         }
+    }
+}
+
+/// O(1) 零克隆交换当前与目标会话的右侧边栏状态，避免标签切换时串用或全量重建。
+pub(crate) fn swap_right_panel_for_session(
+    current: &mut RightPanelState,
+    store: &mut std::collections::HashMap<String, RightPanelState>,
+    old_key: Option<&str>,
+    new_key: &str,
+) {
+    let prev = std::mem::take(current);
+    if let Some(old) = old_key.filter(|k| !k.is_empty()) {
+        store.insert(old.to_owned(), prev);
+    }
+    if !new_key.is_empty() {
+        *current = store.remove(new_key).unwrap_or_default();
     }
 }
 

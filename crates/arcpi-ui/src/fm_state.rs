@@ -2059,6 +2059,8 @@ pub struct FmState {
     pub focused_secondary: bool,
     pub aux_panel: AuxiliaryPanel,
     pub right_panel: RightPanelState,
+    /// 按会话 `chat_key` 隔离缓存的右侧边栏状态（切换标签时 O(1) 交换）。
+    pub right_panels: HashMap<String, RightPanelState>,
     pub show_hidden: bool,
     pub search_query: TextFieldState,
     pub search_focused: bool,

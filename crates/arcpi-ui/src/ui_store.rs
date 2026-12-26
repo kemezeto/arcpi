@@ -668,10 +668,6 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
     for (path, prefs) in &loaded.ui.folder_prefs {
         fm.folder_prefs.insert(path.clone(), prefs.to_prefs());
     }
-    fm.right_panel.open = loaded.ui.right_panel_open;
-    fm.right_panel.expanded = loaded.ui.right_panel_expanded;
-    fm.right_panel.solo_mode = fm.right_panel.open && loaded.ui.right_panel_solo;
-    fm.right_panel.custom_width = loaded.ui.right_panel_width;
     fm.sidebar_collapsed = loaded.layout.sidebar_collapsed;
 
     for project in &mut fm.host_projects {
@@ -769,7 +765,11 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
         fm.apply_telemetry_snapshot_to_thread(key);
     }
 
-    // 右侧拓展栏标签在激活会话恢复之后再重建，确保 Files 标签能从当前项目目录读取内容
+    // 右侧拓展栏状态与标签在激活会话恢复之后再应用，确保挂在最终激活会话上且 Files 能读到项目目录
+    fm.right_panel.open = loaded.ui.right_panel_open;
+    fm.right_panel.expanded = loaded.ui.right_panel_expanded;
+    fm.right_panel.solo_mode = fm.right_panel.open && loaded.ui.right_panel_solo;
+    fm.right_panel.custom_width = loaded.ui.right_panel_width;
     if !loaded.ui.right_panel_tabs.is_empty() {
         let mut tabs = Vec::new();
         for persisted in &loaded.ui.right_panel_tabs {

@@ -872,6 +872,66 @@ fn live_claude_events_stream_and_clear_approvals_on_exit() {
 }
 
 #[test]
+fn switching_session_tabs_isolates_and_restores_right_panel_per_session() {
+    let mut state = FmState::new();
+    state.open_session_tab("NN_VIZ", "会话A", "Claude Code");
+    let idx_a = state.active_tab_idx;
+    state.right_panel.open = true;
+    state.set_right_panel_mode(RightPanelMode::Terminal);
+    let term_id_a = state.right_panel.active_tab().expect("tab a").id;
+    state
+        .right_panel
+        .active_tab_mut()
+        .expect("tab a mut")
+        .term_cwd = Some(r"E:\bio_inf\NN_VIZ".to_owned());
+
+    state.open_session_tab("tesr-ai", "会话B", "Claude Code");
+    let idx_b = state.active_tab_idx;
+    assert_ne!(idx_a, idx_b);
+    // 新会话拥有独立且默认关闭的右侧边栏，且分配全局唯一 tab id
+    assert!(!state.right_panel.open);
+    let tab_id_b = state.right_panel.active_tab().expect("tab b").id;
+    assert_ne!(term_id_a, tab_id_b);
+
+    state.right_panel.open = true;
+    state.set_right_panel_mode(RightPanelMode::Files);
+    state
+        .right_panel
+        .active_tab_mut()
+        .expect("tab b mut")
+        .browse_path = Some("/home/u/tesr-ai".to_owned());
+
+    // 切回会话 A：完整恢复会话 A 的终端右侧栏
+    state.select_tab(idx_a);
+    assert!(state.right_panel.open);
+    assert_eq!(state.right_panel.active_mode(), RightPanelMode::Terminal);
+    assert_eq!(state.right_panel.active_tab().expect("tab a").id, term_id_a);
+    assert_eq!(
+        state
+            .right_panel
+            .active_tab()
+            .expect("tab a")
+            .term_cwd
+            .as_deref(),
+        Some(r"E:\bio_inf\NN_VIZ")
+    );
+
+    // 再切回会话 B：完整恢复会话 B 的文件右侧栏
+    state.select_tab(idx_b);
+    assert!(state.right_panel.open);
+    assert_eq!(state.right_panel.active_mode(), RightPanelMode::Files);
+    assert_eq!(
+        state
+            .right_panel
+            .active_tab()
+            .expect("tab b")
+            .browse_path
+            .as_deref(),
+        Some("/home/u/tesr-ai")
+    );
+}
+
+#[test]
 fn approval_cancelled_and_turn_completed_clear_stale_approvals() {
     let mut state = FmState::new();
     let key = "arcpi/approval-cancel".to_owned();
