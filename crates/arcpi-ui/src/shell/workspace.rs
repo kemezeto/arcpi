@@ -499,6 +499,7 @@ impl ArcPiShell {
                 !is_secondary
             });
         let show_active_ring = self.fm.dual_pane_enabled && focused;
+        let is_usage_page = path == "用量";
 
         div()
             .flex_1()
@@ -515,7 +516,9 @@ impl ArcPiShell {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(self.render_toolbar(path, &prefs, palette, window, is_secondary, cx))
+            .when(!is_usage_page, |el| {
+                el.child(self.render_toolbar(path, &prefs, palette, window, is_secondary, cx))
+            })
             .child(self.render_pane_canvas(
                 id_prefix,
                 path,
@@ -526,15 +529,17 @@ impl ArcPiShell {
                 palette,
                 cx,
             ))
-            .child(self.render_status_bar(
-                entries.len(),
-                hidden_count,
-                selected_label.as_deref(),
-                dir_state.truncated,
-                search_active,
-                palette,
-                cx,
-            ))
+            .when(!is_usage_page, |el| {
+                el.child(self.render_status_bar(
+                    entries.len(),
+                    hidden_count,
+                    selected_label.as_deref(),
+                    dir_state.truncated,
+                    search_active,
+                    palette,
+                    cx,
+                ))
+            })
     }
 
     /// 纸面内工具栏（44px Arke `h_ctx`，含地址栏 + Quiet 操作 + 凹陷轨道分段视图切换器）。

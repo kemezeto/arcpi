@@ -7,13 +7,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use arcpi_core::{estimate_record_cost_usd, timestamp_ms_to_day_key, UsageRecord, UsageScanResult};
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
 
-use crate::components::{card, empty_state, icon, linear_progress_colored};
+use crate::components::{
+    breakdown_rank_row, composition_bar, composition_bar_with_legend, compute_proportional_ratio,
+    compute_trend_axis_ticks, compute_trend_summary, empty_state, icon, metric_kpi_card,
+    metric_surface_card, segment_item, segmented_track, stacked_trend_chart_card, BadgeTone,
+    BreakdownRankRowProps, CompositionSegment, KpiCardProps, StackedTrendChartProps, TrendBarDatum,
+    TrendLegendItem, TrendStackSegment,
+};
 use crate::fm_state::{ChatMessageItem, FmState};
 use crate::icons::LucideIcon;
 use crate::shell::ArcPiShell;
 use crate::theme::{
-    FmPalette, FS_11, FS_12, FS_13, FS_14, FS_20, FS_24, FW_STRONG, R_4, R_8, R_FULL, S_12, S_16,
-    S_2, S_20, S_4, S_6, S_8,
+    FmPalette, FS_12, FS_14, FS_24, FW_STRONG, R_8, R_FULL, S_12, S_16, S_2, S_20, S_6, S_8,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -540,44 +545,6 @@ pub fn aggregate_usage_view(
     view
 }
 
-fn kpi_card(
-    label: &str,
-    value: String,
-    foot: String,
-    extra: Option<AnyElement>,
-    palette: &FmPalette,
-) -> AnyElement {
-    card(palette)
-        .flex_1()
-        .min_w(px(150.0))
-        .p(px(S_16))
-        .flex()
-        .flex_col()
-        .gap(px(S_6))
-        .child(
-            div()
-                .text_size(px(FS_12))
-                .text_color(palette.text_subtle())
-                .child(label.to_owned()),
-        )
-        .child(
-            div()
-                .text_size(px(FS_20))
-                .font_weight(FW_STRONG)
-                .text_color(palette.text())
-                .child(value),
-        )
-        .when_some(extra, |el, node| el.child(node))
-        .child(
-            div()
-                .text_size(px(FS_11))
-                .text_color(palette.text_subtle())
-                .truncate()
-                .child(foot),
-        )
-        .into_any_element()
-}
-
 fn seg_btn(
     id: String,
     label: &'static str,
@@ -586,67 +553,20 @@ fn seg_btn(
     cx: &mut Context<ArcPiShell>,
     on_pick: impl Fn(&mut ArcPiShell, &mut Context<ArcPiShell>) + 'static,
 ) -> AnyElement {
-    let wash = palette.wash();
-    let text_hi = palette.text();
-    let bg = if active {
-        palette.here_fill()
-    } else {
-        palette.clear().into()
-    };
-    let border = if active {
-        palette.here_line()
-    } else {
-        palette.clear().into()
-    };
-    div()
-        .id(SharedString::from(id))
-        .h(px(26.0))
-        .px(px(S_8 + 2.0))
-        .rounded(px(R_8))
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .flex()
-        .items_center()
-        .text_size(px(FS_12))
-        .text_color(if active {
-            palette.text()
-        } else {
-            palette.text_muted()
-        })
-        .cursor_pointer()
-        .when(!active, |el| {
-            el.hover(move |s| s.bg(wash).text_color(text_hi))
-        })
+    segment_item(SharedString::from(id), None, Some(label), active, palette)
         .on_click(cx.listener(move |this, _, _, cx| {
             on_pick(this, cx);
             cx.notify();
         }))
-        .child(label)
         .into_any_element()
 }
 
-fn render_token_split_bar(view: &UsageViewData, palette: &FmPalette) -> AnyElement {
-    let total = view.total_tokens().max(1) as f32;
-    let parts = [
-        (view.input_tokens, palette.agent_codex()),
-        (view.output_tokens, palette.agent_claude()),
-        (view.cache_read_tokens, palette.success),
-        (view.cache_write_tokens, palette.agent_pi()),
-    ];
-    div()
-        .w_full()
-        .h(px(5.0))
-        .rounded(px(R_FULL))
-        .bg(palette.wash_strong())
-        .overflow_hidden()
-        .flex()
-        .gap(px(1.0))
-        .children(parts.into_iter().filter(|(n, _)| *n > 0).map(|(n, color)| {
-            let pct = (n as f32 / total).max(0.02);
-            div().h_full().flex_basis(gpui::relative(pct)).bg(color)
-        }))
-        .into_any_element()
+fn format_axis_value(metric: UsageMetric, value: f64) -> SharedString {
+    match metric {
+        UsageMetric::Tokens => format_token_count(value.round().max(0.0) as u64).into(),
+        UsageMetric::Requests => format!("{:.0}", value.round().max(0.0)).into(),
+        UsageMetric::Cost => format_usd(value.max(0.0)).into(),
+    }
 }
 
 fn render_trend_chart(
@@ -661,155 +581,109 @@ fn render_trend_chart(
             UsageMetric::Cost => d.cost_usd,
         }
     };
-    let max_val = view
-        .days
-        .iter()
-        .map(day_val)
-        .fold(0.0_f64, f64::max)
-        .max(1.0);
-    let chart_h = 128.0_f32;
-    let title = match metric {
-        UsageMetric::Tokens => "每日 Token 趋势",
-        UsageMetric::Requests => "每日请求数趋势",
-        UsageMetric::Cost => "每日费用趋势（估算）",
+    let values: Vec<f64> = view.days.iter().map(day_val).collect();
+    let max_raw = values.iter().copied().fold(0.0_f64, f64::max);
+    let (max_tick, mid_tick, zero_tick) = compute_trend_axis_ticks(max_raw);
+    let (daily_avg, active_days) = compute_trend_summary(&values);
+
+    let (title, subtitle) = match metric {
+        UsageMetric::Tokens => ("每日 Token 趋势", "按 Agent 堆叠"),
+        UsageMetric::Requests => ("每日请求数趋势", "按 Agent 堆叠"),
+        UsageMetric::Cost => ("每日费用趋势", "按内置 API 单价估算"),
     };
 
-    card(palette)
-        .w_full()
-        .p(px(S_16))
-        .flex()
-        .flex_col()
-        .gap(px(S_12))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(FS_14))
-                        .font_weight(FW_STRONG)
-                        .text_color(palette.text())
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(S_12))
-                        .text_size(px(FS_11))
-                        .text_color(palette.text_subtle())
-                        .children(
-                            [
-                                ("Claude", palette.agent_claude()),
-                                ("Codex", palette.agent_codex()),
-                                ("Pi", palette.agent_pi()),
-                            ]
-                            .into_iter()
-                            .map(|(name, color)| {
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(S_4))
-                                    .child(div().size(px(7.0)).rounded(px(R_FULL)).bg(color))
-                                    .child(name)
-                            }),
-                        ),
-                ),
-        )
-        .when(view.days.is_empty(), |el| {
-            el.child(empty_state(
-                Some(LucideIcon::ChartColumn),
-                "暂无趋势数据",
-                Some("点击「立即同步」读取本机与 WSL 的 Agent 会话日志。".into()),
-                palette,
-            ))
+    let bar_count = view.days.len();
+    let show_every = if bar_count > 20 {
+        4
+    } else if bar_count > 12 {
+        2
+    } else {
+        1
+    };
+
+    let bars = view
+        .days
+        .iter()
+        .enumerate()
+        .map(|(idx, d)| {
+            let total = day_val(d);
+            let tok_sum = d.total_tokens().max(1) as f64;
+            let weight = if tok_sum > 0.0 { total / tok_sum } else { 0.0 };
+            let x_label = if idx % show_every == 0 || idx + 1 == bar_count {
+                d.day_key.get(5..).unwrap_or(&d.day_key).to_owned()
+            } else {
+                String::new()
+            };
+            let tooltip = format!(
+                "{}\n总计 {} token · {} 次请求 · 估算 {}\nClaude {} · Codex {} · Pi {}",
+                d.day_key,
+                format_token_count(d.total_tokens()),
+                d.requests,
+                format_usd(d.cost_usd),
+                format_token_count(d.claude_tokens),
+                format_token_count(d.codex_tokens),
+                format_token_count(d.pi_tokens),
+            );
+            TrendBarDatum {
+                x_label: x_label.into(),
+                total,
+                tooltip: tooltip.into(),
+                segments: vec![
+                    TrendStackSegment {
+                        value: d.claude_tokens as f64 * weight,
+                        color: palette.agent_claude(),
+                    },
+                    TrendStackSegment {
+                        value: d.codex_tokens as f64 * weight,
+                        color: palette.agent_codex(),
+                    },
+                    TrendStackSegment {
+                        value: d.pi_tokens as f64 * weight,
+                        color: palette.agent_pi(),
+                    },
+                ],
+            }
         })
-        .when(!view.days.is_empty(), |el| {
-            let show_every = if view.days.len() > 14 { 3 } else { 1 };
-            let bar_count = view.days.len();
-            let wash = palette.wash();
-            el.child(
-                div()
-                    .w_full()
-                    .h(px(chart_h + 22.0))
-                    .flex()
-                    .items_end()
-                    .gap(px(S_4))
-                    .children(view.days.iter().enumerate().map(|(idx, d)| {
-                        let v = day_val(d);
-                        let total_h =
-                            ((v / max_val) as f32 * chart_h).max(if v > 0.0 { 4.0 } else { 0.0 });
-                        let tok_sum = d.total_tokens().max(1) as f32;
-                        let h_c = total_h * (d.claude_tokens as f32 / tok_sum);
-                        let h_x = total_h * (d.codex_tokens as f32 / tok_sum);
-                        let h_p = total_h * (d.pi_tokens as f32 / tok_sum);
-                        let tip = format!(
-                            "{}\n总计 {} token · {} 次请求 · 估算 {}\nClaude {} · Codex {} · Pi {}",
-                            d.day_key,
-                            format_token_count(d.total_tokens()),
-                            d.requests,
-                            format_usd(d.cost_usd),
-                            format_token_count(d.claude_tokens),
-                            format_token_count(d.codex_tokens),
-                            format_token_count(d.pi_tokens),
-                        );
-                        let label_short = if idx % show_every == 0 || idx + 1 == bar_count {
-                            d.day_key.get(5..).unwrap_or(&d.day_key).to_owned()
-                        } else {
-                            String::new()
-                        };
-                        let pal = *palette;
-                        div()
-                            .id(SharedString::from(format!("usage-day-{idx}")))
-                            .tooltip(move |_w, cx| {
-                                crate::components::tooltip_view(cx, tip.clone(), pal)
-                            })
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .rounded(px(R_4))
-                            .hover(move |s| s.bg(wash))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_end()
-                            .gap(px(S_4))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .max_w(px(28.0))
-                                    .h(px(total_h))
-                                    .rounded(px(R_4))
-                                    .overflow_hidden()
-                                    .flex()
-                                    .flex_col()
-                                    .justify_end()
-                                    .when(h_p > 0.5, |s| {
-                                        s.child(div().w_full().h(px(h_p)).bg(palette.agent_pi()))
-                                    })
-                                    .when(h_x > 0.5, |s| {
-                                        s.child(div().w_full().h(px(h_x)).bg(palette.agent_codex()))
-                                    })
-                                    .when(h_c > 0.5, |s| {
-                                        s.child(
-                                            div().w_full().h(px(h_c)).bg(palette.agent_claude()),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .h(px(14.0))
-                                    .text_size(px(FS_11))
-                                    .text_color(palette.text_subtle())
-                                    .truncate()
-                                    .child(label_short),
-                            )
-                    })),
-            )
-        })
-        .into_any_element()
+        .collect();
+
+    let footer_items = if view.days.is_empty() {
+        Vec::new()
+    } else {
+        vec![
+            ("活跃日均".into(), format_axis_value(metric, daily_avg)),
+            ("单日峰值".into(), format_axis_value(metric, max_raw)),
+            ("活跃天数".into(), format!("{active_days} 天").into()),
+        ]
+    };
+
+    stacked_trend_chart_card(
+        StackedTrendChartProps {
+            title: title.into(),
+            subtitle: Some(subtitle.into()),
+            legend: vec![
+                TrendLegendItem {
+                    label: "Claude".into(),
+                    color: palette.agent_claude(),
+                },
+                TrendLegendItem {
+                    label: "Codex".into(),
+                    color: palette.agent_codex(),
+                },
+                TrendLegendItem {
+                    label: "Pi".into(),
+                    color: palette.agent_pi(),
+                },
+            ],
+            bars,
+            max_tick_label: format_axis_value(metric, max_tick),
+            mid_tick_label: format_axis_value(metric, mid_tick),
+            zero_tick_label: format_axis_value(metric, zero_tick),
+            footer_items,
+            empty_title: "暂无趋势数据".into(),
+            empty_subtitle: "点击右上角「立即同步」读取本机与 WSL 的 Agent 会话日志。".into(),
+        },
+        palette,
+    )
 }
 
 /// 渲染 Kettu 风格用量统计看板（同时服务于左侧栏独立「用量」页与设置页「用量统计」）。
@@ -828,6 +702,11 @@ pub fn render_usage_dashboard(
     } else {
         0
     };
+    let active_days = view
+        .days
+        .iter()
+        .filter(|d| d.requests > 0 || d.total_tokens() > 0)
+        .count();
     let max_row_val = view
         .rows
         .iter()
@@ -839,16 +718,72 @@ pub fn render_usage_dashboard(
         .fold(0.0_f64, f64::max)
         .max(1.0);
 
-    let sync_status = if state.scanning {
-        "正在扫描本机与 WSL 日志…".to_owned()
+    let (sync_dot, sync_status) = if state.scanning {
+        (palette.signal(), "正在扫描本机与 WSL 日志…".to_owned())
     } else if let Some(scan) = &state.scan_result {
         let files: usize = scan.sources.iter().map(|s| s.files_scanned).sum();
-        format!("已扫描 {files} 个日志文件 · {} 条请求", scan.records.len())
+        (
+            palette.success,
+            format!("已同步 {files} 个日志文件 · {} 条请求", scan.records.len()),
+        )
     } else {
-        "尚未同步外部日志（当前显示内存会话统计）".to_owned()
+        (
+            palette.text_subtle(),
+            "尚未同步外部日志（当前显示内存会话统计）".to_owned(),
+        )
     };
 
+    let token_segments = vec![
+        CompositionSegment {
+            label: "入".into(),
+            value: view.input_tokens,
+            value_label: Some(format_token_count(view.input_tokens).into()),
+            color: palette.agent_codex(),
+        },
+        CompositionSegment {
+            label: "出".into(),
+            value: view.output_tokens,
+            value_label: Some(format_token_count(view.output_tokens).into()),
+            color: palette.agent_claude(),
+        },
+        CompositionSegment {
+            label: "缓读".into(),
+            value: view.cache_read_tokens,
+            value_label: Some(format_token_count(view.cache_read_tokens).into()),
+            color: palette.success,
+        },
+        CompositionSegment {
+            label: "缓写".into(),
+            value: view.cache_write_tokens,
+            value_label: Some(format_token_count(view.cache_write_tokens).into()),
+            color: palette.agent_pi(),
+        },
+    ];
+    let cache_bar_segments = vec![
+        CompositionSegment {
+            label: "缓读".into(),
+            value: view.cache_read_tokens,
+            value_label: None,
+            color: palette.success,
+        },
+        CompositionSegment {
+            label: "缓写".into(),
+            value: view.cache_write_tokens,
+            value_label: None,
+            color: palette.agent_pi(),
+        },
+        CompositionSegment {
+            label: "输入".into(),
+            value: view.input_tokens,
+            value_label: None,
+            color: palette.agent_codex(),
+        },
+    ];
+
     let wash = palette.wash();
+    let line_strong = palette.line_strong();
+    let breakdown_total = view.rows.len();
+
     div()
         .w_full()
         .flex()
@@ -865,44 +800,84 @@ pub fn render_usage_dashboard(
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap(px(S_2))
+                        .items_center()
+                        .gap(px(S_12))
                         .when(standalone, |el| {
                             el.child(
                                 div()
-                                    .text_size(px(FS_24))
-                                    .font_weight(FW_STRONG)
-                                    .text_color(palette.text())
-                                    .child("用量"),
+                                    .size(px(36.0))
+                                    .rounded(px(R_8))
+                                    .bg(palette.signal_wash())
+                                    .border_1()
+                                    .border_color(palette.signal_line())
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(LucideIcon::ChartColumn, 18.0, palette.signal())),
                             )
                         })
                         .child(
                             div()
-                                .text_size(px(FS_12))
-                                .text_color(palette.text_subtle())
-                                .child(sync_status),
+                                .flex()
+                                .flex_col()
+                                .gap(px(S_2))
+                                .when(standalone, |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(FS_24))
+                                            .font_weight(FW_STRONG)
+                                            .text_color(palette.text())
+                                            .child("用量"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(S_6))
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text_subtle())
+                                        .child(div().size(px(6.0)).rounded(px(R_FULL)).bg(sync_dot))
+                                        .child(sync_status),
+                                ),
                         ),
                 )
                 .child(
                     div()
                         .id("usage-sync-btn")
-                        .h(px(30.0))
+                        .h(px(32.0))
                         .px(px(S_12))
                         .rounded(px(R_8))
                         .bg(palette.card())
                         .border_1()
                         .border_color(palette.line())
+                        .shadow(palette.elev_1())
                         .flex()
+                        .flex_none()
                         .items_center()
                         .gap(px(S_6))
                         .text_size(px(FS_12))
-                        .text_color(palette.text())
+                        .font_weight(FW_STRONG)
+                        .text_color(if state.scanning {
+                            palette.text_subtle()
+                        } else {
+                            palette.text()
+                        })
                         .cursor_pointer()
-                        .hover(move |s| s.bg(wash))
+                        .hover(move |s| s.bg(wash).border_color(line_strong))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.spawn_usage_scan(true, cx);
                         }))
-                        .child(icon(LucideIcon::RefreshCw, 13.0, palette.text_muted()))
+                        .child(icon(
+                            LucideIcon::RefreshCw,
+                            13.0,
+                            if state.scanning {
+                                palette.signal()
+                            } else {
+                                palette.text_muted()
+                            },
+                        ))
                         .child(if state.scanning {
                             "同步中…"
                         } else {
@@ -910,7 +885,7 @@ pub fn render_usage_dashboard(
                         }),
                 ),
         )
-        // 筛选工具栏：时间范围 / 统计指标 / Agent / 来源
+        // 筛选工具栏：时间范围 / 统计指标 / Agent / 来源（复用 Arke 分段轨道与抬起滑块）
         .child(
             div()
                 .w_full()
@@ -926,13 +901,8 @@ pub fn render_usage_dashboard(
                         .items_center()
                         .gap(px(S_8))
                         .child(
-                            div()
-                                .p(px(S_2))
-                                .rounded(px(R_8))
-                                .bg(palette.segment_track())
-                                .flex()
-                                .gap(px(S_2))
-                                .children(UsageRange::ALL.into_iter().map(|r| {
+                            segmented_track(palette).children(UsageRange::ALL.into_iter().map(
+                                |r| {
                                     seg_btn(
                                         format!("usage-range-{r:?}"),
                                         r.label(),
@@ -941,26 +911,21 @@ pub fn render_usage_dashboard(
                                         cx,
                                         move |this, _| this.usage_state.range = r,
                                     )
-                                })),
+                                },
+                            )),
                         )
-                        .child(
-                            div()
-                                .p(px(S_2))
-                                .rounded(px(R_8))
-                                .bg(palette.segment_track())
-                                .flex()
-                                .gap(px(S_2))
-                                .children(UsageMetric::ALL.into_iter().map(|m| {
-                                    seg_btn(
-                                        format!("usage-metric-{m:?}"),
-                                        m.label(),
-                                        state.metric == m,
-                                        palette,
-                                        cx,
-                                        move |this, _| this.usage_state.metric = m,
-                                    )
-                                })),
-                        ),
+                        .child(segmented_track(palette).children(
+                            UsageMetric::ALL.into_iter().map(|m| {
+                                seg_btn(
+                                    format!("usage-metric-{m:?}"),
+                                    m.label(),
+                                    state.metric == m,
+                                    palette,
+                                    cx,
+                                    move |this, _| this.usage_state.metric = m,
+                                )
+                            }),
+                        )),
                 )
                 .child(
                     div()
@@ -968,32 +933,21 @@ pub fn render_usage_dashboard(
                         .flex_wrap()
                         .items_center()
                         .gap(px(S_8))
+                        .child(segmented_track(palette).children(
+                            UsageAgentFilter::ALL.into_iter().map(|a| {
+                                seg_btn(
+                                    format!("usage-agent-{a:?}"),
+                                    a.label(),
+                                    state.agent == a,
+                                    palette,
+                                    cx,
+                                    move |this, _| this.usage_state.agent = a,
+                                )
+                            }),
+                        ))
                         .child(
-                            div()
-                                .p(px(S_2))
-                                .rounded(px(R_8))
-                                .bg(palette.segment_track())
-                                .flex()
-                                .gap(px(S_2))
-                                .children(UsageAgentFilter::ALL.into_iter().map(|a| {
-                                    seg_btn(
-                                        format!("usage-agent-{a:?}"),
-                                        a.label(),
-                                        state.agent == a,
-                                        palette,
-                                        cx,
-                                        move |this, _| this.usage_state.agent = a,
-                                    )
-                                })),
-                        )
-                        .child(
-                            div()
-                                .p(px(S_2))
-                                .rounded(px(R_8))
-                                .bg(palette.segment_track())
-                                .flex()
-                                .gap(px(S_2))
-                                .children(UsageScope::ALL.into_iter().map(|sc| {
+                            segmented_track(palette).children(UsageScope::ALL.into_iter().map(
+                                |sc| {
                                     seg_btn(
                                         format!("usage-scope-{sc:?}"),
                                         sc.label(),
@@ -1002,7 +956,8 @@ pub fn render_usage_dashboard(
                                         cx,
                                         move |this, _| this.usage_state.scope = sc,
                                     )
-                                })),
+                                },
+                            )),
                         ),
                 ),
         )
@@ -1013,68 +968,86 @@ pub fn render_usage_dashboard(
                 .flex()
                 .flex_wrap()
                 .gap(px(S_12))
-                .child(kpi_card(
-                    "总 Token",
-                    format_token_count(total_tok),
-                    format!(
-                        "入 {} · 出 {} · 缓读 {} · 缓写 {}",
-                        format_token_count(view.input_tokens),
-                        format_token_count(view.output_tokens),
-                        format_token_count(view.cache_read_tokens),
-                        format_token_count(view.cache_write_tokens),
-                    ),
-                    Some(render_token_split_bar(&view, palette)),
-                    palette,
-                ))
-                .child(kpi_card(
-                    "估算费用",
-                    view.cost_usd
-                        .map(format_usd)
-                        .unwrap_or_else(|| "—".to_owned()),
-                    if view.unpriced_tokens > 0 {
-                        format!(
-                            "按 API 价格估算 · 未计价 {}",
-                            format_token_count(view.unpriced_tokens)
-                        )
-                    } else if view.requests > 0 && view.cost_usd.is_some() {
-                        format!(
-                            "按 API 价格估算 · 均价 {}/次",
-                            format_usd(view.cost_usd.unwrap_or(0.0) / view.requests as f64)
-                        )
-                    } else {
-                        "按内置模型单价表估算".to_owned()
+                .child(metric_kpi_card(
+                    KpiCardProps {
+                        label: "总 Token".into(),
+                        value: format_token_count(total_tok).into(),
+                        unit: None,
+                        pill: None,
+                        body: Some(composition_bar_with_legend(&token_segments, palette)),
+                        footer: format!("当前筛选 · {}", state.range.label()).into(),
                     },
-                    None,
                     palette,
                 ))
-                .child(kpi_card(
-                    "来自缓存",
-                    format!("{:.1}%", view.cache_hit_pct()),
-                    if view.cache_saved_usd > 0.0 {
-                        format!("预计节省 {}", format_usd(view.cache_saved_usd))
-                    } else {
-                        format!(
-                            "读 {} · 写 {}",
+                .child(metric_kpi_card(
+                    KpiCardProps {
+                        label: "估算费用".into(),
+                        value: view
+                            .cost_usd
+                            .map(format_usd)
+                            .unwrap_or_else(|| "—".to_owned())
+                            .into(),
+                        unit: view.cost_usd.is_some().then(|| "USD".into()),
+                        pill: Some(if view.unpriced_tokens > 0 {
+                            ("含未计价".into(), BadgeTone::Warning)
+                        } else {
+                            ("API 估算".into(), BadgeTone::Neutral)
+                        }),
+                        body: None,
+                        footer: if view.unpriced_tokens > 0 {
+                            format!("未计价 {}", format_token_count(view.unpriced_tokens)).into()
+                        } else if view.requests > 0 && view.cost_usd.is_some() {
+                            format!(
+                                "平均每次 {}",
+                                format_usd(view.cost_usd.unwrap_or(0.0) / view.requests as f64)
+                            )
+                            .into()
+                        } else {
+                            "按内置模型单价表估算".into()
+                        },
+                    },
+                    palette,
+                ))
+                .child(metric_kpi_card(
+                    KpiCardProps {
+                        label: "来自缓存".into(),
+                        value: format!("{:.1}%", view.cache_hit_pct()).into(),
+                        unit: None,
+                        pill: (view.cache_saved_usd > 0.0).then(|| {
+                            (
+                                format!("省 {}", format_usd(view.cache_saved_usd)).into(),
+                                BadgeTone::Success,
+                            )
+                        }),
+                        body: Some(composition_bar(&cache_bar_segments, 5.0, palette)),
+                        footer: format!(
+                            "缓读 {} · 缓写 {}",
                             format_token_count(view.cache_read_tokens),
                             format_token_count(view.cache_write_tokens)
                         )
+                        .into(),
                     },
-                    None,
                     palette,
                 ))
-                .child(kpi_card(
-                    "请求数",
-                    view.requests.to_string(),
-                    format!("平均每次 {} token", format_token_count(avg_tok_per_req)),
-                    None,
+                .child(metric_kpi_card(
+                    KpiCardProps {
+                        label: "请求数".into(),
+                        value: view.requests.to_string().into(),
+                        unit: Some("次".into()),
+                        pill: (active_days > 0)
+                            .then(|| (format!("{active_days} 天活跃").into(), BadgeTone::Accent)),
+                        body: None,
+                        footer: format!("平均每次 {} token", format_token_count(avg_tok_per_req))
+                            .into(),
+                    },
                     palette,
                 )),
         )
         // 每日趋势堆叠柱状图
         .child(render_trend_chart(&view, state.metric, palette))
-        // 维度明细卡
+        // 维度明细排行卡
         .child(
-            card(palette)
+            metric_surface_card(palette)
                 .w_full()
                 .p(px(S_16))
                 .flex()
@@ -1084,33 +1057,43 @@ pub fn render_usage_dashboard(
                     div()
                         .w_full()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
+                        .gap(px(S_8))
                         .child(
                             div()
-                                .text_size(px(FS_14))
-                                .font_weight(FW_STRONG)
-                                .text_color(palette.text())
-                                .child("用量明细"),
-                        )
-                        .child(
-                            div()
-                                .p(px(S_2))
-                                .rounded(px(R_8))
-                                .bg(palette.segment_track())
                                 .flex()
-                                .gap(px(S_2))
-                                .children(UsageBreakdown::ALL.into_iter().map(|b| {
-                                    seg_btn(
-                                        format!("usage-bd-{b:?}"),
-                                        b.label(),
-                                        state.breakdown == b,
-                                        palette,
-                                        cx,
-                                        move |this, _| this.usage_state.breakdown = b,
+                                .items_baseline()
+                                .gap(px(S_8))
+                                .child(
+                                    div()
+                                        .text_size(px(FS_14))
+                                        .font_weight(FW_STRONG)
+                                        .text_color(palette.text())
+                                        .child("用量明细"),
+                                )
+                                .when(breakdown_total > 0, |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(FS_12))
+                                            .text_color(palette.text_subtle())
+                                            .child(format!("共 {breakdown_total} 项")),
                                     )
-                                })),
-                        ),
+                                }),
+                        )
+                        .child(segmented_track(palette).children(
+                            UsageBreakdown::ALL.into_iter().map(|b| {
+                                seg_btn(
+                                    format!("usage-bd-{b:?}"),
+                                    b.label(),
+                                    state.breakdown == b,
+                                    palette,
+                                    cx,
+                                    move |this, _| this.usage_state.breakdown = b,
+                                )
+                            }),
+                        )),
                 )
                 .when(view.rows.is_empty(), |el| {
                     el.child(empty_state(
@@ -1120,70 +1103,82 @@ pub fn render_usage_dashboard(
                         palette,
                     ))
                 })
-                .children(view.rows.into_iter().take(30).map(|row| {
-                    let row_val = match state.metric {
-                        UsageMetric::Tokens => row.total_tokens() as f64,
-                        UsageMetric::Requests => row.requests as f64,
-                        UsageMetric::Cost => row.cost_usd.unwrap_or(0.0),
-                    };
-                    let ratio = (row_val / max_row_val).clamp(0.0, 1.0) as f32;
-                    let bar_color = palette.agent_color(&row.agent_hint);
-                    let right_text = format!(
-                        "{} · {} 次 · {}",
-                        format_token_count(row.total_tokens()),
-                        row.requests,
-                        row.cost_usd
-                            .map(format_usd)
-                            .unwrap_or_else(|| "未计价".to_owned())
-                    );
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(S_4))
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(S_8))
-                                .text_size(px(FS_13))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(S_6))
-                                        .child(
-                                            div()
-                                                .text_color(palette.text())
-                                                .truncate()
-                                                .child(row.label),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(FS_11))
-                                                .text_color(palette.text_subtle())
-                                                .truncate()
-                                                .child(row.sublabel),
+                .when(!view.rows.is_empty(), |el| {
+                    el.child(
+                        div().w_full().flex().flex_col().gap(px(S_2)).children(
+                            view.rows
+                                .into_iter()
+                                .take(30)
+                                .enumerate()
+                                .map(|(idx, row)| {
+                                    let row_total = row.total_tokens();
+                                    let row_val = match state.metric {
+                                        UsageMetric::Tokens => row_total as f64,
+                                        UsageMetric::Requests => row.requests as f64,
+                                        UsageMetric::Cost => row.cost_usd.unwrap_or(0.0),
+                                    };
+                                    let ratio = compute_proportional_ratio(row_val, max_row_val);
+                                    let agent_color = palette.agent_color(&row.agent_hint);
+                                    let cache_denom = row
+                                        .input_tokens
+                                        .saturating_add(row.cache_read_tokens)
+                                        .saturating_add(row.cache_write_tokens);
+                                    let note_badge = (row.cache_read_tokens > 0 && cache_denom > 0)
+                                        .then(|| {
+                                            let pct = (row.cache_read_tokens as f64 * 100.0)
+                                                / cache_denom as f64;
+                                            (format!("缓 {pct:.0}%").into(), palette.success)
+                                        });
+                                    let (primary_value, aux_value) = match state.metric {
+                                        UsageMetric::Tokens => (
+                                            format_token_count(row_total),
+                                            format!(
+                                                "{} 次 · {}",
+                                                row.requests,
+                                                row.cost_usd
+                                                    .map(format_usd)
+                                                    .unwrap_or_else(|| "未计价".to_owned())
+                                            ),
                                         ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(FS_12))
-                                        .text_color(palette.text_subtle())
-                                        .child(right_text),
-                                ),
-                        )
-                        .child(linear_progress_colored(
-                            ratio,
-                            6.0,
-                            palette.wash_strong(),
-                            bar_color,
-                        ))
-                })),
+                                        UsageMetric::Requests => (
+                                            format!("{} 次", row.requests),
+                                            format!(
+                                                "{} · {}",
+                                                format_token_count(row_total),
+                                                row.cost_usd
+                                                    .map(format_usd)
+                                                    .unwrap_or_else(|| "未计价".to_owned())
+                                            ),
+                                        ),
+                                        UsageMetric::Cost => (
+                                            row.cost_usd
+                                                .map(format_usd)
+                                                .unwrap_or_else(|| "未计价".to_owned()),
+                                            format!(
+                                                "{} · {} 次",
+                                                format_token_count(row_total),
+                                                row.requests
+                                            ),
+                                        ),
+                                    };
+                                    breakdown_rank_row(
+                                        BreakdownRankRowProps {
+                                            rank: idx + 1,
+                                            title: row.label.into(),
+                                            subtitle: row.sublabel.into(),
+                                            dot_color: agent_color,
+                                            note_badge,
+                                            primary_value: primary_value.into(),
+                                            aux_value: aux_value.into(),
+                                            ratio,
+                                            bar_color: agent_color,
+                                        },
+                                        palette,
+                                    )
+                                }),
+                        ),
+                    )
+                }),
         )
         .when(view.used_fallback, |el| {
             el.child(

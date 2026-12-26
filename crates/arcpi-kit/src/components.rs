@@ -1,4 +1,4 @@
-//! `arcpi-kit` 通用 UI 组件（按职责拆分为 `badge`、`button`、`control`、`empty_state`、`feedback`、`model_picker`、`skeleton`、`surface`、`telemetry_popovers`、`toast`）。
+//! `arcpi-kit` 通用 UI 组件（按职责拆分为 `badge`、`button`、`control`、`empty_state`、`feedback`、`model_picker`、`skeleton`、`surface`、`telemetry_popovers`、`toast`、`usage_widgets`）。
 
 use gpui::{
     canvas, div, point, prelude::*, px, Animation, AnimationExt as _, Div, PathBuilder, Rgba,
@@ -26,6 +26,7 @@ mod surface;
 mod telemetry_popovers;
 mod toast;
 mod tooltip;
+mod usage_widgets;
 
 pub use badge::{badge, badge_colors, badge_tinted, badge_with_icon, BadgeTone};
 pub use button::{
@@ -53,6 +54,12 @@ pub use telemetry_popovers::{
 };
 pub use toast::{toast, toast_dot_color, ToastTone};
 pub use tooltip::tooltip_view;
+pub use usage_widgets::{
+    breakdown_rank_row, composition_bar, composition_bar_with_legend, compute_proportional_ratio,
+    compute_trend_axis_ticks, compute_trend_summary, metric_kpi_card, metric_surface_card,
+    normalize_segment_ratios, stacked_trend_chart_card, BreakdownRankRowProps, CompositionSegment,
+    KpiCardProps, StackedTrendChartProps, TrendBarDatum, TrendLegendItem, TrendStackSegment,
+};
 
 #[cfg(test)]
 mod tests {
