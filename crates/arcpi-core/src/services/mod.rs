@@ -6,6 +6,7 @@ pub mod profile_service;
 pub mod remote_service;
 pub mod session_service;
 pub mod space_service;
+pub mod usage_service;
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};

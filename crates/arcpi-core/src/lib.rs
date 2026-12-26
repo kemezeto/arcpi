@@ -23,5 +23,10 @@ pub use services::git_service::{
     unstage_paths, validate_branch_name, GitBranchEntry, GitChangeEntry, GitCommitFile,
     GitCommitSummary, GitRepoInfo, GitStashEntry, GitWorktreeInfo, PorcelainV2Status,
 };
+pub use services::usage_service::{
+    estimate_record_cost_usd, parse_claude_log_file, parse_codex_log_file, parse_iso_timestamp_ms,
+    parse_pi_log_file, scan_local_usage, timestamp_ms_to_day_key, unix_days_to_day_key,
+    UsageLogSourceStatus, UsageRecord, UsageScanResult,
+};
 pub use services::{AppCore, MAX_SPLIT_PANES};
 pub use state_machine::{next_session_status, SessionTransitionEvent};

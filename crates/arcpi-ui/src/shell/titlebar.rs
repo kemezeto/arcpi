@@ -493,6 +493,25 @@ impl ArcPiShell {
                             cx.notify();
                         })),
                     )
+                    .child({
+                        let usage_active = !in_settings && cur == "用量";
+                        make_rail_btn(
+                            SharedString::from("rail-usage"),
+                            "用量".to_owned(),
+                            usage_active,
+                            icon(
+                                LucideIcon::ChartColumn,
+                                16.0,
+                                if usage_active { text_hi } else { text_muted },
+                            )
+                            .into_any_element(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.navigate_current("用量");
+                            this.spawn_usage_scan(false, cx);
+                            cx.notify();
+                        }))
+                    })
                     .when(has_favs, |el| el.child(rail_divider()).children(fav_items))
                     .child(rail_divider())
                     .child(host_btn(

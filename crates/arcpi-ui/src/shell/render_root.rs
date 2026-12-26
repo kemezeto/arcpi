@@ -636,7 +636,13 @@ impl Render for ArcPiShell {
                             .when(self.fm.settings_open, |el| {
                                 let glide = self.settings_glide.tick(window);
                                 el.child(render_settings_page(
-                                    &self.fm, self.theme, glide, window, palette, cx,
+                                    &self.fm,
+                                    &self.usage_state,
+                                    self.theme,
+                                    glide,
+                                    window,
+                                    palette,
+                                    cx,
                                 ))
                             })
                             .when(right_panel_solo, |el| {

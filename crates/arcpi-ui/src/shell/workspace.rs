@@ -1013,8 +1013,14 @@ impl ArcPiShell {
         cx.notify();
     }
 
-    /// 触发当前文件工作区目录与递归搜索的后台加载。
+    /// 触发当前文件工作区目录与递归搜索的后台加载（以及用量页后台日志扫描）。
     pub(crate) fn ensure_workspace_data_loaded(&mut self, cx: &mut Context<Self>) {
+        if (self.fm.settings_open
+            && self.fm.settings.active == crate::fm_state::SettingsCategory::Usage)
+            || (!self.fm.settings_open && self.fm.active_tab().path == "用量")
+        {
+            self.spawn_usage_scan(false, cx);
+        }
         if self.fm.settings_open
             || self.fm.active_tab().kind != TabKind::Workspace
             || self.fm.active_tab().agent.is_some()
@@ -1026,7 +1032,7 @@ impl ArcPiShell {
             paths.push(self.fm.secondary_path.clone());
         }
         for path in &paths {
-            if matches!(path.as_str(), "主页" | "此电脑" | "WSL" | "bot") {
+            if matches!(path.as_str(), "主页" | "用量" | "此电脑" | "WSL" | "bot") {
                 continue;
             }
             if !self.fm.is_dir_cache_fresh(path) && self.fm.begin_dir_load(path) {
@@ -1048,7 +1054,7 @@ impl ArcPiShell {
             }
         }
         for path in &paths {
-            if matches!(path.as_str(), "主页" | "此电脑" | "WSL" | "bot") {
+            if matches!(path.as_str(), "主页" | "用量" | "此电脑" | "WSL" | "bot") {
                 continue;
             }
             if self.fm.prefs_for(path).view != ViewMode::Architecture {
@@ -1084,8 +1090,10 @@ impl ArcPiShell {
             return;
         }
         let focused_path = self.fm.focused_workspace_path();
-        if matches!(focused_path.as_str(), "主页" | "此电脑" | "WSL" | "bot")
-            || !std::path::Path::new(&focused_path).is_dir()
+        if matches!(
+            focused_path.as_str(),
+            "主页" | "用量" | "此电脑" | "WSL" | "bot"
+        ) || !std::path::Path::new(&focused_path).is_dir()
         {
             return;
         }
@@ -1288,10 +1296,11 @@ impl ArcPiShell {
         };
 
         let is_home = path == "主页";
+        let is_usage = path == "用量";
         let is_this_pc = path == "此电脑";
         let is_wsl = path == "WSL";
         let is_bot = path == "bot";
-        let is_place = is_home || is_this_pc || is_wsl || is_bot;
+        let is_place = is_home || is_usage || is_this_pc || is_wsl || is_bot;
         let dir_state = self.fm.dir_ui_state(path);
         let has_cache = self.fm.cached_entries_for_display(path).is_some();
         let query = self.fm.search_query.value.trim().to_owned();
@@ -1525,6 +1534,27 @@ impl ArcPiShell {
                     &palette,
                     on_nav.clone(),
                 ))
+            })
+            .when(is_usage, |el| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("{id_prefix}-usage-scroll")))
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_y_scroll()
+                        .p(px(S_24))
+                        .child(div().w_full().max_w(px(1080.0)).mx_auto().child(
+                            crate::usage_dashboard::render_usage_dashboard(
+                                &self.fm,
+                                &self.usage_state,
+                                &palette,
+                                true,
+                                cx,
+                            ),
+                        )),
+                )
             })
             .when(is_wsl, |el| {
                 let entity_probe = cx.entity().clone();

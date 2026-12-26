@@ -40,6 +40,7 @@ pub fn category_icon(cat: SettingsCategory) -> LucideIcon {
 /// 完整设置页面（1:1 复刻 Arke 设置页截图：左侧 3 组导航 + 右侧卡片详情，含修改项左侧橙色指示条）。
 pub fn render_settings_page(
     fm: &FmState,
+    usage_state: &crate::usage_dashboard::UsageDashboardState,
     theme: ArkeTheme,
     glide: (f32, f32, f32),
     window: &Window,
@@ -443,7 +444,12 @@ pub fn render_settings_page(
                                         .gap(px(S_16))
                                         .child(render_page_header(fm, active_cat, &palette, cx))
                                         .child(render_category_body(
-                                            fm, active_cat, theme, &palette, cx,
+                                            fm,
+                                            usage_state,
+                                            active_cat,
+                                            theme,
+                                            &palette,
+                                            cx,
                                         )),
                                 ),
                         ),
@@ -505,6 +511,7 @@ fn render_page_header(
 
 fn render_category_body(
     fm: &FmState,
+    usage_state: &crate::usage_dashboard::UsageDashboardState,
     cat: SettingsCategory,
     theme: ArkeTheme,
     palette: &FmPalette,
@@ -1542,7 +1549,9 @@ fn render_category_body(
             )],
             palette,
         ),
-        SettingsCategory::Usage => crate::usage_dashboard::render_usage_dashboard(fm, palette),
+        SettingsCategory::Usage => {
+            crate::usage_dashboard::render_usage_dashboard(fm, usage_state, palette, false, cx)
+        }
         SettingsCategory::Storage => {
             crate::settings_storage_ui::render_storage_category(fm, palette, cx)
         }

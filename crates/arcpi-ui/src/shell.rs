@@ -338,6 +338,7 @@ pub struct ArcPiShell {
     pub(crate) git_probe_in_flight: bool,
     pub(crate) git_probe_pending: bool,
     pub(crate) last_right_panel_session_key: String,
+    pub(crate) usage_state: crate::usage_dashboard::UsageDashboardState,
     last_persisted_snapshot: String,
     mention_req_seq: u64,
     silent_probe_ids: HashSet<ProfileId>,
@@ -450,6 +451,7 @@ impl ArcPiShell {
             git_probe_in_flight: false,
             git_probe_pending: false,
             last_right_panel_session_key: String::new(),
+            usage_state: crate::usage_dashboard::UsageDashboardState::default(),
             last_persisted_snapshot,
             mention_req_seq: 0,
             silent_probe_ids: HashSet::new(),
@@ -462,6 +464,27 @@ impl ArcPiShell {
         shell.probe_unverified_profiles_silently();
         shell.ensure_runtime_poller(cx);
         shell
+    }
+
+    /// 后台异步扫描本机与已探测 WSL 发行版的 Claude/Codex/Pi 会话用量日志。
+    pub(crate) fn spawn_usage_scan(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.usage_state.scanning || (!force && self.usage_state.scan_result.is_some()) {
+            return;
+        }
+        self.usage_state.scanning = true;
+        let distros: Vec<String> = self.fm.wsl_distros.iter().map(|d| d.name.clone()).collect();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { arcpi_core::scan_local_usage(&distros) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.usage_state.scan_result = Some(result);
+                shell.usage_state.scanning = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn sync_platform_settings(&mut self) {

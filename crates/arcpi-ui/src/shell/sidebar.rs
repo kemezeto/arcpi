@@ -401,58 +401,128 @@ impl ArcPiShell {
         match sec.id {
             SidebarSectionId::Home => {
                 let is_home = cur == "主页";
+                let is_usage = cur == "用量";
                 let home_probe = self.sidebar_probe("sidebar-home");
                 let home_probe_draw = home_probe.clone();
-                let home_root = glide_root;
+                let usage_probe = self.sidebar_probe("sidebar-usage");
+                let usage_probe_draw = usage_probe.clone();
+                let home_root = glide_root.clone();
+                let usage_root = glide_root;
                 div()
-                    .id("sec-home")
-                    .relative()
-                    .child(Self::sidebar_probe_canvas(home_probe_draw))
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if *hovered {
-                            if is_home {
-                                this.sidebar_glide.clear();
-                            } else if let (Some(r), Some(rt)) = (home_probe.get(), home_root.get())
-                            {
-                                this.sidebar_glide
-                                    .point_at("sidebar-home", r[1] - rt[1], r[3]);
-                            }
-                            cx.notify();
-                        }
-                    }))
-                    .h(px(H_ROW_SIDE))
-                    .px(px(S_8))
-                    .rounded(px(R_ROW))
                     .flex()
-                    .items_center()
-                    .gap(px(S_8))
-                    .bg(if is_home {
-                        palette.selection()
-                    } else {
-                        palette.clear().into()
-                    })
-                    .text_size(px(FS_14))
-                    .text_color(if is_home {
-                        palette.text()
-                    } else {
-                        palette.text_muted()
-                    })
-                    .cursor_pointer()
-                    .when(!is_home, |el| el.hover(move |s| s.text_color(text_hi)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.fm.navigate_current("主页");
-                        cx.notify();
-                    }))
-                    .child(icon(
-                        LucideIcon::House,
-                        16.0,
-                        if is_home {
-                            palette.signal()
-                        } else {
-                            palette.text_muted()
-                        },
-                    ))
-                    .child("主页")
+                    .flex_col()
+                    .gap(px(S_2))
+                    .child(
+                        div()
+                            .id("sec-home")
+                            .relative()
+                            .child(Self::sidebar_probe_canvas(home_probe_draw))
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    if is_home {
+                                        this.sidebar_glide.clear();
+                                    } else if let (Some(r), Some(rt)) =
+                                        (home_probe.get(), home_root.get())
+                                    {
+                                        this.sidebar_glide.point_at(
+                                            "sidebar-home",
+                                            r[1] - rt[1],
+                                            r[3],
+                                        );
+                                    }
+                                    cx.notify();
+                                }
+                            }))
+                            .h(px(H_ROW_SIDE))
+                            .px(px(S_8))
+                            .rounded(px(R_ROW))
+                            .flex()
+                            .items_center()
+                            .gap(px(S_8))
+                            .bg(if is_home {
+                                palette.selection()
+                            } else {
+                                palette.clear().into()
+                            })
+                            .text_size(px(FS_14))
+                            .text_color(if is_home {
+                                palette.text()
+                            } else {
+                                palette.text_muted()
+                            })
+                            .cursor_pointer()
+                            .when(!is_home, |el| el.hover(move |s| s.text_color(text_hi)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.fm.navigate_current("主页");
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                LucideIcon::House,
+                                16.0,
+                                if is_home {
+                                    palette.signal()
+                                } else {
+                                    palette.text_muted()
+                                },
+                            ))
+                            .child("主页"),
+                    )
+                    .child(
+                        div()
+                            .id("sec-usage")
+                            .relative()
+                            .child(Self::sidebar_probe_canvas(usage_probe_draw))
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    if is_usage {
+                                        this.sidebar_glide.clear();
+                                    } else if let (Some(r), Some(rt)) =
+                                        (usage_probe.get(), usage_root.get())
+                                    {
+                                        this.sidebar_glide.point_at(
+                                            "sidebar-usage",
+                                            r[1] - rt[1],
+                                            r[3],
+                                        );
+                                    }
+                                    cx.notify();
+                                }
+                            }))
+                            .h(px(H_ROW_SIDE))
+                            .px(px(S_8))
+                            .rounded(px(R_ROW))
+                            .flex()
+                            .items_center()
+                            .gap(px(S_8))
+                            .bg(if is_usage {
+                                palette.selection()
+                            } else {
+                                palette.clear().into()
+                            })
+                            .text_size(px(FS_14))
+                            .text_color(if is_usage {
+                                palette.text()
+                            } else {
+                                palette.text_muted()
+                            })
+                            .cursor_pointer()
+                            .when(!is_usage, |el| el.hover(move |s| s.text_color(text_hi)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.fm.navigate_current("用量");
+                                this.spawn_usage_scan(false, cx);
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                LucideIcon::ChartColumn,
+                                16.0,
+                                if is_usage {
+                                    palette.signal()
+                                } else {
+                                    palette.text_muted()
+                                },
+                            ))
+                            .child("用量"),
+                    )
                     .into_any_element()
             }
             SidebarSectionId::Favorites => {

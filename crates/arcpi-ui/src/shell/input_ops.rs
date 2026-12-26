@@ -273,7 +273,7 @@ impl ArcPiShell {
         {
             let is_secondary = self.fm.dual_pane_enabled && self.fm.focused_secondary;
             let path = self.fm.focused_workspace_path();
-            let is_place = matches!(path.as_str(), "主页" | "此电脑" | "WSL" | "bot");
+            let is_place = matches!(path.as_str(), "主页" | "用量" | "此电脑" | "WSL" | "bot");
             if !is_place {
                 let query = self.fm.search_query.value.clone();
                 let entries = self.fm.visible_entries_for_display(
@@ -1279,7 +1279,7 @@ impl ArcPiShell {
                 self.fm.path_input_focused = false;
                 if !target.is_empty() {
                     let virtual_place =
-                        matches!(target.as_str(), "主页" | "此电脑" | "WSL" | "bot")
+                        matches!(target.as_str(), "主页" | "用量" | "此电脑" | "WSL" | "bot")
                             || target.contains('/');
                     if virtual_place || PathBuf::from(&target).is_dir() {
                         self.fm.navigate_current(target.clone());
