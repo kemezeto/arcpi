@@ -104,10 +104,25 @@ pub(crate) fn parse_approval_preview(
             }
         }
 
-        // Bash / 命令执行
-        if let Some(cmd) = get_str("command") {
-            let description = get_str("description").filter(|s| !s.trim().is_empty());
-            let mut lines: Vec<String> = cmd.lines().map(|l| l.to_owned()).collect();
+        // Bash / 命令执行（兼容 Codex 数组形式的 command 与可选 cwd）
+        let command_text = match map.get("command") {
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(Value::Array(items)) => {
+                let parts: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+                if parts.is_empty() {
+                    None
+                } else {
+                    Some(parts.join(" "))
+                }
+            }
+            _ => None,
+        };
+        if let Some(cmd) = command_text {
+            let description = get_str("description")
+                .or_else(|| get_str("reason"))
+                .filter(|s| !s.trim().is_empty());
+            let cwd = get_str("cwd").filter(|s| !s.trim().is_empty());
+            let mut lines: Vec<String> = cmd.lines().map(str::to_owned).collect();
             if let Some(first) = lines.first_mut() {
                 *first = format!("$ {first}");
             }
@@ -119,11 +134,36 @@ pub(crate) fn parse_approval_preview(
                     tool
                 },
                 subtitle: description,
-                target_line: None,
+                target_line: cwd,
                 body_lines: lines,
                 icon: LucideIcon::Terminal,
                 raw_pretty,
             };
+        }
+
+        // Codex item/fileChange/requestApproval：changes 对象包含待改文件路径
+        if let Some(Value::Object(changes)) = map.get("changes") {
+            if !changes.is_empty() {
+                let lines: Vec<String> = changes.keys().cloned().collect();
+                let first = lines
+                    .first()
+                    .map(|p| split_path_badge(p))
+                    .unwrap_or_default();
+                let badge = if lines.len() > 1 {
+                    format!("{first} 等 {} 个文件", lines.len())
+                } else {
+                    first
+                };
+                return ApprovalPreview {
+                    action_title: "修改文件".to_owned(),
+                    tool_badge: badge,
+                    subtitle: get_str("reason").filter(|s| !s.trim().is_empty()),
+                    target_line: None,
+                    body_lines: lines,
+                    icon: LucideIcon::FileText,
+                    raw_pretty,
+                };
+            }
         }
 
         // 其他工具：简洁 key: value 摘要
@@ -514,5 +554,25 @@ mod tests {
         );
         assert_eq!(fallback.action_title, "调用 WebFetch");
         assert_eq!(fallback.body_lines, vec!["url: https://example.com"]);
+
+        let codex_cmd = parse_approval_preview(
+            "命令执行",
+            "执行命令",
+            r#"{"command":["pwsh","-Command","ls"],"cwd":"E:\\bio_inf\\arcpi","reason":"查看目录"}"#,
+        );
+        assert_eq!(codex_cmd.action_title, "执行命令");
+        assert_eq!(codex_cmd.subtitle.as_deref(), Some("查看目录"));
+        assert_eq!(codex_cmd.target_line.as_deref(), Some(r"E:\bio_inf\arcpi"));
+        assert_eq!(codex_cmd.body_lines, vec!["$ pwsh -Command ls"]);
+
+        let codex_files = parse_approval_preview(
+            "文件修改",
+            "文件变更",
+            r#"{"changes":{"src/a.rs":{},"src/b.rs":{}},"reason":"应用补丁"}"#,
+        );
+        assert_eq!(codex_files.action_title, "修改文件");
+        assert_eq!(codex_files.tool_badge, "a.rs 等 2 个文件");
+        assert_eq!(codex_files.subtitle.as_deref(), Some("应用补丁"));
+        assert_eq!(codex_files.body_lines, vec!["src/a.rs", "src/b.rs"]);
     }
 }

@@ -393,24 +393,47 @@ impl PiAdapter {
                 )
             }
             "confirm" => {
-                let tool_name = val
+                let parsed = val
                     .get("message")
                     .and_then(Value::as_str)
-                    .and_then(|message| serde_json::from_str::<Value>(message).ok())
-                    .and_then(|payload| {
+                    .and_then(|message| serde_json::from_str::<Value>(message).ok());
+                let unwrapped = parsed.as_ref().and_then(|payload| {
+                    let name = payload
+                        .get("toolName")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())?;
+                    let input = payload.get("input")?;
+                    Some((name.to_owned(), input.clone()))
+                });
+                if let Some((tool_name, input)) = unwrapped {
+                    let kind = match tool_name.to_ascii_lowercase().as_str() {
+                        "write" | "edit" | "multi_edit" | "create_file" | "apply_patch"
+                        | "notebook_edit" => ApprovalKind::FileChange,
+                        "bash" | "shell" | "exec" | "command" | "run_command" | "powershell" => {
+                            ApprovalKind::CommandExec
+                        }
+                        _ => ApprovalKind::Permission,
+                    };
+                    summary = format!("请求调用工具 {tool_name}");
+                    let details = serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_owned());
+                    (kind, details, PiPendingDialog::Confirm)
+                } else {
+                    let tool_name = parsed.as_ref().and_then(|payload| {
                         payload
                             .get("toolName")
                             .and_then(Value::as_str)
                             .map(str::to_owned)
                     });
-                if let Some(name) = tool_name.filter(|name| !name.is_empty()) {
-                    summary = format!("{summary} · {name}");
+                    if let Some(name) = tool_name.filter(|name| !name.is_empty()) {
+                        summary = format!("{summary} · {name}");
+                    }
+                    (
+                        ApprovalKind::Permission,
+                        val.to_string(),
+                        PiPendingDialog::Confirm,
+                    )
                 }
-                (
-                    ApprovalKind::Permission,
-                    val.to_string(),
-                    PiPendingDialog::Confirm,
-                )
             }
             "input" | "editor" => {
                 let question = if !title.is_empty() {
@@ -1875,6 +1898,43 @@ mod tests {
             .expect("encode confirm deny");
         let parsed: Value = serde_json::from_str(&encoded[0]).expect("valid json");
         assert_eq!(parsed["confirmed"], json!(false));
+    }
+
+    #[test]
+    fn pi_permission_gate_confirm_unwraps_tool_kind_and_input() {
+        let mut adapter = PiAdapter::new();
+        let write_events = adapter.parse_line(
+            r#"{"type":"extension_ui_request","id":"ui-w","method":"confirm","title":"ArcPi 工具审批","message":"{\"toolCallId\":\"c1\",\"toolName\":\"write\",\"input\":{\"file_path\":\"hello.txt\",\"content\":\"hi\"}}"}"#,
+        );
+        assert!(matches!(
+            write_events.as_slice(),
+            [AgentEvent::ApprovalRequested {
+                external_request_id,
+                kind: ApprovalKind::FileChange,
+                summary,
+                details_json,
+                ..
+            }] if external_request_id == "ui-w"
+                && summary == "请求调用工具 write"
+                && details_json.contains("\"file_path\":\"hello.txt\"")
+                && !details_json.contains("extension_ui_request")
+        ));
+
+        let bash_events = adapter.parse_line(
+            r#"{"type":"extension_ui_request","id":"ui-b","method":"confirm","title":"ArcPi 工具审批","message":"{\"toolCallId\":\"c2\",\"toolName\":\"bash\",\"input\":{\"command\":\"ls -la\"}}"}"#,
+        );
+        assert!(matches!(
+            bash_events.as_slice(),
+            [AgentEvent::ApprovalRequested {
+                external_request_id,
+                kind: ApprovalKind::CommandExec,
+                summary,
+                details_json,
+                ..
+            }] if external_request_id == "ui-b"
+                && summary == "请求调用工具 bash"
+                && details_json == r#"{"command":"ls -la"}"#
+        ));
     }
 
     #[test]
