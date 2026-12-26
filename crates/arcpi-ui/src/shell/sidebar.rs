@@ -730,9 +730,20 @@ impl ArcPiShell {
             SidebarSectionId::ThisPc => self
                 .render_host_section(HostKind::ThisPc, sec.expanded, palette, cx)
                 .into_any_element(),
-            SidebarSectionId::Wsl => self
-                .render_host_section(HostKind::Wsl, sec.expanded, palette, cx)
-                .into_any_element(),
+            SidebarSectionId::Wsl => {
+                let has_wsl = !self.fm.wsl_distros.is_empty()
+                    || self
+                        .fm
+                        .host_projects
+                        .iter()
+                        .any(|p| p.host == HostKind::Wsl);
+                if has_wsl {
+                    self.render_host_section(HostKind::Wsl, sec.expanded, palette, cx)
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                }
+            }
         }
     }
     /// 全局主机区块（`此电脑` / `WSL`）：顶层无箭头，右侧包含「排序」与「打开项目」两个按钮。

@@ -238,6 +238,12 @@ pub fn navigation_items(fm: &FmState) -> Vec<SidebarNavItem> {
     let query = String::new();
     let filter = SidebarFilter::All;
     for host in [HostKind::ThisPc, HostKind::Wsl] {
+        if host == HostKind::Wsl
+            && fm.wsl_distros.is_empty()
+            && !fm.host_projects.iter().any(|p| p.host == HostKind::Wsl)
+        {
+            continue;
+        }
         let id = match host {
             HostKind::ThisPc => SidebarSectionId::ThisPc,
             HostKind::Wsl => SidebarSectionId::Wsl,
