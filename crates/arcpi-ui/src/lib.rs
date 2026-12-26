@@ -51,6 +51,7 @@ pub mod trace_util;
 pub mod trace_view;
 pub mod ui_store;
 pub mod usage_dashboard;
+mod usage_table;
 pub mod workspace_architecture;
 pub mod workspace_places;
 pub mod wsl_browser_ui;

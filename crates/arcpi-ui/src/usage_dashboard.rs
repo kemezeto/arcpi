@@ -2,6 +2,7 @@
 //! 每日堆叠趋势柱状图与 按模型/按项目/按 Agent 明细钻取）。
 
 use std::collections::BTreeMap;
+use std::hash::{Hash as _, Hasher as _};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arcpi_core::{estimate_record_cost_usd, timestamp_ms_to_day_key, UsageRecord, UsageScanResult};
@@ -19,8 +20,9 @@ use crate::theme::{
     FmPalette, FS_12, FS_14, FS_24, FW_STRONG, R_8, R_FULL, S_12, S_16, S_2, S_20, S_4, S_6, S_8,
 };
 use gpui_component::chart::BarChart;
+use gpui_component::table::{DataTable, TableState};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum UsageRange {
     Today,
     Days7,
@@ -71,7 +73,7 @@ impl UsageMetric {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum UsageAgentFilter {
     #[default]
     All,
@@ -103,7 +105,7 @@ impl UsageAgentFilter {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum UsageScope {
     #[default]
     LocalLogs,
@@ -121,7 +123,7 @@ impl UsageScope {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum UsageBreakdown {
     #[default]
     Model,
@@ -151,6 +153,32 @@ pub struct UsageDashboardState {
     pub breakdown: UsageBreakdown,
     pub scan_result: Option<UsageScanResult>,
     pub scanning: bool,
+    pub table_state:
+        Option<gpui::Entity<TableState<crate::usage_table::UsageBreakdownTableDelegate>>>,
+    pub table_sig: u64,
+}
+
+pub(crate) fn compute_usage_table_sig(
+    fm: &FmState,
+    state: &UsageDashboardState,
+    is_dark: bool,
+) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    state.range.hash(&mut hasher);
+    state.metric.hash(&mut hasher);
+    state.agent.hash(&mut hasher);
+    state.scope.hash(&mut hasher);
+    state.breakdown.hash(&mut hasher);
+    is_dark.hash(&mut hasher);
+    if let Some(scan) = &state.scan_result {
+        true.hash(&mut hasher);
+        scan.synced_at_ms.hash(&mut hasher);
+        scan.records.len().hash(&mut hasher);
+    } else {
+        false.hash(&mut hasher);
+    }
+    fm.chat_threads.len().hash(&mut hasher);
+    hasher.finish()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1214,80 +1242,95 @@ pub fn render_usage_dashboard(
                     ))
                 })
                 .when(!view.rows.is_empty(), |el| {
-                    el.child(
-                        div().w_full().flex().flex_col().gap(px(S_2)).children(
-                            view.rows
-                                .into_iter()
-                                .take(30)
-                                .enumerate()
-                                .map(|(idx, row)| {
-                                    let row_total = row.total_tokens();
-                                    let row_val = match state.metric {
-                                        UsageMetric::Tokens => row_total as f64,
-                                        UsageMetric::Requests => row.requests as f64,
-                                        UsageMetric::Cost => row.cost_usd.unwrap_or(0.0),
-                                    };
-                                    let ratio = compute_proportional_ratio(row_val, max_row_val);
-                                    let agent_color = palette.agent_color(&row.agent_hint);
-                                    let cache_denom = row
-                                        .input_tokens
-                                        .saturating_add(row.cache_read_tokens)
-                                        .saturating_add(row.cache_write_tokens);
-                                    let note_badge = (row.cache_read_tokens > 0 && cache_denom > 0)
-                                        .then(|| {
-                                            let pct = (row.cache_read_tokens as f64 * 100.0)
-                                                / cache_denom as f64;
-                                            (format!("缓 {pct:.0}%").into(), palette.success)
-                                        });
-                                    let (primary_value, aux_value) = match state.metric {
-                                        UsageMetric::Tokens => (
-                                            format_token_count(row_total),
-                                            format!(
-                                                "{} 次 · {}",
-                                                row.requests,
+                    if let Some(table_state) = &state.table_state {
+                        let table_h = ((breakdown_total as f32 * 36.0) + 46.0).clamp(160.0, 420.0);
+                        el.child(
+                            div()
+                                .id("usage-breakdown-table-wrap")
+                                .w_full()
+                                .h(px(table_h))
+                                .min_h_0()
+                                .overflow_hidden()
+                                .child(DataTable::new(table_state).stripe(true).bordered(true)),
+                        )
+                    } else {
+                        el.child(
+                            div().w_full().flex().flex_col().gap(px(S_2)).children(
+                                view.rows
+                                    .into_iter()
+                                    .take(30)
+                                    .enumerate()
+                                    .map(|(idx, row)| {
+                                        let row_total = row.total_tokens();
+                                        let row_val = match state.metric {
+                                            UsageMetric::Tokens => row_total as f64,
+                                            UsageMetric::Requests => row.requests as f64,
+                                            UsageMetric::Cost => row.cost_usd.unwrap_or(0.0),
+                                        };
+                                        let ratio =
+                                            compute_proportional_ratio(row_val, max_row_val);
+                                        let agent_color = palette.agent_color(&row.agent_hint);
+                                        let cache_denom = row
+                                            .input_tokens
+                                            .saturating_add(row.cache_read_tokens)
+                                            .saturating_add(row.cache_write_tokens);
+                                        let note_badge = (row.cache_read_tokens > 0
+                                            && cache_denom > 0)
+                                            .then(|| {
+                                                let pct = (row.cache_read_tokens as f64 * 100.0)
+                                                    / cache_denom as f64;
+                                                (format!("缓 {pct:.0}%").into(), palette.success)
+                                            });
+                                        let (primary_value, aux_value) = match state.metric {
+                                            UsageMetric::Tokens => (
+                                                format_token_count(row_total),
+                                                format!(
+                                                    "{} 次 · {}",
+                                                    row.requests,
+                                                    row.cost_usd
+                                                        .map(format_usd)
+                                                        .unwrap_or_else(|| "未计价".to_owned())
+                                                ),
+                                            ),
+                                            UsageMetric::Requests => (
+                                                format!("{} 次", row.requests),
+                                                format!(
+                                                    "{} · {}",
+                                                    format_token_count(row_total),
+                                                    row.cost_usd
+                                                        .map(format_usd)
+                                                        .unwrap_or_else(|| "未计价".to_owned())
+                                                ),
+                                            ),
+                                            UsageMetric::Cost => (
                                                 row.cost_usd
                                                     .map(format_usd)
-                                                    .unwrap_or_else(|| "未计价".to_owned())
+                                                    .unwrap_or_else(|| "未计价".to_owned()),
+                                                format!(
+                                                    "{} · {} 次",
+                                                    format_token_count(row_total),
+                                                    row.requests
+                                                ),
                                             ),
-                                        ),
-                                        UsageMetric::Requests => (
-                                            format!("{} 次", row.requests),
-                                            format!(
-                                                "{} · {}",
-                                                format_token_count(row_total),
-                                                row.cost_usd
-                                                    .map(format_usd)
-                                                    .unwrap_or_else(|| "未计价".to_owned())
-                                            ),
-                                        ),
-                                        UsageMetric::Cost => (
-                                            row.cost_usd
-                                                .map(format_usd)
-                                                .unwrap_or_else(|| "未计价".to_owned()),
-                                            format!(
-                                                "{} · {} 次",
-                                                format_token_count(row_total),
-                                                row.requests
-                                            ),
-                                        ),
-                                    };
-                                    breakdown_rank_row(
-                                        BreakdownRankRowProps {
-                                            rank: idx + 1,
-                                            title: row.label.into(),
-                                            subtitle: row.sublabel.into(),
-                                            dot_color: agent_color,
-                                            note_badge,
-                                            primary_value: primary_value.into(),
-                                            aux_value: aux_value.into(),
-                                            ratio,
-                                            bar_color: agent_color,
-                                        },
-                                        palette,
-                                    )
-                                }),
-                        ),
-                    )
+                                        };
+                                        breakdown_rank_row(
+                                            BreakdownRankRowProps {
+                                                rank: idx + 1,
+                                                title: row.label.into(),
+                                                subtitle: row.sublabel.into(),
+                                                dot_color: agent_color,
+                                                note_badge,
+                                                primary_value: primary_value.into(),
+                                                aux_value: aux_value.into(),
+                                                ratio,
+                                                bar_color: agent_color,
+                                            },
+                                            palette,
+                                        )
+                                    }),
+                            ),
+                        )
+                    }
                 }),
         )
         .when(view.used_fallback, |el| {

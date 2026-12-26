@@ -54,6 +54,7 @@ impl Render for ArcPiShell {
             gpui_component::Theme::change(desired_kit_mode, Some(window), cx);
         }
         self.sync_quick_preview_editor(window, cx);
+        self.sync_usage_breakdown_table(&palette, window, cx);
         let sidebar_glide = self.sidebar_glide.tick(window);
         self.right_panel_glide_frame
             .set(self.right_panel_glide.tick(window));
