@@ -6,9 +6,11 @@
 use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, FontWeight, SharedString};
 use gpui_component::text::TextView;
 
-use crate::components::animated_typing_cursor;
+use crate::components::{animated_typing_cursor, icon};
 use crate::fm_state::ToastNotice;
+use crate::icons::LucideIcon;
 use crate::markdown_view::{footer_tag_color, latex_to_unicode, parse_footer_line, MarkdownPrefs};
+use crate::right_panel::with_tooltip;
 use crate::shell::ArcPiShell;
 use crate::theme::{FmPalette, UiFont as _, FS_12, FS_14, R_4, S_12, S_16, S_4, S_6, S_8};
 
@@ -213,6 +215,8 @@ pub fn render_rich_assistant_markdown(
     let body_fg = palette.text().alpha(0.88);
     let dark = palette.is_dark;
     let total = segments.len();
+    let weak_shell = cx.entity().downgrade();
+    let copied_id = prefs.copied_id.clone();
 
     let mut container = div().w_full().min_w_0().flex().flex_col().gap(px(S_8));
 
@@ -224,6 +228,8 @@ pub fn render_rich_assistant_markdown(
                 let tv_id = SharedString::from(format!("{id_prefix}-tv-{idx}"));
                 let action_palette = *palette;
                 let action_prefix = id_prefix.clone();
+                let action_shell = weak_shell.clone();
+                let action_copied = copied_id.clone();
                 container = container.child(
                     TextView::markdown(tv_id, md)
                         .selectable(true)
@@ -237,11 +243,26 @@ pub fn render_rich_assistant_markdown(
                                 .lang()
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or_else(|| SharedString::from("code"));
-                            let key = SharedString::from(format!(
-                                "{action_prefix}-cb-{idx}-{}-{}",
-                                lang,
-                                code.len()
-                            ));
+                            let copy_key =
+                                format!("{action_prefix}-cb-{idx}-{}-{}", lang, code.len());
+                            let is_copied = action_copied.as_deref() == Some(copy_key.as_str());
+                            let key = SharedString::from(copy_key.clone());
+                            let shell = action_shell.clone();
+                            let tip = if is_copied {
+                                "已复制"
+                            } else {
+                                "复制代码"
+                            };
+                            let glyph = if is_copied {
+                                LucideIcon::SquareCheck
+                            } else {
+                                LucideIcon::Copy
+                            };
+                            let icon_fg = if is_copied {
+                                action_palette.success
+                            } else {
+                                action_palette.text_muted()
+                            };
                             div()
                                 .flex()
                                 .items_center()
@@ -253,29 +274,37 @@ pub fn render_rich_assistant_markdown(
                                         .text_color(action_palette.text_subtle())
                                         .child(lang),
                                 )
-                                .child(
+                                .child(with_tooltip(
                                     div()
                                         .id(key)
-                                        .px(px(S_6))
-                                        .py(px(2.0))
+                                        .size(px(24.0))
                                         .rounded(px(R_4))
-                                        .bg(action_palette.card().alpha(0.85))
-                                        .border_1()
-                                        .border_color(action_palette.line())
-                                        .text_size(px(FS_12))
-                                        .text_color(action_palette.text_muted())
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
                                         .cursor_pointer()
-                                        .hover(move |s| {
-                                            s.bg(action_palette.wash_strong())
-                                                .text_color(action_palette.text())
-                                        })
+                                        .hover(move |s| s.bg(action_palette.wash_strong()))
                                         .on_click(move |_, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 code.to_string(),
                                             ));
+                                            let key_for_state = copy_key.clone();
+                                            let _ = shell.update(cx, |this, cx| {
+                                                this.fm.settings.copied_feedback = Some((
+                                                    key_for_state,
+                                                    std::time::Instant::now(),
+                                                ));
+                                                this.fm.toast = Some(ToastNotice {
+                                                    message: "已复制代码".to_owned(),
+                                                    can_undo: false,
+                                                });
+                                                cx.notify();
+                                            });
                                         })
-                                        .child("复制"),
-                                )
+                                        .child(icon(glyph, 13.0, icon_fg)),
+                                    tip,
+                                    &action_palette,
+                                ))
                         }),
                 );
             }
@@ -313,21 +342,17 @@ pub fn render_rich_assistant_markdown(
                                 .py(px(2.0))
                                 .child(crate::math_view::render_math_block(&tex, palette)),
                         )
-                        .child(
+                        .child(with_tooltip(
                             div()
                                 .id(copy_id)
                                 .flex_none()
-                                .px(px(S_6))
-                                .py(px(2.0))
+                                .size(px(24.0))
                                 .rounded(px(R_4))
-                                .text_size(px(FS_12))
-                                .text_color(if is_copied {
-                                    palette.success
-                                } else {
-                                    palette.text_muted()
-                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .cursor_pointer()
-                                .hover(|s| s.bg(palette.wash_strong()).text_color(palette.text()))
+                                .hover(|s| s.bg(palette.wash_strong()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         copy_text.clone(),
@@ -340,8 +365,26 @@ pub fn render_rich_assistant_markdown(
                                     });
                                     cx.notify();
                                 }))
-                                .child(if is_copied { "✓ 已复制" } else { "复制" }),
-                        ),
+                                .child(icon(
+                                    if is_copied {
+                                        LucideIcon::SquareCheck
+                                    } else {
+                                        LucideIcon::Copy
+                                    },
+                                    13.0,
+                                    if is_copied {
+                                        palette.success
+                                    } else {
+                                        palette.text_muted()
+                                    },
+                                )),
+                            if is_copied {
+                                "已复制"
+                            } else {
+                                "复制 LaTeX 源码"
+                            },
+                            palette,
+                        )),
                 );
             }
             RichMdSegment::FooterNotes(rows) => {

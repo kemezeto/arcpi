@@ -160,7 +160,7 @@ pub(crate) fn render_active_chat_tray(
                 )
                 .child(project_pill)
                 .when_some(props.git_branch, |el, branch| {
-                    el.child(
+                    el.child(crate::right_panel::with_tooltip(
                         div()
                             .id("ac-git-btn")
                             .flex_none()
@@ -199,7 +199,9 @@ pub(crate) fn render_active_chat_tray(
                                         .child(format!("↑{}", props.git_ahead)),
                                 )
                             }),
-                    )
+                        "Git 分支与快捷操作",
+                        palette,
+                    ))
                 }),
         )
         .child(
@@ -209,7 +211,7 @@ pub(crate) fn render_active_chat_tray(
                 .gap(px(S_4))
                 .flex_none()
                 .when(props.show_speed_btn, |el| {
-                    el.child(
+                    el.child(crate::right_panel::with_tooltip(
                         div()
                             .id("ac-speed-btn")
                             .h(px(24.0))
@@ -243,10 +245,12 @@ pub(crate) fn render_active_chat_tray(
                                     .ui_font()
                                     .child(format!("{} tok/s", props.tok_per_sec)),
                             ),
-                    )
+                        "生成速度统计",
+                        palette,
+                    ))
                 })
                 .when(props.show_context_btn, |el| {
-                    el.child(
+                    el.child(crate::right_panel::with_tooltip(
                         div()
                             .id("ac-context-btn")
                             .h(px(24.0))
@@ -278,7 +282,9 @@ pub(crate) fn render_active_chat_tray(
                                 ring_fill,
                             ))
                             .child(div().ui_font().child(format!("{}%", props.context_pct))),
-                    )
+                        "上下文用量详情",
+                        palette,
+                    ))
                 })
                 .child(
                     div()

@@ -64,7 +64,7 @@ pub fn render_chat_corner_actions(
         .flex_none()
         .items_center()
         .gap(px(S_4))
-        .child(
+        .child(with_tooltip(
             icon_button(
                 format!("{id_prefix}-top-terminal"),
                 LucideIcon::Terminal,
@@ -79,8 +79,10 @@ pub fn render_chat_corner_actions(
                     && this.fm.right_panel.active_mode() == RightPanelMode::Terminal;
                 cx.notify();
             })),
-        )
-        .child(
+            "切换终端面板",
+            palette,
+        ))
+        .child(with_tooltip(
             icon_button(
                 format!("{id_prefix}-top-folder"),
                 LucideIcon::Folder,
@@ -93,9 +95,11 @@ pub fn render_chat_corner_actions(
                 this.fm.toggle_right_panel_mode(RightPanelMode::Files);
                 cx.notify();
             })),
-        )
+            "切换文件面板",
+            palette,
+        ))
         .when(!fm.right_panel.open, |el| {
-            el.child(
+            el.child(with_tooltip(
                 icon_button(
                     format!("{id_prefix}-top-panel"),
                     LucideIcon::PanelRight,
@@ -107,7 +111,9 @@ pub fn render_chat_corner_actions(
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.open_right_panel_preserving_tab(cx);
                 })),
-            )
+                "展开右侧工作栏",
+                palette,
+            ))
         })
 }
 

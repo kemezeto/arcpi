@@ -19,7 +19,7 @@ use crate::input::render_field_text_content;
 use crate::markdown_view::render_assistant_plain;
 use crate::motion::{fade_in, MENU};
 use crate::outline_rail::{render_outline_rail, OutlineItem, OutlineRailProps};
-use crate::right_panel::render_chat_corner_actions;
+use crate::right_panel::{render_chat_corner_actions, with_tooltip};
 use crate::shell::ArcPiShell;
 use crate::theme::{
     FmPalette, UiFont as _, FS_12, FS_13, FS_14, FS_15, R_8, R_FULL, R_PAPER, S_12, S_16, S_20,
@@ -174,20 +174,25 @@ pub fn render_active_chat_page(
             } else {
                 LucideIcon::Copy
             };
-            icon_button(
-                cid.clone(),
-                glyph,
-                IconButtonSize::Compact,
-                false,
-                true,
+            with_tooltip(
+                icon_button(
+                    cid.clone(),
+                    glyph,
+                    IconButtonSize::Compact,
+                    false,
+                    true,
+                    &palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                    this.fm.settings.copied_feedback =
+                        Some((cid.clone(), std::time::Instant::now()));
+                    copy_toast(this, toast_msg);
+                    cx.notify();
+                })),
+                if ok { "已复制" } else { "复制内容" },
                 &palette,
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                this.fm.settings.copied_feedback = Some((cid.clone(), std::time::Instant::now()));
-                copy_toast(this, toast_msg);
-                cx.notify();
-            }))
         };
 
     let find_active = pane_focused && anim.find.open;
@@ -334,7 +339,7 @@ pub fn render_active_chat_page(
                                         .text_size(px(FS_13))
                                         .text_color(palette.text_subtle())
                                         .child(div().ui_font().child(meta_label))
-                                        .child(
+                                        .child(with_tooltip(
                                             icon_button(
                                                 format!("usr-edit-{mi}"),
                                                 LucideIcon::Undo2,
@@ -354,7 +359,9 @@ pub fn render_active_chat_page(
                                                     cx.notify();
                                                 })
                                             }),
-                                        )
+                                            "重新编辑并发送",
+                                            &palette,
+                                        ))
                                         .child(copy_btn(
                                             format!("usr-copy-{mi}"),
                                             forward_text_base.clone(),
@@ -378,7 +385,7 @@ pub fn render_active_chat_page(
                                 .find(|(gid, _)| *gid == group.id)
                                 .map(|(_, a)| a)
                                 .unwrap_or(&fallback_trace);
-                            render_trace_group(tab_key.clone(), group, t_anim, &palette, cx)
+                            render_trace_group(tab_key.clone(), group, t_anim, md_prefs.copied_id.as_deref(), &palette, cx)
                                 .into_any_element()
                         }
                         // 统一回答块：执行过程 → 输出正文 → 文件改动 → 悬浮操作/元信息条
@@ -404,7 +411,7 @@ pub fn render_active_chat_page(
                                     .find(|(gid, _)| *gid == group.id)
                                     .map(|(_, a)| a)
                                     .unwrap_or(&fallback_trace);
-                                render_trace_group(tab_key.clone(), group, t_anim, &palette, cx)
+                                render_trace_group(tab_key.clone(), group, t_anim, md_prefs.copied_id.as_deref(), &palette, cx)
                             });
                             let is_last_turn = disp_idx == last_msg_idx;
                             let show_reply_dot = pane_focused
@@ -519,46 +526,55 @@ pub fn render_active_chat_page(
                                         ))
                                         .child({
                                             let quote_text = reply_text.clone();
-                                            icon_button(
-                                                format!("asst-quote-{asst_mi}"),
-                                                LucideIcon::MessageSquare,
-                                                IconButtonSize::Compact,
-                                                false,
-                                                true,
+                                            with_tooltip(
+                                                icon_button(
+                                                    format!("asst-quote-{asst_mi}"),
+                                                    LucideIcon::MessageSquare,
+                                                    IconButtonSize::Compact,
+                                                    false,
+                                                    true,
+                                                    &palette,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let current =
+                                                        this.fm.chat_reply_input.value.clone();
+                                                    let next =
+                                                        crate::chat_export::append_selection_quote(
+                                                            &current,
+                                                            &quote_text,
+                                                        );
+                                                    this.fm.chat_reply_input.set_value(next);
+                                                    this.fm.chat_reply_focused = true;
+                                                    this.fm.new_chat.focused = false;
+                                                    copy_toast(this, "已引用回复到输入框");
+                                                    cx.notify();
+                                                })),
+                                                "引用回复到输入框",
                                                 &palette,
                                             )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let current =
-                                                    this.fm.chat_reply_input.value.clone();
-                                                let next = crate::chat_export::append_selection_quote(
-                                                    &current,
-                                                    &quote_text,
-                                                );
-                                                this.fm.chat_reply_input.set_value(next);
-                                                this.fm.chat_reply_focused = true;
-                                                this.fm.new_chat.focused = false;
-                                                copy_toast(this, "已引用回复到输入框");
-                                                cx.notify();
-                                            }))
                                         })
                                         .child({
                                             let fork_tab = tab_key.clone();
-                                            icon_button(
-                                                format!("asst-fork-{asst_mi}"),
-                                                LucideIcon::WorkflowGraph,
-                                                IconButtonSize::Compact,
-                                                false,
-                                                true,
+                                            with_tooltip(
+                                                icon_button(
+                                                    format!("asst-fork-{asst_mi}"),
+                                                    LucideIcon::WorkflowGraph,
+                                                    IconButtonSize::Compact,
+                                                    false,
+                                                    true,
+                                                    &palette,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if this.fork_chat_at_message_persisted(
+                                                        &fork_tab, asst_mi, cx,
+                                                    ) {
+                                                        this.nav_open_spring.snap_to(0.0);
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                                "从此消息分叉新会话",
                                                 &palette,
                                             )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if this.fork_chat_at_message_persisted(
-                                                    &fork_tab, asst_mi, cx,
-                                                ) {
-                                                    this.nav_open_spring.snap_to(0.0);
-                                                }
-                                                cx.notify();
-                                            }))
                                         })
                                         .child(div().ui_font().child(meta)),
                                 )
@@ -1242,7 +1258,7 @@ pub fn render_active_chat_page(
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(S_4))
-                                                .child(
+                                                .child(with_tooltip(
                                                     icon_button(
                                                         "ac-attach-btn",
                                                         LucideIcon::Plus,
@@ -1274,7 +1290,9 @@ pub fn render_active_chat_page(
                                                             cx.notify();
                                                         },
                                                     )),
-                                                )
+                                                    "添加附件或上下文",
+                                                    &palette,
+                                                ))
                                                 .child({
                                                     let is_full_access =
                                                         active_approval_label == "完全访问";
@@ -1362,7 +1380,7 @@ pub fn render_active_chat_page(
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(S_8))
-                                                .child(
+                                                .child(with_tooltip(
                                                     div()
                                                         .id("ac-model-btn")
                                                         .h(px(28.0))
@@ -1422,9 +1440,11 @@ pub fn render_active_chat_page(
                                                             12.0,
                                                             palette.text_subtle(),
                                                         )),
-                                                )
+                                                    "切换模型与 Agent",
+                                                    &palette,
+                                                ))
                                                 .when(is_streaming && has_text, |el| {
-                                                    el.child(
+                                                    el.child(with_tooltip(
                                                         div()
                                                             .id("ac-enqueue-btn")
                                                             .h(px(28.0))
@@ -1445,12 +1465,15 @@ pub fn render_active_chat_page(
                                                                 },
                                                             ))
                                                             .child("排队"),
-                                                    )
+                                                        "加入发送队列，当前回复结束后自动发送",
+                                                        &palette,
+                                                    ))
                                                 })
                                                 .child({
-                                                        let send_ready =
-                                                            send_lit || !fm.composer_attachments.is_empty();
-                                                        let stop_tab = tab_key.clone();
+                                                    let send_ready = send_lit
+                                                        || !fm.composer_attachments.is_empty();
+                                                    let stop_tab = tab_key.clone();
+                                                    with_tooltip(
                                                         div()
                                                             .id("ac-send-btn")
                                                             .size(px(30.0))
@@ -1465,41 +1488,51 @@ pub fn render_active_chat_page(
                                                             .flex()
                                                             .items_center()
                                                             .justify_center()
-                                                            .when(is_streaming || send_ready, |el| {
-                                                                el.cursor_pointer()
-                                                                    .hover(|s| s.opacity(0.86))
-                                                            })
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                if is_streaming {
-                                                                    this.interrupt_active_chat(
-                                                                        &stop_tab, cx,
-                                                                    );
-                                                                } else {
-                                                                    this.submit_active_chat_reply(
-                                                                        cx,
-                                                                    );
-                                                                }
-                                                            },
-                                                        ))
-                                                        .child(if is_streaming {
-                                                            div()
-                                                                .size(px(10.0))
-                                                                .rounded(px(2.5))
-                                                                .bg(palette.surface())
-                                                                .into_any_element()
-                                                        } else {
-                                                            icon(
-                                                                LucideIcon::ArrowUp,
-                                                                15.0,
-                                                                if send_lit {
-                                                                    palette.on_accent
-                                                                } else {
-                                                                    palette.text_disabled()
+                                                            .when(
+                                                                is_streaming || send_ready,
+                                                                |el| {
+                                                                    el.cursor_pointer()
+                                                                        .hover(|s| s.opacity(0.86))
                                                                 },
                                                             )
-                                                            .into_any_element()
-                                                        })
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    if is_streaming {
+                                                                        this.interrupt_active_chat(
+                                                                            &stop_tab, cx,
+                                                                        );
+                                                                    } else {
+                                                                        this.submit_active_chat_reply(
+                                                                            cx,
+                                                                        );
+                                                                    }
+                                                                },
+                                                            ))
+                                                            .child(if is_streaming {
+                                                                div()
+                                                                    .size(px(10.0))
+                                                                    .rounded(px(2.5))
+                                                                    .bg(palette.surface())
+                                                                    .into_any_element()
+                                                            } else {
+                                                                icon(
+                                                                    LucideIcon::ArrowUp,
+                                                                    15.0,
+                                                                    if send_lit {
+                                                                        palette.on_accent
+                                                                    } else {
+                                                                        palette.text_disabled()
+                                                                    },
+                                                                )
+                                                                .into_any_element()
+                                                            }),
+                                                        if is_streaming {
+                                                            "停止生成"
+                                                        } else {
+                                                            "发送消息 (Enter)"
+                                                        },
+                                                        &palette,
+                                                    )
                                                 }),
                                         ),
                                 ),
@@ -1547,7 +1580,7 @@ pub fn render_active_chat_page(
                                 )
                             ),
                             |el| {
-                                el.child(
+                                el.child(with_tooltip(
                                     div()
                                         .id("chat-scroll-bottom")
                                         .absolute()
@@ -1585,7 +1618,9 @@ pub fn render_active_chat_page(
                                             14.0,
                                             palette.text_muted(),
                                         )),
-                                )
+                                    "滚动到最新消息",
+                                    &palette,
+                                ))
                             },
                         ),
                 )

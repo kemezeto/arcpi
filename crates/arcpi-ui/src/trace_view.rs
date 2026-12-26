@@ -258,6 +258,38 @@ fn copy_toast(this: &mut ArcPiShell, msg: &'static str) {
     });
 }
 
+fn trace_copy_button(
+    id: String,
+    copy_text: String,
+    tip: &'static str,
+    toast_msg: &'static str,
+    copied_id: Option<&str>,
+    palette: &FmPalette,
+    cx: &mut Context<ArcPiShell>,
+) -> impl IntoElement {
+    let is_copied = copied_id == Some(id.as_str());
+    let glyph = if is_copied {
+        LucideIcon::SquareCheck
+    } else {
+        LucideIcon::Copy
+    };
+    let hover_tip = if is_copied { "已复制" } else { tip };
+    let key_for_state = id.clone();
+    crate::right_panel::with_tooltip(
+        icon_button(id, glyph, IconButtonSize::Compact, false, true, palette).on_click(
+            cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                this.fm.settings.copied_feedback =
+                    Some((key_for_state.clone(), std::time::Instant::now()));
+                copy_toast(this, toast_msg);
+                cx.notify();
+            }),
+        ),
+        hover_tip,
+        palette,
+    )
+}
+
 fn render_stat_pill(kind: TraceKind, count: usize, palette: &FmPalette) -> impl IntoElement {
     let st = kind_style(kind, palette);
     div()
@@ -293,11 +325,10 @@ fn render_trace_step(
     group_id: u64,
     step: TraceStep,
     step_t: f32,
-    pos: (bool, bool),
+    (is_first, is_last, copied_id): (bool, bool, Option<&str>),
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
-    let (is_first, is_last) = pos;
     let sid = step.id;
     let clamped_t = step_t.clamp(0.0, 1.0);
     let expanded = clamped_t > 0.005;
@@ -620,32 +651,21 @@ fn render_trace_step(
                                 .text_color(palette.text_subtle())
                                 .child("文件内容预览"),
                         )
-                        .child(
-                            icon_button(
-                                format!("copy-read-{group_id}-{sid}"),
-                                LucideIcon::ClipboardPaste,
-                                IconButtonSize::Compact,
-                                false,
-                                true,
-                                palette,
-                            )
-                            .on_click({
-                                let copy_text = step.output_text.clone().unwrap_or_else(|| {
-                                    step.lines
-                                        .iter()
-                                        .map(|(_, line, _)| line.as_str())
-                                        .collect::<Vec<_>>()
-                                        .join("\n")
-                                });
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copy_text.clone(),
-                                    ));
-                                    copy_toast(this, "已复制文件内容");
-                                    cx.notify();
-                                })
+                        .child(trace_copy_button(
+                            format!("copy-read-{group_id}-{sid}"),
+                            step.output_text.clone().unwrap_or_else(|| {
+                                step.lines
+                                    .iter()
+                                    .map(|(_, line, _)| line.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
                             }),
-                        ),
+                            "复制文件内容",
+                            "已复制文件内容",
+                            copied_id,
+                            palette,
+                            cx,
+                        )),
                 )
                 .child(
                     div()
@@ -730,29 +750,17 @@ fn render_trace_step(
                                     ),
                                 ),
                         )
-                        .child(
-                            icon_button(
-                                format!("copy-cmd-{group_id}-{sid}"),
-                                LucideIcon::ClipboardPaste,
-                                IconButtonSize::Compact,
-                                false,
-                                true,
-                                palette,
-                            )
-                            .on_click({
-                                let copy_text = step
-                                    .command_text
-                                    .clone()
-                                    .unwrap_or_else(|| step.detail.clone());
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copy_text.clone(),
-                                    ));
-                                    copy_toast(this, "已复制命令");
-                                    cx.notify();
-                                })
-                            }),
-                        ),
+                        .child(trace_copy_button(
+                            format!("copy-cmd-{group_id}-{sid}"),
+                            step.command_text
+                                .clone()
+                                .unwrap_or_else(|| step.detail.clone()),
+                            "复制命令",
+                            "已复制命令",
+                            copied_id,
+                            palette,
+                            cx,
+                        )),
                 )
                 .child(
                     div()
@@ -770,38 +778,29 @@ fn render_trace_step(
                                         .text_color(palette.text_subtle())
                                         .child("标准输出"),
                                 )
-                                .child(
-                                    icon_button(
-                                        format!("copy-out-{group_id}-{sid}"),
-                                        LucideIcon::ClipboardPaste,
-                                        IconButtonSize::Compact,
-                                        false,
-                                        true,
-                                        palette,
-                                    )
-                                    .on_click({
-                                        let copy_text =
-                                            step.output_text.clone().unwrap_or_else(|| {
-                                                step.lines
-                                                    .iter()
-                                                    .map(|(_, line, _)| line.as_str())
-                                                    .collect::<Vec<_>>()
-                                                    .join("\n")
-                                            });
-                                        let msg = if step.output_truncated {
-                                            "已复制完整输出"
-                                        } else {
-                                            "已复制输出"
-                                        };
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                copy_text.clone(),
-                                            ));
-                                            copy_toast(this, msg);
-                                            cx.notify();
-                                        })
+                                .child(trace_copy_button(
+                                    format!("copy-out-{group_id}-{sid}"),
+                                    step.output_text.clone().unwrap_or_else(|| {
+                                        step.lines
+                                            .iter()
+                                            .map(|(_, line, _)| line.as_str())
+                                            .collect::<Vec<_>>()
+                                            .join("\n")
                                     }),
-                                ),
+                                    if step.output_truncated {
+                                        "复制完整输出"
+                                    } else {
+                                        "复制输出"
+                                    },
+                                    if step.output_truncated {
+                                        "已复制完整输出"
+                                    } else {
+                                        "已复制输出"
+                                    },
+                                    copied_id,
+                                    palette,
+                                    cx,
+                                )),
                         )
                         .child(
                             div()
@@ -927,25 +926,19 @@ fn render_trace_step(
                                     .text_color(palette.text_subtle())
                                     .child("执行结果"),
                             )
-                            .child(
-                                icon_button(
-                                    format!("copy-tool-{group_id}-{sid}"),
-                                    LucideIcon::ClipboardPaste,
-                                    IconButtonSize::Compact,
-                                    false,
-                                    true,
-                                    palette,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            copy_text.clone(),
-                                        ));
-                                        copy_toast(this, copy_msg);
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
+                            .child(trace_copy_button(
+                                format!("copy-tool-{group_id}-{sid}"),
+                                copy_text,
+                                if step.output_truncated {
+                                    "复制完整结果"
+                                } else {
+                                    "复制执行结果"
+                                },
+                                copy_msg,
+                                copied_id,
+                                palette,
+                                cx,
+                            )),
                     )
                     .child(
                         div()
@@ -1060,6 +1053,7 @@ pub fn render_trace_group(
     thread_key: String,
     group: TraceGroup,
     anim: &TraceAnimState,
+    copied_id: Option<&str>,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> impl IntoElement {
@@ -1129,7 +1123,7 @@ pub fn render_trace_group(
                             gid,
                             step,
                             st,
-                            (si == 0, si + 1 == step_count),
+                            (si == 0, si + 1 == step_count, copied_id),
                             palette,
                             cx,
                         )
