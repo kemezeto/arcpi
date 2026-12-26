@@ -649,3 +649,144 @@ fn connection_limit_rejects_extra_clients() {
     let ping = first.request("host.ping", Value::Null).expect("first ping");
     assert!(ping.ok);
 }
+
+fn ws_client_send_masked(stream: &mut TcpStream, payload: &[u8]) {
+    use std::io::Write as _;
+    let mask = [0x37u8, 0xFA, 0x21, 0x3D];
+    let mut frame = Vec::with_capacity(14 + payload.len());
+    frame.push(0x82);
+    if payload.len() <= 125 {
+        frame.push(0x80 | payload.len() as u8);
+    } else {
+        frame.push(0x80 | 126);
+        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    }
+    frame.extend_from_slice(&mask);
+    for (i, b) in payload.iter().enumerate() {
+        frame.push(b ^ mask[i & 3]);
+    }
+    stream.write_all(&frame).expect("ws write");
+    stream.flush().expect("ws flush");
+}
+
+fn ws_client_read(stream: &mut TcpStream) -> Vec<u8> {
+    match arcpi_remote::ws::read_transport_frame(stream, arcpi_remote::ws::TransportMode::WebSocket)
+        .expect("ws read")
+    {
+        arcpi_remote::ws::TransportRead::Data(bytes) => bytes,
+        other => panic!("expected ws data frame, got {other:?}"),
+    }
+}
+
+fn ws_connect_and_handshake(
+    addr: SocketAddr,
+    mut handshake: HandshakeState,
+) -> (TcpStream, Channel, [u8; 32]) {
+    use std::io::Write as _;
+    let mut stream = TcpStream::connect(addr).expect("ws tcp connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .expect("write timeout");
+    let req = format!(
+        "GET /ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).expect("send ws upgrade");
+    stream.flush().expect("flush ws upgrade");
+    let mut resp = Vec::new();
+    let mut b = [0u8; 1];
+    loop {
+        use std::io::Read as _;
+        let n = stream.read(&mut b).expect("read ws upgrade resp");
+        assert!(n > 0, "unexpected eof on ws upgrade");
+        resp.push(b[0]);
+        if resp.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    let resp_str = String::from_utf8(resp).expect("utf8 resp");
+    assert!(resp_str.starts_with("HTTP/1.1 101"), "{resp_str}");
+    assert!(
+        resp_str.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
+        "{resp_str}"
+    );
+    let msg1 = handshake_write(&mut handshake, &[]).expect("ws msg1");
+    ws_client_send_masked(&mut stream, &msg1);
+    let msg2 = ws_client_read(&mut stream);
+    handshake_read(&mut handshake, &msg2).expect("ws msg2");
+    let hash = handshake_hash(&handshake).expect("ws hash");
+    let channel = Channel::from_handshake(handshake).expect("ws channel");
+    (stream, channel, hash)
+}
+
+#[test]
+fn http_serves_embedded_web_client_and_ws_pairs_then_reconnects() {
+    use std::io::{Read as _, Write as _};
+    let server = start_test_server(
+        DeviceRegistry::new(),
+        Arc::new(AcceptAllPairing),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let addr = server.local_addr();
+
+    // 1. GET / 返回 200 HTML 内嵌移动工作台
+    let mut http = TcpStream::connect(addr).expect("http connect");
+    http.set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    http.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .expect("http req");
+    let mut body = String::new();
+    http.read_to_string(&mut body).expect("http resp");
+    assert!(body.starts_with("HTTP/1.1 200 OK"), "{body}");
+    assert!(body.contains("ArcPi Remote"));
+    assert!(body.contains("Noise_IKpsk1_25519_AESGCM_SHA256"));
+
+    // 2. /ws 配对（Noise_IKpsk1）→ Hello/Welcome → host.ping
+    let payload = pairing_payload(&server, now_ms());
+    let host_pub = payload.host_public_key_bytes().expect("host pub");
+    let secret = payload.secret_bytes().expect("secret");
+    let dev_keys = ChannelKeyPair::generate().expect("dev keys");
+    let init_pair = build_pairing_initiator(&dev_keys, &host_pub, &secret).expect("pair init");
+    let (mut ws_pair, mut pair_ch, _) = ws_connect_and_handshake(addr, init_pair);
+    let hello_ct = pair_ch
+        .encrypt(&serde_json::to_vec(&ClientFrame::Hello(hello("Web Browser"))).expect("ser"))
+        .expect("enc");
+    ws_client_send_masked(&mut ws_pair, &hello_ct);
+    let welcome: ServerFrame =
+        serde_json::from_slice(&pair_ch.decrypt(&ws_client_read(&mut ws_pair)).expect("dec"))
+            .expect("de welcome");
+    assert!(matches!(welcome, ServerFrame::Welcome(_)));
+    let ping_ct = pair_ch
+        .encrypt(
+            &serde_json::to_vec(&ClientFrame::Request(RpcRequest {
+                id: 7,
+                method: "host.ping".to_owned(),
+                params: Value::Null,
+            }))
+            .expect("ser ping"),
+        )
+        .expect("enc ping");
+    ws_client_send_masked(&mut ws_pair, &ping_ct);
+    let pong: ServerFrame =
+        serde_json::from_slice(&pair_ch.decrypt(&ws_client_read(&mut ws_pair)).expect("dec"))
+            .expect("de pong");
+    assert!(matches!(pong, ServerFrame::Response(r) if r.id == 7 && r.ok));
+    drop(ws_pair);
+
+    // 3. 断开后用已配对密钥经 /ws（Noise_IK）重连
+    let init_paired = build_paired_initiator(&dev_keys, &host_pub).expect("paired init");
+    let (mut ws_paired, mut paired_ch, _) = ws_connect_and_handshake(addr, init_paired);
+    let hello_ct = paired_ch
+        .encrypt(&serde_json::to_vec(&ClientFrame::Hello(hello("Web Browser"))).expect("ser"))
+        .expect("enc");
+    ws_client_send_masked(&mut ws_paired, &hello_ct);
+    let welcome: ServerFrame = serde_json::from_slice(
+        &paired_ch
+            .decrypt(&ws_client_read(&mut ws_paired))
+            .expect("dec"),
+    )
+    .expect("de welcome");
+    assert!(matches!(welcome, ServerFrame::Welcome(_)));
+}

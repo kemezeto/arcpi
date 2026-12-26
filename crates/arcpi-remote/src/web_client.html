@@ -1,0 +1,1406 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>ArcPi Remote</title>
+<style>
+:root{
+  --bg:#101012;--surface:#18191b;--overlay:#222326;--card:rgba(255,255,255,.045);
+  --line:rgba(255,255,255,.10);--line-strong:rgba(255,255,255,.18);
+  --text:#f4f4f5;--muted:#a1a1aa;--subtle:#71717a;
+  --accent:#fb923c;--accent-bg:rgba(251,146,60,.14);--accent-line:rgba(251,146,60,.4);
+  --ok:#34d399;--ok-bg:rgba(52,211,153,.14);
+  --warn:#fbbf24;--warn-bg:rgba(251,191,36,.14);
+  --err:#f87171;--err-bg:rgba(248,113,113,.14);
+  --r8:8px;--r12:12px;--r16:16px;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.5;overflow:hidden}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--card);border-radius:var(--r8);padding:7px 12px;transition:background .15s,border-color .15s}
+button:hover{background:rgba(255,255,255,.09);border-color:var(--line-strong)}
+button:disabled{opacity:.45;cursor:not-allowed}
+.btn-primary{background:var(--accent);color:#111;border-color:transparent;font-weight:600}
+.btn-primary:hover{background:#fdba74}
+.btn-danger{color:var(--err);border-color:rgba(248,113,113,.35);background:var(--err-bg)}
+.btn-ok{color:var(--ok);border-color:rgba(52,211,153,.35);background:var(--ok-bg)}
+.hidden{display:none!important}
+.app{display:flex;flex-direction:column;height:100dvh;width:100%}
+/* Pairing view */
+.pair-wrap{display:flex;align-items:center;justify-content:center;height:100dvh;padding:20px}
+.pair-card{width:100%;max-width:420px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r16);padding:24px;display:flex;flex-direction:column;gap:14px;box-shadow:0 20px 60px rgba(0,0,0,.45)}
+.brand{display:flex;align-items:center;gap:10px}
+.brand-dot{width:34px;height:34px;border-radius:10px;background:var(--accent-bg);border:1px solid var(--accent-line);display:flex;align-items:center;justify-content:center;color:var(--accent);font-weight:700;font-size:16px}
+.brand h1{margin:0;font-size:18px;font-weight:600}
+.brand p{margin:2px 0 0;font-size:12px;color:var(--subtle)}
+.field label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+.field input,.field textarea,.field select{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:var(--r8);padding:9px 11px;outline:none}
+.field input:focus,.field textarea:focus,.field select:focus{border-color:var(--accent-line)}
+.verify-box{background:var(--accent-bg);border:1px solid var(--accent-line);border-radius:var(--r12);padding:16px;text-align:center}
+.verify-code{font-size:32px;font-weight:700;letter-spacing:6px;color:var(--accent);font-variant-numeric:tabular-nums;margin:6px 0}
+.status-msg{font-size:12px;color:var(--muted);min-height:18px}
+.status-msg.err{color:var(--err)}
+.status-msg.ok{color:var(--ok)}
+/* Workspace */
+.topbar{height:50px;flex:none;background:var(--surface);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 12px;gap:8px}
+.topbar-left,.topbar-right{display:flex;align-items:center;gap:8px;min-width:0}
+.host-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:3px 8px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--muted);white-space:nowrap}
+.pill.ok{color:var(--ok);background:var(--ok-bg);border-color:rgba(52,211,153,.3)}
+.pill.warn{color:var(--warn);background:var(--warn-bg);border-color:rgba(251,191,36,.35)}
+.pill.err{color:var(--err);background:var(--err-bg);border-color:rgba(248,113,113,.3)}
+.dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.main{flex:1;min-height:0;display:flex;position:relative}
+.sidebar{width:270px;flex:none;background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.sidebar-head{padding:10px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.session-list{flex:1;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:4px}
+.session-item{text-align:left;width:100%;display:flex;flex-direction:column;gap:3px;padding:9px 10px;border-radius:var(--r8);border:1px solid transparent;background:transparent}
+.session-item:hover{background:var(--card)}
+.session-item.active{background:var(--accent-bg);border-color:var(--accent-line)}
+.session-row{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+.session-title{font-weight:500;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.session-meta{font-size:11px;color:var(--subtle);display:flex;align-items:center;gap:6px}
+.badge-dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--subtle)}
+.badge-dot.running{background:var(--accent)}
+.badge-dot.waiting_approval{background:var(--warn)}
+.badge-dot.error{background:var(--err)}
+.badge-dot.done{background:var(--ok)}
+.chat-pane{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bg)}
+.chat-head{height:42px;flex:none;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 14px;gap:8px;background:rgba(24,25,27,.6)}
+.chat-title{font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.messages{flex:1;overflow-y:auto;padding:16px 14px;display:flex;flex-direction:column;gap:12px}
+.msg{max-width:820px;width:100%;margin:0 auto;display:flex;flex-direction:column;gap:6px}
+.msg-user{align-items:flex-end}
+.bubble{padding:10px 13px;border-radius:var(--r12);white-space:pre-wrap;word-break:break-word;max-width:100%}
+.msg-user .bubble{background:var(--overlay);border:1px solid var(--line);max-width:86%}
+.msg-assistant .bubble{background:transparent;padding:2px 0;color:var(--text)}
+.role-meta{font-size:11px;color:var(--subtle)}
+details.trace{background:var(--surface);border:1px solid var(--line);border-radius:var(--r8);padding:7px 10px;font-size:12px;color:var(--muted)}
+details.trace summary{cursor:pointer;user-select:none;font-weight:500}
+details.trace pre{margin:8px 0 0;padding:8px;border-radius:6px;background:var(--bg);color:var(--muted);overflow-x:auto;font-size:11px;white-space:pre-wrap;word-break:break-word;max-height:220px}
+.approval-card{max-width:820px;width:100%;margin:0 auto;background:var(--surface);border:1px solid rgba(251,191,36,.4);border-radius:var(--r12);padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.approval-title{display:flex;align-items:center;gap:8px;font-weight:600;color:var(--warn);font-size:13px}
+.approval-summary{font-size:13px;color:var(--text)}
+.approval-detail{background:var(--bg);border:1px solid var(--line);border-radius:var(--r8);padding:8px 10px;font-family:ui-monospace,Consolas,monospace;font-size:11px;white-space:pre-wrap;word-break:break-word;max-height:180px;overflow-y:auto;color:var(--muted)}
+.approval-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.composer{flex:none;border-top:1px solid var(--line);background:var(--surface);padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
+.composer-inner{max-width:820px;margin:0 auto;display:flex;flex-direction:column;gap:8px}
+.composer textarea{width:100%;min-height:46px;max-height:140px;resize:none;background:var(--bg);border:1px solid var(--line);border-radius:var(--r12);padding:10px 12px;outline:none}
+.composer textarea:focus{border-color:var(--accent-line)}
+.composer-bar{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.composer-hint{font-size:11px;color:var(--subtle)}
+.composer-btns{display:flex;align-items:center;gap:6px}
+.empty{flex:1;display:flex;align-items:center;justify-content:center;color:var(--subtle);text-align:center;padding:24px}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px;z-index:50}
+.modal{width:100%;max-width:400px;background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r16);padding:20px;display:flex;flex-direction:column;gap:12px}
+.modal h2{margin:0;font-size:16px}
+.modal-actions{display:flex;justify-content:flex-end;gap:8px}
+.drawer-toggle{display:none}
+.scrim{display:none}
+.toast{position:fixed;bottom:78px;left:50%;transform:translateX(-50%);background:var(--overlay);border:1px solid var(--line-strong);color:var(--text);padding:8px 14px;border-radius:999px;font-size:12px;box-shadow:0 8px 30px rgba(0,0,0,.45);z-index:60;max-width:90vw;text-align:center}
+@media (max-width:760px){
+  .drawer-toggle{display:inline-flex}
+  .sidebar{position:fixed;left:0;top:50px;bottom:0;z-index:40;transform:translateX(-100%);transition:transform .2s ease;box-shadow:8px 0 32px rgba(0,0,0,.45)}
+  .sidebar.open{transform:translateX(0)}
+  .scrim.open{display:block;position:fixed;inset:50px 0 0 0;background:rgba(0,0,0,.5);z-index:35}
+}
+</style>
+</head>
+<body>
+<div id="pairView" class="pair-wrap">
+  <div class="pair-card">
+    <div class="brand">
+      <div class="brand-dot">A</div>
+      <div>
+        <h1>ArcPi Remote</h1>
+        <p>端到端加密 · Noise IK/IKpsk1 · 直连桌面</p>
+      </div>
+    </div>
+    <div class="field">
+      <label for="pairInput">配对链接（扫码会自动填充）</label>
+      <textarea id="pairInput" rows="3" placeholder="粘贴 http://192.168.x.x:4567/#pair=... 或 arcpi://pair#..."></textarea>
+    </div>
+    <div class="field">
+      <label for="deviceNameInput">本机设备名称</label>
+      <input id="deviceNameInput" type="text" maxlength="64" placeholder="例如：我的手机 / iPad Safari">
+    </div>
+    <div id="verifyBox" class="verify-box hidden">
+      <div style="font-size:12px;color:var(--muted)">请在电脑「设置 › 远程控制」核对 6 位校验码并点击允许</div>
+      <div id="verifyCodeText" class="verify-code">------</div>
+      <div id="verifyHostText" style="font-size:12px;color:var(--subtle)"></div>
+    </div>
+    <div id="pairStatus" class="status-msg"></div>
+    <button id="pairBtn" class="btn-primary">开始加密配对</button>
+  </div>
+</div>
+
+<div id="appView" class="app hidden">
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="drawerBtn" class="drawer-toggle" title="会话列表">☰</button>
+      <span id="hostTitle" class="host-title">ArcPi</span>
+      <span id="connPill" class="pill"><span class="dot"></span><span id="connText">未连接</span></span>
+    </div>
+    <div class="topbar-right">
+      <button id="pendingJumpBtn" class="pill warn hidden"><span class="dot"></span><span id="pendingJumpText">0 待审批</span></button>
+      <button id="unpairBtn" title="断开并清除本机配对信息">解除配对</button>
+    </div>
+  </header>
+  <div class="main">
+    <div id="scrim" class="scrim"></div>
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-head">
+        <span style="font-weight:600;font-size:13px">会话</span>
+        <div style="display:flex;gap:6px">
+          <button id="refreshSessionsBtn" title="刷新" style="padding:4px 8px;font-size:12px">↻</button>
+          <button id="newSessionBtn" class="btn-primary" style="padding:4px 10px;font-size:12px">+ 新建</button>
+        </div>
+      </div>
+      <div id="sessionList" class="session-list"></div>
+    </aside>
+    <section class="chat-pane">
+      <div class="chat-head">
+        <span id="activeTitle" class="chat-title">请选择或新建会话</span>
+        <div style="display:flex;gap:6px;align-items:center">
+          <span id="activeStatusPill" class="pill hidden"><span class="dot"></span><span id="activeStatusText"></span></span>
+        </div>
+      </div>
+      <div id="messagesWrap" class="messages">
+        <div class="empty">从左侧选择一个会话，或点击「+ 新建」开始远程协作</div>
+      </div>
+      <footer class="composer">
+        <div class="composer-inner">
+          <textarea id="composerInput" rows="2" placeholder="输入消息发送到电脑上的 Agent（Ctrl/Cmd + Enter 发送）"></textarea>
+          <div class="composer-bar">
+            <span id="composerHint" class="composer-hint">端到端加密通道</span>
+            <div class="composer-btns">
+              <button id="interruptBtn" class="hidden">中断</button>
+              <button id="stopBtn" class="btn-danger hidden">停止</button>
+              <button id="sendBtn" class="btn-primary">发送</button>
+            </div>
+          </div>
+        </div>
+      </footer>
+    </section>
+  </div>
+</div>
+
+<div id="newModal" class="modal-bg hidden">
+  <div class="modal">
+    <h2>新建远程会话</h2>
+    <div class="field">
+      <label for="spaceSelect">项目目录</label>
+      <select id="spaceSelect"></select>
+    </div>
+    <div class="field">
+      <label for="agentSelect">Agent</label>
+      <select id="agentSelect">
+        <option value="claude">Claude Code</option>
+        <option value="codex">Codex</option>
+        <option value="pi">Pi</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="titleInput">会话标题（可选）</label>
+      <input id="titleInput" type="text" maxlength="64" placeholder="新会话">
+    </div>
+    <div class="modal-actions">
+      <button id="newCancelBtn">取消</button>
+      <button id="newCreateBtn" class="btn-primary">创建</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script>
+(() => {
+"use strict";
+
+/* ==================== Pure JS Crypto (No HTTPS / crypto.subtle required) ==================== */
+const te = new TextEncoder();
+const td = new TextDecoder();
+
+function u8Concat(...arrs) {
+  let len = 0;
+  for (const a of arrs) len += a.length;
+  const out = new Uint8Array(len);
+  let off = 0;
+  for (const a of arrs) { out.set(a, off); off += a.length; }
+  return out;
+}
+function bytesToHex(b) {
+  let s = "";
+  for (let i = 0; i < b.length; i++) s += b[i].toString(16).padStart(2, "0");
+  return s;
+}
+function hexToBytes(h) {
+  const out = new Uint8Array(h.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+function b64uToBytes(s) {
+  const norm = s.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = norm + "=".repeat((4 - (norm.length % 4)) % 4);
+  const bin = atob(pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function bytesToB64u(b) {
+  let bin = "";
+  for (let i = 0; i < b.length; i++) bin += String.fromCharCode(b[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function randomBytes(n) {
+  const b = new Uint8Array(n);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    crypto.getRandomValues(b);
+  } else {
+    throw new Error("当前浏览器不支持安全随机数");
+  }
+  return b;
+}
+
+/* SHA-256 (FIPS 180-4) */
+const SHA256_K = new Uint32Array([
+  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+]);
+function sha256(msg) {
+  const l = msg.length;
+  const padLen = ((l + 9 + 63) & ~63);
+  const m = new Uint8Array(padLen);
+  m.set(msg);
+  m[l] = 0x80;
+  const dv = new DataView(m.buffer);
+  const bitLen = BigInt(l) * 8n;
+  dv.setUint32(padLen - 8, Number((bitLen >> 32n) & 0xffffffffn), false);
+  dv.setUint32(padLen - 4, Number(bitLen & 0xffffffffn), false);
+  let h0=0x6a09e667,h1=0xbb67ae85,h2=0x3c6ef372,h3=0xa54ff53a;
+  let h4=0x510e527f,h5=0x9b05688c,h6=0x1f83d9ab,h7=0x5be0cd19;
+  const w = new Uint32Array(64);
+  for (let off = 0; off < padLen; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = ((w[i-15]>>>7)|(w[i-15]<<25)) ^ ((w[i-15]>>>18)|(w[i-15]<<14)) ^ (w[i-15]>>>3);
+      const s1 = ((w[i-2]>>>17)|(w[i-2]<<15)) ^ ((w[i-2]>>>19)|(w[i-2]<<13)) ^ (w[i-2]>>>10);
+      w[i] = (w[i-16] + s0 + w[i-7] + s1) >>> 0;
+    }
+    let a=h0,b=h1,c=h2,d=h3,e=h4,f=h5,g=h6,h=h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e>>>6)|(e<<26)) ^ ((e>>>11)|(e<<21)) ^ ((e>>>25)|(e<<7));
+      const ch = (e & f) ^ ((~e) & g);
+      const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a>>>2)|(a<<30)) ^ ((a>>>13)|(a<<19)) ^ ((a>>>22)|(a<<10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h=g; g=f; f=e; e=(d + t1)>>>0; d=c; c=b; b=a; a=(t1 + t2)>>>0;
+    }
+    h0=(h0+a)>>>0; h1=(h1+b)>>>0; h2=(h2+c)>>>0; h3=(h3+d)>>>0;
+    h4=(h4+e)>>>0; h5=(h5+f)>>>0; h6=(h6+g)>>>0; h7=(h7+h)>>>0;
+  }
+  const out = new Uint8Array(32);
+  const odv = new DataView(out.buffer);
+  [h0,h1,h2,h3,h4,h5,h6,h7].forEach((v,i) => odv.setUint32(i*4, v, false));
+  return out;
+}
+function hmacSha256(key, data) {
+  let k = key.length > 64 ? sha256(key) : key;
+  const ipad = new Uint8Array(64), opad = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) {
+    const b = i < k.length ? k[i] : 0;
+    ipad[i] = b ^ 0x36;
+    opad[i] = b ^ 0x5c;
+  }
+  return sha256(u8Concat(opad, sha256(u8Concat(ipad, data))));
+}
+function hkdf(ck, ikm, n) {
+  const tk = hmacSha256(ck, ikm);
+  const o1 = hmacSha256(tk, new Uint8Array([1]));
+  if (n === 1) return [o1];
+  const o2 = hmacSha256(tk, u8Concat(o1, new Uint8Array([2])));
+  if (n === 2) return [o1, o2];
+  const o3 = hmacSha256(tk, u8Concat(o2, new Uint8Array([3])));
+  return [o1, o2, o3];
+}
+
+/* X25519 (RFC 7748, BigInt) */
+const P25519 = (1n << 255n) - 19n;
+const A24 = 121665n;
+const modP = (x) => { const r = x % P25519; return r < 0n ? r + P25519 : r; };
+function powP(base, exp) {
+  let res = 1n, b = modP(base), e = exp;
+  while (e > 0n) { if (e & 1n) res = (res * b) % P25519; b = (b * b) % P25519; e >>= 1n; }
+  return res;
+}
+function x25519(kBytes, uBytes) {
+  const k = new Uint8Array(kBytes);
+  k[0] &= 248; k[31] &= 127; k[31] |= 64;
+  const u = new Uint8Array(uBytes);
+  u[31] &= 127;
+  let scalar = 0n, uCoord = 0n;
+  for (let i = 31; i >= 0; i--) {
+    scalar = (scalar << 8n) | BigInt(k[i]);
+    uCoord = (uCoord << 8n) | BigInt(u[i]);
+  }
+  const x1 = modP(uCoord);
+  let x2 = 1n, z2 = 0n, x3 = x1, z3 = 1n, swap = 0n;
+  for (let t = 254n; t >= 0n; t--) {
+    const kt = (scalar >> t) & 1n;
+    swap ^= kt;
+    if (swap) { [x2, x3] = [x3, x2]; [z2, z3] = [z3, z2]; }
+    swap = kt;
+    const A = modP(x2 + z2);
+    const AA = modP(A * A);
+    const B = modP(x2 - z2);
+    const BB = modP(B * B);
+    const E = modP(AA - BB);
+    const C = modP(x3 + z3);
+    const D = modP(x3 - z3);
+    const DA = modP(D * A);
+    const CB = modP(C * B);
+    const t1 = modP(DA + CB);
+    const t2 = modP(DA - CB);
+    x3 = modP(t1 * t1);
+    z3 = modP(x1 * modP(t2 * t2));
+    x2 = modP(AA * BB);
+    z2 = modP(E * modP(AA + modP(A24 * E)));
+  }
+  if (swap) { [x2, x3] = [x3, x2]; [z2, z3] = [z3, z2]; }
+  const res = modP(x2 * powP(z2, P25519 - 2n));
+  const out = new Uint8Array(32);
+  let v = res;
+  for (let i = 0; i < 32; i++) { out[i] = Number(v & 0xffn); v >>= 8n; }
+  return out;
+}
+const X25519_BASE = new Uint8Array(32); X25519_BASE[0] = 9;
+function x25519Keypair(privOpt) {
+  const priv = privOpt ? new Uint8Array(privOpt) : randomBytes(32);
+  return { priv, pub: x25519(priv, X25519_BASE) };
+}
+
+/* AES-256 (FIPS 197) + GCM (NIST SP 800-38D) */
+const AES_SBOX = new Uint8Array(256);
+const AES_RCON = [0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36];
+(() => {
+  const xtime = (x) => ((x << 1) ^ ((x & 0x80) ? 0x1b : 0)) & 0xff;
+  const mul = (a, b) => { let p = 0; for (let i = 0; i < 8; i++) { if (b & 1) p ^= a; a = xtime(a); b >>= 1; } return p; };
+  const inv = (a) => { if (!a) return 0; let r = 1, b = a, e = 254; while (e) { if (e & 1) r = mul(r, b); b = mul(b, b); e >>= 1; } return r; };
+  const rotl8 = (x, s) => ((x << s) | (x >>> (8 - s))) & 0xff;
+  for (let i = 0; i < 256; i++) {
+    const q = inv(i);
+    AES_SBOX[i] = q ^ rotl8(q,1) ^ rotl8(q,2) ^ rotl8(q,3) ^ rotl8(q,4) ^ 0x63;
+  }
+})();
+function aes256ExpandKey(key) {
+  const w = new Uint8Array(240);
+  w.set(key);
+  let rcon = 0;
+  for (let i = 32; i < 240; i += 4) {
+    let t0=w[i-4],t1=w[i-3],t2=w[i-2],t3=w[i-1];
+    if (i % 32 === 0) {
+      const tmp = t0;
+      t0 = AES_SBOX[t1] ^ AES_RCON[rcon++];
+      t1 = AES_SBOX[t2];
+      t2 = AES_SBOX[t3];
+      t3 = AES_SBOX[tmp];
+    } else if (i % 32 === 16) {
+      t0 = AES_SBOX[t0]; t1 = AES_SBOX[t1]; t2 = AES_SBOX[t2]; t3 = AES_SBOX[t3];
+    }
+    w[i]   = w[i-32] ^ t0;
+    w[i+1] = w[i-31] ^ t1;
+    w[i+2] = w[i-30] ^ t2;
+    w[i+3] = w[i-29] ^ t3;
+  }
+  return w;
+}
+function aes256EncryptBlock(rk, block) {
+  const s = new Uint8Array(block);
+  const xt = (x) => ((x << 1) ^ ((x & 0x80) ? 0x1b : 0)) & 0xff;
+  for (let i = 0; i < 16; i++) s[i] ^= rk[i];
+  for (let r = 1; r <= 14; r++) {
+    for (let i = 0; i < 16; i++) s[i] = AES_SBOX[s[i]];
+    // ShiftRows
+    let t = s[1]; s[1]=s[5]; s[5]=s[9]; s[9]=s[13]; s[13]=t;
+    t = s[2]; s[2]=s[10]; s[10]=t; t=s[6]; s[6]=s[14]; s[14]=t;
+    t = s[15]; s[15]=s[11]; s[11]=s[7]; s[7]=s[3]; s[3]=t;
+    if (r < 14) {
+      for (let c = 0; c < 16; c += 4) {
+        const a0=s[c],a1=s[c+1],a2=s[c+2],a3=s[c+3];
+        const xr = a0^a1^a2^a3;
+        s[c]   ^= xr ^ xt(a0^a1);
+        s[c+1] ^= xr ^ xt(a1^a2);
+        s[c+2] ^= xr ^ xt(a2^a3);
+        s[c+3] ^= xr ^ xt(a3^a0);
+      }
+    }
+    const ro = r * 16;
+    for (let i = 0; i < 16; i++) s[i] ^= rk[ro + i];
+  }
+  return s;
+}
+function gf128Mul(x, y) {
+  const z = new Uint8Array(16);
+  const v = new Uint8Array(y);
+  for (let i = 0; i < 16; i++) {
+    const xb = x[i];
+    for (let b = 7; b >= 0; b--) {
+      if ((xb >> b) & 1) {
+        for (let k = 0; k < 16; k++) z[k] ^= v[k];
+      }
+      const lsb = v[15] & 1;
+      for (let k = 15; k > 0; k--) v[k] = (v[k] >>> 1) | ((v[k-1] & 1) << 7);
+      v[0] = v[0] >>> 1;
+      if (lsb) v[0] ^= 0xe1;
+    }
+  }
+  return z;
+}
+function ghash(H, aad, ct) {
+  let y = new Uint8Array(16);
+  const feed = (buf) => {
+    for (let off = 0; off < buf.length; off += 16) {
+      for (let i = 0; i < 16 && off + i < buf.length; i++) y[i] ^= buf[off + i];
+      y = gf128Mul(y, H);
+    }
+  };
+  feed(aad);
+  feed(ct);
+  const lb = new Uint8Array(16);
+  const dv = new DataView(lb.buffer);
+  const ab = BigInt(aad.length) * 8n, cb = BigInt(ct.length) * 8n;
+  dv.setUint32(0, Number(ab >> 32n), false); dv.setUint32(4, Number(ab & 0xffffffffn), false);
+  dv.setUint32(8, Number(cb >> 32n), false); dv.setUint32(12, Number(cb & 0xffffffffn), false);
+  for (let i = 0; i < 16; i++) y[i] ^= lb[i];
+  return gf128Mul(y, H);
+}
+function gcmCrypt(rk, H, iv12, data) {
+  const out = new Uint8Array(data.length);
+  const cb = new Uint8Array(16);
+  cb.set(iv12);
+  let ctr = 2;
+  const cdv = new DataView(cb.buffer);
+  for (let off = 0; off < data.length; off += 16) {
+    cdv.setUint32(12, ctr++, false);
+    const ks = aes256EncryptBlock(rk, cb);
+    for (let i = 0; i < 16 && off + i < data.length; i++) out[off + i] = data[off + i] ^ ks[i];
+  }
+  return out;
+}
+function aes256GcmEncrypt(key, iv12, aad, pt) {
+  const rk = aes256ExpandKey(key);
+  const H = aes256EncryptBlock(rk, new Uint8Array(16));
+  const ct = gcmCrypt(rk, H, iv12, pt);
+  const j0 = new Uint8Array(16); j0.set(iv12); j0[15] = 1;
+  const s = ghash(H, aad, ct);
+  const ej0 = aes256EncryptBlock(rk, j0);
+  const tag = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) tag[i] = s[i] ^ ej0[i];
+  return u8Concat(ct, tag);
+}
+function aes256GcmDecrypt(key, iv12, aad, ctAndTag) {
+  if (ctAndTag.length < 16) throw new Error("密文过短");
+  const ct = ctAndTag.subarray(0, ctAndTag.length - 16);
+  const tag = ctAndTag.subarray(ctAndTag.length - 16);
+  const rk = aes256ExpandKey(key);
+  const H = aes256EncryptBlock(rk, new Uint8Array(16));
+  const j0 = new Uint8Array(16); j0.set(iv12); j0[15] = 1;
+  const s = ghash(H, aad, ct);
+  const ej0 = aes256EncryptBlock(rk, j0);
+  let diff = 0;
+  for (let i = 0; i < 16; i++) diff |= (s[i] ^ ej0[i] ^ tag[i]);
+  if (diff !== 0) throw new Error("AEAD 校验失败");
+  return gcmCrypt(rk, H, iv12, ct);
+}
+
+/* ==================== Noise IK / IKpsk1 Engine ==================== */
+const PROLOGUE = te.encode("arcpi-channel/1");
+
+function noiseNonce(n) {
+  const iv = new Uint8Array(12);
+  const dv = new DataView(iv.buffer);
+  const bn = BigInt(n);
+  dv.setUint32(4, Number(bn & 0xffffffffn), true);
+  dv.setUint32(8, Number((bn >> 32n) & 0xffffffffn), true);
+  return iv;
+}
+
+class CipherState {
+  constructor(k = null) { this.k = k; this.n = 0; }
+  hasKey() { return this.k !== null; }
+  encWithAd(ad, pt) {
+    if (!this.k) return new Uint8Array(pt);
+    const out = aes256GcmEncrypt(this.k, noiseNonce(this.n), ad, pt);
+    this.n++;
+    return out;
+  }
+  decWithAd(ad, ct) {
+    if (!this.k) return new Uint8Array(ct);
+    const out = aes256GcmDecrypt(this.k, noiseNonce(this.n), ad, ct);
+    this.n++;
+    return out;
+  }
+}
+
+class SymmetricState {
+  constructor(protoName) {
+    const pb = te.encode(protoName);
+    if (pb.length <= 32) {
+      this.h = new Uint8Array(32);
+      this.h.set(pb);
+    } else {
+      this.h = sha256(pb);
+    }
+    this.ck = new Uint8Array(this.h);
+    this.cs = new CipherState(null);
+  }
+  mixKey(ikm) {
+    const [ck, tempK] = hkdf(this.ck, ikm, 2);
+    this.ck = ck;
+    this.cs = new CipherState(tempK);
+  }
+  mixHash(data) {
+    this.h = sha256(u8Concat(this.h, data));
+  }
+  mixKeyAndHash(ikm) {
+    const [ck, tempH, tempK] = hkdf(this.ck, ikm, 3);
+    this.ck = ck;
+    this.mixHash(tempH);
+    this.cs = new CipherState(tempK);
+  }
+  encryptAndHash(pt) {
+    const ct = this.cs.encWithAd(this.h, pt);
+    this.mixHash(ct);
+    return ct;
+  }
+  decryptAndHash(ct) {
+    const pt = this.cs.decWithAd(this.h, ct);
+    this.mixHash(ct);
+    return pt;
+  }
+  split() {
+    const [k1, k2] = hkdf(this.ck, new Uint8Array(0), 2);
+    return [new CipherState(k1), new CipherState(k2)];
+  }
+}
+
+class NoiseInitiator {
+  constructor(deviceKeys, hostPub, pskOpt = null, fixedEphemeral = null) {
+    this.s = deviceKeys;
+    this.rs = new Uint8Array(hostPub);
+    this.psk = pskOpt ? new Uint8Array(pskOpt) : null;
+    this.e = fixedEphemeral ? x25519Keypair(fixedEphemeral) : x25519Keypair();
+    const proto = this.psk
+      ? "Noise_IKpsk1_25519_AESGCM_SHA256"
+      : "Noise_IK_25519_AESGCM_SHA256";
+    this.ss = new SymmetricState(proto);
+    this.ss.mixHash(PROLOGUE);
+    this.ss.mixHash(this.rs); // pre-message: <- s
+  }
+  writeMessage1(payload = new Uint8Array(0)) {
+    const parts = [];
+    // e
+    this.ss.mixHash(this.e.pub);
+    if (this.psk) this.ss.mixKey(this.e.pub);
+    parts.push(this.e.pub);
+    // es
+    this.ss.mixKey(x25519(this.e.priv, this.rs));
+    // s
+    parts.push(this.ss.encryptAndHash(this.s.pub));
+    // ss
+    this.ss.mixKey(x25519(this.s.priv, this.rs));
+    // psk1 (end of message 1)
+    if (this.psk) this.ss.mixKeyAndHash(this.psk);
+    // payload
+    parts.push(this.ss.encryptAndHash(payload));
+    return u8Concat(...parts);
+  }
+  readMessage2(msg) {
+    if (msg.length < 32) throw new Error("握手响应过短");
+    const re = msg.subarray(0, 32);
+    this.ss.mixHash(re);
+    if (this.psk) this.ss.mixKey(re);
+    // ee
+    this.ss.mixKey(x25519(this.e.priv, re));
+    // se
+    this.ss.mixKey(x25519(this.s.priv, re));
+    const payload = this.ss.decryptAndHash(msg.subarray(32));
+    const [tx, rx] = this.ss.split();
+    return { tx, rx, hash: new Uint8Array(this.ss.h), payload };
+  }
+}
+
+function deriveVerificationCode(hash) {
+  const dv = new DataView(hash.buffer, hash.byteOffset, hash.byteLength);
+  const n = dv.getUint32(0, false) % 1000000;
+  return String(n).padStart(6, "0");
+}
+
+/* Vector self-test hook for Node.js verification */
+if (typeof globalThis !== "undefined" && globalThis.__ARCPI_TEST_HOOK__) {
+  globalThis.__ARCPI_TEST_HOOK__({
+    NoiseInitiator, x25519Keypair, hexToBytes, bytesToHex, te, deriveVerificationCode
+  });
+  return;
+}
+
+/* ==================== Pairing & Storage ==================== */
+const STORE_KEY = "arcpi_remote_state_v1";
+
+function loadStore() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+function saveStore(obj) {
+  localStorage.setItem(STORE_KEY, JSON.stringify(obj));
+}
+function getOrCreateDeviceKeys() {
+  let st = loadStore() || {};
+  if (!st.devicePriv || !st.devicePub) {
+    const kp = x25519Keypair();
+    st.devicePriv = bytesToB64u(kp.priv);
+    st.devicePub = bytesToB64u(kp.pub);
+    saveStore(st);
+  }
+  return { priv: b64uToBytes(st.devicePriv), pub: b64uToBytes(st.devicePub) };
+}
+function parsePairingInput(raw) {
+  const s = (raw || "").trim();
+  if (!s) throw new Error("请输入或扫码获取配对链接");
+  let b64 = s;
+  const idxHashPair = s.indexOf("#pair=");
+  const idxArcpi = s.indexOf("arcpi://pair#");
+  if (idxHashPair >= 0) b64 = s.slice(idxHashPair + 6);
+  else if (idxArcpi >= 0) b64 = s.slice(idxArcpi + 13);
+  else if (s.includes("#")) b64 = s.slice(s.indexOf("#") + 1);
+  b64 = b64.trim();
+  const payload = JSON.parse(td.decode(b64uToBytes(b64)));
+  if (payload.version !== 1 || !payload.host_public_key || !payload.secret) {
+    throw new Error("配对链接格式无效");
+  }
+  return payload;
+}
+
+/* ==================== Client State & RPC ==================== */
+const ui = {
+  pairView: document.getElementById("pairView"),
+  appView: document.getElementById("appView"),
+  pairInput: document.getElementById("pairInput"),
+  deviceNameInput: document.getElementById("deviceNameInput"),
+  verifyBox: document.getElementById("verifyBox"),
+  verifyCodeText: document.getElementById("verifyCodeText"),
+  verifyHostText: document.getElementById("verifyHostText"),
+  pairStatus: document.getElementById("pairStatus"),
+  pairBtn: document.getElementById("pairBtn"),
+  hostTitle: document.getElementById("hostTitle"),
+  connPill: document.getElementById("connPill"),
+  connText: document.getElementById("connText"),
+  pendingJumpBtn: document.getElementById("pendingJumpBtn"),
+  pendingJumpText: document.getElementById("pendingJumpText"),
+  unpairBtn: document.getElementById("unpairBtn"),
+  drawerBtn: document.getElementById("drawerBtn"),
+  scrim: document.getElementById("scrim"),
+  sidebar: document.getElementById("sidebar"),
+  refreshSessionsBtn: document.getElementById("refreshSessionsBtn"),
+  newSessionBtn: document.getElementById("newSessionBtn"),
+  sessionList: document.getElementById("sessionList"),
+  activeTitle: document.getElementById("activeTitle"),
+  activeStatusPill: document.getElementById("activeStatusPill"),
+  activeStatusText: document.getElementById("activeStatusText"),
+  messagesWrap: document.getElementById("messagesWrap"),
+  composerInput: document.getElementById("composerInput"),
+  composerHint: document.getElementById("composerHint"),
+  interruptBtn: document.getElementById("interruptBtn"),
+  stopBtn: document.getElementById("stopBtn"),
+  sendBtn: document.getElementById("sendBtn"),
+  newModal: document.getElementById("newModal"),
+  spaceSelect: document.getElementById("spaceSelect"),
+  agentSelect: document.getElementById("agentSelect"),
+  titleInput: document.getElementById("titleInput"),
+  newCancelBtn: document.getElementById("newCancelBtn"),
+  newCreateBtn: document.getElementById("newCreateBtn"),
+  toast: document.getElementById("toast"),
+};
+
+let ws = null;
+let tx = null, rx = null;
+let nextReqId = 1, pingSeq = 1, lastEventSeq = 0;
+let pingTimer = null, reconnectTimer = null, toastTimer = null;
+let pendingRpcs = new Map();
+let connected = false;
+let pairedHost = null;
+let spaces = [];
+let sessions = [];
+let activeSessionId = null;
+let activeMessages = [];
+let activeTools = [];
+let activeApprovals = [];
+let streamBuffer = "";
+let streamThinking = "";
+let pendingBySession = new Map();
+
+function showToast(msg) {
+  ui.toast.textContent = msg;
+  ui.toast.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ui.toast.classList.add("hidden"), 2800);
+}
+function setConnState(state, label) {
+  connected = state === "ok";
+  ui.connPill.className = "pill" + (state ? " " + state : "");
+  ui.connText.textContent = label;
+}
+function setPairStatus(msg, cls = "") {
+  ui.pairStatus.textContent = msg || "";
+  ui.pairStatus.className = "status-msg" + (cls ? " " + cls : "");
+}
+function statusLabel(st) {
+  return ({idle:"空闲",running:"运行中",waiting_approval:"待审批",done:"已完成",error:"异常"})[st] || st || "空闲";
+}
+function statusPillClass(st) {
+  return ({running:"warn",waiting_approval:"warn",done:"ok",error:"err"})[st] || "";
+}
+function wsUrl() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${location.host}/ws`;
+}
+function sendEncrypted(obj) {
+  if (!ws || ws.readyState !== 1 || !tx) return false;
+  const pt = te.encode(JSON.stringify(obj));
+  const ct = tx.encWithAd(new Uint8Array(0), pt);
+  ws.send(ct);
+  return true;
+}
+function rpc(method, params = {}) {
+  return new Promise((resolve, reject) => {
+    const id = nextReqId++;
+    const timer = setTimeout(() => {
+      pendingRpcs.delete(id);
+      reject(new Error("请求超时：" + method));
+    }, 20000);
+    pendingRpcs.set(id, { resolve, reject, timer });
+    if (!sendEncrypted({ type: "request", id, method, params })) {
+      clearTimeout(timer);
+      pendingRpcs.delete(id);
+      reject(new Error("连接已断开"));
+    }
+  });
+}
+function cleanupSocket() {
+  clearInterval(pingTimer); pingTimer = null;
+  if (ws) { try { ws.close(); } catch {} ws = null; }
+  tx = null; rx = null;
+  for (const [, p] of pendingRpcs) { clearTimeout(p.timer); p.reject(new Error("连接已关闭")); }
+  pendingRpcs.clear();
+}
+
+function connect({ pairingPayload = null, deviceName = "Web 浏览器" } = {}) {
+  cleanupSocket();
+  clearTimeout(reconnectTimer);
+  const devKeys = getOrCreateDeviceKeys();
+  const hostPub = pairingPayload
+    ? b64uToBytes(pairingPayload.host_public_key)
+    : b64uToBytes(pairedHost.hostPublicKey);
+  const psk = pairingPayload ? b64uToBytes(pairingPayload.secret) : null;
+  const noise = new NoiseInitiator(devKeys, hostPub, psk);
+  let hsDone = false;
+  let verifyCode = "";
+  let helloSent = false;
+
+  if (pairingPayload) {
+    setPairStatus("正在建立端到端加密通道…");
+    ui.pairBtn.disabled = true;
+  } else {
+    setConnState("warn", "重连中…");
+  }
+
+  const sock = new WebSocket(wsUrl());
+  sock.binaryType = "arraybuffer";
+  ws = sock;
+
+  sock.onopen = () => {
+    const msg1 = noise.writeMessage1();
+    sock.send(msg1);
+  };
+  sock.onmessage = (ev) => {
+    const bytes = new Uint8Array(ev.data);
+    try {
+      if (!hsDone) {
+        const res = noise.readMessage2(bytes);
+        tx = res.tx; rx = res.rx; hsDone = true;
+        if (pairingPayload) {
+          verifyCode = deriveVerificationCode(res.hash);
+          ui.verifyCodeText.textContent = verifyCode;
+          ui.verifyHostText.textContent = `主机：${pairingPayload.host_name || "ArcPi"}`;
+          ui.verifyBox.classList.remove("hidden");
+          setPairStatus("等待电脑端确认配对…");
+        }
+        sendEncrypted({
+          type: "hello",
+          protocol_min: 1,
+          protocol_max: 1,
+          client: { name: "ArcPi Web", version: "0.1.0", platform: "web" },
+          device_name: deviceName,
+          features: []
+        });
+        helloSent = true;
+        return;
+      }
+      const pt = rx.decWithAd(new Uint8Array(0), bytes);
+      const frame = JSON.parse(td.decode(pt));
+      handleServerFrame(frame, pairingPayload, deviceName);
+    } catch (err) {
+      if (pairingPayload) {
+        setPairStatus("握手失败：" + err.message, "err");
+        ui.pairBtn.disabled = false;
+      } else {
+        setConnState("err", "协议异常");
+      }
+      cleanupSocket();
+    }
+  };
+  sock.onclose = () => {
+    const wasPaired = !pairingPayload && pairedHost;
+    cleanupSocket();
+    if (pairingPayload && !pairedHost) {
+      if (helloSent) setPairStatus("配对未完成：连接被拒绝或超时，请重新生成配对链接", "err");
+      else setPairStatus("连接失败：请确认电脑已开启远程访问且链接未过期", "err");
+      ui.pairBtn.disabled = false;
+      return;
+    }
+    if (wasPaired) {
+      setConnState("err", "已断开");
+      reconnectTimer = setTimeout(() => {
+        if (pairedHost) connect({ deviceName: pairedHost.deviceName || "Web 浏览器" });
+      }, 2500);
+    }
+  };
+  sock.onerror = () => {
+    if (pairingPayload && !pairedHost) {
+      setPairStatus("无法连接到主机 WebSocket 服务", "err");
+      ui.pairBtn.disabled = false;
+    }
+  };
+}
+
+function handleServerFrame(frame, pairingPayload, deviceName) {
+  if (frame.type === "welcome") {
+    if (pairingPayload) {
+      const st = loadStore() || {};
+      pairedHost = {
+        hostPublicKey: pairingPayload.host_public_key,
+        hostName: frame.host?.name || pairingPayload.host_name || "ArcPi",
+        deviceName
+      };
+      st.pairedHost = pairedHost;
+      saveStore(st);
+      if (location.hash.includes("pair")) {
+        history.replaceState(null, "", location.pathname + location.search);
+      }
+      ui.pairBtn.disabled = false;
+      ui.verifyBox.classList.add("hidden");
+      showAppView();
+      showToast("配对成功");
+    }
+    ui.hostTitle.textContent = frame.host?.name || pairedHost?.hostName || "ArcPi";
+    setConnState("ok", "已加密连接");
+    clearInterval(pingTimer);
+    pingTimer = setInterval(() => sendEncrypted({ type: "ping", seq: pingSeq++ }), 20000);
+    sendEncrypted({ type: "subscribe", since_seq: lastEventSeq > 0 ? lastEventSeq : null });
+    refreshAll();
+    return;
+  }
+  if (frame.type === "pong") return;
+  if (frame.type === "closing") {
+    if (frame.reason === "pairing_rejected") {
+      setPairStatus("电脑端已拒绝配对请求", "err");
+      ui.verifyBox.classList.add("hidden");
+      ui.pairBtn.disabled = false;
+      cleanupSocket();
+      return;
+    }
+    if (frame.reason === "device_revoked") {
+      showToast("此设备已被电脑端撤销配对");
+      unpair(false);
+      return;
+    }
+    showToast("连接关闭：" + (frame.reason || ""));
+    return;
+  }
+  if (frame.type === "response") {
+    const p = pendingRpcs.get(frame.id);
+    if (!p) return;
+    pendingRpcs.delete(frame.id);
+    clearTimeout(p.timer);
+    if (frame.ok) p.resolve(frame.result);
+    else p.reject(new Error(frame.error?.message || frame.error?.code || "请求失败"));
+    return;
+  }
+  if (frame.type === "event") {
+    if (typeof frame.seq === "number" && frame.seq > lastEventSeq) lastEventSeq = frame.seq;
+    handleAgentEvent(frame.envelope);
+  }
+}
+
+async function refreshAll() {
+  try {
+    const [spRes, ssRes] = await Promise.all([
+      rpc("spaces.list", { limit: 100 }),
+      rpc("sessions.list", { archived: false, limit: 100 }),
+    ]);
+    spaces = spRes?.spaces || [];
+    sessions = ssRes?.sessions || [];
+    renderSessions();
+    if (!activeSessionId && sessions.length > 0) {
+      await openSession(sessions[0].id);
+    } else if (activeSessionId) {
+      await openSession(activeSessionId, true);
+    }
+  } catch (err) {
+    showToast("加载失败：" + err.message);
+  }
+}
+
+async function openSession(sessionId, quiet = false) {
+  activeSessionId = sessionId;
+  streamBuffer = "";
+  streamThinking = "";
+  renderSessions();
+  closeDrawer();
+  try {
+    const snap = await rpc("sessions.snapshot", { session_id: sessionId });
+    activeMessages = snap?.messages || [];
+    activeTools = snap?.tool_calls || [];
+    activeApprovals = snap?.pending_approvals || [];
+    const sess = snap?.session;
+    if (sess) {
+      const idx = sessions.findIndex(s => s.id === sess.id);
+      if (idx >= 0) sessions[idx] = sess; else sessions.unshift(sess);
+    }
+    if (activeApprovals.length > 0) pendingBySession.set(sessionId, activeApprovals.length);
+    else pendingBySession.delete(sessionId);
+    renderSessions();
+    renderConversation();
+    if (!quiet) scrollToBottom();
+  } catch (err) {
+    showToast("读取会话失败：" + err.message);
+  }
+}
+
+function handleAgentEvent(env) {
+  if (!env || !env.event) return;
+  const sid = env.session_id;
+  const ev = env.event;
+  const isCurrent = sid === activeSessionId;
+  const sess = sessions.find(s => s.id === sid);
+
+  if (ev.type === "message_delta") {
+    if (isCurrent) {
+      streamBuffer += ev.text || "";
+      if (sess) sess.status = "running";
+      renderConversation();
+      scrollToBottom(true);
+    }
+    return;
+  }
+  if (ev.type === "thinking_delta") {
+    if (isCurrent) {
+      streamThinking += ev.text || "";
+      renderConversation();
+    }
+    return;
+  }
+  if (ev.type === "approval_requested") {
+    pendingBySession.set(sid, (pendingBySession.get(sid) || 0) + 1);
+    if (sess) sess.status = "waiting_approval";
+    renderSessions();
+    if (isCurrent) {
+      openSession(sid, false);
+    } else {
+      showToast("有新的权限审批等待确认");
+    }
+    return;
+  }
+  if (ev.type === "approval_cancelled") {
+    if (isCurrent) {
+      activeApprovals = activeApprovals.filter(a => a.external_request_id !== ev.external_request_id);
+      if (activeApprovals.length === 0) pendingBySession.delete(sid);
+      renderSessions();
+      renderConversation();
+    }
+    return;
+  }
+  if (ev.type === "tool_call_started" || ev.type === "tool_call_finished") {
+    if (isCurrent) openSession(sid, true);
+    return;
+  }
+  if (ev.type === "turn_completed" || ev.type === "process_exited") {
+    if (isCurrent) {
+      streamBuffer = "";
+      streamThinking = "";
+      openSession(sid, true);
+    } else if (sess) {
+      sess.status = "done";
+      renderSessions();
+    }
+    return;
+  }
+  if (ev.type === "turn_failed") {
+    if (isCurrent) {
+      streamBuffer = "";
+      streamThinking = "";
+      openSession(sid, true);
+    }
+    if (sess) sess.status = "error";
+    renderSessions();
+  }
+}
+
+function renderSessions() {
+  let totalPending = 0;
+  for (const c of pendingBySession.values()) totalPending += c;
+  if (totalPending > 0) {
+    ui.pendingJumpBtn.classList.remove("hidden");
+    ui.pendingJumpText.textContent = `${totalPending} 待审批`;
+  } else {
+    ui.pendingJumpBtn.classList.add("hidden");
+  }
+  ui.sessionList.innerHTML = "";
+  if (sessions.length === 0) {
+    const empty = document.createElement("div");
+    empty.style.cssText = "padding:18px 10px;text-align:center;color:var(--subtle);font-size:12px";
+    empty.textContent = "暂无会话，点击右上角「+ 新建」";
+    ui.sessionList.appendChild(empty);
+    return;
+  }
+  for (const s of sessions) {
+    const btn = document.createElement("button");
+    btn.className = "session-item" + (s.id === activeSessionId ? " active" : "");
+    const pendingN = pendingBySession.get(s.id) || 0;
+    const row = document.createElement("div");
+    row.className = "session-row";
+    const title = document.createElement("span");
+    title.className = "session-title";
+    title.textContent = s.title || "未命名会话";
+    const dot = document.createElement("span");
+    dot.className = "badge-dot " + (pendingN > 0 ? "waiting_approval" : (s.status || "idle"));
+    row.appendChild(dot);
+    row.appendChild(title);
+    if (pendingN > 0) {
+      const p = document.createElement("span");
+      p.className = "pill warn";
+      p.style.cssText = "padding:1px 6px;font-size:10px";
+      p.textContent = `${pendingN}`;
+      row.appendChild(p);
+    }
+    const meta = document.createElement("div");
+    meta.className = "session-meta";
+    meta.textContent = `${s.agent_kind || "agent"} · ${statusLabel(pendingN > 0 ? "waiting_approval" : s.status)}`;
+    btn.appendChild(row);
+    btn.appendChild(meta);
+    btn.onclick = () => openSession(s.id);
+    ui.sessionList.appendChild(btn);
+  }
+}
+
+function renderConversation() {
+  const sess = sessions.find(s => s.id === activeSessionId);
+  if (!sess) {
+    ui.activeTitle.textContent = "请选择或新建会话";
+    ui.activeStatusPill.classList.add("hidden");
+    ui.interruptBtn.classList.add("hidden");
+    ui.stopBtn.classList.add("hidden");
+    ui.messagesWrap.innerHTML = `<div class="empty">从左侧选择一个会话，或点击「+ 新建」开始远程协作</div>`;
+    return;
+  }
+  ui.activeTitle.textContent = sess.title || "未命名会话";
+  const st = activeApprovals.length > 0 ? "waiting_approval" : (sess.status || "idle");
+  ui.activeStatusPill.className = "pill " + statusPillClass(st);
+  ui.activeStatusText.textContent = statusLabel(st);
+  const running = st === "running" || st === "waiting_approval";
+  ui.interruptBtn.classList.toggle("hidden", !running);
+  ui.stopBtn.classList.toggle("hidden", !running);
+
+  const toolsByMsg = new Map();
+  for (const t of activeTools) {
+    const k = t.message_id || "__none__";
+    if (!toolsByMsg.has(k)) toolsByMsg.set(k, []);
+    toolsByMsg.get(k).push(t);
+  }
+
+  const wrap = ui.messagesWrap;
+  wrap.innerHTML = "";
+  for (const m of activeMessages) {
+    const box = document.createElement("div");
+    box.className = "msg " + (m.role === "user" ? "msg-user" : "msg-assistant");
+    if (m.thinking && m.thinking.trim()) {
+      const det = document.createElement("details");
+      det.className = "trace";
+      const sum = document.createElement("summary");
+      sum.textContent = "思考过程";
+      const pre = document.createElement("pre");
+      pre.textContent = m.thinking;
+      det.appendChild(sum); det.appendChild(pre);
+      box.appendChild(det);
+    }
+    const list = toolsByMsg.get(m.id) || [];
+    for (const tc of list) {
+      const det = document.createElement("details");
+      det.className = "trace";
+      const sum = document.createElement("summary");
+      sum.textContent = `工具 · ${tc.name || "tool"} (${tc.status || ""})`;
+      const pre = document.createElement("pre");
+      const parts = [];
+      if (tc.input_json) parts.push("参数：\n" + tc.input_json);
+      if (tc.output_text) parts.push("输出：\n" + tc.output_text);
+      pre.textContent = parts.join("\n\n");
+      det.appendChild(sum); det.appendChild(pre);
+      box.appendChild(det);
+    }
+    if (m.content && m.content.trim()) {
+      const bub = document.createElement("div");
+      bub.className = "bubble";
+      bub.textContent = m.content;
+      box.appendChild(bub);
+    }
+    wrap.appendChild(box);
+  }
+
+  if (streamThinking || streamBuffer) {
+    const box = document.createElement("div");
+    box.className = "msg msg-assistant";
+    if (streamThinking) {
+      const det = document.createElement("details");
+      det.className = "trace"; det.open = true;
+      const sum = document.createElement("summary"); sum.textContent = "思考中…";
+      const pre = document.createElement("pre"); pre.textContent = streamThinking;
+      det.appendChild(sum); det.appendChild(pre);
+      box.appendChild(det);
+    }
+    if (streamBuffer) {
+      const bub = document.createElement("div");
+      bub.className = "bubble";
+      bub.textContent = streamBuffer;
+      box.appendChild(bub);
+    }
+    wrap.appendChild(box);
+  }
+
+  for (const ap of activeApprovals) {
+    const card = document.createElement("div");
+    card.className = "approval-card";
+    const t = document.createElement("div");
+    t.className = "approval-title";
+    t.textContent = `⚠ 需要权限确认 · ${ap.kind || "permission"}`;
+    const sum = document.createElement("div");
+    sum.className = "approval-summary";
+    sum.textContent = ap.summary || ap.external_request_id;
+    card.appendChild(t);
+    card.appendChild(sum);
+    if (ap.details_json) {
+      const d = document.createElement("div");
+      d.className = "approval-detail";
+      d.textContent = formatApprovalDetails(ap.details_json);
+      card.appendChild(d);
+    }
+    const actions = document.createElement("div");
+    actions.className = "approval-actions";
+    const deny = document.createElement("button");
+    deny.className = "btn-danger";
+    deny.textContent = "拒绝";
+    deny.onclick = () => resolveApproval(ap.external_request_id, "deny");
+    const allow = document.createElement("button");
+    allow.className = "btn-ok";
+    allow.textContent = "允许一次";
+    allow.onclick = () => resolveApproval(ap.external_request_id, "allow_once");
+    actions.appendChild(deny);
+    actions.appendChild(allow);
+    card.appendChild(actions);
+    wrap.appendChild(card);
+  }
+}
+
+function formatApprovalDetails(raw) {
+  try {
+    const obj = JSON.parse(raw);
+    if (obj.command) return "$ " + obj.command;
+    if (obj.file_path && obj.content) return `${obj.file_path}\n---\n${obj.content.slice(0, 800)}`;
+    if (obj.file_path) return `${obj.file_path}\n${JSON.stringify(obj, null, 2).slice(0, 800)}`;
+    return JSON.stringify(obj, null, 2).slice(0, 1000);
+  } catch { return String(raw).slice(0, 1000); }
+}
+
+async function resolveApproval(extId, decision) {
+  if (!activeSessionId) return;
+  try {
+    await rpc("approvals.resolve", {
+      session_id: activeSessionId,
+      external_request_id: extId,
+      decision,
+    });
+    activeApprovals = activeApprovals.filter(a => a.external_request_id !== extId);
+    if (activeApprovals.length === 0) pendingBySession.delete(activeSessionId);
+    renderSessions();
+    renderConversation();
+    showToast(decision === "deny" ? "已拒绝" : "已允许一次");
+  } catch (err) {
+    showToast("审批失败：" + err.message);
+  }
+}
+
+async function sendMessage() {
+  if (!activeSessionId) { showToast("请先选择或新建会话"); return; }
+  const text = ui.composerInput.value.trim();
+  if (!text) return;
+  ui.sendBtn.disabled = true;
+  try {
+    await rpc("sessions.send", { session_id: activeSessionId, text });
+    ui.composerInput.value = "";
+    activeMessages.push({ id: "tmp-" + Date.now(), role: "user", content: text });
+    const sess = sessions.find(s => s.id === activeSessionId);
+    if (sess) sess.status = "running";
+    renderSessions();
+    renderConversation();
+    scrollToBottom();
+  } catch (err) {
+    showToast("发送失败：" + err.message);
+  } finally {
+    ui.sendBtn.disabled = false;
+  }
+}
+
+function scrollToBottom(onlyNear = false) {
+  const w = ui.messagesWrap;
+  if (onlyNear && w.scrollHeight - w.scrollTop - w.clientHeight > 180) return;
+  w.scrollTop = w.scrollHeight;
+}
+function closeDrawer() {
+  ui.sidebar.classList.remove("open");
+  ui.scrim.classList.remove("open");
+}
+function showAppView() {
+  ui.pairView.classList.add("hidden");
+  ui.appView.classList.remove("hidden");
+}
+function showPairView() {
+  ui.appView.classList.add("hidden");
+  ui.pairView.classList.remove("hidden");
+}
+function unpair(confirmFirst = true) {
+  if (confirmFirst && !confirm("确认解除此浏览器与电脑的配对？")) return;
+  cleanupSocket();
+  clearTimeout(reconnectTimer);
+  const st = loadStore() || {};
+  delete st.pairedHost;
+  saveStore(st);
+  pairedHost = null;
+  sessions = [];
+  activeSessionId = null;
+  lastEventSeq = 0;
+  pendingBySession.clear();
+  setConnState("", "未连接");
+  showPairView();
+}
+
+/* ==================== Bind Events ==================== */
+ui.pairBtn.onclick = () => {
+  try {
+    const payload = parsePairingInput(ui.pairInput.value);
+    const name = ui.deviceNameInput.value.trim() || "Web 浏览器";
+    connect({ pairingPayload: payload, deviceName: name });
+  } catch (err) {
+    setPairStatus(err.message, "err");
+  }
+};
+ui.unpairBtn.onclick = () => unpair(true);
+ui.drawerBtn.onclick = () => {
+  ui.sidebar.classList.toggle("open");
+  ui.scrim.classList.toggle("open");
+};
+ui.scrim.onclick = closeDrawer;
+ui.refreshSessionsBtn.onclick = refreshAll;
+ui.pendingJumpBtn.onclick = () => {
+  for (const [sid, count] of pendingBySession.entries()) {
+    if (count > 0) { openSession(sid); return; }
+  }
+};
+ui.sendBtn.onclick = sendMessage;
+ui.composerInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendMessage(); }
+});
+ui.interruptBtn.onclick = async () => {
+  if (!activeSessionId) return;
+  try { await rpc("sessions.interrupt", { session_id: activeSessionId }); showToast("已发送中断"); }
+  catch (err) { showToast("中断失败：" + err.message); }
+};
+ui.stopBtn.onclick = async () => {
+  if (!activeSessionId) return;
+  try { await rpc("sessions.stop", { session_id: activeSessionId }); showToast("已停止会话"); }
+  catch (err) { showToast("停止失败：" + err.message); }
+};
+ui.newSessionBtn.onclick = () => {
+  ui.spaceSelect.innerHTML = "";
+  for (const sp of spaces) {
+    const opt = document.createElement("option");
+    opt.value = sp.id;
+    opt.textContent = sp.name || sp.root_path || sp.id;
+    ui.spaceSelect.appendChild(opt);
+  }
+  ui.titleInput.value = "";
+  ui.newModal.classList.remove("hidden");
+};
+ui.newCancelBtn.onclick = () => ui.newModal.classList.add("hidden");
+ui.newCreateBtn.onclick = async () => {
+  const sp = spaces.find(s => s.id === ui.spaceSelect.value);
+  if (!sp) { showToast("暂无可用项目目录，请先在电脑端打开项目"); return; }
+  try {
+    const sess = await rpc("sessions.create", {
+      cwd: sp.root_path,
+      kind: ui.agentSelect.value,
+      project_name: sp.name || "ArcPi",
+      title: ui.titleInput.value.trim() || "新会话",
+    });
+    ui.newModal.classList.add("hidden");
+    if (sess && sess.id) {
+      sessions.unshift(sess);
+      await openSession(sess.id);
+    }
+  } catch (err) {
+    showToast("创建失败：" + err.message);
+  }
+};
+
+/* ==================== Boot ==================== */
+const defaultName = /iPhone|iPad/i.test(navigator.userAgent) ? "iPhone/iPad Safari"
+  : /Android/i.test(navigator.userAgent) ? "Android 浏览器"
+  : "桌面浏览器";
+ui.deviceNameInput.value = defaultName;
+
+const saved = loadStore();
+const hashHasPair = location.hash && location.hash.includes("pair");
+if (hashHasPair) {
+  ui.pairInput.value = location.href;
+  showPairView();
+  setPairStatus("已识别扫码配对链接，点击下方按钮开始配对");
+} else if (saved && saved.pairedHost) {
+  pairedHost = saved.pairedHost;
+  ui.hostTitle.textContent = pairedHost.hostName || "ArcPi";
+  showAppView();
+  connect({ deviceName: pairedHost.deviceName || defaultName });
+} else {
+  showPairView();
+}
+})();
+</script>
+</body>
+</html>

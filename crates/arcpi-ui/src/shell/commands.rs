@@ -577,8 +577,8 @@ impl ArcPiShell {
                 let keep_polling = cx
                     .with_window(entity.entity_id(), |_, app| {
                         entity.update(app, |shell, cx| {
-                        shell.process_remote_requests();
-                        let remote_updated = shell.sync_remote_access();
+                        let remote_mutated = shell.process_remote_requests();
+                        let remote_updated = shell.sync_remote_access() || remote_mutated;
                         let events = shell.runtime.drain_events();
                         let had_events = !events.is_empty();
                         let has_immediate_event =

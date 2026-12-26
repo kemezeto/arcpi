@@ -1,4 +1,4 @@
-//! 设置页「远程控制 · Android 远程访问」卡片渲染（ADR-019 P1b）。
+//! 设置页「远程控制 · 远程访问（手机网页 / Android）」卡片渲染（ADR-019）。
 
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
 use qrcode::{Color, QrCode};
@@ -42,27 +42,29 @@ pub(crate) fn render_remote_settings(
         switch_disabled("st-remote-lan", "允许局域网访问", false, palette)
     };
 
-    let pairing_desc = if let Some(link) = &remote.pairing_link {
-        format!(
-            "已生成一次性配对链接（5 分钟内有效）：{}",
-            preview_link(link)
-        )
+    let web_url = remote
+        .pairing_link
+        .as_deref()
+        .and_then(|link| derive_web_pairing_url(link, remote.listen_addr.as_deref()));
+
+    let pairing_desc = if let Some(url) = &web_url {
+        format!("扫码或打开网页即用（5 分钟内有效）：{}", preview_link(url))
     } else if remote.running {
-        "生成一次性配对链接（arcpi://pair#…），供 Android 端扫码或粘贴完成配对".to_owned()
+        "生成一次性配对二维码，手机浏览器扫码即连，或复制 Android 链接配对".to_owned()
     } else {
-        "启用远程访问后可生成一次性配对链接".to_owned()
+        "启用远程访问后可生成一次性配对二维码与链接".to_owned()
     };
 
     let mut rows = vec![
         setting_row_dyn(
             LucideIcon::Radio,
-            "启用 Android 远程访问".into(),
+            "启用远程访问（手机网页 / Android）".into(),
             Some(status_desc.into()),
             fm.settings.remote_enabled,
             palette,
             switch(
                 "st-remote-enabled",
-                "启用 Android 远程访问",
+                "启用远程访问（手机网页 / Android）",
                 fm.settings.remote_enabled,
                 palette,
             )
@@ -71,22 +73,20 @@ pub(crate) fn render_remote_settings(
         setting_row_dyn(
             LucideIcon::Globe,
             "允许局域网访问".into(),
-            Some(
-                "关闭时仅监听 127.0.0.1（USB 调试 / 本机）；开启后监听局域网或虚拟网卡地址".into(),
-            ),
+            Some("关闭时仅监听 127.0.0.1（本机浏览器 / USB 调试）；手机扫码请开启".into()),
             fm.settings.remote_allow_lan,
             palette,
             lan_control,
         ),
         setting_row_dyn(
             LucideIcon::RefreshCw,
-            "配对 Android 设备".into(),
+            "配对新设备".into(),
             Some(pairing_desc.into()),
             remote.pairing_link.is_some(),
             palette,
             button(
                 "st-remote-issue-pairing",
-                "生成配对链接",
+                "生成二维码",
                 Some(LucideIcon::RefreshCw),
                 ButtonVariant::Standard,
                 ButtonSize::Small,
@@ -97,9 +97,16 @@ pub(crate) fn render_remote_settings(
     ];
 
     if let Some(link) = remote.pairing_link.clone() {
+        let qr_content = web_url.clone().unwrap_or_else(|| link.clone());
+        let web_for_copy = qr_content.clone();
         let link_for_copy = link.clone();
         let code = remote.pairing_code.clone().unwrap_or_default();
-        let qr = qr_matrix(&link);
+        let qr = qr_matrix(&qr_content);
+        let tip_text = if fm.settings.remote_allow_lan {
+            "手机连接同一 Wi-Fi / Tailscale 后扫码即可打开（# 后的密钥不会发给任何服务器）"
+        } else {
+            "当前仅监听本机：可复制网页链接在本机浏览器体验，手机扫码请先开启「允许局域网访问」"
+        };
         rows.push(
             div()
                 .w_full()
@@ -118,33 +125,65 @@ pub(crate) fn render_remote_settings(
                     div()
                         .text_size(px(FS_12))
                         .text_color(palette.text_muted())
-                        .child(format!("配对链接（5 分钟内有效）· 短码（预留）：{code}")),
+                        .child(format!(
+                            "扫码打开网页即配对（5 分钟有效）· 短码（预留）：{code}"
+                        )),
                 )
                 .child(
                     div()
                         .text_size(px(FS_11))
                         .text_color(palette.text_subtle())
-                        .child(preview_link(&link_for_copy)),
+                        .child(tip_text),
                 )
                 .child(
-                    button(
-                        "st-remote-copy-pairing",
-                        "复制配对链接",
-                        Some(LucideIcon::Copy),
-                        ButtonVariant::Standard,
-                        ButtonSize::Small,
-                        palette,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                            link_for_copy.clone(),
-                        ));
-                        this.fm.toast = Some(ToastNotice {
-                            message: "已复制配对链接".to_owned(),
-                            can_undo: false,
-                        });
-                        cx.notify();
-                    })),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(S_6))
+                        .child(
+                            button(
+                                "st-remote-copy-web-pairing",
+                                "复制网页链接",
+                                Some(LucideIcon::Copy),
+                                ButtonVariant::Primary,
+                                ButtonSize::Small,
+                                palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        web_for_copy.clone(),
+                                    ));
+                                    this.fm.toast = Some(ToastNotice {
+                                        message: "已复制网页配对链接".to_owned(),
+                                        can_undo: false,
+                                    });
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            button(
+                                "st-remote-copy-pairing",
+                                "复制 Android 链接",
+                                Some(LucideIcon::Copy),
+                                ButtonVariant::Standard,
+                                ButtonSize::Small,
+                                palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        link_for_copy.clone(),
+                                    ));
+                                    this.fm.toast = Some(ToastNotice {
+                                        message: "已复制 Android 配对链接".to_owned(),
+                                        can_undo: false,
+                                    });
+                                    cx.notify();
+                                },
+                            )),
+                        ),
                 )
                 .into_any_element(),
         );
@@ -169,7 +208,7 @@ pub(crate) fn render_remote_settings(
         .flex()
         .flex_col()
         .gap(px(S_20))
-        .child(settings_group_card(Some("Android 远程访问"), rows, palette));
+        .child(settings_group_card(Some("远程访问"), rows, palette));
 
     if !remote.pending_pairings.is_empty() {
         let pending_rows: Vec<AnyElement> = remote
@@ -323,6 +362,52 @@ fn render_qr_canvas(width: usize, modules: Vec<bool>) -> AnyElement {
     .into_any_element()
 }
 
+fn decode_base64url(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a' + 26) as u32,
+            b'0'..=b'9' => (b - b'0' + 52) as u32,
+            b'-' => 62,
+            b'_' => 63,
+            b'=' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn derive_web_pairing_url(arcpi_link: &str, listen_addr: Option<&str>) -> Option<String> {
+    let b64 = arcpi_link.strip_prefix("arcpi://pair#")?.trim();
+    if b64.is_empty() {
+        return None;
+    }
+    let decoded = decode_base64url(b64)?;
+    let json: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+    let addr = json
+        .get("addresses")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|v| v.as_str())
+        .or(listen_addr)
+        .unwrap_or("127.0.0.1:4567");
+    let normalized = if addr.starts_with("0.0.0.0:") {
+        addr.replacen("0.0.0.0:", "127.0.0.1:", 1)
+    } else {
+        addr.to_owned()
+    };
+    Some(format!("http://{normalized}/#pair={b64}"))
+}
+
 fn preview_link(link: &str) -> String {
     let preview: String = link.chars().take(48).collect();
     if link.chars().count() > 48 {
@@ -349,5 +434,16 @@ mod tests {
         let preview = preview_link(&long_link);
         assert!(preview.ends_with('…'));
         assert!(preview.chars().count() <= 49);
+    }
+
+    #[test]
+    fn web_pairing_url_extracts_first_address_and_preserves_fragment() {
+        // {"version":1,"addresses":["192.168.1.42:4567"]}
+        const B64: &str = "eyJ2ZXJzaW9uIjoxLCJhZGRyZXNzZXMiOlsiMTkyLjE2OC4xLjQyOjQ1NjciXX0";
+        let link = format!("arcpi://pair#{B64}");
+        assert_eq!(
+            derive_web_pairing_url(&link, Some("0.0.0.0:4567")).as_deref(),
+            Some(format!("http://192.168.1.42:4567/#pair={B64}").as_str())
+        );
     }
 }

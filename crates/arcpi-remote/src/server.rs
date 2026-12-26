@@ -13,7 +13,6 @@ use serde_json::{json, Value};
 
 use crate::events::EventHub;
 use crate::fill_random;
-use crate::frame::{read_frame, write_frame};
 use crate::noise::{
     build_paired_responder, build_pairing_responder, handshake_hash, handshake_read,
     handshake_write, Channel, ChannelKeyPair,
@@ -25,6 +24,10 @@ use crate::protocol::{
     MAX_NAME_CHARS, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, SUPPORTED_FEATURES,
 };
 use crate::protocol_error;
+use crate::ws::{
+    accept_websocket, is_http_prefix, read_http_request, read_transport_frame, serve_http_error,
+    serve_http_web_client, write_transport_frame, write_ws_pong, TransportMode, TransportRead,
+};
 
 /// 默认最大并发连接数（含握手阶段）。
 pub const DEFAULT_MAX_CONNECTIONS: usize = 32;
@@ -501,11 +504,50 @@ fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) -> AppResul
     stream
         .set_write_timeout(Some(state.handshake_timeout))
         .map_err(|err| protocol_error(format!("设置握手写超时失败：{err}")))?;
-    let first_message = match read_frame(&mut stream)? {
-        Some(message) => message,
-        None => return Ok(()),
+    let mut prefix = [0u8; 4];
+    let peeked = stream
+        .peek(&mut prefix)
+        .map_err(|err| protocol_error(format!("探测连接协议失败：{err}")))?;
+    if peeked == 0 {
+        return Ok(());
+    }
+    let mode = if is_http_prefix(&prefix[..peeked]) {
+        let Some(req) = read_http_request(&mut stream)? else {
+            return Ok(());
+        };
+        if req.path == "/ws" {
+            let Some(ws_key) = req.ws_key.as_deref() else {
+                let _ = serve_http_error(&mut stream, 400, "Bad Request");
+                return Ok(());
+            };
+            if !req.is_websocket_upgrade || req.method != "GET" {
+                let _ = serve_http_error(&mut stream, 400, "Bad Request");
+                return Ok(());
+            }
+            accept_websocket(&mut stream, ws_key)?;
+            TransportMode::WebSocket
+        } else if (req.path == "/" || req.path == "/index.html")
+            && (req.method == "GET" || req.method == "HEAD")
+        {
+            let _ = serve_http_web_client(&mut stream, req.method == "HEAD");
+            return Ok(());
+        } else {
+            let _ = serve_http_error(&mut stream, 404, "Not Found");
+            return Ok(());
+        }
+    } else {
+        TransportMode::RawTcp
     };
-    let Some(established) = complete_handshake(&mut stream, &state, &first_message)? else {
+
+    let first_message = match read_transport_frame(&mut stream, mode)? {
+        TransportRead::Data(message) => message,
+        TransportRead::Ping(payload) => {
+            let _ = write_ws_pong(&mut stream, &payload);
+            return Ok(());
+        }
+        TransportRead::Closed => return Ok(()),
+    };
+    let Some(established) = complete_handshake(&mut stream, mode, &state, &first_message)? else {
         return Ok(());
     };
     let connection_id = {
@@ -515,7 +557,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) -> AppResul
             .map_err(|_| protocol_error("连接表锁损坏"))?;
         connections.register(&established.remote_static, &stream)?
     };
-    let result = serve_session(stream, Arc::clone(&state), established);
+    let result = serve_session(stream, mode, Arc::clone(&state), established);
     if let Ok(mut connections) = state.connections.lock() {
         connections.unregister(connection_id);
     }
@@ -524,6 +566,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) -> AppResul
 
 fn complete_handshake(
     stream: &mut TcpStream,
+    mode: TransportMode,
     state: &SharedState,
     first_message: &[u8],
 ) -> AppResult<Option<EstablishedChannel>> {
@@ -539,7 +582,7 @@ fn complete_handshake(
                     .unwrap_or(false);
                 if known {
                     let response = handshake_write(&mut handshake, &[])?;
-                    write_frame(stream, &response)?;
+                    write_transport_frame(stream, mode, &response)?;
                     let channel = Channel::from_handshake(handshake)?;
                     return Ok(Some(EstablishedChannel {
                         channel,
@@ -570,7 +613,7 @@ fn complete_handshake(
     let response = handshake_write(&mut handshake, &[])?;
     let hash = handshake_hash(&handshake)?;
     let verification_code = derive_verification_code(&hash)?;
-    write_frame(stream, &response)?;
+    write_transport_frame(stream, mode, &response)?;
     let channel = Channel::from_handshake(handshake)?;
     Ok(Some(EstablishedChannel {
         channel,
@@ -580,24 +623,36 @@ fn complete_handshake(
 }
 
 struct ConnectionIo {
+    mode: TransportMode,
     channel: Mutex<Channel>,
     writer: Mutex<TcpStream>,
 }
 
 impl ConnectionIo {
-    fn new(stream: &TcpStream, channel: Channel) -> AppResult<Self> {
+    fn new(stream: &TcpStream, mode: TransportMode, channel: Channel) -> AppResult<Self> {
         let writer = stream
             .try_clone()
             .map_err(|err| protocol_error(format!("克隆远程连接写入端失败：{err}")))?;
         Ok(Self {
+            mode,
             channel: Mutex::new(channel),
             writer: Mutex::new(writer),
         })
     }
 
     fn read_frame(&self, reader: &mut TcpStream) -> AppResult<Option<Vec<u8>>> {
-        let Some(ciphertext) = read_frame(reader)? else {
-            return Ok(None);
+        let ciphertext = loop {
+            match read_transport_frame(reader, self.mode)? {
+                TransportRead::Data(bytes) => break bytes,
+                TransportRead::Ping(payload) => {
+                    let mut writer = self
+                        .writer
+                        .lock()
+                        .map_err(|_| protocol_error("连接写锁损坏"))?;
+                    write_ws_pong(&mut *writer, &payload)?;
+                }
+                TransportRead::Closed => return Ok(None),
+            }
         };
         let plaintext = self
             .channel
@@ -620,7 +675,7 @@ impl ConnectionIo {
             .writer
             .lock()
             .map_err(|_| protocol_error("连接写锁损坏"))?;
-        write_frame(&mut *writer, &ciphertext)
+        write_transport_frame(&mut *writer, self.mode, &ciphertext)
     }
 
     fn send_closing(&self, reason: &str) -> AppResult<()> {
@@ -640,6 +695,7 @@ impl Drop for StopSignal {
 
 fn serve_session(
     mut stream: TcpStream,
+    mode: TransportMode,
     state: Arc<SharedState>,
     established: EstablishedChannel,
 ) -> AppResult<()> {
@@ -648,7 +704,7 @@ fn serve_session(
         remote_static,
         verification_code,
     } = established;
-    let io = Arc::new(ConnectionIo::new(&stream, channel)?);
+    let io = Arc::new(ConnectionIo::new(&stream, mode, channel)?);
     let Some(first_plain) = io.read_frame(&mut stream)? else {
         return Ok(());
     };

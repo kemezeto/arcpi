@@ -3,8 +3,10 @@
 use super::*;
 
 impl ArcPiShell {
-    /// 在 UI 线程执行远程桥接投递的 RPC 请求（保持 SQLite 与子进程唯一所有者）。
-    pub(crate) fn process_remote_requests(&mut self) {
+    /// 在 UI 线程执行远程桥接投递的 RPC 请求（保持 SQLite 与子进程唯一所有者），
+    /// 并在变更型 RPC 成功后实时同步桌面侧栏与已打开会话标签。
+    pub(crate) fn process_remote_requests(&mut self) -> bool {
+        let mut mutated = false;
         loop {
             let Some(command) = self
                 .remote
@@ -13,6 +15,8 @@ impl ArcPiShell {
             else {
                 break;
             };
+            let method = command.method.clone();
+            let params = command.params.clone();
             let result = {
                 let mut runtime = crate::runtime::AgentRuntimeAdapter::new(self.runtime.as_mut());
                 let mut ctx = arcpi_host::HostContext {
@@ -20,9 +24,73 @@ impl ArcPiShell {
                     runtime: &mut runtime,
                     store: &mut self.live_store,
                 };
-                arcpi_host::dispatch_rpc(&mut ctx, &command.method, command.params.clone())
+                arcpi_host::dispatch_rpc(&mut ctx, &method, params.clone())
             };
+            if result.is_ok() && self.sync_desktop_after_remote_rpc(&method, &params) {
+                mutated = true;
+            }
             command.respond(result);
+        }
+        mutated
+    }
+
+    fn sync_desktop_after_remote_rpc(&mut self, method: &str, params: &serde_json::Value) -> bool {
+        let list_mutation = matches!(
+            method,
+            "sessions.create"
+                | "sessions.rename"
+                | "sessions.archive"
+                | "sessions.restore"
+                | "sessions.pin"
+        );
+        if list_mutation {
+            self.fm.restore_sessions_from_core(&self.core);
+            return true;
+        }
+        let Some(sid_str) = params.get("session_id").and_then(|v| v.as_str()) else {
+            return false;
+        };
+        let sid = arcpi_contract::SessionId::from_raw(sid_str);
+        let Some(tab_key) = self.session_to_tab.get(&sid).cloned() else {
+            return false;
+        };
+        let Some(thread) = self.fm.chat_threads.get_mut(&tab_key) else {
+            return false;
+        };
+        match method {
+            "sessions.send" => {
+                if let Some(text) = params.get("text").and_then(|v| v.as_str()) {
+                    if !text.trim().is_empty() {
+                        thread.items.push(crate::fm_state::ChatMessageItem::User {
+                            text: text.to_owned(),
+                            source: "远程".to_owned(),
+                            timestamp: "刚刚".to_owned(),
+                        });
+                    }
+                }
+                thread.is_streaming = true;
+                thread.view_revision = thread.view_revision.wrapping_add(1);
+                true
+            }
+            "approvals.resolve" => {
+                if let Some(ext_id) = params.get("external_request_id").and_then(|v| v.as_str()) {
+                    let before = thread.pending_approvals.len();
+                    thread
+                        .pending_approvals
+                        .retain(|a| a.external_request_id != ext_id);
+                    if thread.pending_approvals.len() != before {
+                        thread.view_revision = thread.view_revision.wrapping_add(1);
+                        return true;
+                    }
+                }
+                false
+            }
+            "sessions.interrupt" | "sessions.stop" => {
+                thread.is_streaming = false;
+                thread.view_revision = thread.view_revision.wrapping_add(1);
+                true
+            }
+            _ => false,
         }
     }
 

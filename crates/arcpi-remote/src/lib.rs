@@ -15,6 +15,7 @@ pub mod noise;
 pub mod pairing;
 pub mod protocol;
 pub mod server;
+pub mod ws;
 
 pub use events::{EventHub, EVENT_RING_CAPACITY};
 pub use frame::{read_frame, write_frame, MAX_FRAME_LEN};
