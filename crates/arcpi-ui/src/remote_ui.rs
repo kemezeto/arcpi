@@ -5,12 +5,17 @@
 pub struct RemoteAccessUiState {
     pub running: bool,
     pub listen_addr: Option<String>,
+    pub bind_ip: Option<String>,
+    pub available_ips: Vec<String>,
+    pub host_key_fingerprint: String,
     pub error: Option<String>,
     pub pairing_link: Option<String>,
     pub pairing_code: Option<String>,
     pub pairing_expires_at_ms: Option<i64>,
     pub pending_pairings: Vec<RemotePairingRequestUi>,
     pub devices: Vec<RemoteDeviceUi>,
+    /// 重置主机身份按钮的二次确认武装状态（瞬态）。
+    pub confirm_reset_identity: bool,
 }
 
 /// 等待确认的配对请求。
@@ -27,6 +32,9 @@ pub struct RemoteDeviceUi {
     pub id: String,
     pub name: String,
     pub added_at_ms: i64,
+    pub online: bool,
+    pub transport: Option<String>,
+    pub last_seen_ms: Option<i64>,
 }
 
 impl RemoteAccessUiState {
@@ -34,6 +42,9 @@ impl RemoteAccessUiState {
     pub fn apply_snapshot(&mut self, snapshot: arcpi_host::RemoteAccessSnapshot) {
         self.running = snapshot.running;
         self.listen_addr = snapshot.listen_addr;
+        self.bind_ip = snapshot.bind_ip;
+        self.available_ips = snapshot.available_ips;
+        self.host_key_fingerprint = snapshot.host_key_fingerprint;
         self.error = snapshot.error;
         self.pairing_link = snapshot.pairing.as_ref().map(|offer| offer.link.clone());
         self.pairing_code = snapshot
@@ -57,6 +68,9 @@ impl RemoteAccessUiState {
                 id: device.id,
                 name: device.name,
                 added_at_ms: device.added_at_ms,
+                online: device.online,
+                transport: device.transport,
+                last_seen_ms: device.last_seen_ms,
             })
             .collect();
     }

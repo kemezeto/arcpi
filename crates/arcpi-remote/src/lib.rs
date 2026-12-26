@@ -35,8 +35,8 @@ pub use protocol::{
     SUPPORTED_FEATURES,
 };
 pub use server::{
-    AcceptAllPairing, DeviceChangeHook, DeviceRegistry, HostHandler, PairedDevice, PairingPolicy,
-    RejectAllPairing, RemoteServer, RemoteServerConfig, DEFAULT_MAX_CONNECTIONS,
+    AcceptAllPairing, DeviceActivity, DeviceChangeHook, DeviceRegistry, HostHandler, PairedDevice,
+    PairingPolicy, RejectAllPairing, RemoteServer, RemoteServerConfig, DEFAULT_MAX_CONNECTIONS,
 };
 
 use arcpi_contract::{AppError, AppErrorCode, AppResult};

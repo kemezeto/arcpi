@@ -3,12 +3,14 @@
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
 use qrcode::{Color, QrCode};
 
-use crate::components::{button, switch, switch_disabled, ButtonSize, ButtonVariant};
+use crate::components::{
+    badge, button, switch, switch_disabled, BadgeTone, ButtonSize, ButtonVariant,
+};
 use crate::fm_state::{FmState, ToastNotice};
 use crate::icons::LucideIcon;
 use crate::settings_page::{setting_row_dyn, settings_group_card};
 use crate::shell::ArcPiShell;
-use crate::theme::{FmPalette, FS_11, FS_12, S_16, S_20, S_6};
+use crate::theme::{FmPalette, UiFont as _, FS_11, FS_12, R_8, R_FULL, S_12, S_16, S_20, S_6, S_8};
 
 /// 设置页「远程控制」分类：Android 远程访问 + 本机 WSL 子系统。
 pub(crate) fn render_remote_settings(
@@ -78,23 +80,97 @@ pub(crate) fn render_remote_settings(
             palette,
             lan_control,
         ),
-        setting_row_dyn(
-            LucideIcon::RefreshCw,
-            "配对新设备".into(),
-            Some(pairing_desc.into()),
-            remote.pairing_link.is_some(),
-            palette,
-            button(
-                "st-remote-issue-pairing",
-                "生成二维码",
-                Some(LucideIcon::RefreshCw),
-                ButtonVariant::Standard,
-                ButtonSize::Small,
-                palette,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.issue_remote_pairing(cx))),
-        ),
     ];
+
+    if fm.settings.remote_enabled && fm.settings.remote_allow_lan {
+        let current_bind = remote.bind_ip.clone();
+        let mut ip_options: Vec<(Option<String>, String)> = vec![(None, "全部网卡".to_owned())];
+        for ip in &remote.available_ips {
+            let tag = classify_ip_label(ip);
+            ip_options.push((Some(ip.clone()), format!("{tag} · {ip}")));
+        }
+        let wash = palette.wash();
+        let text_hi = palette.text();
+        rows.push(
+            div()
+                .w_full()
+                .px(px(S_16))
+                .py(px(10.0))
+                .border_t_1()
+                .border_color(palette.line())
+                .flex()
+                .flex_col()
+                .gap(px(S_8))
+                .child(
+                    div()
+                        .text_size(px(FS_12))
+                        .text_color(palette.text_muted())
+                        .child("监听网卡地址（仅限 Tailscale 或指定局域网网段）"),
+                )
+                .child(
+                    div().w_full().flex().flex_wrap().gap(px(S_6)).children(
+                        ip_options
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, (opt, label))| {
+                                let active = current_bind == opt;
+                                let pick = opt.clone();
+                                div()
+                                    .id(SharedString::from(format!("st-remote-bind-{idx}")))
+                                    .h(px(26.0))
+                                    .px(px(S_8))
+                                    .rounded(px(R_8))
+                                    .border_1()
+                                    .border_color(if active {
+                                        palette.here_line()
+                                    } else {
+                                        palette.line()
+                                    })
+                                    .bg(if active {
+                                        palette.here_fill()
+                                    } else {
+                                        palette.card()
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .ui_font()
+                                    .text_size(px(FS_11))
+                                    .text_color(if active {
+                                        palette.text()
+                                    } else {
+                                        palette.text_muted()
+                                    })
+                                    .cursor_pointer()
+                                    .when(!active, |el| {
+                                        el.hover(move |s| s.bg(wash).text_color(text_hi))
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_remote_bind_ip(pick.clone(), cx);
+                                    }))
+                                    .child(label)
+                            }),
+                    ),
+                )
+                .into_any_element(),
+        );
+    }
+
+    rows.push(setting_row_dyn(
+        LucideIcon::RefreshCw,
+        "配对新设备".into(),
+        Some(pairing_desc.into()),
+        remote.pairing_link.is_some(),
+        palette,
+        button(
+            "st-remote-issue-pairing",
+            "生成二维码",
+            Some(LucideIcon::RefreshCw),
+            ButtonVariant::Standard,
+            ButtonSize::Small,
+            palette,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.issue_remote_pairing(cx))),
+    ));
 
     if let Some(link) = remote.pairing_link.clone() {
         let qr_content = web_url.clone().unwrap_or_else(|| link.clone());
@@ -107,6 +183,7 @@ pub(crate) fn render_remote_settings(
         } else {
             "当前仅监听本机：可复制网页链接在本机浏览器体验，手机扫码请先开启「允许局域网访问」"
         };
+        let countdown_text = format_pairing_countdown(remote.pairing_expires_at_ms);
         rows.push(
             div()
                 .w_full()
@@ -123,11 +200,17 @@ pub(crate) fn render_remote_settings(
                 })
                 .child(
                     div()
-                        .text_size(px(FS_12))
-                        .text_color(palette.text_muted())
-                        .child(format!(
-                            "扫码打开网页即配对（5 分钟有效）· 短码（预留）：{code}"
-                        )),
+                        .flex()
+                        .items_center()
+                        .gap(px(S_8))
+                        .child(
+                            div()
+                                .ui_font()
+                                .text_size(px(FS_12))
+                                .text_color(palette.text())
+                                .child(format!("短码：{code}")),
+                        )
+                        .child(badge(countdown_text, BadgeTone::Warning, palette)),
                 )
                 .child(
                     div()
@@ -280,30 +363,153 @@ pub(crate) fn render_remote_settings(
                 .into_any_element(),
         );
     }
+    let now_ms = current_unix_ms();
     for device in &remote.devices {
         let device_id = device.id.clone();
-        device_rows.push(setting_row_dyn(
-            LucideIcon::Radio,
-            SharedString::from(device.name.clone()),
-            Some(SharedString::from("已配对 · 可随时撤销")),
-            false,
-            palette,
-            button(
-                format!("st-remote-revoke-{}", device.id),
-                "撤销",
-                None,
-                ButtonVariant::QuietDanger,
-                ButtonSize::Small,
-                palette,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.revoke_remote_device(&device_id, cx);
-            })),
-        ));
+        let dot_color = if device.online {
+            palette.success
+        } else {
+            palette.text_subtle()
+        };
+        let status_line = format_device_status(device, now_ms);
+        let right_controls = div()
+            .flex()
+            .items_center()
+            .gap(px(S_8))
+            .when(device.online, |el| {
+                let label = match device.transport.as_deref() {
+                    Some(t) => format!("在线 · {t}"),
+                    None => "在线".to_owned(),
+                };
+                el.child(badge(label, BadgeTone::Success, palette))
+            })
+            .child(
+                button(
+                    format!("st-remote-revoke-{}", device.id),
+                    "撤销",
+                    None,
+                    ButtonVariant::QuietDanger,
+                    ButtonSize::Small,
+                    palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.revoke_remote_device(&device_id, cx);
+                })),
+            );
+        device_rows.push(
+            div()
+                .w_full()
+                .px(px(S_16))
+                .py(px(S_12))
+                .border_t_1()
+                .border_color(palette.line())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(S_12))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(S_8))
+                        .child(
+                            div()
+                                .size(px(8.0))
+                                .flex_none()
+                                .rounded(px(R_FULL))
+                                .bg(dot_color),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text())
+                                        .truncate()
+                                        .child(device.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .ui_font()
+                                        .text_size(px(FS_11))
+                                        .text_color(palette.text_subtle())
+                                        .child(status_line),
+                                ),
+                        ),
+                )
+                .child(right_controls)
+                .into_any_element(),
+        );
     }
     content = content.child(settings_group_card(
         Some("已配对设备"),
         device_rows,
+        palette,
+    ));
+
+    let fp_label = if remote.host_key_fingerprint.is_empty() {
+        "尚未加载".to_owned()
+    } else {
+        format!(
+            "当前指纹：{} · 重置后所有设备需重新配对",
+            remote.host_key_fingerprint
+        )
+    };
+    let identity_control = if remote.confirm_reset_identity {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(S_6))
+            .child(
+                button(
+                    "st-remote-reset-cancel",
+                    "取消",
+                    None,
+                    ButtonVariant::Standard,
+                    ButtonSize::Small,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_reset_remote_identity(cx))),
+            )
+            .child(
+                button(
+                    "st-remote-reset-confirm",
+                    "确认重置",
+                    Some(LucideIcon::Shield),
+                    ButtonVariant::QuietDanger,
+                    ButtonSize::Small,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.reset_remote_identity(cx))),
+            )
+            .into_any_element()
+    } else {
+        button(
+            "st-remote-reset-identity",
+            "重置主机身份",
+            Some(LucideIcon::RefreshCw),
+            ButtonVariant::QuietDanger,
+            ButtonSize::Small,
+            palette,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.reset_remote_identity(cx)))
+        .into_any_element()
+    };
+    content = content.child(settings_group_card(
+        Some("安全与主机身份"),
+        vec![setting_row_dyn(
+            LucideIcon::Shield,
+            "主机 Noise 身份密钥".into(),
+            Some(fp_label.into()),
+            remote.confirm_reset_identity,
+            palette,
+            identity_control,
+        )],
         palette,
     ));
 
@@ -406,6 +612,64 @@ fn derive_web_pairing_url(arcpi_link: &str, listen_addr: Option<&str>) -> Option
         addr.to_owned()
     };
     Some(format!("http://{normalized}/#pair={b64}"))
+}
+
+fn current_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn classify_ip_label(ip: &str) -> &'static str {
+    let Ok(addr) = ip.parse::<std::net::Ipv4Addr>() else {
+        return "IP";
+    };
+    let oct = addr.octets();
+    if oct[0] == 100 && (64..=127).contains(&oct[1]) {
+        "Tailscale"
+    } else if oct[0] == 192 && oct[1] == 168
+        || oct[0] == 10
+        || (oct[0] == 172 && (16..=31).contains(&oct[1]))
+    {
+        "局域网"
+    } else {
+        "网卡"
+    }
+}
+
+fn format_pairing_countdown(expires_at_ms: Option<i64>) -> String {
+    let Some(exp) = expires_at_ms else {
+        return "5 分钟内有效".to_owned();
+    };
+    let rem_s = ((exp - current_unix_ms()).max(0)) / 1000;
+    let m = rem_s / 60;
+    let s = rem_s % 60;
+    if rem_s == 0 {
+        "即将过期".to_owned()
+    } else if m > 0 {
+        format!("剩余 {m} 分 {s:02} 秒")
+    } else {
+        format!("剩余 {s} 秒")
+    }
+}
+
+fn format_device_status(device: &crate::remote_ui::RemoteDeviceUi, now_ms: i64) -> String {
+    if device.online {
+        return "实时加密连接中 · 可随时撤销".to_owned();
+    }
+    if let Some(seen) = device.last_seen_ms {
+        let diff_s = ((now_ms - seen).max(0)) / 1000;
+        let ago = if diff_s < 60 {
+            format!("{diff_s} 秒前")
+        } else if diff_s < 3600 {
+            format!("{} 分钟前", diff_s / 60)
+        } else {
+            format!("{} 小时前", diff_s / 3600)
+        };
+        return format!("离线 · 最近活跃 {ago}");
+    }
+    "离线 · 尚未在本次运行中连接".to_owned()
 }
 
 fn preview_link(link: &str) -> String {

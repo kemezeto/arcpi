@@ -10,6 +10,12 @@ use arcpi_contract::AppResult;
 pub struct RemoteAccessSnapshot {
     pub running: bool,
     pub listen_addr: Option<String>,
+    /// 当前指定的绑定 IPv4（`None` 表示全部网卡 `0.0.0.0`）。
+    pub bind_ip: Option<String>,
+    /// 探测到的本机可用 IPv4 地址（含 Tailscale / 局域网网卡）。
+    pub available_ips: Vec<String>,
+    /// 当前主机静态公钥短指纹（便于用户核对身份）。
+    pub host_key_fingerprint: String,
     pub error: Option<String>,
     pub pairing: Option<RemotePairingOfferView>,
     pub pending_pairings: Vec<RemotePairingRequestView>,
@@ -39,12 +45,19 @@ pub struct RemoteDeviceView {
     pub name: String,
     pub public_key: String,
     pub added_at_ms: i64,
+    pub online: bool,
+    pub transport: Option<String>,
+    pub last_seen_ms: Option<i64>,
 }
 
 /// 远程访问控制接口（`Send` 以便被桌面 shell 持有）。
 pub trait RemoteAccessController: Send {
     /// 启用/停用远程服务；`allow_lan` 为真时监听局域网/虚拟网卡地址，否则仅监听 `127.0.0.1`。
     fn set_enabled(&mut self, enabled: bool, allow_lan: bool) -> AppResult<()>;
+    /// 指定局域网模式下绑定的 IPv4（`None` 表示 `0.0.0.0` 全部网卡）。
+    fn set_bind_ip(&mut self, bind_ip: Option<String>) -> AppResult<()>;
+    /// 重新生成主机身份密钥并清空所有已配对设备与活动连接。
+    fn reset_host_identity(&mut self) -> AppResult<()>;
     /// 生成新的一次性配对链接（短码随附展示）。
     fn issue_pairing(&mut self) -> AppResult<()>;
     /// 确认或拒绝一条待配对请求。
@@ -55,4 +68,6 @@ pub trait RemoteAccessController: Send {
     fn snapshot(&self) -> RemoteAccessSnapshot;
     /// 取出自上次调用以来变更过的设备列表（供 UI 线程通过 `AppCore` 落盘）。
     fn take_dirty_devices(&mut self) -> Option<Vec<RemoteDeviceView>>;
+    /// 取出自上次调用以来重置过的主机身份 `(public_key, private_key)`（供 UI 线程落盘）。
+    fn take_dirty_identity(&mut self) -> Option<(String, String)>;
 }

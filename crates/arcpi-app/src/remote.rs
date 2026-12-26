@@ -207,6 +207,8 @@ pub struct RemoteAccessRuntime {
     host_name: String,
     port: u16,
     allow_lan: bool,
+    bind_ip: Option<String>,
+    available_ips: Vec<String>,
     server: Option<RemoteServer>,
     direct_addresses: Vec<String>,
     listen_addr: Option<String>,
@@ -216,6 +218,7 @@ pub struct RemoteAccessRuntime {
     event_hub: Arc<EventHub>,
     pairing_shared: Arc<PairingShared>,
     device_sync: Arc<Mutex<DeviceSync>>,
+    dirty_identity: Option<(String, String)>,
 }
 
 impl RemoteAccessRuntime {
@@ -234,6 +237,8 @@ impl RemoteAccessRuntime {
             host_name: default_host_name(),
             port,
             allow_lan: false,
+            bind_ip: None,
+            available_ips: discover_local_ipv4s(),
             server: None,
             direct_addresses: Vec::new(),
             listen_addr: None,
@@ -243,6 +248,7 @@ impl RemoteAccessRuntime {
             event_hub,
             pairing_shared: Arc::new(PairingShared::default()),
             device_sync,
+            dirty_identity: None,
         }
     }
 
@@ -259,8 +265,16 @@ impl RemoteAccessRuntime {
     fn start_server(&mut self, allow_lan: bool) -> AppResult<()> {
         self.stop_server_internal();
         self.event_hub.clear();
-        let bind_ip = if allow_lan { "0.0.0.0" } else { "127.0.0.1" };
-        let bind_addr = format!("{bind_ip}:{}", self.port)
+        self.available_ips = discover_local_ipv4s();
+        let resolved_bind_ip = if allow_lan {
+            self.bind_ip
+                .as_deref()
+                .filter(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
+                .unwrap_or("0.0.0.0")
+        } else {
+            "127.0.0.1"
+        };
+        let bind_addr = format!("{resolved_bind_ip}:{}", self.port)
             .parse()
             .map_err(|err| remote_error(format!("远程监听地址非法：{err}")))?;
         let devices = {
@@ -272,7 +286,11 @@ impl RemoteAccessRuntime {
             DeviceRegistry::from_paired_devices(latest)?
         };
         let direct_addresses = if allow_lan && self.port != 0 {
-            lan_addresses(self.port)
+            if resolved_bind_ip == "0.0.0.0" {
+                lan_addresses_from(&self.available_ips, self.port)
+            } else {
+                vec![format!("{resolved_bind_ip}:{}", self.port)]
+            }
         } else {
             Vec::new()
         };
@@ -299,15 +317,15 @@ impl RemoteAccessRuntime {
             Ok(server) => {
                 let actual_port = server.local_addr().port();
                 let addresses = if allow_lan {
-                    lan_addresses(actual_port)
+                    if resolved_bind_ip == "0.0.0.0" {
+                        lan_addresses_from(&self.available_ips, actual_port)
+                    } else {
+                        vec![format!("{resolved_bind_ip}:{actual_port}")]
+                    }
                 } else {
                     vec![format!("127.0.0.1:{actual_port}")]
                 };
-                self.listen_addr = Some(if allow_lan {
-                    format!("0.0.0.0:{actual_port}")
-                } else {
-                    format!("127.0.0.1:{actual_port}")
-                });
+                self.listen_addr = Some(format!("{resolved_bind_ip}:{actual_port}"));
                 self.direct_addresses = addresses;
                 self.server = Some(server);
                 self.allow_lan = allow_lan;
@@ -347,6 +365,43 @@ impl RemoteAccessController for RemoteAccessRuntime {
             self.error = None;
             Ok(())
         }
+    }
+
+    fn set_bind_ip(&mut self, bind_ip: Option<String>) -> AppResult<()> {
+        let normalized = bind_ip
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty() && s != "0.0.0.0");
+        if let Some(ip) = normalized.as_deref() {
+            ip.parse::<std::net::Ipv4Addr>()
+                .map_err(|_| remote_error(format!("绑定 IP 格式非法：{ip}")))?;
+        }
+        if self.bind_ip == normalized {
+            return Ok(());
+        }
+        self.bind_ip = normalized;
+        if self.server.is_some() && self.allow_lan {
+            self.start_server(true)?;
+        }
+        Ok(())
+    }
+
+    fn reset_host_identity(&mut self) -> AppResult<()> {
+        let new_keys = ChannelKeyPair::generate()?;
+        let pub_b64 = URL_SAFE_NO_PAD.encode(new_keys.public_key());
+        let priv_b64 = URL_SAFE_NO_PAD.encode(new_keys.private_key());
+        let was_running = self.server.is_some();
+        let allow_lan = self.allow_lan;
+        self.stop_server_internal();
+        if let Ok(mut guard) = self.device_sync.lock() {
+            guard.latest.clear();
+            guard.dirty = true;
+        }
+        self.host_keys = new_keys;
+        self.dirty_identity = Some((pub_b64, priv_b64));
+        if was_running {
+            self.start_server(allow_lan)?;
+        }
+        Ok(())
     }
 
     fn issue_pairing(&mut self) -> AppResult<()> {
@@ -408,14 +463,42 @@ impl RemoteAccessController for RemoteAccessRuntime {
             .as_ref()
             .filter(|offer| offer.expires_at_ms > now)
             .cloned();
+        let activity_map: std::collections::HashMap<String, arcpi_remote::DeviceActivity> = self
+            .server
+            .as_ref()
+            .map(|server| {
+                server
+                    .device_activity()
+                    .into_iter()
+                    .map(|item| (item.public_key.clone(), item))
+                    .collect()
+            })
+            .unwrap_or_default();
         let devices = self
             .device_sync
             .lock()
-            .map(|guard| guard.latest.iter().map(device_view).collect())
+            .map(|guard| {
+                guard
+                    .latest
+                    .iter()
+                    .map(|dev| {
+                        let mut view = device_view(dev);
+                        if let Some(act) = activity_map.get(&dev.public_key) {
+                            view.online = act.online;
+                            view.transport = act.transport.clone();
+                            view.last_seen_ms = act.last_seen_ms;
+                        }
+                        view
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         RemoteAccessSnapshot {
             running: self.server.is_some(),
             listen_addr: self.listen_addr.clone(),
+            bind_ip: self.bind_ip.clone(),
+            available_ips: self.available_ips.clone(),
+            host_key_fingerprint: host_key_fingerprint(self.host_keys.public_key()),
             error: self.error.clone(),
             pairing,
             pending_pairings: self.pairing_shared.views(),
@@ -433,6 +516,10 @@ impl RemoteAccessController for RemoteAccessRuntime {
         guard.dirty = false;
         Some(guard.latest.iter().map(device_view).collect())
     }
+
+    fn take_dirty_identity(&mut self) -> Option<(String, String)> {
+        self.dirty_identity.take()
+    }
 }
 
 fn device_view(device: &PairedDevice) -> RemoteDeviceView {
@@ -441,7 +528,24 @@ fn device_view(device: &PairedDevice) -> RemoteDeviceView {
         name: device.name.clone(),
         public_key: device.public_key.clone(),
         added_at_ms: device.added_at_ms,
+        online: false,
+        transport: None,
+        last_seen_ms: None,
     }
+}
+
+fn host_key_fingerprint(public_key: &[u8]) -> String {
+    let encoded = URL_SAFE_NO_PAD.encode(public_key);
+    let prefix: String = encoded.chars().take(6).collect();
+    let suffix: String = encoded
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    format!("{prefix}…{suffix}")
 }
 
 fn default_host_name() -> String {
@@ -462,11 +566,74 @@ fn local_ipv4() -> Option<std::net::Ipv4Addr> {
     }
 }
 
-fn lan_addresses(port: u16) -> Vec<String> {
-    let mut addresses = Vec::new();
-    if let Some(ip) = local_ipv4() {
-        addresses.push(format!("{ip}:{port}"));
+fn is_usable_lan_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() && !ip.is_multicast()
+}
+
+/// 与系统语言无关地解析 `ipconfig` 输出中的合法 IPv4 地址（排除掩码/广播/回环/链路本地）。
+fn parse_ipconfig_ipv4s(output: &str) -> Vec<String> {
+    let mut ips = Vec::new();
+    for line in output.lines() {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("mask")
+            || lower.contains("gateway")
+            || line.contains("掩码")
+            || line.contains("网关")
+            || line.contains("DNS")
+            || line.contains("DHCP")
+        {
+            continue;
+        }
+        let Some((_, rhs)) = line.split_once(':') else {
+            continue;
+        };
+        let token = rhs.trim().split(['(', ' ']).next().unwrap_or("").trim();
+        let Ok(ip) = token.parse::<std::net::Ipv4Addr>() else {
+            continue;
+        };
+        if !is_usable_lan_ipv4(ip) {
+            continue;
+        }
+        let s = ip.to_string();
+        if !ips.contains(&s) {
+            ips.push(s);
+        }
     }
+    ips
+}
+
+fn discover_local_ipv4s() -> Vec<String> {
+    let mut ips = Vec::new();
+    let mut cmd = std::process::Command::new("ipconfig");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    if let Ok(output) = cmd.output() {
+        let text = String::from_utf8_lossy(&output.stdout);
+        for ip in parse_ipconfig_ipv4s(&text) {
+            if !ips.contains(&ip) {
+                ips.push(ip);
+            }
+        }
+    }
+    if let Some(primary) = local_ipv4() {
+        let p = primary.to_string();
+        if is_usable_lan_ipv4(primary) && !ips.contains(&p) {
+            ips.insert(0, p);
+        }
+    }
+    ips
+}
+
+fn lan_addresses_from(available_ips: &[String], port: u16) -> Vec<String> {
+    let mut addresses: Vec<String> = available_ips
+        .iter()
+        .take(6)
+        .map(|ip| format!("{ip}:{port}"))
+        .collect();
     let loopback = format!("127.0.0.1:{port}");
     if !addresses.contains(&loopback) {
         addresses.push(loopback);
@@ -711,5 +878,50 @@ mod tests {
         assert!(runtime.snapshot().devices.is_empty());
         drop(stream);
         runtime.set_enabled(false, false).expect("disable remote");
+    }
+
+    #[test]
+    fn parse_ipconfig_extracts_lan_and_tailscale_ips_only() {
+        let sample = "\
+Ethernet adapter Tailscale:\r\n\
+   IPv4 Address. . . . . . . . . . . : 100.88.12.34\r\n\
+   Subnet Mask . . . . . . . . . . . : 255.255.255.255\r\n\
+Wireless LAN adapter WLAN:\r\n\
+   IPv4 地址 . . . . . . . . . . . . : 192.168.1.25(首选)\r\n\
+   子网掩码  . . . . . . . . . . . . : 255.255.255.0\r\n\
+   默认网关. . . . . . . . . . . . . : 192.168.1.1\r\n\
+   IPv4 Address. . . . . . . . . . . : 169.254.1.2\r\n";
+        assert_eq!(
+            parse_ipconfig_ipv4s(sample),
+            vec!["100.88.12.34".to_owned(), "192.168.1.25".to_owned()]
+        );
+    }
+
+    #[test]
+    fn reset_host_identity_rotates_fingerprint_and_clears_devices() {
+        let queue = arcpi_host::RemoteRequestQueue::new();
+        let hub = Arc::new(EventHub::new());
+        let host_keys = ChannelKeyPair::generate().expect("keys");
+        let init = RemoteIdentityInit {
+            host_keys,
+            devices: vec![PairedDevice {
+                id: "dev-1".to_owned(),
+                name: "Old Phone".to_owned(),
+                public_key: URL_SAFE_NO_PAD.encode([0x11u8; 32]),
+                added_at_ms: 100,
+            }],
+        };
+        let mut runtime = RemoteAccessRuntime::new(init, queue.sender(), hub, 0);
+        let old_fp = runtime.snapshot().host_key_fingerprint;
+        runtime
+            .set_bind_ip(Some("127.0.0.1".to_owned()))
+            .expect("bind ip");
+        assert_eq!(runtime.snapshot().bind_ip.as_deref(), Some("127.0.0.1"));
+        runtime.reset_host_identity().expect("reset identity");
+        let snap = runtime.snapshot();
+        assert_ne!(snap.host_key_fingerprint, old_fp);
+        assert!(snap.devices.is_empty());
+        assert!(runtime.take_dirty_identity().is_some());
+        assert!(runtime.take_dirty_devices().is_some_and(|d| d.is_empty()));
     }
 }

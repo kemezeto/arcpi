@@ -1760,6 +1760,8 @@ pub struct SettingsState {
     pub remote_enabled: bool,
     /// 是否允许远程服务监听局域网/虚拟网卡地址（默认仅 127.0.0.1）。
     pub remote_allow_lan: bool,
+    /// 局域网模式下绑定的指定 IPv4（`None` 表示全部网卡 `0.0.0.0`）。
+    pub remote_bind_ip: Option<String>,
     /// 远程访问服务/配对/设备的瞬态展示状态（不持久化）。
     pub remote: crate::remote_ui::RemoteAccessUiState,
     pub remember_memory_across_sessions: bool,
@@ -1800,6 +1802,7 @@ impl Default for SettingsState {
             remote_wsl_auto_detect: true,
             remote_enabled: false,
             remote_allow_lan: false,
+            remote_bind_ip: None,
             remote: crate::remote_ui::RemoteAccessUiState::default(),
             remember_memory_across_sessions: true,
             auto_check_updates: true,

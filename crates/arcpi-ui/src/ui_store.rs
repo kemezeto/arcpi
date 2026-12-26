@@ -32,6 +32,7 @@ pub struct PersistedSettings {
     pub remote_wsl_auto_detect: bool,
     pub remote_enabled: bool,
     pub remote_allow_lan: bool,
+    pub remote_bind_ip: Option<String>,
     pub remember_memory_across_sessions: bool,
     pub auto_check_updates: bool,
     pub reduce_motion: bool,
@@ -93,6 +94,7 @@ pub fn snapshot_settings(settings: &SettingsState) -> PersistedSettings {
         remote_wsl_auto_detect: settings.remote_wsl_auto_detect,
         remote_enabled: settings.remote_enabled,
         remote_allow_lan: settings.remote_allow_lan,
+        remote_bind_ip: settings.remote_bind_ip.clone(),
         remember_memory_across_sessions: settings.remember_memory_across_sessions,
         auto_check_updates: settings.auto_check_updates,
         reduce_motion: settings.reduce_motion,
@@ -134,6 +136,12 @@ pub fn apply_settings(settings: &mut SettingsState, persisted: &PersistedSetting
     settings.remote_wsl_auto_detect = persisted.remote_wsl_auto_detect;
     settings.remote_enabled = persisted.remote_enabled;
     settings.remote_allow_lan = persisted.remote_allow_lan && persisted.remote_enabled;
+    settings.remote_bind_ip = persisted
+        .remote_bind_ip
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "0.0.0.0")
+        .map(ToOwned::to_owned);
     settings.remember_memory_across_sessions = persisted.remember_memory_across_sessions;
     settings.auto_check_updates = persisted.auto_check_updates;
     settings.reduce_motion = persisted.reduce_motion;

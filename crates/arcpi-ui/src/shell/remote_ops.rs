@@ -118,9 +118,11 @@ impl ArcPiShell {
     fn remote_apply_preferences_inner(&mut self) {
         let desired = self.fm.settings.remote_enabled;
         let allow_lan = self.fm.settings.remote_allow_lan;
+        let bind_ip = self.fm.settings.remote_bind_ip.clone();
         let Some(controller) = self.remote_controller.as_mut() else {
             return;
         };
+        let _ = controller.set_bind_ip(bind_ip);
         if let Err(err) = controller.set_enabled(desired, allow_lan) {
             if desired {
                 self.fm.settings.remote_enabled = false;
@@ -138,13 +140,26 @@ impl ArcPiShell {
         cx.notify();
     }
 
-    /// 轮询远程访问状态：把设备变更落盘并刷新设置页展示；返回状态是否有变化。
+    /// 轮询远程访问状态：把身份与设备变更落盘并刷新设置页展示；返回状态是否有变化。
     pub(crate) fn sync_remote_access(&mut self) -> bool {
+        let dirty_identity = self
+            .remote_controller
+            .as_mut()
+            .and_then(|controller| controller.take_dirty_identity());
         let dirty_devices = self
             .remote_controller
             .as_mut()
             .and_then(|controller| controller.take_dirty_devices());
         let mut changed = false;
+        if let Some((public_key, private_key)) = dirty_identity {
+            match self.core.save_remote_identity(&public_key, &private_key) {
+                Ok(_) => changed = true,
+                Err(err) => tracing::warn!(
+                    error = %err.message,
+                    "persist remote identity failed"
+                ),
+            }
+        }
         if let Some(devices) = dirty_devices {
             let records: Vec<arcpi_core::PairedDeviceRecord> = devices
                 .into_iter()
@@ -318,6 +333,65 @@ impl ArcPiShell {
             can_undo: false,
         });
         self.sync_remote_access();
+        cx.notify();
+    }
+
+    pub(crate) fn set_remote_bind_ip(&mut self, bind_ip: Option<String>, cx: &mut Context<Self>) {
+        let normalized = bind_ip
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty() && s != "0.0.0.0");
+        let result = self
+            .remote_controller
+            .as_mut()
+            .map(|controller| controller.set_bind_ip(normalized.clone()));
+        match result {
+            Some(Ok(())) => {
+                self.fm.settings.remote_bind_ip = normalized.clone();
+                let label = normalized.unwrap_or_else(|| "全部网卡 (0.0.0.0)".to_owned());
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("已切换绑定地址为 {label}"),
+                    can_undo: false,
+                });
+            }
+            Some(Err(err)) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("切换绑定地址失败：{}", err.message),
+                    can_undo: false,
+                });
+            }
+            None => {}
+        }
+        self.sync_remote_access();
+        self.persist_ui_state_if_dirty();
+        cx.notify();
+    }
+
+    pub(crate) fn reset_remote_identity(&mut self, cx: &mut Context<Self>) {
+        if !self.fm.settings.remote.confirm_reset_identity {
+            self.fm.settings.remote.confirm_reset_identity = true;
+            cx.notify();
+            return;
+        }
+        self.fm.settings.remote.confirm_reset_identity = false;
+        let result = self
+            .remote_controller
+            .as_mut()
+            .map(|controller| controller.reset_host_identity());
+        let message = match result {
+            Some(Ok(())) => "已重置主机身份密钥，所有设备需重新配对".to_owned(),
+            Some(Err(err)) => format!("重置主机身份失败：{}", err.message),
+            None => "远程访问服务未装配".to_owned(),
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
+            can_undo: false,
+        });
+        self.sync_remote_access();
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_reset_remote_identity(&mut self, cx: &mut Context<Self>) {
+        self.fm.settings.remote.confirm_reset_identity = false;
         cx.notify();
     }
 

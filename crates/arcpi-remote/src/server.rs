@@ -238,14 +238,40 @@ pub struct RemoteServerConfig {
     pub handshake_timeout: Duration,
 }
 
+/// 已连接或曾连接过的设备活动状态（供桌面设置页展示在线态与连接方式）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceActivity {
+    /// 设备静态公钥（Base64URL 无填充）。
+    pub public_key: String,
+    pub online: bool,
+    /// 当前活跃传输方式：`Some("Web")` 或 `Some("TCP")`。
+    pub transport: Option<String>,
+    /// 最近一次收到消息或连接的时间戳（Unix 毫秒）。
+    pub last_seen_ms: Option<i64>,
+}
+
+struct ActiveConnection {
+    id: u64,
+    remote_static: Vec<u8>,
+    mode: TransportMode,
+    stream: TcpStream,
+}
+
 #[derive(Default)]
 struct ConnectionTracker {
     next_id: u64,
-    active: Vec<(u64, Vec<u8>, TcpStream)>,
+    active: Vec<ActiveConnection>,
+    last_seen_by_key: std::collections::HashMap<Vec<u8>, i64>,
 }
 
 impl ConnectionTracker {
-    fn register(&mut self, remote_static: &[u8], stream: &TcpStream) -> AppResult<u64> {
+    fn register(
+        &mut self,
+        remote_static: &[u8],
+        mode: TransportMode,
+        stream: &TcpStream,
+        now_ms: i64,
+    ) -> AppResult<u64> {
         let control = stream
             .try_clone()
             .map_err(|err| protocol_error(format!("克隆连接控制句柄失败：{err}")))?;
@@ -254,26 +280,72 @@ impl ConnectionTracker {
             self.next_id = 1;
         }
         let id = self.next_id;
-        self.active.push((id, remote_static.to_vec(), control));
+        self.active.push(ActiveConnection {
+            id,
+            remote_static: remote_static.to_vec(),
+            mode,
+            stream: control,
+        });
+        self.last_seen_by_key.insert(remote_static.to_vec(), now_ms);
         Ok(id)
     }
 
-    fn unregister(&mut self, id: u64) {
-        self.active.retain(|(entry_id, _, _)| *entry_id != id);
+    fn touch(&mut self, remote_static: &[u8], now_ms: i64) {
+        self.last_seen_by_key.insert(remote_static.to_vec(), now_ms);
+    }
+
+    fn unregister(&mut self, id: u64, now_ms: i64) {
+        if let Some(pos) = self.active.iter().position(|entry| entry.id == id) {
+            let removed = self.active.remove(pos);
+            self.last_seen_by_key.insert(removed.remote_static, now_ms);
+        }
     }
 
     fn shutdown_key(&mut self, public_key: &[u8]) {
-        for (_, remote_static, stream) in &self.active {
-            if remote_static == public_key {
-                let _ = stream.shutdown(std::net::Shutdown::Both);
+        for entry in &self.active {
+            if entry.remote_static == public_key {
+                let _ = entry.stream.shutdown(std::net::Shutdown::Both);
             }
         }
     }
 
     fn shutdown_all(&mut self) {
-        for (_, _, stream) in &self.active {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+        for entry in &self.active {
+            let _ = entry.stream.shutdown(std::net::Shutdown::Both);
         }
+    }
+
+    fn snapshot(&self) -> Vec<DeviceActivity> {
+        let mut by_key: std::collections::BTreeMap<Vec<u8>, DeviceActivity> =
+            std::collections::BTreeMap::new();
+        for (key, seen) in &self.last_seen_by_key {
+            by_key.insert(
+                key.clone(),
+                DeviceActivity {
+                    public_key: URL_SAFE_NO_PAD.encode(key),
+                    online: false,
+                    transport: None,
+                    last_seen_ms: Some(*seen),
+                },
+            );
+        }
+        for entry in &self.active {
+            let transport_label = match entry.mode {
+                TransportMode::WebSocket => "Web",
+                TransportMode::RawTcp => "TCP",
+            };
+            let item = by_key
+                .entry(entry.remote_static.clone())
+                .or_insert_with(|| DeviceActivity {
+                    public_key: URL_SAFE_NO_PAD.encode(&entry.remote_static),
+                    online: true,
+                    transport: Some(transport_label.to_owned()),
+                    last_seen_ms: self.last_seen_by_key.get(&entry.remote_static).copied(),
+                });
+            item.online = true;
+            item.transport = Some(transport_label.to_owned());
+        }
+        by_key.into_values().collect()
     }
 }
 
@@ -395,6 +467,15 @@ impl RemoteServer {
             .devices
             .lock()
             .map(|devices| devices.list())
+            .unwrap_or_default()
+    }
+
+    /// 获取已连接或近期活跃设备的状态快照（不含密钥材料）。
+    pub fn device_activity(&self) -> Vec<DeviceActivity> {
+        self.state
+            .connections
+            .lock()
+            .map(|tracker| tracker.snapshot())
             .unwrap_or_default()
     }
 
@@ -555,11 +636,11 @@ fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) -> AppResul
             .connections
             .lock()
             .map_err(|_| protocol_error("连接表锁损坏"))?;
-        connections.register(&established.remote_static, &stream)?
+        connections.register(&established.remote_static, mode, &stream, now_unix_ms())?
     };
     let result = serve_session(stream, mode, Arc::clone(&state), established);
     if let Ok(mut connections) = state.connections.lock() {
-        connections.unregister(connection_id);
+        connections.unregister(connection_id, now_unix_ms());
     }
     result
 }
@@ -805,6 +886,9 @@ fn serve_session(
         let Some(plain) = io.read_frame(&mut stream)? else {
             return Ok(());
         };
+        if let Ok(mut connections) = state.connections.lock() {
+            connections.touch(&remote_static, now_unix_ms());
+        }
         let frame: ClientFrame = match serde_json::from_slice(&plain) {
             Ok(frame) => frame,
             Err(err) => {
@@ -991,5 +1075,32 @@ mod tests {
             wake_address("127.0.0.1:4567".parse().expect("addr")),
             "127.0.0.1:4567".parse().expect("loopback")
         );
+    }
+
+    #[test]
+    fn ac_connection_tracker_reports_online_transport_and_last_seen() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let client = TcpStream::connect(addr).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        let key = [0x55u8; 32];
+        let mut tracker = ConnectionTracker::default();
+        let id = tracker
+            .register(&key, TransportMode::WebSocket, &server, 1_000)
+            .expect("register");
+        let snap = tracker.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert!(snap[0].online);
+        assert_eq!(snap[0].transport.as_deref(), Some("Web"));
+        assert_eq!(snap[0].last_seen_ms, Some(1_000));
+
+        tracker.touch(&key, 2_500);
+        tracker.unregister(id, 3_000);
+        let offline = tracker.snapshot();
+        assert_eq!(offline.len(), 1);
+        assert!(!offline[0].online);
+        assert_eq!(offline[0].transport, None);
+        assert_eq!(offline[0].last_seen_ms, Some(3_000));
+        drop(client);
     }
 }
