@@ -217,7 +217,7 @@ pub fn parse_inline_spans(raw: &str) -> (String, Vec<InlineRun>) {
     (out, runs)
 }
 
-fn parse_footer_line(trimmed: &str) -> Option<(String, String)> {
+pub(crate) fn parse_footer_line(trimmed: &str) -> Option<(String, String)> {
     let rest = trimmed.strip_prefix('【')?;
     let end = rest.find('】')?;
     let tag = rest[..end].trim();
@@ -976,7 +976,7 @@ fn selectable_text_block(
         .into_any_element()
 }
 
-fn footer_tag_color(tag: &str, palette: &FmPalette) -> gpui::Rgba {
+pub(crate) fn footer_tag_color(tag: &str, palette: &FmPalette) -> gpui::Rgba {
     let dark = palette.is_dark;
     match tag {
         "本次遵守" => {

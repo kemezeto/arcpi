@@ -46,6 +46,7 @@ pub mod sidebar_model;
 pub mod slash_commands;
 pub mod terminal_text;
 pub mod text_selection;
+mod text_view_markdown;
 pub mod trace_util;
 pub mod trace_view;
 pub mod ui_store;

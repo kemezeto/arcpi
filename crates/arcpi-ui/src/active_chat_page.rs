@@ -16,7 +16,7 @@ use crate::fm_state::{
 };
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::render_field_text_content;
-use crate::markdown_view::{render_assistant_markdown, render_assistant_plain};
+use crate::markdown_view::render_assistant_plain;
 use crate::motion::{fade_in, MENU};
 use crate::outline_rail::{render_outline_rail, OutlineItem, OutlineRailProps};
 use crate::right_panel::render_chat_corner_actions;
@@ -421,8 +421,7 @@ pub fn render_active_chat_page(
                                 parts.clone()
                             };
                             let assistant_body = if fm.settings.stream_markdown {
-                                render_assistant_markdown(
-                                    fm,
+                                crate::text_view_markdown::render_rich_assistant_markdown(
                                     format!("md-{tab_key}-{asst_mi}"),
                                     &render_parts,
                                     show_reply_dot,
