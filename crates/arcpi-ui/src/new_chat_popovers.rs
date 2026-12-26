@@ -274,21 +274,15 @@ pub(crate) fn render_approval_menu(
                             ),
                     ),
             )
-            .child(
-                div()
-                    .pt(px(2.0))
-                    .text_size(px(FS_12))
-                    .text_color(if selected {
-                        palette.text()
-                    } else {
-                        palette.text_subtle()
-                    })
-                    .child(if selected {
-                        "✓".to_owned()
-                    } else {
-                        mode.shortcut_num().unwrap_or("").to_owned()
-                    }),
-            )
+            .when(selected, |el| {
+                el.child(
+                    div()
+                        .pt(px(2.0))
+                        .text_size(px(FS_12))
+                        .text_color(palette.text())
+                        .child("✓"),
+                )
+            })
     };
 
     menu_surface(356.0, palette)
@@ -306,12 +300,6 @@ pub(crate) fn render_approval_menu(
                         .font_weight(FW_STRONG)
                         .text_color(palette.text_subtle())
                         .child("权限模式"),
-                )
-                .child(
-                    div()
-                        .text_size(px(FS_11))
-                        .text_color(palette.text_subtle())
-                        .child("Shift Tab 切换模式"),
                 ),
         )
         .children(

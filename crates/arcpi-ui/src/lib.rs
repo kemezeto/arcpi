@@ -5,6 +5,7 @@ pub use arcpi_kit::{
 pub mod active_chat_page;
 pub mod active_chat_popovers;
 pub mod agent_install_ui;
+pub mod approval_card;
 pub mod background_dock;
 pub mod chat_export;
 pub mod chat_text;

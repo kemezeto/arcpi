@@ -47,3 +47,8 @@
 - Claude Code 接入遵循 CLI 2.1.332 的真实 stream-json 控制协议，不引入 Node/SDK 或新第三方 crate（保持 P7）。
 - 模型按钮展示与切换来自实时模型目录；切换模型会同步校正 effort，权限模式、Effort、Fast、Ultracode 可实际下发并持久化。
 - 仍受限于当前 UI 单进程模型；子 Agent 卡片、PostModelSwitch hook 同步、`--fork-session` 真实上下文分叉等留待后续迭代。
+
+## 修订补充（2026-12-26）
+
+- 经本机与 WSL `claude 2.1.337` 实测确认：仅有 `--permission-prompts host` 而缺少 `--permission-prompt-tool stdio` 时，CLI 内部 `permissionPromptToolName() === "stdio"` 为假，会在约 60–90ms 内直接自动拒绝需审批工具而不会向宿主发出 `control_request / can_use_tool`。
+- 因此恢复 `--permission-prompt-tool stdio` 并与 `--permission-prompts host` 同时传入（与 `@anthropic-ai/claude-agent-sdk` 启用 `canUseTool` 回调时的实际启动参数一致）；同时在允许响应中回传原始 `updatedInput` 对象以确保 schema 校验通过。

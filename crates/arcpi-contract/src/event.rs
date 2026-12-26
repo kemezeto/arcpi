@@ -148,6 +148,10 @@ pub enum AgentEvent {
         details_json: String,
         options: Vec<ApprovalOption>,
     },
+    /// 宿主或外部 Hook 取消/抢先解决待审批请求（如 Claude `control_cancel_request`）。
+    ApprovalCancelled {
+        external_request_id: String,
+    },
     /// Claude/Codex/Pi 启动子 Agent 任务（如 Claude `system/task_started`）。
     SubagentStarted {
         task_id: String,

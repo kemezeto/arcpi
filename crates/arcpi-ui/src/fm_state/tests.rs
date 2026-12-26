@@ -872,6 +872,42 @@ fn live_claude_events_stream_and_clear_approvals_on_exit() {
 }
 
 #[test]
+fn approval_cancelled_and_turn_completed_clear_stale_approvals() {
+    let mut state = FmState::new();
+    let key = "arcpi/approval-cancel".to_owned();
+    state.start_live_user_turn(&key, "创建文件");
+    for req_id in ["req-a", "req-b"] {
+        state.apply_agent_event(
+            &key,
+            &AgentEvent::ApprovalRequested {
+                external_request_id: req_id.to_owned(),
+                kind: ApprovalKind::FileChange,
+                summary: "请求调用工具 Write".to_owned(),
+                details_json: "{}".to_owned(),
+                options: vec![],
+            },
+        );
+    }
+    state.approval_text_answers.insert(
+        "req-a".to_owned(),
+        std::collections::HashMap::from([(0, "草稿".to_owned())]),
+    );
+    state.apply_agent_event(
+        &key,
+        &AgentEvent::ApprovalCancelled {
+            external_request_id: "req-a".to_owned(),
+        },
+    );
+    let thread = state.ensure_chat_thread(&key);
+    assert_eq!(thread.pending_approvals.len(), 1);
+    assert_eq!(thread.pending_approvals[0].external_request_id, "req-b");
+    assert!(!state.approval_text_answers.contains_key("req-a"));
+
+    state.apply_agent_event(&key, &AgentEvent::TurnCompleted { usage: None });
+    assert!(state.ensure_chat_thread(&key).pending_approvals.is_empty());
+}
+
+#[test]
 fn turn_failed_clears_streaming_and_appends_error_card() {
     let mut state = FmState::new();
     let key = "arcpi/turn-failed".to_owned();
@@ -1874,4 +1910,35 @@ fn prompt_suggestion_only_stores_when_idle_and_clears_on_activity() {
         .get(key)
         .and_then(|t| t.prompt_suggestion.as_ref())
         .is_none());
+}
+
+#[test]
+fn create_live_chat_session_replaces_active_new_chat_tab_without_corrupting_other_tabs() {
+    let mut state = FmState::new();
+    let pid = state.host_projects[0].id;
+    state.tabs = vec![
+        PaneTab::new_session(10, "arcpi", "arcpi介绍", "Claude Code"),
+        PaneTab::new_session(11, "arcpi", "你好", "Codex"),
+        PaneTab::new_chat(12),
+    ];
+    state.active_tab_idx = 2;
+
+    let created = state.create_live_chat_session(
+        pid,
+        "Codex",
+        "今天洛杉矶的天气",
+        arcpi_contract::SessionId::new_v7(),
+    );
+    assert!(created.is_some());
+    assert_eq!(state.tabs.len(), 3);
+    assert_eq!(state.active_tab_idx, 2);
+    assert_eq!(state.tabs[0].path, "arcpi/arcpi介绍");
+    assert_eq!(state.tabs[0].agent.as_deref(), Some("Claude Code"));
+    assert_eq!(state.tabs[0].display_title(), "arcpi介绍");
+    assert_eq!(state.tabs[1].path, "arcpi/你好");
+    assert_eq!(state.tabs[1].agent.as_deref(), Some("Codex"));
+    assert_eq!(state.tabs[1].display_title(), "你好");
+    assert_eq!(state.tabs[2].kind, TabKind::Workspace);
+    assert_eq!(state.tabs[2].agent.as_deref(), Some("Codex"));
+    assert_eq!(state.tabs[2].display_title(), "今天洛杉矶的天气");
 }

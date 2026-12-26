@@ -852,7 +852,6 @@ impl FmState {
                 db_session_id: None,
             },
         );
-        self.navigate_current(format!("{proj_name}/{title}"));
         self.record_op("新建会话", format!("{proj_name} · {title}"));
         Some(sid)
     }

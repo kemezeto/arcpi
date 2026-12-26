@@ -1144,6 +1144,14 @@ impl FmState {
                     });
                 }
             }
+            AgentEvent::ApprovalCancelled {
+                external_request_id,
+            } => {
+                thread
+                    .pending_approvals
+                    .retain(|p| p.external_request_id != *external_request_id);
+                self.approval_text_answers.remove(external_request_id);
+            }
             AgentEvent::SubagentStarted {
                 task_id,
                 description,
@@ -1297,6 +1305,7 @@ impl FmState {
                 thread.live_status_hint.clear();
                 thread.stream_started_at = None;
                 thread.telemetry.first_token_at = None;
+                thread.pending_approvals.clear();
                 for item in thread.items.iter_mut() {
                     if let ChatMessageItem::Trace(group) = item {
                         for step in group.steps.iter_mut() {

@@ -266,6 +266,16 @@ impl ClaudeLiveStore {
                     }
                 }
             }
+            AgentEvent::ApprovalCancelled {
+                external_request_id,
+            } => {
+                self.resolve_approval(
+                    core,
+                    session_id,
+                    external_request_id,
+                    ApprovalDecision::Cancelled,
+                )?;
+            }
             AgentEvent::TurnCompleted { .. } => {
                 self.finalize_draft(core, session_id, "complete")?;
                 let has_pending = !core.list_pending_approvals(session_id, 1)?.is_empty();

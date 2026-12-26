@@ -54,8 +54,7 @@ use crate::terminal_text::normalize_terminal_output;
 use crate::theme::{
     ArkeTheme, FmPalette, UiFont as _, DIALOG_W, DIALOG_W_WIDE, FS_12, FS_13, FS_14, FS_15,
     FW_STRONG, H_BAR, H_CTL, H_CTL_SM, H_ROW_SIDE, LIST_INSET, PAPER_GAP, RAIL_W, R_12, R_8,
-    R_FULL, R_PAPER, R_ROW, SIDEBAR_W, S_12, S_16, S_2, S_20, S_24, S_4, S_6, S_8, TILE_H,
-    TILE_ICON,
+    R_FULL, R_PAPER, R_ROW, SIDEBAR_W, S_12, S_16, S_2, S_20, S_24, S_4, S_6, S_8,
 };
 use crate::trace_view::TraceAnimState;
 use crate::ui_store;
@@ -304,6 +303,7 @@ pub struct ArcPiShell {
     pub(crate) composer_probes: ComposerProbes,
     pub(crate) settings_glide: crate::glide_fill::GlideFillState,
     pub(crate) sidebar_glide: crate::glide_fill::GlideFillState,
+    pub(crate) fav_tile_glide: crate::glide_fill::FocusGlide,
     pub(crate) sidebar_root_probe: Rc<Cell<Option<[f32; 4]>>>,
     pub(crate) sidebar_row_probes: RefCell<HashMap<String, SidebarRectProbe>>,
     pub(crate) right_panel_glide: crate::glide_fill::GlideFillState,
@@ -412,6 +412,7 @@ impl ArcPiShell {
             composer_probes: ComposerProbes::default(),
             settings_glide: crate::glide_fill::GlideFillState::new(),
             sidebar_glide: crate::glide_fill::GlideFillState::new(),
+            fav_tile_glide: crate::glide_fill::FocusGlide::new(),
             sidebar_root_probe: Rc::new(Cell::new(None)),
             sidebar_row_probes: RefCell::new(HashMap::new()),
             right_panel_glide: crate::glide_fill::GlideFillState::new(),
@@ -1674,68 +1675,6 @@ impl ArcPiShell {
             }
         }
         Bounds::new(point(px(320.0), px(520.0)), size(px(260.0), px(24.0)))
-    }
-
-    /// Arke 常用瓷砖（高 56px，图标 20px，统一 `folder-code`，支持动态全局置顶项目）。
-    fn fav_tile_dyn(
-        &self,
-        id: String,
-        label: String,
-        target_path: String,
-        icon_color: Rgba,
-        palette: FmPalette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let cur = self.fm.current_path();
-        let is_active = cur == target_path || cur == label;
-        let hover_bg = palette.wash();
-        let nav_target = target_path;
-        div()
-            .id(SharedString::from(id))
-            .flex_1()
-            .min_w_0()
-            .h(px(TILE_H))
-            .rounded(px(R_8))
-            .px(px(S_2))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(S_4))
-            .bg(if is_active {
-                palette.selection()
-            } else {
-                palette.clear().into()
-            })
-            .cursor_pointer()
-            .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.fm.navigate_current(nav_target.clone());
-                cx.notify();
-            }))
-            .child(icon(
-                LucideIcon::Folders,
-                TILE_ICON,
-                if is_active {
-                    palette.signal()
-                } else {
-                    icon_color
-                },
-            ))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .text_size(px(FS_12))
-                    .text_color(if is_active {
-                        palette.text()
-                    } else {
-                        palette.text_muted()
-                    })
-                    .truncate()
-                    .child(label),
-            )
     }
 
     fn effective_sidebar_w(&self, window: &Window) -> f32 {

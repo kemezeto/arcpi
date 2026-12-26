@@ -10,7 +10,7 @@ use crate::sidebar_model::{
 use crate::theme::FS_11;
 
 impl ArcPiShell {
-    fn sidebar_probe(&self, key: &str) -> SidebarRectProbe {
+    pub(crate) fn sidebar_probe(&self, key: &str) -> SidebarRectProbe {
         self.sidebar_row_probes
             .borrow_mut()
             .entry(key.to_owned())
@@ -18,7 +18,7 @@ impl ArcPiShell {
             .clone()
     }
 
-    fn sidebar_probe_canvas(probe: SidebarRectProbe) -> AnyElement {
+    pub(crate) fn sidebar_probe_canvas(probe: SidebarRectProbe) -> AnyElement {
         canvas(
             move |bounds, _w, _cx| {
                 probe.set(Some([
@@ -293,6 +293,7 @@ impl ArcPiShell {
             .collect();
         let hover_bg = palette.wash();
         let text_hi = palette.text();
+        let list_w = (sidebar_w - S_12 - S_8).max(120.0);
 
         div()
             .relative()
@@ -328,10 +329,9 @@ impl ArcPiShell {
                         }
                     }))
                     .children(
-                        sections
-                            .iter()
-                            .enumerate()
-                            .map(|(i, sec)| self.render_sidebar_section(i, sec, palette, cx)),
+                        sections.iter().enumerate().map(|(i, sec)| {
+                            self.render_sidebar_section(i, sec, list_w, palette, cx)
+                        }),
                     ),
             )
             .child(
@@ -391,6 +391,7 @@ impl ArcPiShell {
         &self,
         _idx: usize,
         sec: &SidebarSectionConfig,
+        list_w: f32,
         palette: FmPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -531,6 +532,10 @@ impl ArcPiShell {
                             .child(icon(LucideIcon::Pin, 15.0, palette.text_muted()))
                             .child("常用"),
                     )
+                    .when(!sec.expanded || is_empty, |el| {
+                        self.fav_tile_glide.rest(None);
+                        el
+                    })
                     .when(sec.expanded && is_empty, |el| {
                         el.child(
                             div()
@@ -554,6 +559,7 @@ impl ArcPiShell {
                             Project(String, String, String, Rgba),
                             Session(crate::pinned_favorites::PinnedFavoriteSession),
                         }
+                        let cur_path = self.fm.current_path();
                         let mut tiles: Vec<FavTileItem> =
                             Vec::with_capacity(pinned_projects.len() + pinned_sessions.len());
                         for p in pinned_projects {
@@ -567,12 +573,27 @@ impl ArcPiShell {
                         for s in pinned_sessions {
                             tiles.push(FavTileItem::Session(s));
                         }
+                        let active_fav_key: Option<String> =
+                            tiles.iter().find_map(|item| match item {
+                                FavTileItem::Project(id, label, target_path, _)
+                                    if cur_path == *target_path || cur_path == *label =>
+                                {
+                                    Some(id.clone())
+                                }
+                                FavTileItem::Session(sess) if active_chat_key == sess.chat_key => {
+                                    Some(format!("fav-sess-{}", sess.chat_key))
+                                }
+                                _ => None,
+                            });
+                        self.fav_tile_glide.target(active_fav_key.as_deref());
+                        let layout = crate::pinned_favorites::split_fav_tiles(list_w, tiles.len());
+                        let per_row = layout.per_row();
                         let rows: Vec<Vec<FavTileItem>> = {
                             let mut out = Vec::new();
                             let mut iter = tiles.into_iter();
                             loop {
-                                let mut chunk = Vec::with_capacity(3);
-                                for _ in 0..3 {
+                                let mut chunk = Vec::with_capacity(per_row);
+                                for _ in 0..per_row {
                                     if let Some(item) = iter.next() {
                                         chunk.push(item);
                                     } else {
@@ -586,36 +607,52 @@ impl ArcPiShell {
                             }
                             out
                         };
-                        el.child(div().flex().flex_col().gap(px(S_4)).children(
-                            rows.into_iter().map(|row| {
-                                let pad = 3usize.saturating_sub(row.len());
-                                div()
-                                    .flex()
-                                    .gap(px(S_4))
-                                    .children(row.into_iter().map(|item| {
-                                        match item {
+                        el.child(
+                            div()
+                                .id("sec-fav-grid")
+                                .relative()
+                                .flex()
+                                .flex_col()
+                                .gap(px(S_4))
+                                .child(self.fav_tile_glide.layer())
+                                .children(rows.into_iter().map(|row| {
+                                    let pad = per_row.saturating_sub(row.len());
+                                    div()
+                                        .flex()
+                                        .gap(px(S_4))
+                                        .children(row.into_iter().map(|item| match item {
                                             FavTileItem::Project(id, label, target_path, color) => {
-                                                self.fav_tile_dyn(
-                                                    id,
-                                                    label,
-                                                    target_path,
-                                                    color,
+                                                let active =
+                                                    cur_path == target_path || cur_path == label;
+                                                crate::pinned_favorites::render_fav_project_tile(
+                                                    crate::pinned_favorites::FavProjectTile {
+                                                        id,
+                                                        label,
+                                                        target_path,
+                                                        icon_color: color,
+                                                        is_active: active,
+                                                    },
+                                                    layout,
+                                                    &self.fav_tile_glide,
                                                     palette,
                                                     cx,
                                                 )
-                                                .into_any_element()
                                             }
                                             FavTileItem::Session(sess) => {
                                                 let active = active_chat_key == sess.chat_key;
                                                 crate::pinned_favorites::render_fav_session_tile(
-                                                    &sess, active, palette, cx,
+                                                    &sess,
+                                                    active,
+                                                    layout,
+                                                    &self.fav_tile_glide,
+                                                    palette,
+                                                    cx,
                                                 )
                                             }
-                                        }
-                                    }))
-                                    .children((0..pad).map(|_| div().flex_1()))
-                            }),
-                        ))
+                                        }))
+                                        .children((0..pad).map(|_| div().flex_1()))
+                                })),
+                        )
                     })
                     .into_any_element()
             }

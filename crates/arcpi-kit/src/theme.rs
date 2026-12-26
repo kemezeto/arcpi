@@ -418,6 +418,20 @@ impl FmPalette {
         }
     }
 
+    /// 侧栏当前激活位置填充色（对齐 Arke `here_fill`：亮色纸面抬升、暗色轻抬升）。
+    pub fn here_fill(&self) -> Rgba {
+        self.overlay()
+    }
+
+    /// 侧栏当前激活位置纤细描边（对齐 Arke `here_line`：暗色 12% 墨色，亮色标准发丝线）。
+    pub fn here_line(&self) -> Rgba {
+        if self.is_dark {
+            alpha(self.raw.ink, 0.12)
+        } else {
+            self.line()
+        }
+    }
+
     pub fn text(&self) -> Rgba {
         self.raw.ink
     }

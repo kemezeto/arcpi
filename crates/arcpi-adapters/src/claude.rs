@@ -446,6 +446,8 @@ impl ProtocolCodec for ClaudeAdapter {
             Self::permission_mode_arg(*permission_mode).to_owned(),
             "--permission-prompts".to_owned(),
             "host".to_owned(),
+            "--permission-prompt-tool".to_owned(),
+            "stdio".to_owned(),
         ];
         if *permission_mode == PermissionMode::FullAccess {
             args.push("--allow-dangerously-skip-permissions".to_owned());
@@ -542,18 +544,21 @@ impl ProtocolCodec for ClaudeAdapter {
                 let pending = self.pending_permission_inputs.remove(external_request_id);
                 let mut used_updated_input = false;
                 if behavior == "allow" {
-                    if let (Some((tool_name, input)), Some(feedback)) = (
-                        pending.as_ref(),
-                        feedback.as_deref().filter(|s| !s.trim().is_empty()),
-                    ) {
-                        if tool_name == "AskUserQuestion" || input.get("questions").is_some() {
-                            let answers = parse_question_answers(input, feedback);
-                            if !answers.is_empty() {
-                                let mut updated = input.clone();
-                                updated["answers"] = Value::Object(answers);
-                                response["updatedInput"] = updated;
-                                used_updated_input = true;
+                    if let Some((tool_name, input)) = pending.as_ref() {
+                        if let Some(feedback) = feedback.as_deref().filter(|s| !s.trim().is_empty())
+                        {
+                            if tool_name == "AskUserQuestion" || input.get("questions").is_some() {
+                                let answers = parse_question_answers(input, feedback);
+                                if !answers.is_empty() {
+                                    let mut updated = input.clone();
+                                    updated["answers"] = Value::Object(answers);
+                                    response["updatedInput"] = updated;
+                                    used_updated_input = true;
+                                }
                             }
+                        }
+                        if !used_updated_input && input.is_object() {
+                            response["updatedInput"] = input.clone();
                         }
                     }
                 }
@@ -891,9 +896,20 @@ impl ProtocolCodec for ClaudeAdapter {
             "assistant" => self.parse_assistant_message(&val),
             "user" => self.parse_user_tool_results(&val),
             "control_request" => self.parse_control_request(&val, trimmed),
+            "control_cancel_request" => {
+                if let Some(request_id) = val.get("request_id").and_then(Value::as_str) {
+                    self.pending_permission_inputs.remove(request_id);
+                    vec![AgentEvent::ApprovalCancelled {
+                        external_request_id: request_id.to_owned(),
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
             "control_response" => self.parse_control_response(&val, trimmed),
             "result" => {
                 self.saw_stream_text_delta = false;
+                self.pending_permission_inputs.clear();
                 if val.get("is_error").and_then(Value::as_bool) == Some(true) {
                     let reason = val
                         .get("result")
@@ -1161,7 +1177,8 @@ mod tests {
         assert!(args.contains(&"manual".to_owned()));
         assert!(args.contains(&"--permission-prompts".to_owned()));
         assert!(args.contains(&"host".to_owned()));
-        assert!(!args.iter().any(|a| a == "--permission-prompt-tool"));
+        assert!(args.contains(&"--permission-prompt-tool".to_owned()));
+        assert!(args.contains(&"stdio".to_owned()));
         assert!(args.contains(&"--setting-sources".to_owned()));
         assert!(args.contains(&"user,project,local".to_owned()));
         assert!(args.contains(&"--replay-user-messages".to_owned()));
@@ -1527,6 +1544,9 @@ mod tests {
     #[test]
     fn claude_approval_response_uses_stream_json_control_envelope() {
         let mut adapter = ClaudeAdapter::new();
+        adapter.parse_line(
+            r#"{"type":"control_request","request_id":"req-9","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"hello.txt","content":"你好"}}}"#,
+        );
         let frames = adapter
             .encode_command(&AgentCommand::RespondApproval {
                 session_id: SessionId::from_raw("s1"),
@@ -1541,6 +1561,10 @@ mod tests {
         assert_eq!(value["response"]["subtype"], "success");
         assert_eq!(value["response"]["request_id"], "req-9");
         assert_eq!(value["response"]["response"]["behavior"], "allow");
+        assert_eq!(
+            value["response"]["response"]["updatedInput"],
+            json!({ "file_path": "hello.txt", "content": "你好" })
+        );
 
         let deny = adapter
             .encode_command(&AgentCommand::RespondApproval {
@@ -1553,6 +1577,22 @@ mod tests {
         let value: Value = serde_json::from_str(&deny[0]).expect("valid json");
         assert_eq!(value["response"]["response"]["behavior"], "deny");
         assert_eq!(value["response"]["response"]["message"], "不安全");
+    }
+
+    #[test]
+    fn claude_control_cancel_request_emits_approval_cancelled() {
+        let mut adapter = ClaudeAdapter::new();
+        adapter.parse_line(
+            r#"{"type":"control_request","request_id":"req-c1","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"a.txt","content":"hi"}}}"#,
+        );
+        assert!(adapter.pending_permission_inputs.contains_key("req-c1"));
+        let events =
+            adapter.parse_line(r#"{"type":"control_cancel_request","request_id":"req-c1"}"#);
+        assert!(!adapter.pending_permission_inputs.contains_key("req-c1"));
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::ApprovalCancelled { external_request_id }] if external_request_id == "req-c1"
+        ));
     }
 
     #[test]

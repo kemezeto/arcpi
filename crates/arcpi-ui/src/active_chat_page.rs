@@ -22,8 +22,8 @@ use crate::outline_rail::{render_outline_rail, OutlineItem, OutlineRailProps};
 use crate::right_panel::render_chat_corner_actions;
 use crate::shell::ArcPiShell;
 use crate::theme::{
-    FmPalette, UiFont as _, FS_12, FS_13, FS_14, FS_15, R_8, R_FULL, R_PAPER, S_12, S_16, S_2,
-    S_20, S_24, S_4, S_6, S_8,
+    FmPalette, UiFont as _, FS_12, FS_13, FS_14, FS_15, R_8, R_FULL, R_PAPER, S_12, S_16, S_20,
+    S_24, S_4, S_6, S_8,
 };
 use crate::trace_view::{render_trace_group, TraceAnimState};
 
@@ -907,173 +907,9 @@ pub fn render_active_chat_page(
                                     cx,
                                 );
                             }
-                            let req_id_allow = req.external_request_id.clone();
-                            let req_id_deny = req.external_request_id.clone();
-                            let tab_allow = tab_key.clone();
-                            let tab_deny = tab_key.clone();
-                            div()
-                                .id(SharedString::from(format!(
-                                    "ac-approval-{}",
-                                    req.external_request_id
-                                )))
-                                .w_full()
-                                .p(px(S_12))
-                                .rounded(px(12.0))
-                                .bg(palette.card())
-                                .border_1()
-                                .border_color(if req.safety_warning.is_some() {
-                                    palette.warning.alpha(0.55)
-                                } else {
-                                    palette.line_strong()
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(S_12))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(S_2))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(S_6))
-                                                .child(icon(
-                                                    LucideIcon::Shield,
-                                                    13.0,
-                                                    palette.signal(),
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(FS_13))
-                                                        .text_color(palette.text())
-                                                        .truncate()
-                                                        .child(format!(
-                                                            "{} · {}",
-                                                            req.kind_label, req.summary
-                                                        )),
-                                                ),
-                                        )
-                                        .when_some(req.safety_warning.clone(), |el, warn| {
-                                            el.child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(S_6))
-                                                    .text_size(px(FS_12))
-                                                    .text_color(palette.warning)
-                                                    .truncate()
-                                                    .child(format!("风险提示：{warn}")),
-                                            )
-                                        })
-                                        .when(!req.details.is_empty(), |el| {
-                                            let req_toggle = req.external_request_id.clone();
-                                            let tab_toggle = tab_key.clone();
-                                            el.child(
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "ac-approval-details-{}",
-                                                        req.external_request_id
-                                                    )))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(S_6))
-                                                    .cursor_pointer()
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.fm.toggle_pending_approval_details(
-                                                            &tab_toggle,
-                                                            &req_toggle,
-                                                        );
-                                                        cx.notify();
-                                                    }))
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .mono_font()
-                                                            .text_size(px(FS_12))
-                                                            .text_color(palette.text_subtle())
-                                                            .when(!req.expanded, |d| d.truncate())
-                                                            .child(req.details),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_none()
-                                                            .text_size(px(FS_12))
-                                                            .text_color(palette.text_subtle())
-                                                            .child(if req.expanded {
-                                                                "收起"
-                                                            } else {
-                                                                "详情"
-                                                            }),
-                                                    ),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_none()
-                                        .items_center()
-                                        .gap(px(S_6))
-                                        .child(
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "ac-approve-deny-{}",
-                                                    req.external_request_id
-                                                )))
-                                                .h(px(26.0))
-                                                .px(px(S_12))
-                                                .rounded(px(R_8))
-                                                .bg(palette.wash())
-                                                .text_size(px(FS_12))
-                                                .text_color(palette.text())
-                                                .flex()
-                                                .items_center()
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(palette.wash_strong()))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.respond_to_approval(
-                                                        &tab_deny,
-                                                        &req_id_deny,
-                                                        false,
-                                                        cx,
-                                                    );
-                                                }))
-                                                .child("拒绝"),
-                                        )
-                                        .child(
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "ac-approve-allow-{}",
-                                                    req.external_request_id
-                                                )))
-                                                .h(px(26.0))
-                                                .px(px(S_12))
-                                                .rounded(px(R_8))
-                                                .bg(palette.signal())
-                                                .text_size(px(FS_12))
-                                                .text_color(palette.on_accent)
-                                                .flex()
-                                                .items_center()
-                                                .cursor_pointer()
-                                                .hover(|s| s.opacity(0.9))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.respond_to_approval(
-                                                        &tab_allow,
-                                                        &req_id_allow,
-                                                        true,
-                                                        cx,
-                                                    );
-                                                }))
-                                                .child("允许一次"),
-                                        ),
-                                )
-                                .into_any_element()
+                            crate::approval_card::render_approval_card(
+                                &tab_key, &req, &palette, cx,
+                            )
                         }))
                         .child(
                             div()
@@ -1145,45 +981,6 @@ pub fn render_active_chat_page(
                                     .top_0()
                                     .left_0()
                                     .size_full(),
-                                )
-                                .child(
-                                    div()
-                                        .id("ac-composer-grip")
-                                        .w_full()
-                                        .h(px(10.0))
-                                        .mt(px(-6.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_ns_resize()
-                                        .on_mouse_down(
-                                            gpui::MouseButton::Left,
-                                            cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                if ev.click_count >= 2 {
-                                                    this.fm.composer_height = 0.0;
-                                                    this.fm.composer_drag = None;
-                                                } else {
-                                                    let cur_h = if this.fm.composer_height > 0.0 {
-                                                        this.fm.composer_height
-                                                    } else {
-                                                        crate::composer_extras::COMPOSER_MIN_H
-                                                    };
-                                                    this.fm.composer_drag = Some((
-                                                        f32::from(ev.position.y),
-                                                        cur_h,
-                                                    ));
-                                                }
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(36.0))
-                                                .h(px(3.0))
-                                                .rounded(px(R_FULL))
-                                                .bg(palette.line_strong()),
-                                        ),
                                 )
                                 .when(!fm.composer_attachments.is_empty(), |el| {
                                     el.child(
