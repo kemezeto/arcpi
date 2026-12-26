@@ -119,10 +119,13 @@ impl ArcPiShell {
         let desired = self.fm.settings.remote_enabled;
         let allow_lan = self.fm.settings.remote_allow_lan;
         let bind_ip = self.fm.settings.remote_bind_ip.clone();
+        let relay_url = self.fm.settings.remote_relay_url.clone();
+        let relay_key = self.fm.settings.remote_relay_key.clone();
         let Some(controller) = self.remote_controller.as_mut() else {
             return;
         };
         let _ = controller.set_bind_ip(bind_ip);
+        let _ = controller.set_relay(relay_url, relay_key);
         if let Err(err) = controller.set_enabled(desired, allow_lan) {
             if desired {
                 self.fm.settings.remote_enabled = false;
@@ -395,6 +398,75 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    pub(crate) fn apply_remote_relay_from_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(raw) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            self.fm.toast = Some(ToastNotice {
+                message: "剪贴板为空，请先复制中继地址（如 http://host:4568?key=…）".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        };
+        let trimmed = raw.trim().to_owned();
+        let result = self
+            .remote_controller
+            .as_mut()
+            .map(|controller| controller.set_relay(Some(trimmed.clone()), None));
+        match result {
+            Some(Ok(())) => {
+                let snap = self.remote_controller.as_ref().map(|c| c.snapshot());
+                self.fm.settings.remote_relay_url = snap.and_then(|s| s.relay_url);
+                self.fm.settings.remote_relay_key = extract_relay_key(&trimmed);
+                self.fm.toast = Some(ToastNotice {
+                    message: "已配置自托管中继，正在建立加密隧道…".to_owned(),
+                    can_undo: false,
+                });
+            }
+            Some(Err(err)) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("中继地址无效：{}", err.message),
+                    can_undo: false,
+                });
+            }
+            None => {}
+        }
+        self.sync_remote_access();
+        self.persist_ui_state_if_dirty();
+        cx.notify();
+    }
+
+    pub(crate) fn clear_remote_relay(&mut self, cx: &mut Context<Self>) {
+        if let Some(controller) = self.remote_controller.as_mut() {
+            let _ = controller.set_relay(None, None);
+        }
+        self.fm.settings.remote_relay_url = None;
+        self.fm.settings.remote_relay_key = None;
+        self.fm.toast = Some(ToastNotice {
+            message: "已停用自托管中继（仅保留直连）".to_owned(),
+            can_undo: false,
+        });
+        self.sync_remote_access();
+        self.persist_ui_state_if_dirty();
+        cx.notify();
+    }
+
+    pub(crate) fn check_remote_relay(&mut self, cx: &mut Context<Self>) {
+        let result = self
+            .remote_controller
+            .as_ref()
+            .map(|controller| controller.check_relay());
+        let message = match result {
+            Some(Ok(msg)) => msg,
+            Some(Err(err)) => format!("中继检测失败：{}", err.message),
+            None => "远程访问服务未装配".to_owned(),
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
+            can_undo: false,
+        });
+        cx.notify();
+    }
+
     pub(crate) fn revoke_remote_device(&mut self, device_id: &str, cx: &mut Context<Self>) {
         let result = self
             .remote_controller
@@ -412,4 +484,19 @@ impl ArcPiShell {
         self.sync_remote_access();
         cx.notify();
     }
+}
+
+fn extract_relay_key(raw: &str) -> Option<String> {
+    let query = raw
+        .split_once('?')
+        .map(|(_, q)| q.split('#').next().unwrap_or(q))
+        .or_else(|| raw.split_once('#').map(|(_, h)| h))?;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "key" && !v.trim().is_empty() {
+                return Some(v.trim().to_owned());
+            }
+        }
+    }
+    None
 }

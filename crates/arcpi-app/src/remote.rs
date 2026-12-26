@@ -208,6 +208,8 @@ pub struct RemoteAccessRuntime {
     port: u16,
     allow_lan: bool,
     bind_ip: Option<String>,
+    relay_url: Option<String>,
+    relay_key: Option<String>,
     available_ips: Vec<String>,
     server: Option<RemoteServer>,
     direct_addresses: Vec<String>,
@@ -238,6 +240,8 @@ impl RemoteAccessRuntime {
             port,
             allow_lan: false,
             bind_ip: None,
+            relay_url: None,
+            relay_key: None,
             available_ips: discover_local_ipv4s(),
             server: None,
             direct_addresses: Vec::new(),
@@ -312,6 +316,8 @@ impl RemoteAccessRuntime {
             device_change_hook: Some(self.device_hook()),
             max_connections: arcpi_remote::DEFAULT_MAX_CONNECTIONS,
             handshake_timeout: HANDSHAKE_TIMEOUT,
+            relay_url: self.relay_url.clone(),
+            relay_access_key: self.relay_key.clone(),
         };
         match RemoteServer::start(config) {
             Ok(server) => {
@@ -404,6 +410,39 @@ impl RemoteAccessController for RemoteAccessRuntime {
         Ok(())
     }
 
+    fn set_relay(&mut self, url: Option<String>, access_key: Option<String>) -> AppResult<()> {
+        let (norm_url, norm_key) = match url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => (None, None),
+            Some(raw) => {
+                let parsed = arcpi_remote::parse_relay_url(raw)?;
+                let key = access_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .or(parsed.access_key);
+                (Some(parsed.origin), key)
+            }
+        };
+        if self.relay_url == norm_url && self.relay_key == norm_key {
+            return Ok(());
+        }
+        self.relay_url = norm_url;
+        self.relay_key = norm_key;
+        if self.server.is_some() {
+            let allow_lan = self.allow_lan;
+            self.start_server(allow_lan)?;
+        }
+        Ok(())
+    }
+
+    fn check_relay(&self) -> AppResult<String> {
+        let Some(url) = self.relay_url.as_deref() else {
+            return Err(remote_error("尚未配置中继地址"));
+        };
+        arcpi_remote::check_relay_health(url, self.relay_key.as_deref())
+    }
+
     fn issue_pairing(&mut self) -> AppResult<()> {
         let offer_view = {
             let Some(server) = self.server.as_ref() else {
@@ -415,13 +454,14 @@ impl RemoteAccessController for RemoteAccessRuntime {
             } else {
                 self.direct_addresses.clone()
             };
-            let payload = PairingPayload::new(
+            let mut payload = PairingPayload::new(
                 server.host_public_key(),
                 self.host_name.clone(),
                 addresses,
                 &offer.secret,
                 offer.expires_at_ms,
             )?;
+            payload.relay = self.relay_url.clone();
             RemotePairingOfferView {
                 link: payload.to_link()?,
                 short_code: offer.code,
@@ -493,12 +533,20 @@ impl RemoteAccessController for RemoteAccessRuntime {
                     .collect()
             })
             .unwrap_or_default();
+        let relay_status = self
+            .server
+            .as_ref()
+            .map(|server| server.relay_status())
+            .unwrap_or_default();
         RemoteAccessSnapshot {
             running: self.server.is_some(),
             listen_addr: self.listen_addr.clone(),
             bind_ip: self.bind_ip.clone(),
             available_ips: self.available_ips.clone(),
             host_key_fingerprint: host_key_fingerprint(self.host_keys.public_key()),
+            relay_url: self.relay_url.clone(),
+            relay_connected: relay_status.connected,
+            relay_error: relay_status.error,
             error: self.error.clone(),
             pairing,
             pending_pairings: self.pairing_shared.views(),

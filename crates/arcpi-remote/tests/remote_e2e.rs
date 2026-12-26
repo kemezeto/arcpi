@@ -158,6 +158,8 @@ fn start_test_server_custom(
         device_change_hook,
         max_connections,
         handshake_timeout: Duration::from_secs(5),
+        relay_url: None,
+        relay_access_key: None,
     })
     .expect("start remote server")
 }
@@ -789,4 +791,105 @@ fn http_serves_embedded_web_client_and_ws_pairs_then_reconnects() {
     )
     .expect("de welcome");
     assert!(matches!(welcome, ServerFrame::Welcome(_)));
+}
+
+#[test]
+fn relay_forwards_noise_pairing_and_reconnect_blindly() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let access_key = "relay-secret-xyz";
+    let relay = arcpi_remote::RelayServer::start(arcpi_remote::RelayServerConfig {
+        bind_addr: "127.0.0.1:0".parse().expect("relay bind"),
+        access_key: Some(access_key.to_owned()),
+    })
+    .expect("start relay");
+    let relay_url = format!("http://{}", relay.local_addr());
+
+    let server = RemoteServer::start(RemoteServerConfig {
+        bind_addr: "127.0.0.1:0".parse().expect("host bind"),
+        host_keys: ChannelKeyPair::generate().expect("host keys"),
+        host_name: "Relay Host".to_owned(),
+        host_version: "0.1.0".to_owned(),
+        direct_addresses: Vec::new(),
+        devices: DeviceRegistry::new(),
+        pairing: PairingRegistry::new(),
+        pairing_policy: Arc::new(AcceptAllPairing),
+        host_handler: Arc::new(TestHost {
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }),
+        event_hub: Arc::new(EventHub::new()),
+        device_change_hook: None,
+        max_connections: DEFAULT_MAX_CONNECTIONS,
+        handshake_timeout: Duration::from_secs(5),
+        relay_url: Some(relay_url.clone()),
+        relay_access_key: Some(access_key.to_owned()),
+    })
+    .expect("start host with relay");
+
+    // 等待宿主注册至中继
+    let mut online = false;
+    for _ in 0..40 {
+        if server.relay_status().connected && relay.online_hosts() == 1 {
+            online = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(online, "host should connect to relay");
+    let health = arcpi_remote::check_relay_health(&relay_url, Some(access_key)).expect("health");
+    assert!(health.contains('1'), "{health}");
+
+    let host_id = URL_SAFE_NO_PAD.encode(server.host_public_key());
+    let payload = pairing_payload(&server, now_ms());
+    let host_pub = payload.host_public_key_bytes().expect("host pub");
+    let secret = payload.secret_bytes().expect("secret");
+    let dev_keys = ChannelKeyPair::generate().expect("dev keys");
+
+    // 经中继 WS 配对（Noise_IKpsk1）
+    let mut client = arcpi_remote::ws::connect_client_ws(
+        &relay.local_addr().to_string(),
+        &format!("/ws?host={host_id}"),
+        Some(access_key),
+        Duration::from_secs(5),
+    )
+    .expect("client connect relay");
+    let mut pair_hs = build_pairing_initiator(&dev_keys, &host_pub, &secret).expect("pair init");
+    ws_client_send_masked(
+        &mut client,
+        &handshake_write(&mut pair_hs, &[]).expect("msg1"),
+    );
+    handshake_read(&mut pair_hs, &ws_client_read(&mut client)).expect("msg2");
+    let mut ch = Channel::from_handshake(pair_hs).expect("ch");
+    ws_client_send_masked(
+        &mut client,
+        &ch.encrypt(&serde_json::to_vec(&ClientFrame::Hello(hello("Relay Web"))).expect("ser"))
+            .expect("enc"),
+    );
+    let welcome: ServerFrame =
+        serde_json::from_slice(&ch.decrypt(&ws_client_read(&mut client)).expect("dec"))
+            .expect("welcome");
+    assert!(matches!(welcome, ServerFrame::Welcome(_)));
+    ws_client_send_masked(
+        &mut client,
+        &ch.encrypt(
+            &serde_json::to_vec(&ClientFrame::Request(RpcRequest {
+                id: 99,
+                method: "host.ping".to_owned(),
+                params: Value::Null,
+            }))
+            .expect("ser ping"),
+        )
+        .expect("enc ping"),
+    );
+    let pong: ServerFrame =
+        serde_json::from_slice(&ch.decrypt(&ws_client_read(&mut client)).expect("dec"))
+            .expect("pong");
+    assert!(matches!(pong, ServerFrame::Response(r) if r.id == 99 && r.ok));
+
+    let activities = server.device_activity();
+    assert!(
+        activities
+            .iter()
+            .any(|a| a.online && a.transport.as_deref() == Some("Relay")),
+        "expected Relay activity: {activities:?}"
+    );
 }

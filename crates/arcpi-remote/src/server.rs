@@ -24,6 +24,10 @@ use crate::protocol::{
     MAX_NAME_CHARS, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, SUPPORTED_FEATURES,
 };
 use crate::protocol_error;
+use crate::relay::{
+    connect_relay_host_ws, decode_mux_frame, send_host_mux_frame, RelayStatus, FRAME_CLIENT_CLOSE,
+    FRAME_CLIENT_OPEN, FRAME_DATA, FRAME_HEARTBEAT,
+};
 use crate::ws::{
     accept_websocket, is_http_prefix, read_http_request, read_transport_frame, serve_http_error,
     serve_http_web_client, write_transport_frame, write_ws_pong, TransportMode, TransportRead,
@@ -236,6 +240,49 @@ pub struct RemoteServerConfig {
     pub device_change_hook: Option<DeviceChangeHook>,
     pub max_connections: usize,
     pub handshake_timeout: Duration,
+    /// 可选的自托管中继地址（`http://host:4568` 或 `ws://host:4568`）。
+    pub relay_url: Option<String>,
+    /// 可选的中继访问密钥。
+    pub relay_access_key: Option<String>,
+}
+
+/// 活跃会话底层句柄（支持关闭本地 TCP 或中继虚拟连接）。
+enum ActiveHandle {
+    Tcp(TcpStream),
+    Relay(Arc<Mutex<TcpStream>>, u32),
+}
+
+impl ActiveHandle {
+    fn shutdown(&self) {
+        match self {
+            Self::Tcp(stream) => {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            Self::Relay(writer, conn_id) => {
+                if let Ok(mut w) = writer.lock() {
+                    let _ = send_host_mux_frame(&mut w, FRAME_CLIENT_CLOSE, *conn_id, &[]);
+                }
+            }
+        }
+    }
+}
+
+/// 传输方式标签。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnKind {
+    RawTcp,
+    WebSocket,
+    Relay,
+}
+
+impl ConnKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::RawTcp => "TCP",
+            Self::WebSocket => "Web",
+            Self::Relay => "Relay",
+        }
+    }
 }
 
 /// 已连接或曾连接过的设备活动状态（供桌面设置页展示在线态与连接方式）。
@@ -253,8 +300,8 @@ pub struct DeviceActivity {
 struct ActiveConnection {
     id: u64,
     remote_static: Vec<u8>,
-    mode: TransportMode,
-    stream: TcpStream,
+    kind: ConnKind,
+    handle: ActiveHandle,
 }
 
 #[derive(Default)]
@@ -265,7 +312,7 @@ struct ConnectionTracker {
 }
 
 impl ConnectionTracker {
-    fn register(
+    fn register_tcp(
         &mut self,
         remote_static: &[u8],
         mode: TransportMode,
@@ -275,6 +322,35 @@ impl ConnectionTracker {
         let control = stream
             .try_clone()
             .map_err(|err| protocol_error(format!("克隆连接控制句柄失败：{err}")))?;
+        let kind = match mode {
+            TransportMode::RawTcp => ConnKind::RawTcp,
+            TransportMode::WebSocket => ConnKind::WebSocket,
+        };
+        Ok(self.push(remote_static, kind, ActiveHandle::Tcp(control), now_ms))
+    }
+
+    fn register_relay(
+        &mut self,
+        remote_static: &[u8],
+        writer: Arc<Mutex<TcpStream>>,
+        conn_id: u32,
+        now_ms: i64,
+    ) -> u64 {
+        self.push(
+            remote_static,
+            ConnKind::Relay,
+            ActiveHandle::Relay(writer, conn_id),
+            now_ms,
+        )
+    }
+
+    fn push(
+        &mut self,
+        remote_static: &[u8],
+        kind: ConnKind,
+        handle: ActiveHandle,
+        now_ms: i64,
+    ) -> u64 {
         self.next_id = self.next_id.wrapping_add(1);
         if self.next_id == 0 {
             self.next_id = 1;
@@ -283,11 +359,11 @@ impl ConnectionTracker {
         self.active.push(ActiveConnection {
             id,
             remote_static: remote_static.to_vec(),
-            mode,
-            stream: control,
+            kind,
+            handle,
         });
         self.last_seen_by_key.insert(remote_static.to_vec(), now_ms);
-        Ok(id)
+        id
     }
 
     fn touch(&mut self, remote_static: &[u8], now_ms: i64) {
@@ -304,14 +380,14 @@ impl ConnectionTracker {
     fn shutdown_key(&mut self, public_key: &[u8]) {
         for entry in &self.active {
             if entry.remote_static == public_key {
-                let _ = entry.stream.shutdown(std::net::Shutdown::Both);
+                entry.handle.shutdown();
             }
         }
     }
 
     fn shutdown_all(&mut self) {
         for entry in &self.active {
-            let _ = entry.stream.shutdown(std::net::Shutdown::Both);
+            entry.handle.shutdown();
         }
     }
 
@@ -330,10 +406,7 @@ impl ConnectionTracker {
             );
         }
         for entry in &self.active {
-            let transport_label = match entry.mode {
-                TransportMode::WebSocket => "Web",
-                TransportMode::RawTcp => "TCP",
-            };
+            let transport_label = entry.kind.label();
             let item = by_key
                 .entry(entry.remote_static.clone())
                 .or_insert_with(|| DeviceActivity {
@@ -364,18 +437,20 @@ struct SharedState {
     active_connections: AtomicUsize,
     max_connections: usize,
     handshake_timeout: Duration,
+    relay_status: Mutex<RelayStatus>,
 }
 
-/// 直连 TCP 远程服务句柄；`Drop` 时停止接受新连接。
+/// 直连 TCP + 可选加密中继远程服务句柄；`Drop` 时停止接受新连接与中继隧道。
 pub struct RemoteServer {
     local_addr: SocketAddr,
     shutdown: Arc<AtomicBool>,
     accept_thread: Option<JoinHandle<()>>,
+    relay_thread: Option<JoinHandle<()>>,
     state: Arc<SharedState>,
 }
 
 impl RemoteServer {
-    /// 绑定端口并启动接受连接的后台线程。
+    /// 绑定端口并启动接受连接的后台线程（若配置了 `relay_url` 同时启动出站中继隧道）。
     pub fn start(config: RemoteServerConfig) -> AppResult<Self> {
         if config.handshake_timeout.is_zero() {
             return Err(protocol_error("握手超时必须大于 0"));
@@ -411,6 +486,7 @@ impl RemoteServer {
             active_connections: AtomicUsize::new(0),
             max_connections: config.max_connections,
             handshake_timeout: config.handshake_timeout,
+            relay_status: Mutex::new(RelayStatus::default()),
         });
         let shutdown = Arc::new(AtomicBool::new(false));
         let accept_shutdown = Arc::clone(&shutdown);
@@ -419,12 +495,37 @@ impl RemoteServer {
             .name("arcpi-remote-accept".to_owned())
             .spawn(move || accept_loop(listener, accept_state, accept_shutdown))
             .map_err(|err| protocol_error(format!("启动远程服务线程失败：{err}")))?;
+
+        let relay_thread = config
+            .relay_url
+            .map(|url| url.trim().to_owned())
+            .filter(|url| !url.is_empty())
+            .and_then(|relay_url| {
+                let relay_key = config.relay_access_key;
+                let r_state = Arc::clone(&state);
+                let r_stop = Arc::clone(&shutdown);
+                thread::Builder::new()
+                    .name("arcpi-remote-relay".to_owned())
+                    .spawn(move || relay_host_loop(relay_url, relay_key, r_state, r_stop))
+                    .ok()
+            });
+
         Ok(Self {
             local_addr,
             shutdown,
             accept_thread: Some(accept_thread),
+            relay_thread,
             state,
         })
+    }
+
+    /// 获取当前中继隧道连接状态。
+    pub fn relay_status(&self) -> RelayStatus {
+        self.state
+            .relay_status
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
     }
 
     /// 实际监听地址（端口为 0 时可用于发现随机端口）。
@@ -516,6 +617,9 @@ impl Drop for RemoteServer {
         let _ =
             TcpStream::connect_timeout(&wake_address(self.local_addr), Duration::from_millis(200));
         if let Some(handle) = self.accept_thread.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.relay_thread.take() {
             let _ = handle.join();
         }
     }
@@ -636,11 +740,253 @@ fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) -> AppResul
             .connections
             .lock()
             .map_err(|_| protocol_error("连接表锁损坏"))?;
-        connections.register(&established.remote_static, mode, &stream, now_unix_ms())?
+        connections.register_tcp(&established.remote_static, mode, &stream, now_unix_ms())?
     };
     let result = serve_session(stream, mode, Arc::clone(&state), established);
     if let Ok(mut connections) = state.connections.lock() {
         connections.unregister(connection_id, now_unix_ms());
+    }
+    result
+}
+
+fn set_relay_status(state: &SharedState, connected: bool, error: Option<String>) {
+    if let Ok(mut s) = state.relay_status.lock() {
+        s.connected = connected;
+        s.error = error;
+    }
+}
+
+fn relay_host_loop(
+    relay_url: String,
+    relay_key: Option<String>,
+    state: Arc<SharedState>,
+    shutdown: Arc<AtomicBool>,
+) {
+    let host_id = URL_SAFE_NO_PAD.encode(state.host_keys.public_key());
+    while !shutdown.load(Ordering::SeqCst) {
+        let mut stream = match connect_relay_host_ws(
+            &relay_url,
+            &host_id,
+            relay_key.as_deref(),
+            state.handshake_timeout,
+        ) {
+            Ok(s) => s,
+            Err(err) => {
+                set_relay_status(&state, false, Some(err.message));
+                for _ in 0..20 {
+                    if shutdown.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(150));
+                }
+                continue;
+            }
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+        let Ok(writer_clone) = stream.try_clone() else {
+            set_relay_status(&state, false, Some("克隆中继写句柄失败".to_owned()));
+            continue;
+        };
+        let writer = Arc::new(Mutex::new(writer_clone));
+        set_relay_status(&state, true, None);
+
+        let clients: Arc<Mutex<std::collections::HashMap<u32, std::sync::mpsc::Sender<Vec<u8>>>>> =
+            Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let mut last_hb = std::time::Instant::now();
+
+        while !shutdown.load(Ordering::SeqCst) {
+            if last_hb.elapsed() >= Duration::from_secs(20) {
+                last_hb = std::time::Instant::now();
+                if let Ok(mut w) = writer.lock() {
+                    if send_host_mux_frame(&mut w, FRAME_HEARTBEAT, 0, &[]).is_err() {
+                        break;
+                    }
+                }
+            }
+            match read_transport_frame(&mut stream, TransportMode::WebSocket) {
+                Ok(TransportRead::Data(raw)) => {
+                    let Some((kind, conn_id, payload)) = decode_mux_frame(&raw) else {
+                        continue;
+                    };
+                    match kind {
+                        FRAME_CLIENT_OPEN => {
+                            let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+                            if let Ok(mut map) = clients.lock() {
+                                map.insert(conn_id, tx);
+                            }
+                            let c_state = Arc::clone(&state);
+                            let c_writer = Arc::clone(&writer);
+                            let c_clients = Arc::clone(&clients);
+                            let _ = thread::Builder::new()
+                                .name("arcpi-relay-session".to_owned())
+                                .spawn(move || {
+                                    let _ =
+                                        serve_relay_virtual_conn(conn_id, rx, c_writer, c_state);
+                                    if let Ok(mut map) = c_clients.lock() {
+                                        map.remove(&conn_id);
+                                    }
+                                });
+                        }
+                        FRAME_DATA => {
+                            let sender = clients
+                                .lock()
+                                .ok()
+                                .and_then(|map| map.get(&conn_id).cloned());
+                            if let Some(tx) = sender {
+                                let _ = tx.send(payload.to_vec());
+                            }
+                        }
+                        FRAME_CLIENT_CLOSE => {
+                            if let Ok(mut map) = clients.lock() {
+                                map.remove(&conn_id);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(TransportRead::Ping(payload)) => {
+                    if let Ok(mut w) = writer.lock() {
+                        let _ = write_ws_pong(&mut *w, &payload);
+                    }
+                }
+                Ok(TransportRead::Closed) => break,
+                Err(err) => {
+                    let lower = err.message.to_ascii_lowercase();
+                    if lower.contains("timed out")
+                        || lower.contains("would block")
+                        || err.message.contains("10060")
+                        || err.message.contains("10035")
+                    {
+                        continue;
+                    }
+                    set_relay_status(&state, false, Some(err.message));
+                    break;
+                }
+            }
+        }
+        if let Ok(mut map) = clients.lock() {
+            map.clear();
+        }
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        set_relay_status(&state, false, None);
+    }
+}
+
+fn serve_relay_virtual_conn(
+    conn_id: u32,
+    rx: std::sync::mpsc::Receiver<Vec<u8>>,
+    writer: Arc<Mutex<TcpStream>>,
+    state: Arc<SharedState>,
+) -> AppResult<()> {
+    if state.active_connections.fetch_add(1, Ordering::SeqCst) >= state.max_connections {
+        state.active_connections.fetch_sub(1, Ordering::SeqCst);
+        return Err(protocol_error("远程连接数已达上限"));
+    }
+    let _guard = ActiveConnectionGuard(Arc::clone(&state));
+    let Ok(first_message) = rx.recv_timeout(state.handshake_timeout) else {
+        return Ok(());
+    };
+    let send_raw = |bytes: &[u8]| -> AppResult<()> {
+        let mut w = writer.lock().map_err(|_| protocol_error("中继写锁损坏"))?;
+        send_host_mux_frame(&mut w, FRAME_DATA, conn_id, bytes)
+    };
+    let established = {
+        let mut found = None;
+        if let Ok(mut handshake) = build_paired_responder(&state.host_keys) {
+            if handshake_read(&mut handshake, &first_message).is_ok() {
+                if let Some(remote_static) = handshake.get_remote_static().map(|k| k.to_vec()) {
+                    let known = state
+                        .devices
+                        .lock()
+                        .map(|d| d.is_paired(&remote_static))
+                        .unwrap_or(false);
+                    if known {
+                        let resp = handshake_write(&mut handshake, &[])?;
+                        send_raw(&resp)?;
+                        let channel = Channel::from_handshake(handshake)?;
+                        found = Some(EstablishedChannel {
+                            channel,
+                            remote_static,
+                            verification_code: None,
+                        });
+                    }
+                }
+            }
+        }
+        if found.is_none() {
+            let active_secret = state
+                .pairing
+                .lock()
+                .ok()
+                .and_then(|p| p.active_secret(now_unix_ms()));
+            if let Some(psk) = active_secret {
+                let mut handshake = build_pairing_responder(&state.host_keys, &psk)?;
+                if handshake_read(&mut handshake, &first_message).is_ok() {
+                    if let Some(remote_static) = handshake.get_remote_static().map(|k| k.to_vec()) {
+                        let resp = handshake_write(&mut handshake, &[])?;
+                        let hash = handshake_hash(&handshake)?;
+                        let code = derive_verification_code(&hash)?;
+                        send_raw(&resp)?;
+                        let channel = Channel::from_handshake(handshake)?;
+                        found = Some(EstablishedChannel {
+                            channel,
+                            remote_static,
+                            verification_code: Some(code),
+                        });
+                    }
+                }
+            }
+        }
+        found
+    };
+    let Some(established) = established else {
+        return Ok(());
+    };
+    let remote_static = established.remote_static.clone();
+    let active_id = state.connections.lock().ok().map(|mut tracker| {
+        tracker.register_relay(&remote_static, Arc::clone(&writer), conn_id, now_unix_ms())
+    });
+
+    let channel = Arc::new(Mutex::new(established.channel));
+    let send_frame = {
+        let ch = Arc::clone(&channel);
+        let w = Arc::clone(&writer);
+        Arc::new(move |frame: &ServerFrame| -> AppResult<()> {
+            let plaintext = serde_json::to_vec(frame)
+                .map_err(|err| protocol_error(format!("序列化服务端帧失败：{err}")))?;
+            let mut ch_g = ch.lock().map_err(|_| protocol_error("通道锁损坏"))?;
+            let ct = ch_g.encrypt(&plaintext)?;
+            let mut w_g = w.lock().map_err(|_| protocol_error("中继写锁损坏"))?;
+            send_host_mux_frame(&mut w_g, FRAME_DATA, conn_id, &ct)
+        })
+    };
+
+    let read_plain = || -> AppResult<Option<Vec<u8>>> {
+        match rx.recv_timeout(Duration::from_millis(CONNECTION_IDLE_TIMEOUT_MS)) {
+            Ok(ct) => {
+                let pt = channel
+                    .lock()
+                    .map_err(|_| protocol_error("通道锁损坏"))?
+                    .decrypt(&ct)?;
+                Ok(Some(pt))
+            }
+            Err(_) => Ok(None),
+        }
+    };
+
+    let result = serve_session_core(
+        &state,
+        &remote_static,
+        established.verification_code,
+        read_plain,
+        send_frame,
+    );
+    if let (Some(id), Ok(mut tracker)) = (active_id, state.connections.lock()) {
+        tracker.unregister(id, now_unix_ms());
+    }
+    if let Ok(mut w) = writer.lock() {
+        let _ = send_host_mux_frame(&mut w, FRAME_CLIENT_CLOSE, conn_id, &[]);
     }
     result
 }
@@ -758,13 +1104,9 @@ impl ConnectionIo {
             .map_err(|_| protocol_error("连接写锁损坏"))?;
         write_transport_frame(&mut *writer, self.mode, &ciphertext)
     }
-
-    fn send_closing(&self, reason: &str) -> AppResult<()> {
-        self.send(&ServerFrame::Closing(Closing {
-            reason: reason.to_owned(),
-        }))
-    }
 }
+
+type FrameSender = Arc<dyn Fn(&ServerFrame) -> AppResult<()> + Send + Sync>;
 
 struct StopSignal(Arc<AtomicBool>);
 
@@ -775,7 +1117,7 @@ impl Drop for StopSignal {
 }
 
 fn serve_session(
-    mut stream: TcpStream,
+    stream: TcpStream,
     mode: TransportMode,
     state: Arc<SharedState>,
     established: EstablishedChannel,
@@ -786,23 +1128,51 @@ fn serve_session(
         verification_code,
     } = established;
     let io = Arc::new(ConnectionIo::new(&stream, mode, channel)?);
-    let Some(first_plain) = io.read_frame(&mut stream)? else {
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(CONNECTION_IDLE_TIMEOUT_MS)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(CONNECTION_WRITE_TIMEOUT_MS)));
+    let send_io = Arc::clone(&io);
+    let send_frame = Arc::new(move |frame: &ServerFrame| send_io.send(frame));
+    let mut reader = stream;
+    let read_plain = || io.read_frame(&mut reader);
+    serve_session_core(
+        &state,
+        &remote_static,
+        verification_code,
+        read_plain,
+        send_frame,
+    )
+}
+
+fn serve_session_core(
+    state: &Arc<SharedState>,
+    remote_static: &[u8],
+    verification_code: Option<String>,
+    mut read_plain: impl FnMut() -> AppResult<Option<Vec<u8>>>,
+    send_frame: FrameSender,
+) -> AppResult<()> {
+    let Some(first_plain) = read_plain()? else {
         return Ok(());
     };
     let first_frame: ClientFrame = match serde_json::from_slice(&first_plain) {
         Ok(frame) => frame,
         Err(err) => {
             tracing::debug!(error = %err, "remote malformed hello frame");
-            let _ = io.send_closing("invalid_frame");
+            let _ = send_frame(&ServerFrame::Closing(Closing {
+                reason: "invalid_frame".to_owned(),
+            }));
             return Ok(());
         }
     };
     let ClientFrame::Hello(hello) = first_frame else {
-        let _ = io.send_closing("expected_hello");
+        let _ = send_frame(&ServerFrame::Closing(Closing {
+            reason: "expected_hello".to_owned(),
+        }));
         return Ok(());
     };
     if hello.validate().is_err() {
-        let _ = io.send_closing("invalid_hello");
+        let _ = send_frame(&ServerFrame::Closing(Closing {
+            reason: "invalid_hello".to_owned(),
+        }));
         return Ok(());
     }
     let Some(protocol_version) = negotiate_version(
@@ -811,7 +1181,9 @@ fn serve_session(
         MIN_PROTOCOL_VERSION,
         PROTOCOL_VERSION,
     ) else {
-        let _ = io.send_closing("unsupported_protocol");
+        let _ = send_frame(&ServerFrame::Closing(Closing {
+            reason: "unsupported_protocol".to_owned(),
+        }));
         return Ok(());
     };
 
@@ -825,7 +1197,9 @@ fn serve_session(
     match verification_code {
         Some(code) => {
             if !state.pairing_policy.confirm_pairing(device_name, &code) {
-                let _ = io.send_closing("pairing_rejected");
+                let _ = send_frame(&ServerFrame::Closing(Closing {
+                    reason: "pairing_rejected".to_owned(),
+                }));
                 return Ok(());
             }
             let now = now_unix_ms();
@@ -834,7 +1208,7 @@ fn serve_session(
                     .devices
                     .lock()
                     .map_err(|_| protocol_error("设备表锁损坏"))?;
-                devices.register(&remote_static, device_name, now)?;
+                devices.register(remote_static, device_name, now)?;
                 devices.list()
             };
             if let Some(hook) = &state.device_change_hook {
@@ -851,10 +1225,12 @@ fn serve_session(
             let known = state
                 .devices
                 .lock()
-                .map(|devices| devices.is_paired(&remote_static))
+                .map(|devices| devices.is_paired(remote_static))
                 .unwrap_or(false);
             if !known {
-                let _ = io.send_closing("device_revoked");
+                let _ = send_frame(&ServerFrame::Closing(Closing {
+                    reason: "device_revoked".to_owned(),
+                }));
                 return Ok(());
             }
         }
@@ -874,60 +1250,66 @@ fn serve_session(
         direct_addresses: state.direct_addresses.clone(),
         pairing: pairing_info,
     };
-    io.send(&ServerFrame::Welcome(welcome))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(CONNECTION_IDLE_TIMEOUT_MS)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(CONNECTION_WRITE_TIMEOUT_MS)));
+    send_frame(&ServerFrame::Welcome(welcome))?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let _stop_guard = StopSignal(Arc::clone(&stop));
     let mut subscribed = false;
 
     loop {
-        let Some(plain) = io.read_frame(&mut stream)? else {
+        let Some(plain) = read_plain()? else {
             return Ok(());
         };
         if let Ok(mut connections) = state.connections.lock() {
-            connections.touch(&remote_static, now_unix_ms());
+            connections.touch(remote_static, now_unix_ms());
         }
         let frame: ClientFrame = match serde_json::from_slice(&plain) {
             Ok(frame) => frame,
             Err(err) => {
                 tracing::debug!(error = %err, "remote malformed rpc frame");
-                let _ = io.send_closing("invalid_frame");
+                let _ = send_frame(&ServerFrame::Closing(Closing {
+                    reason: "invalid_frame".to_owned(),
+                }));
                 return Ok(());
             }
         };
         match frame {
             ClientFrame::Hello(_) => {
-                let _ = io.send_closing("unexpected_hello");
+                let _ = send_frame(&ServerFrame::Closing(Closing {
+                    reason: "unexpected_hello".to_owned(),
+                }));
                 return Ok(());
             }
             ClientFrame::Subscribe(subscribe) => {
                 if subscribed {
-                    let _ = io.send_closing("already_subscribed");
+                    let _ = send_frame(&ServerFrame::Closing(Closing {
+                        reason: "already_subscribed".to_owned(),
+                    }));
                     return Ok(());
                 }
                 if subscribe.validate().is_err() {
-                    let _ = io.send_closing("invalid_frame");
+                    let _ = send_frame(&ServerFrame::Closing(Closing {
+                        reason: "invalid_frame".to_owned(),
+                    }));
                     return Ok(());
                 }
                 let (backlog, receiver) = state.event_hub.subscribe(subscribe.since_seq);
                 let filter = subscribe.session_ids;
-                let writer_io = Arc::clone(&io);
+                let writer_send = Arc::clone(&send_frame);
                 let writer_stop = Arc::clone(&stop);
                 let spawn_result = thread::Builder::new()
                     .name("arcpi-remote-events".to_owned())
                     .spawn(move || {
-                        let send_frame = |frame: EventFrame| -> bool {
+                        let emit = |frame: EventFrame| -> bool {
                             if let Some(filter) = filter.as_ref() {
                                 if !filter.contains(&frame.envelope.session_id) {
                                     return true;
                                 }
                             }
-                            writer_io.send(&ServerFrame::Event(frame)).is_ok()
+                            writer_send(&ServerFrame::Event(frame)).is_ok()
                         };
                         for frame in backlog {
-                            if !send_frame(frame) {
+                            if !emit(frame) {
                                 return;
                             }
                         }
@@ -937,7 +1319,7 @@ fn serve_session(
                             }
                             match receiver.recv_timeout(Duration::from_millis(100)) {
                                 Ok(frame) => {
-                                    if !send_frame(frame) {
+                                    if !emit(frame) {
                                         return;
                                     }
                                 }
@@ -948,21 +1330,23 @@ fn serve_session(
                     });
                 if let Err(err) = spawn_result {
                     tracing::warn!(error = %err, "spawn remote event writer failed");
-                    let _ = io.send_closing("event_writer_failed");
+                    let _ = send_frame(&ServerFrame::Closing(Closing {
+                        reason: "event_writer_failed".to_owned(),
+                    }));
                     return Ok(());
                 }
                 subscribed = true;
             }
             ClientFrame::Ping { seq } => {
-                io.send(&ServerFrame::Pong { seq })?;
+                send_frame(&ServerFrame::Pong { seq })?;
             }
             ClientFrame::Request(request) => {
                 let response = if let Err(err) = request.validate() {
                     RpcResponse::failure(request.id, "INVALID_REQUEST", err.message)
                 } else {
-                    handle_request(&state, &request, protocol_version)
+                    handle_request(state, &request, protocol_version)
                 };
-                io.send(&ServerFrame::Response(response))?;
+                send_frame(&ServerFrame::Response(response))?;
             }
         }
     }
@@ -1086,7 +1470,7 @@ mod tests {
         let key = [0x55u8; 32];
         let mut tracker = ConnectionTracker::default();
         let id = tracker
-            .register(&key, TransportMode::WebSocket, &server, 1_000)
+            .register_tcp(&key, TransportMode::WebSocket, &server, 1_000)
             .expect("register");
         let snap = tracker.snapshot();
         assert_eq!(snap.len(), 1);

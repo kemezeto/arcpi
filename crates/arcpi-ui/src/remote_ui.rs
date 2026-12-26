@@ -8,6 +8,9 @@ pub struct RemoteAccessUiState {
     pub bind_ip: Option<String>,
     pub available_ips: Vec<String>,
     pub host_key_fingerprint: String,
+    pub relay_url: Option<String>,
+    pub relay_connected: bool,
+    pub relay_error: Option<String>,
     pub error: Option<String>,
     pub pairing_link: Option<String>,
     pub pairing_code: Option<String>,
@@ -45,6 +48,9 @@ impl RemoteAccessUiState {
         self.bind_ip = snapshot.bind_ip;
         self.available_ips = snapshot.available_ips;
         self.host_key_fingerprint = snapshot.host_key_fingerprint;
+        self.relay_url = snapshot.relay_url;
+        self.relay_connected = snapshot.relay_connected;
+        self.relay_error = snapshot.relay_error;
         self.error = snapshot.error;
         self.pairing_link = snapshot.pairing.as_ref().map(|offer| offer.link.clone());
         self.pairing_code = snapshot

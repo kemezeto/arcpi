@@ -33,6 +33,8 @@ pub struct PersistedSettings {
     pub remote_enabled: bool,
     pub remote_allow_lan: bool,
     pub remote_bind_ip: Option<String>,
+    pub remote_relay_url: Option<String>,
+    pub remote_relay_key: Option<String>,
     pub remember_memory_across_sessions: bool,
     pub auto_check_updates: bool,
     pub reduce_motion: bool,
@@ -95,6 +97,8 @@ pub fn snapshot_settings(settings: &SettingsState) -> PersistedSettings {
         remote_enabled: settings.remote_enabled,
         remote_allow_lan: settings.remote_allow_lan,
         remote_bind_ip: settings.remote_bind_ip.clone(),
+        remote_relay_url: settings.remote_relay_url.clone(),
+        remote_relay_key: settings.remote_relay_key.clone(),
         remember_memory_across_sessions: settings.remember_memory_across_sessions,
         auto_check_updates: settings.auto_check_updates,
         reduce_motion: settings.reduce_motion,
@@ -105,7 +109,9 @@ pub fn snapshot_settings(settings: &SettingsState) -> PersistedSettings {
 
 /// 导出不含任何敏感信息的设置 JSON 文本。
 pub fn export_settings_json(settings: &SettingsState) -> AppResult<String> {
-    serde_json::to_string_pretty(&snapshot_settings(settings))
+    let mut snap = snapshot_settings(settings);
+    snap.remote_relay_key = None;
+    serde_json::to_string_pretty(&snap)
         .map_err(|e| AppError::new(AppErrorCode::DbWriteFailed, format!("序列化设置失败：{e}")))
 }
 
@@ -141,6 +147,18 @@ pub fn apply_settings(settings: &mut SettingsState, persisted: &PersistedSetting
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "0.0.0.0")
+        .map(ToOwned::to_owned);
+    settings.remote_relay_url = persisted
+        .remote_relay_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    settings.remote_relay_key = persisted
+        .remote_relay_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
     settings.remember_memory_across_sessions = persisted.remember_memory_across_sessions;
     settings.auto_check_updates = persisted.auto_check_updates;

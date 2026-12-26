@@ -172,13 +172,24 @@ pub(crate) fn render_remote_settings(
         .on_click(cx.listener(|this, _, _, cx| this.issue_remote_pairing(cx))),
     ));
 
+    let relay_web_url = remote.relay_url.as_deref().and_then(|r_url| {
+        remote.pairing_link.as_deref().and_then(|link| {
+            derive_relay_web_pairing_url(r_url, link, fm.settings.remote_relay_key.as_deref())
+        })
+    });
     if let Some(link) = remote.pairing_link.clone() {
-        let qr_content = web_url.clone().unwrap_or_else(|| link.clone());
-        let web_for_copy = qr_content.clone();
+        let qr_content = relay_web_url
+            .clone()
+            .or_else(|| web_url.clone())
+            .unwrap_or_else(|| link.clone());
+        let web_for_copy = web_url.clone().unwrap_or_else(|| link.clone());
+        let relay_for_copy = relay_web_url.clone();
         let link_for_copy = link.clone();
         let code = remote.pairing_code.clone().unwrap_or_default();
         let qr = qr_matrix(&qr_content);
-        let tip_text = if fm.settings.remote_allow_lan {
+        let tip_text = if relay_web_url.is_some() {
+            "二维码已指向自托管中继，手机在 4G/5G/任意网络扫码即可加密连接（# 后的密钥不会发给中继）"
+        } else if fm.settings.remote_allow_lan {
             "手机连接同一 Wi-Fi / Tailscale 后扫码即可打开（# 后的密钥不会发给任何服务器）"
         } else {
             "当前仅监听本机：可复制网页链接在本机浏览器体验，手机扫码请先开启「允许局域网访问」"
@@ -223,12 +234,36 @@ pub(crate) fn render_remote_settings(
                         .flex()
                         .items_center()
                         .gap(px(S_6))
+                        .when_some(relay_for_copy, |el, r_link| {
+                            el.child(
+                                button(
+                                    "st-remote-copy-relay-pairing",
+                                    "复制中继链接",
+                                    Some(LucideIcon::Globe),
+                                    ButtonVariant::Primary,
+                                    ButtonSize::Small,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            r_link.clone(),
+                                        ));
+                                        this.fm.toast = Some(ToastNotice {
+                                            message: "已复制中继网页配对链接".to_owned(),
+                                            can_undo: false,
+                                        });
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        })
                         .child(
                             button(
                                 "st-remote-copy-web-pairing",
-                                "复制网页链接",
+                                "复制局域网链接",
                                 Some(LucideIcon::Copy),
-                                ButtonVariant::Primary,
+                                ButtonVariant::Standard,
                                 ButtonSize::Small,
                                 palette,
                             )
@@ -513,6 +548,102 @@ pub(crate) fn render_remote_settings(
         palette,
     ));
 
+    let (relay_badge_text, relay_badge_tone) = match (&remote.relay_url, remote.relay_connected) {
+        (Some(_), true) => ("已连接中继", BadgeTone::Success),
+        (Some(_), false) => ("重连中", BadgeTone::Warning),
+        (None, _) => ("未配置", BadgeTone::Neutral),
+    };
+    let relay_desc = match (&remote.relay_url, &remote.relay_error) {
+        (Some(url), Some(err)) if !remote.relay_connected => {
+            format!("地址：{url} · 连接异常：{err}")
+        }
+        (Some(url), _) => format!("地址：{url} · 仅盲转发 Noise 密文，零明文可见"),
+        (None, _) => {
+            "复制自托管中继地址（如 http://你的服务器:4568?key=密钥）后点击粘贴接入".to_owned()
+        }
+    };
+    let relay_controls = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(S_6))
+        .child(badge(relay_badge_text, relay_badge_tone, palette))
+        .child(
+            button(
+                "st-remote-relay-paste",
+                "粘贴并连接",
+                Some(LucideIcon::Globe),
+                ButtonVariant::Primary,
+                ButtonSize::Small,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.apply_remote_relay_from_clipboard(cx))),
+        )
+        .when(remote.relay_url.is_some(), |el| {
+            el.child(
+                button(
+                    "st-remote-relay-check",
+                    "测试",
+                    Some(LucideIcon::RefreshCw),
+                    ButtonVariant::Standard,
+                    ButtonSize::Small,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.check_remote_relay(cx))),
+            )
+            .child(
+                button(
+                    "st-remote-relay-clear",
+                    "停用",
+                    Some(LucideIcon::X),
+                    ButtonVariant::QuietDanger,
+                    ButtonSize::Small,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.clear_remote_relay(cx))),
+            )
+        });
+    let relay_rows = vec![
+        setting_row_dyn(
+            LucideIcon::Globe,
+            "中继服务器（无账号）".into(),
+            Some(relay_desc.into()),
+            remote.relay_connected,
+            palette,
+            relay_controls,
+        ),
+        setting_row_dyn(
+            LucideIcon::Terminal,
+            "快速自建中继命令".into(),
+            Some("在任意 VPS / 家用服务器运行 arcpi-relay 单二进制即可".into()),
+            false,
+            palette,
+            button(
+                "st-remote-relay-copy-cmd",
+                "复制命令",
+                Some(LucideIcon::Copy),
+                ButtonVariant::Standard,
+                ButtonSize::Small,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                    "arcpi-relay --listen 0.0.0.0:4568 --access-key change-me".to_owned(),
+                ));
+                this.fm.toast = Some(ToastNotice {
+                    message: "已复制 arcpi-relay 启动命令（请替换密钥）".to_owned(),
+                    can_undo: false,
+                });
+                cx.notify();
+            })),
+        ),
+    ];
+    content = content.child(settings_group_card(
+        Some("自托管加密中继（跨网穿透）"),
+        relay_rows,
+        palette,
+    ));
+
     content
         .child(crate::settings_wsl_ui::render_wsl_settings(fm, palette, cx))
         .into_any_element()
@@ -590,6 +721,25 @@ fn decode_base64url(input: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+fn derive_relay_web_pairing_url(
+    relay_url: &str,
+    arcpi_link: &str,
+    relay_key: Option<&str>,
+) -> Option<String> {
+    let b64 = arcpi_link.strip_prefix("arcpi://pair#")?.trim();
+    if b64.is_empty() {
+        return None;
+    }
+    let origin = relay_url.trim().trim_end_matches('/');
+    if origin.is_empty() {
+        return None;
+    }
+    match relay_key.map(str::trim).filter(|k| !k.is_empty()) {
+        Some(key) => Some(format!("{origin}/?key={key}#pair={b64}")),
+        None => Some(format!("{origin}/#pair={b64}")),
+    }
 }
 
 fn derive_web_pairing_url(arcpi_link: &str, listen_addr: Option<&str>) -> Option<String> {

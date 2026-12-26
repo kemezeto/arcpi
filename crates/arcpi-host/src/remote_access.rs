@@ -16,6 +16,12 @@ pub struct RemoteAccessSnapshot {
     pub available_ips: Vec<String>,
     /// 当前主机静态公钥短指纹（便于用户核对身份）。
     pub host_key_fingerprint: String,
+    /// 当前配置的自托管中继源地址（`http://host:4568`）。
+    pub relay_url: Option<String>,
+    /// 桌面宿主与中继的出站隧道是否已连接。
+    pub relay_connected: bool,
+    /// 最近一次中继连接错误信息。
+    pub relay_error: Option<String>,
     pub error: Option<String>,
     pub pairing: Option<RemotePairingOfferView>,
     pub pending_pairings: Vec<RemotePairingRequestView>,
@@ -58,6 +64,10 @@ pub trait RemoteAccessController: Send {
     fn set_bind_ip(&mut self, bind_ip: Option<String>) -> AppResult<()>;
     /// 重新生成主机身份密钥并清空所有已配对设备与活动连接。
     fn reset_host_identity(&mut self) -> AppResult<()>;
+    /// 配置自托管加密中继（传 `None` 表示停用中继）。
+    fn set_relay(&mut self, url: Option<String>, access_key: Option<String>) -> AppResult<()>;
+    /// 探测当前配置的中继健康状态。
+    fn check_relay(&self) -> AppResult<String>;
     /// 生成新的一次性配对链接（短码随附展示）。
     fn issue_pairing(&mut self) -> AppResult<()>;
     /// 确认或拒绝一条待配对请求。

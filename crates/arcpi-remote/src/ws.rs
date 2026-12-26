@@ -26,8 +26,10 @@ pub enum TransportMode {
 pub struct HttpRequest {
     pub method: String,
     pub path: String,
+    pub query: String,
     pub is_websocket_upgrade: bool,
     pub ws_key: Option<String>,
+    pub relay_key: Option<String>,
 }
 
 /// WebSocket 读帧结果（控制帧 `Ping` 由调用方持有写锁回复，避免并发写交错）。
@@ -86,14 +88,21 @@ pub fn read_http_request<R: Read>(reader: &mut R) -> AppResult<Option<HttpReques
     let raw_target = parts
         .next()
         .ok_or_else(|| protocol_error("HTTP 请求行缺少路径"))?;
-    let path = raw_target
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("/")
-        .to_owned();
+    let without_hash = raw_target.split('#').next().unwrap_or("/");
+    let (path_str, query_str) = match without_hash.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (without_hash, ""),
+    };
+    let path = if path_str.is_empty() {
+        "/".to_owned()
+    } else {
+        path_str.to_owned()
+    };
+    let query = query_str.to_owned();
 
     let mut upgrade_ws = false;
     let mut ws_key = None;
+    let mut relay_key = query_param(&query, "key");
     for line in lines {
         if line.is_empty() {
             break;
@@ -105,6 +114,8 @@ pub fn read_http_request<R: Read>(reader: &mut R) -> AppResult<Option<HttpReques
                 upgrade_ws = true;
             } else if name_lower == "sec-websocket-key" && !val_trim.is_empty() {
                 ws_key = Some(val_trim.to_owned());
+            } else if name_lower == "x-arcpi-relay-key" && !val_trim.is_empty() {
+                relay_key = Some(val_trim.to_owned());
             }
         }
     }
@@ -112,9 +123,181 @@ pub fn read_http_request<R: Read>(reader: &mut R) -> AppResult<Option<HttpReques
     Ok(Some(HttpRequest {
         method,
         path,
+        query,
         is_websocket_upgrade: upgrade_ws,
         ws_key,
+        relay_key,
     }))
+}
+
+/// 从 URL query 字符串中提取并解码指定参数值。
+pub fn query_param(query: &str, name: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = match pair.split_once('=') {
+            Some((k, v)) => (k, v),
+            None => (pair, ""),
+        };
+        if k == name {
+            let decoded = percent_decode(v);
+            if !decoded.is_empty() {
+                return Some(decoded);
+            }
+        }
+    }
+    None
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// 返回轻量 JSON HTTP 响应。
+pub fn serve_http_json(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    body: &str,
+) -> AppResult<()> {
+    let response = format!(
+        "HTTP/1.1 {status} {reason}\r\n\
+         Content-Type: application/json; charset=utf-8\r\n\
+         Content-Length: {}\r\n\
+         Cache-Control: no-store\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(response.as_bytes())
+        .and_then(|()| stream.flush())
+        .map_err(|err| protocol_error(format!("发送 JSON 响应失败：{err}")))
+}
+
+/// 以客户端身份写入带掩码的 RFC 6455 Binary 帧。
+pub fn write_ws_masked_frame<W: Write>(writer: &mut W, payload: &[u8]) -> AppResult<()> {
+    if payload.is_empty() {
+        return Err(protocol_error("拒绝编码空 WebSocket 帧"));
+    }
+    if payload.len() > MAX_FRAME_LEN + 16 {
+        return Err(protocol_error("WebSocket 掩码帧超过上限"));
+    }
+    let mut mask = [0u8; 4];
+    crate::fill_random(&mut mask)?;
+    let mut out = Vec::with_capacity(14 + payload.len());
+    out.push(0x82);
+    if payload.len() <= 125 {
+        out.push(0x80 | payload.len() as u8);
+    } else if payload.len() <= u16::MAX as usize {
+        out.push(0x80 | 126);
+        out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        out.push(0x80 | 127);
+        out.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    out.extend_from_slice(&mask);
+    for (i, &b) in payload.iter().enumerate() {
+        out.push(b ^ mask[i & 3]);
+    }
+    writer
+        .write_all(&out)
+        .and_then(|()| writer.flush())
+        .map_err(|err| protocol_error(format!("写入客户端 WebSocket 帧失败：{err}")))
+}
+
+/// 以客户端身份连接 `ws://` / `http://` 服务并完成 RFC 6455 升级。
+pub fn connect_client_ws(
+    host_port: &str,
+    path_and_query: &str,
+    relay_key: Option<&str>,
+    timeout: std::time::Duration,
+) -> AppResult<TcpStream> {
+    use std::net::ToSocketAddrs as _;
+    let addr = host_port
+        .to_socket_addrs()
+        .map_err(|err| protocol_error(format!("解析中继地址失败：{err}")))?
+        .next()
+        .ok_or_else(|| protocol_error("中继地址无可用 IP"))?;
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|err| protocol_error(format!("连接中继失败：{err}")))?;
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let mut nonce = [0u8; 16];
+    crate::fill_random(&mut nonce)?;
+    let ws_key = STANDARD.encode(nonce);
+    let expected_accept = compute_ws_accept(&ws_key);
+    let mut req = format!(
+        "GET {path_and_query} HTTP/1.1\r\n\
+         Host: {host_port}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: {ws_key}\r\n\
+         Sec-WebSocket-Version: 13\r\n"
+    );
+    if let Some(key) = relay_key.filter(|k| !k.trim().is_empty()) {
+        req.push_str(&format!("X-ArcPi-Relay-Key: {}\r\n", key.trim()));
+    }
+    req.push_str("\r\n");
+    stream
+        .write_all(req.as_bytes())
+        .and_then(|()| stream.flush())
+        .map_err(|err| protocol_error(format!("发送中继升级请求失败：{err}")))?;
+    let mut resp = Vec::with_capacity(512);
+    let mut byte = [0u8; 1];
+    loop {
+        match stream.read(&mut byte) {
+            Ok(0) => return Err(protocol_error("中继在握手期间关闭连接")),
+            Ok(_) => {
+                resp.push(byte[0]);
+                if resp.len() > HTTP_HEADER_MAX_BYTES {
+                    return Err(protocol_error("中继响应头过大"));
+                }
+                if resp.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            Err(err) => return Err(protocol_error(format!("读取中继握手响应失败：{err}"))),
+        }
+    }
+    let text = std::str::from_utf8(&resp).map_err(|_| protocol_error("中继响应不是 UTF-8"))?;
+    let status = text.lines().next().unwrap_or("");
+    if !status.contains(" 101 ") {
+        return Err(protocol_error(format!("中继拒绝升级：{status}")));
+    }
+    let ok_accept = text.lines().any(|line| {
+        line.split_once(':').is_some_and(|(k, v)| {
+            k.trim().eq_ignore_ascii_case("sec-websocket-accept") && v.trim() == expected_accept
+        })
+    });
+    if !ok_accept {
+        return Err(protocol_error("中继 Sec-WebSocket-Accept 校验失败"));
+    }
+    Ok(stream)
 }
 
 /// 根据 RFC 6455 §1.3 计算 `Sec-WebSocket-Accept`。

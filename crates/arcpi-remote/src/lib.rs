@@ -14,6 +14,7 @@ pub mod frame;
 pub mod noise;
 pub mod pairing;
 pub mod protocol;
+pub mod relay;
 pub mod server;
 pub mod ws;
 
@@ -33,6 +34,10 @@ pub use protocol::{
     HostInfo, PairingWelcome, RpcError, RpcRequest, RpcResponse, ServerFrame, Subscribe, Welcome,
     CONNECTION_IDLE_TIMEOUT_MS, KEEPALIVE_INTERVAL_MS, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION,
     SUPPORTED_FEATURES,
+};
+pub use relay::{
+    check_relay_health, parse_relay_url, ParsedRelayUrl, RelayServer, RelayServerConfig,
+    RelayStatus,
 };
 pub use server::{
     AcceptAllPairing, DeviceActivity, DeviceChangeHook, DeviceRegistry, HostHandler, PairedDevice,

@@ -770,8 +770,24 @@ function statusLabel(st) {
 function statusPillClass(st) {
   return ({running:"warn",waiting_approval:"warn",done:"ok",error:"err"})[st] || "";
 }
-function wsUrl() {
+function wsUrl(pairingPayload = null) {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const hostPub = pairingPayload?.host_public_key || pairedHost?.hostPublicKey || "";
+  const relayUrl = pairingPayload?.relay || pairedHost?.relay || "";
+  const q = new URLSearchParams(location.search);
+  const relayKey = pairingPayload?.relay_key || pairedHost?.relayKey || q.get("key") || "";
+  if (relayUrl && hostPub) {
+    const u = new URL(relayUrl);
+    const rProto = u.protocol === "https:" || u.protocol === "wss:" ? "wss:" : "ws:";
+    const qs = new URLSearchParams({ host: hostPub });
+    if (relayKey) qs.set("key", relayKey);
+    return `${rProto}//${u.host}/ws?${qs.toString()}`;
+  }
+  if (q.get("host") && hostPub) {
+    const qs = new URLSearchParams({ host: hostPub });
+    if (relayKey) qs.set("key", relayKey);
+    return `${proto}//${location.host}/ws?${qs.toString()}`;
+  }
   return `${proto}//${location.host}/ws`;
 }
 function sendEncrypted(obj) {
@@ -824,7 +840,7 @@ function connect({ pairingPayload = null, deviceName = "Web 浏览器" } = {}) {
     setConnState("warn", "重连中…");
   }
 
-  const sock = new WebSocket(wsUrl());
+  const sock = new WebSocket(wsUrl(pairingPayload));
   sock.binaryType = "arraybuffer";
   ws = sock;
 
@@ -900,6 +916,8 @@ function handleServerFrame(frame, pairingPayload, deviceName) {
       pairedHost = {
         hostPublicKey: pairingPayload.host_public_key,
         hostName: frame.host?.name || pairingPayload.host_name || "ArcPi",
+        relay: pairingPayload.relay || "",
+        relayKey: pairingPayload.relay_key || new URLSearchParams(location.search).get("key") || "",
         deviceName
       };
       st.pairedHost = pairedHost;
