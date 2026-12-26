@@ -2,7 +2,7 @@
 
 use crate::fm_state::ToastNotice;
 use crate::shell::ArcPiShell;
-use gpui::Context;
+use gpui::{AppContext as _, Context};
 
 impl ArcPiShell {
     pub(crate) fn spawn_git_checkout(
@@ -146,6 +146,25 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    pub(crate) fn set_git_diff_view(
+        &mut self,
+        doc: Option<crate::git_panel_tree::GitDiffDoc>,
+        files: Vec<gpui_component::diff::DiffFile>,
+        cx: &mut Context<Self>,
+    ) {
+        self.git_diff_view = doc;
+        if files.is_empty() {
+            self.git_diff_state = None;
+            return;
+        }
+        if let Some(state) = &self.git_diff_state {
+            state.update(cx, |s, cx| s.set_files(files, cx));
+        } else {
+            self.git_diff_state =
+                Some(cx.new(|cx| gpui_component::diff::DiffState::new(files, cx)));
+        }
+    }
+
     pub(crate) fn open_git_file_diff(
         &mut self,
         repo_path: String,
@@ -159,14 +178,21 @@ impl ArcPiShell {
             let diff = cx
                 .background_executor()
                 .spawn(async move {
-                    arcpi_core::file_diff(&repo_dir, &rel_path, staged)
-                        .map(|text| crate::git_panel_tree::GitDiffDoc::parse(file_for_ui, &text))
+                    arcpi_core::file_diff(&repo_dir, &rel_path, staged).map(|text| {
+                        let doc = crate::git_panel_tree::GitDiffDoc::parse(file_for_ui, &text);
+                        let files = gpui_component::diff::DiffFile::parse_with(
+                            &text,
+                            gpui_component::diff::DiffParseOptions::new().truncated_hunks(true),
+                        )
+                        .unwrap_or_default();
+                        (doc, files)
+                    })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match diff {
-                    Ok(doc) => {
-                        this.git_diff_view = Some(doc);
+                    Ok((doc, files)) => {
+                        this.set_git_diff_view(Some(doc), files, cx);
                     }
                     Err(err) => {
                         this.fm.toast = Some(ToastNotice {
@@ -618,13 +644,21 @@ impl ArcPiShell {
                 .background_executor()
                 .spawn(async move {
                     arcpi_core::commit_file_diff(std::path::Path::new(&repo_path), &oid, &rel_path)
-                        .map(|diff| crate::git_panel_tree::GitDiffDoc::parse(label, &diff))
+                        .map(|diff| {
+                            let doc = crate::git_panel_tree::GitDiffDoc::parse(label, &diff);
+                            let files = gpui_component::diff::DiffFile::parse_with(
+                                &diff,
+                                gpui_component::diff::DiffParseOptions::new().truncated_hunks(true),
+                            )
+                            .unwrap_or_default();
+                            (doc, files)
+                        })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match res {
-                    Ok(doc) => {
-                        this.git_diff_view = Some(doc);
+                    Ok((doc, files)) => {
+                        this.set_git_diff_view(Some(doc), files, cx);
                     }
                     Err(err) => {
                         this.fm.toast = Some(ToastNotice {

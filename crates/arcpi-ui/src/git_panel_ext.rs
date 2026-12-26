@@ -29,6 +29,7 @@ use crate::theme::{
 /// 右侧 Git 面板外部只读视图快照（保持 `render_right_panel` 参数精简）。
 pub struct GitPanelView<'a> {
     pub diff_view: Option<&'a GitDiffDoc>,
+    pub diff_state: Option<&'a gpui::Entity<gpui_component::diff::DiffState>>,
     pub worktrees: &'a HashMap<String, Vec<GitWorktreeInfo>>,
     pub commit_files: &'a HashMap<String, Vec<GitCommitFile>>,
     pub flat_cache: &'a RefCell<Option<GitFlatCache>>,
@@ -215,6 +216,7 @@ pub fn render_git_panel(
                     .pb(px(S_4))
                     .child(render_git_diff_preview(
                         doc,
+                        view.diff_state,
                         fm.settings.git_diff_expanded,
                         palette,
                         cx,
