@@ -123,7 +123,7 @@ pub fn render_glide_fill_layer_x(
     color: Rgba,
 ) -> AnyElement {
     if opacity <= 0.01 || height_px <= 1.0 {
-        return div().into_any_element();
+        return div().absolute().size_0().into_any_element();
     }
     div()
         .absolute()
