@@ -71,9 +71,22 @@ pub struct GitDiffDoc {
     pub deletions: usize,
     pub total_lines: usize,
     pub lines: Vec<(DiffLineKind, SharedString)>,
+    pub loading: bool,
 }
 
 impl GitDiffDoc {
+    /// 构造点击后立即显示的加载占位文档。
+    pub fn loading(file_path: impl Into<SharedString>) -> Self {
+        Self {
+            file_path: file_path.into(),
+            additions: 0,
+            deletions: 0,
+            total_lines: 0,
+            lines: Vec::new(),
+            loading: true,
+        }
+    }
+
     /// 单遍 `O(L)` 扫描原始 unified diff 文本并统计增删行。
     pub fn parse(file_path: impl Into<SharedString>, diff_text: &str) -> Self {
         let mut additions = 0usize;
@@ -100,6 +113,7 @@ impl GitDiffDoc {
             deletions,
             total_lines,
             lines,
+            loading: false,
         }
     }
 }

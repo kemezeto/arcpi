@@ -140,6 +140,7 @@ pub fn render_git_panel(
         let rows_for_ul = Rc::clone(&flat_rows);
         let row_count = rows_for_ul.len();
         let repo_for_ul = repo_path.map(SharedString::from);
+        let active_diff_for_ul = view.diff_view.map(|d| d.file_path.clone());
         let pal = *palette;
         div()
             .id("rp-git-changes-wrap")
@@ -166,7 +167,7 @@ pub fn render_git_panel(
                             .map(|idx| {
                                 let probe = this.right_panel_probe(&format!("rp-git-{idx}"));
                                 render_flat_row(
-                                    repo_for_ul.as_ref(),
+                                    (repo_for_ul.as_ref(), active_diff_for_ul.as_deref()),
                                     &rows_for_ul[idx],
                                     idx,
                                     is_busy,
@@ -648,7 +649,7 @@ fn render_count_pill(count: usize, palette: &FmPalette) -> AnyElement {
 
 /// 单行虚拟滚动渲染分发器（接入 `right_panel_glide` 滑块高亮与行尾操作同步渐显）。
 fn render_flat_row(
-    repo_path: Option<&SharedString>,
+    (repo_path, active_diff_path): (Option<&SharedString>, Option<&str>),
     row: &GitFlatRow,
     row_idx: usize,
     is_busy: bool,
@@ -1029,9 +1030,11 @@ fn render_flat_row(
             let has_stats = additions.is_some() || deletions.is_some();
             let can_act = group != GitGroupKind::Conflicts && !is_busy && repo_path.is_some();
 
+            let is_active_diff = active_diff_path == Some(rel_path.as_ref());
             div()
                 .id(SharedString::from(format!("rp-git-change-{}-{idx}", group.key())))
                 .relative()
+                .when(is_active_diff, |el| el.bg(palette.wash()))
                 .child(ArcPiShell::right_panel_probe_canvas(probe_draw))
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     if *hovered {

@@ -96,6 +96,7 @@ impl ArcPiShell {
                 if let Some(t) = this.fm.chat_threads.get_mut(&thread_key) {
                     t.apply_git_fast_info(&dir_str, info);
                 }
+                this.spawn_git_diff_prefetch(&thread_key, dir_str.clone(), cx);
                 this.spawn_git_refresh_history_if_open(cx);
                 if this.git_probe_pending {
                     this.git_probe_pending = false;
@@ -165,6 +166,66 @@ impl ArcPiShell {
         }
     }
 
+    pub(crate) fn spawn_git_diff_prefetch(
+        &mut self,
+        thread_key: &str,
+        repo_path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(t) = self.fm.chat_threads.get(thread_key) else {
+            return;
+        };
+        let rev = t.git_revision;
+        if t.git_changes.is_empty() || t.git_changes.len() > 80 {
+            return;
+        }
+        if self.git_diff_prefetch_key.as_ref() == Some(&(repo_path.clone(), rev)) {
+            return;
+        }
+        let has_unstaged = t.git_changes.iter().any(|c| !c.staged && !c.untracked);
+        let has_staged = t.git_changes.iter().any(|c| c.staged);
+        if !has_unstaged && !has_staged {
+            return;
+        }
+        self.git_diff_cache
+            .retain(|(r, cached_rev, _, _), _| r != &repo_path || *cached_rev == rev);
+        self.git_diff_prefetch_key = Some((repo_path.clone(), rev));
+        let repo_dir = std::path::PathBuf::from(repo_path.clone());
+        cx.spawn(async move |this, cx| {
+            let batch = cx
+                .background_executor()
+                .spawn(async move {
+                    let unstaged = if has_unstaged {
+                        arcpi_core::batch_file_diffs(&repo_dir, false).ok()
+                    } else {
+                        None
+                    };
+                    let staged = if has_staged {
+                        arcpi_core::batch_file_diffs(&repo_dir, true).ok()
+                    } else {
+                        None
+                    };
+                    (unstaged, staged)
+                })
+                .await;
+            let _ = this.update(cx, |this, _| {
+                if let Some(map) = batch.0 {
+                    for (path, text) in map {
+                        this.git_diff_cache
+                            .insert((repo_path.clone(), rev, path, false), text);
+                    }
+                }
+                if let Some(map) = batch.1 {
+                    for (path, text) in map {
+                        this.git_diff_cache
+                            .insert((repo_path.clone(), rev, path, true), text);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn open_git_file_diff(
         &mut self,
         repo_path: String,
@@ -172,6 +233,34 @@ impl ArcPiShell {
         staged: bool,
         cx: &mut Context<Self>,
     ) {
+        self.git_diff_req_seq = self.git_diff_req_seq.wrapping_add(1);
+        let seq = self.git_diff_req_seq;
+        let tab_key = self.fm.active_tab().chat_key();
+        let rev = self
+            .fm
+            .chat_threads
+            .get(tab_key)
+            .map(|t| t.git_revision)
+            .unwrap_or(0);
+        let cache_key = (repo_path.clone(), rev, rel_path.clone(), staged);
+        if let Some(cached_text) = self.git_diff_cache.get(&cache_key) {
+            let doc = crate::git_panel_tree::GitDiffDoc::parse(rel_path, cached_text);
+            let files = gpui_component::diff::DiffFile::parse_with(
+                cached_text,
+                gpui_component::diff::DiffParseOptions::new().truncated_hunks(true),
+            )
+            .unwrap_or_default();
+            self.set_git_diff_view(Some(doc), files, cx);
+            cx.notify();
+            return;
+        }
+        // 未命中缓存时立即展开加载态，避免 1–2 秒无反馈。
+        self.set_git_diff_view(
+            Some(crate::git_panel_tree::GitDiffDoc::loading(rel_path.clone())),
+            Vec::new(),
+            cx,
+        );
+        cx.notify();
         let repo_dir = std::path::PathBuf::from(repo_path);
         let file_for_ui = rel_path.clone();
         cx.spawn(async move |this, cx| {
@@ -185,16 +274,21 @@ impl ArcPiShell {
                             gpui_component::diff::DiffParseOptions::new().truncated_hunks(true),
                         )
                         .unwrap_or_default();
-                        (doc, files)
+                        (text, doc, files)
                     })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if this.git_diff_req_seq != seq {
+                    return;
+                }
                 match diff {
-                    Ok((doc, files)) => {
+                    Ok((text, doc, files)) => {
+                        this.git_diff_cache.insert(cache_key, text);
                         this.set_git_diff_view(Some(doc), files, cx);
                     }
                     Err(err) => {
+                        this.set_git_diff_view(None, Vec::new(), cx);
                         this.fm.toast = Some(ToastNotice {
                             message: format!("读取 Diff 失败：{}", err.message),
                             can_undo: false,
@@ -252,6 +346,7 @@ impl ArcPiShell {
                 if let Some(t) = this.fm.chat_threads.get_mut(&thread_key) {
                     t.apply_git_fast_info(&repo_path, info);
                 }
+                this.spawn_git_diff_prefetch(&thread_key, repo_path.clone(), cx);
                 this.spawn_git_refresh_history_if_open(cx);
                 match res {
                     Ok(()) => {
@@ -453,6 +548,7 @@ impl ArcPiShell {
                 if let Some(t) = this.fm.chat_threads.get_mut(&thread_key) {
                     t.apply_git_fast_info(&repo_path, info);
                 }
+                this.spawn_git_diff_prefetch(&thread_key, repo_path.clone(), cx);
                 this.spawn_git_refresh_history_if_open(cx);
                 match res {
                     Ok((oid, subject)) => {
@@ -466,7 +562,8 @@ impl ArcPiShell {
                                 Some((oid.clone(), subject.clone()))
                             };
                         }
-                        this.git_diff_view = None;
+                        this.git_diff_req_seq = this.git_diff_req_seq.wrapping_add(1);
+                        this.set_git_diff_view(None, Vec::new(), cx);
                         this.fm.toast = Some(ToastNotice {
                             message: match push_res {
                                 Some(Ok(())) => format!("已提交并推送 {oid}：{subject}"),
@@ -513,6 +610,7 @@ impl ArcPiShell {
                 if let Some(t) = this.fm.chat_threads.get_mut(&thread_key) {
                     t.apply_git_fast_info(&repo_path, info);
                 }
+                this.spawn_git_diff_prefetch(&thread_key, repo_path.clone(), cx);
                 this.spawn_git_refresh_history_if_open(cx);
                 match res {
                     Ok(prev_msg) => {
@@ -638,7 +736,15 @@ impl ArcPiShell {
         rel_path: String,
         cx: &mut Context<Self>,
     ) {
+        self.git_diff_req_seq = self.git_diff_req_seq.wrapping_add(1);
+        let seq = self.git_diff_req_seq;
         let label = format!("{oid} · {rel_path}");
+        self.set_git_diff_view(
+            Some(crate::git_panel_tree::GitDiffDoc::loading(label.clone())),
+            Vec::new(),
+            cx,
+        );
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -656,11 +762,15 @@ impl ArcPiShell {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if this.git_diff_req_seq != seq {
+                    return;
+                }
                 match res {
                     Ok((doc, files)) => {
                         this.set_git_diff_view(Some(doc), files, cx);
                     }
                     Err(err) => {
+                        this.set_git_diff_view(None, Vec::new(), cx);
                         this.fm.toast = Some(ToastNotice {
                             message: format!("读取提交差异失败：{}", err.message),
                             can_undo: false,

@@ -68,33 +68,35 @@ pub fn render_git_diff_preview(
                         .truncate()
                         .child(doc.file_path.clone()),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(S_4))
-                        .mono_font()
-                        .text_size(px(FS_11))
-                        .child(
-                            div()
-                                .px(px(5.0))
-                                .py(px(1.0))
-                                .rounded(px(R_4))
-                                .bg(palette.diff_add_fg().alpha(0.14))
-                                .text_color(palette.diff_add_fg())
-                                .child(format!("+{}", doc.additions)),
-                        )
-                        .child(
-                            div()
-                                .px(px(5.0))
-                                .py(px(1.0))
-                                .rounded(px(R_4))
-                                .bg(palette.danger.alpha(0.14))
-                                .text_color(palette.danger)
-                                .child(format!("-{}", doc.deletions)),
-                        ),
-                )
+                .when(!doc.loading, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(S_4))
+                            .mono_font()
+                            .text_size(px(FS_11))
+                            .child(
+                                div()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(R_4))
+                                    .bg(palette.diff_add_fg().alpha(0.14))
+                                    .text_color(palette.diff_add_fg())
+                                    .child(format!("+{}", doc.additions)),
+                            )
+                            .child(
+                                div()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(R_4))
+                                    .bg(palette.danger.alpha(0.14))
+                                    .text_color(palette.danger)
+                                    .child(format!("-{}", doc.deletions)),
+                            ),
+                    )
+                })
                 .when_some(current_mode, |el, mode| {
                     let toggle_label = match mode {
                         DiffMode::Unified => "并排",
@@ -166,13 +168,26 @@ pub fn render_git_diff_preview(
                         .cursor_pointer()
                         .hover(|s| s.bg(palette.wash_strong()))
                         .on_click(cx.listener(|this, _, _, cx| {
+                            this.git_diff_req_seq = this.git_diff_req_seq.wrapping_add(1);
                             this.set_git_diff_view(None, Vec::new(), cx);
                             cx.notify();
                         }))
                         .child(icon(LucideIcon::X, 12.0, palette.text_subtle())),
                 ),
         )
-        .child(if let Some(state) = diff_state {
+        .child(if doc.loading {
+            div()
+                .id("rp-git-diff-loading")
+                .w_full()
+                .h(px(120.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(FS_12))
+                .text_color(palette.text_subtle())
+                .child("正在读取文件差异…")
+                .into_any_element()
+        } else if let Some(state) = diff_state {
             div()
                 .id("rp-git-diff-surface")
                 .w_full()

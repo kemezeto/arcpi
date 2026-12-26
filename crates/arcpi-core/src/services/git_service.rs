@@ -879,6 +879,108 @@ pub fn parse_worktree_porcelain(output: &str) -> Vec<GitWorktreeInfo> {
     items
 }
 
+fn extract_patch_path(chunk: &str) -> Option<String> {
+    let mut header_fallback: Option<String> = None;
+    let mut minus_fallback: Option<String> = None;
+    for raw_line in chunk.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if let Some(rest) = line.strip_prefix("+++ ") {
+            if rest != "/dev/null" {
+                let path = rest.strip_prefix("b/").unwrap_or(rest);
+                if !path.is_empty() {
+                    return Some(path.to_owned());
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("--- ") {
+            if rest != "/dev/null" {
+                let path = rest.strip_prefix("a/").unwrap_or(rest);
+                if !path.is_empty() {
+                    minus_fallback = Some(path.to_owned());
+                }
+            }
+        } else if header_fallback.is_none() {
+            if let Some(rest) = line.strip_prefix("diff --git ") {
+                if let Some((_, b_side)) = rest.rsplit_once(" b/") {
+                    if !b_side.is_empty() {
+                        header_fallback = Some(b_side.to_owned());
+                    }
+                }
+            }
+        } else if line.starts_with("@@") {
+            break;
+        }
+    }
+    minus_fallback.or(header_fallback)
+}
+
+/// 将整仓 `git diff` 输出按 `diff --git ` 边界拆分为 `相对路径 -> 单文件 unified patch`。
+pub fn split_unified_diff_by_file(raw: &str) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    let mut start: Option<usize> = None;
+    let mut offset = 0usize;
+    for segment in raw.split_inclusive('\n') {
+        if segment.starts_with("diff --git ") {
+            if let Some(prev) = start {
+                let chunk = &raw[prev..offset];
+                if let Some(path) = extract_patch_path(chunk) {
+                    map.insert(path, chunk.to_owned());
+                }
+            }
+            start = Some(offset);
+        }
+        offset += segment.len();
+    }
+    if let Some(prev) = start {
+        let chunk = &raw[prev..];
+        if let Some(path) = extract_patch_path(chunk) {
+            map.insert(path, chunk.to_owned());
+        }
+    }
+    map
+}
+
+const MAX_BATCH_DIFF_BYTES: usize = 4 * 1024 * 1024;
+
+/// 单次启动 `git diff [--cached]` 批量读取并按文件拆分（超过 4 MiB 时返回空映射，改由单文件按需读取）。
+pub fn batch_file_diffs(
+    dir: &Path,
+    staged: bool,
+) -> AppResult<std::collections::HashMap<String, String>> {
+    if !git_dir_available(dir) {
+        return Err(AppError::new(
+            AppErrorCode::SessionCwdNotFound,
+            format!("项目目录不存在：{}", dir.display()),
+        ));
+    }
+    let mut cmd = git_readonly_command(dir);
+    cmd.args(["-c", "core.quotepath=false", "diff"]);
+    if staged {
+        cmd.arg("--cached");
+    }
+    let out = cmd.output().map_err(|e| {
+        AppError::new(
+            AppErrorCode::AdapterSpawnFailed,
+            format!("执行批量 git diff 失败：{e}"),
+        )
+    })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(AppError::new(
+            AppErrorCode::AdapterProtocolError,
+            if stderr.is_empty() {
+                "批量读取文件差异失败".to_owned()
+            } else {
+                stderr
+            },
+        ));
+    }
+    if out.stdout.len() > MAX_BATCH_DIFF_BYTES {
+        return Ok(std::collections::HashMap::new());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    Ok(split_unified_diff_by_file(&text))
+}
+
 /// 读取单个工作区/暂存区文件的 `git diff` 文本（供右侧 Git 面板内联预览）。
 pub fn file_diff(dir: &Path, rel_path: &str, staged: bool) -> AppResult<String> {
     if !git_dir_available(dir) {
@@ -1667,5 +1769,28 @@ u UU N... 100644 100644 100644 100644 aa bb cc src/conflict.rs
         let parsed = parse_status_porcelain_v2(raw, 50);
         assert!(parsed.is_some());
         assert_eq!(parsed.unwrap().branch, "(中文哈希测试值)");
+    }
+
+    #[test]
+    fn split_unified_diff_by_file_splits_multiple_files_cleanly() {
+        let raw = concat!(
+            "diff --git a/src/a.rs b/src/a.rs\n",
+            "index 111..222 100644\n",
+            "--- a/src/a.rs\n",
+            "+++ b/src/a.rs\n",
+            "@@ -1 +1 @@\n",
+            "-old\n",
+            "+new\n",
+            "diff --git a/src/deleted.rs b/src/deleted.rs\n",
+            "deleted file mode 100644\n",
+            "--- a/src/deleted.rs\n",
+            "+++ /dev/null\n",
+            "@@ -1 +0,0 @@\n",
+            "-bye\n",
+        );
+        let map = split_unified_diff_by_file(raw);
+        assert_eq!(map.len(), 2);
+        assert!(map["src/a.rs"].contains("+new"));
+        assert!(map["src/deleted.rs"].contains("-bye"));
     }
 }
