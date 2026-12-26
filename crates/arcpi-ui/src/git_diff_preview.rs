@@ -5,6 +5,9 @@ use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Entity};
 use gpui_component::diff::{
     Diff, DiffChangeIndicator, DiffHoverHighlight, DiffHunkSeparator, DiffMode, DiffState,
 };
+use gpui_component::skeleton::Skeleton;
+use gpui_component::spinner::Spinner;
+use gpui_component::Sizable as _;
 
 use crate::components::icon;
 use crate::git_panel_tree::{DiffLineKind, GitDiffDoc};
@@ -243,5 +246,139 @@ pub fn render_git_diff_preview(
                 }))
                 .into_any_element()
         })
+        .into_any_element()
+}
+
+/// 渲染 Git 侧栏初次探测/加载期间的骨架屏（替代误导性的「不是 Git 仓库」提示）。
+pub fn render_git_loading_skeleton(repo_path: Option<&str>, palette: &FmPalette) -> AnyElement {
+    let row_widths = [0.68_f32, 0.82, 0.54, 0.74, 0.60];
+    let dir_label = repo_path.and_then(|p| {
+        let trimmed = p.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    });
+
+    div()
+        .id("rp-git-loading-skeleton")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .p(px(12.0))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(S_8))
+                        .py(px(S_8))
+                        .rounded(px(8.0))
+                        .bg(palette.wash())
+                        .border_1()
+                        .border_color(palette.line())
+                        .flex()
+                        .items_center()
+                        .gap(px(S_8))
+                        .child(Spinner::new().small())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text())
+                                        .child("正在读取 Git 仓库状态…"),
+                                )
+                                .when_some(dir_label, |el, path| {
+                                    el.child(
+                                        div()
+                                            .mono_font()
+                                            .text_size(px(FS_11))
+                                            .text_color(palette.text_subtle())
+                                            .truncate()
+                                            .child(path),
+                                    )
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(S_4))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(Skeleton::new().w(px(76.0)).h(px(12.0)).rounded(px(R_4)))
+                                .child(
+                                    Skeleton::new()
+                                        .w(px(22.0))
+                                        .h(px(12.0))
+                                        .rounded(px(R_4))
+                                        .secondary(),
+                                ),
+                        )
+                        .children(row_widths.into_iter().map(|ratio| {
+                            div()
+                                .w_full()
+                                .h(px(28.0))
+                                .px(px(S_6))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(S_8))
+                                .child(
+                                    div().flex_1().min_w_0().flex().items_center().child(
+                                        Skeleton::new()
+                                            .w(gpui::relative(ratio))
+                                            .h(px(12.0))
+                                            .rounded(px(R_4)),
+                                    ),
+                                )
+                                .child(
+                                    Skeleton::new()
+                                        .w(px(16.0))
+                                        .h(px(16.0))
+                                        .rounded(px(R_4))
+                                        .secondary(),
+                                )
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .p(px(10.0))
+                .rounded(px(10.0))
+                .bg(palette.wash())
+                .border_1()
+                .border_color(palette.line())
+                .flex()
+                .flex_col()
+                .gap(px(S_8))
+                .child(
+                    Skeleton::new()
+                        .w(px(160.0))
+                        .h(px(12.0))
+                        .rounded(px(R_4))
+                        .secondary(),
+                )
+                .child(Skeleton::new().w_full().h(px(30.0)).rounded(px(6.0))),
+        )
         .into_any_element()
 }

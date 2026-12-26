@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::components::{blinking_caret, icon, icon_button, IconButtonSize};
 use crate::fm_state::{FmOverlay, FmState, GitConfirmKind};
-pub use crate::git_diff_preview::render_git_diff_preview;
+pub use crate::git_diff_preview::{render_git_diff_preview, render_git_loading_skeleton};
 use crate::git_panel_tree::{
     commit_button_label, commit_message_hint, compute_sync_next_step, get_or_build_flat_cache,
     GitDiffDoc, GitFlatCache, GitFlatRow, GitGroupKind,
@@ -33,6 +33,7 @@ pub struct GitPanelView<'a> {
     pub worktrees: &'a HashMap<String, Vec<GitWorktreeInfo>>,
     pub commit_files: &'a HashMap<String, Vec<GitCommitFile>>,
     pub flat_cache: &'a RefCell<Option<GitFlatCache>>,
+    pub probing: bool,
 }
 
 /// 渲染极简高速版右侧 Git 侧边栏（零克隆 + 预计算扁平缓存 + `uniform_list` 虚拟滚动）。
@@ -83,6 +84,8 @@ pub fn render_git_panel(
     };
 
     let Some(branch_name) = branch else {
+        let is_loading = !probed || view.probing;
+        let top_busy = busy_label.or(is_loading.then_some("检测中…"));
         return div()
             .flex_1()
             .min_h_0()
@@ -90,11 +93,21 @@ pub fn render_git_panel(
             .flex()
             .flex_col()
             .child(render_compact_top_bar(
-                None, probed, busy_label, false, None, tree_mode, is_busy, palette, cx,
+                None,
+                probed && !view.probing,
+                top_busy,
+                false,
+                None,
+                tree_mode,
+                is_busy || is_loading,
+                palette,
+                cx,
             ))
-            .child(render_no_repo_or_loading(
-                repo_path, probed, is_busy, palette, cx,
-            ))
+            .child(if is_loading {
+                render_git_loading_skeleton(repo_path, palette)
+            } else {
+                render_no_repo_or_loading(repo_path, probed, is_busy, palette, cx)
+            })
             .into_any_element();
     };
 

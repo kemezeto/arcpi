@@ -375,6 +375,7 @@ impl ArcPiShell {
                         worktrees: &self.git_worktrees,
                         commit_files: &self.git_commit_files_cache,
                         flat_cache: &self.git_flat_cache,
+                        probing: self.git_probe_in_flight,
                     },
                     window,
                     &palette,
