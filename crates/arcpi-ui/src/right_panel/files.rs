@@ -19,7 +19,7 @@ impl ArcPiShell {
             self.spawn_right_panel_files_refresh(Some(path), cx);
             return;
         }
-        let preview = crate::fm_state::read_text_preview(&entry.full_path(), 64 * 1024);
+        let preview = crate::fm_state::read_text_preview(&entry.full_path(), 256 * 1024);
         self.fm.overlay = Some(FmOverlay::QuickPreview { entry, preview });
         cx.notify();
     }

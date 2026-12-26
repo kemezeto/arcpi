@@ -32,8 +32,8 @@ use crate::fm_state::{
     SidebarSectionId, SortDir, SortField, TabKind, TabStripPlace, ToastNotice, ViewMode,
 };
 use crate::fm_views::{
-    render_alt_view, render_details_view, render_entry_icon, render_folder_icon,
-    render_folder_open_icon, render_preview_panel,
+    render_alt_view, render_details_view, render_folder_icon, render_folder_open_icon,
+    render_preview_panel,
 };
 use crate::icons::{agent_icon_path, LucideIcon};
 use crate::input::{render_field_text_content, utf8_to_utf16_offset, TextFieldState};
@@ -333,6 +333,8 @@ pub struct ArcPiShell {
     pub(crate) decision_selections: HashMap<String, HashMap<usize, usize>>,
     pub(crate) git_diff_view: Option<crate::git_panel_tree::GitDiffDoc>,
     pub(crate) git_diff_state: Option<gpui::Entity<gpui_component::diff::DiffState>>,
+    pub(crate) quick_preview_editor: Option<crate::quick_preview_editor::QuickPreviewEditorSlot>,
+    pub(crate) quick_preview_editable: bool,
     pub(crate) git_worktrees: HashMap<String, Vec<arcpi_core::GitWorktreeInfo>>,
     pub(crate) git_commit_files_cache: HashMap<String, Vec<arcpi_core::GitCommitFile>>,
     pub(crate) git_flat_cache: RefCell<Option<crate::git_panel_tree::GitFlatCache>>,
@@ -447,6 +449,8 @@ impl ArcPiShell {
             decision_selections: HashMap::new(),
             git_diff_view: None,
             git_diff_state: None,
+            quick_preview_editor: None,
+            quick_preview_editable: false,
             git_worktrees: HashMap::new(),
             git_commit_files_cache: HashMap::new(),
             git_flat_cache: RefCell::new(None),
@@ -1384,7 +1388,7 @@ impl ArcPiShell {
             let preview = if entry.is_dir {
                 None
             } else {
-                crate::fm_state::read_text_preview(&entry.full_path(), 64 * 1024)
+                crate::fm_state::read_text_preview(&entry.full_path(), 256 * 1024)
             };
             self.fm.overlay = Some(FmOverlay::QuickPreview { entry, preview });
         }

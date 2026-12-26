@@ -31,6 +31,7 @@ pub mod new_chat_popovers;
 pub mod pinned_favorites;
 pub mod plan_progress;
 pub mod prompt_queue;
+mod quick_preview_editor;
 pub mod remote_ui;
 pub mod right_panel;
 pub mod runtime;

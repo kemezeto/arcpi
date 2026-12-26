@@ -53,6 +53,7 @@ impl Render for ArcPiShell {
         if gpui_component::Theme::global(cx).mode != desired_kit_mode {
             gpui_component::Theme::change(desired_kit_mode, Some(window), cx);
         }
+        self.sync_quick_preview_editor(window, cx);
         let sidebar_glide = self.sidebar_glide.tick(window);
         self.right_panel_glide_frame
             .set(self.right_panel_glide.tick(window));
@@ -550,7 +551,7 @@ impl Render for ArcPiShell {
                         let preview = if entry.is_dir {
                             None
                         } else {
-                            crate::fm_state::read_text_preview(&entry.full_path(), 64 * 1024)
+                            crate::fm_state::read_text_preview(&entry.full_path(), 256 * 1024)
                         };
                         this.fm.overlay = Some(FmOverlay::QuickPreview { entry, preview });
                         cx.notify();
