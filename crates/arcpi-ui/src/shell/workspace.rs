@@ -254,59 +254,48 @@ impl ArcPiShell {
                                 .flex_none()
                                 .items_center()
                                 .gap(px(S_2))
-                                .child(
-                                    icon_button(
-                                        format!("pane-broadcast-{tab_id}"),
-                                        LucideIcon::MessageSquare,
-                                        IconButtonSize::Small,
-                                        false,
-                                        true,
-                                        &palette,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.fm.focus_pane_tab(tab_id);
-                                            if this.fm.chat_reply_input.value.trim().is_empty() {
-                                                this.fm.toast = Some(ToastNotice {
-                                                    message: "请先在下方输入要广播的消息"
-                                                        .to_owned(),
-                                                    can_undo: false,
-                                                });
-                                            } else {
-                                                this.submit_active_chat_reply_with_broadcast(
-                                                    true, cx,
-                                                );
-                                            }
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    icon_button(
+                                .child({
+                                    let max_label = if is_max {
+                                        "还原并排"
+                                    } else {
+                                        "最大化此分栏"
+                                    };
+                                    icon_button_labeled(
                                         format!("pane-max-{tab_id}"),
                                         LucideIcon::Columns2,
+                                        max_label,
                                         IconButtonSize::Small,
                                         is_max,
                                         true,
                                         &palette,
                                     )
+                                    .tooltip(move |_w, cx| {
+                                        crate::components::tooltip_view(cx, max_label, palette)
+                                    })
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             this.fm.toggle_maximized_pane(tab_id);
                                             cx.notify();
                                         },
-                                    )),
-                                )
+                                    ))
+                                })
                                 .child(
                                     icon_button_labeled(
                                         format!("pane-close-{tab_id}"),
                                         LucideIcon::X,
-                                        "关闭分栏",
+                                        "移出并排",
                                         IconButtonSize::Small,
                                         false,
                                         true,
                                         &palette,
                                     )
+                                    .tooltip(move |_w, cx| {
+                                        crate::components::tooltip_view(
+                                            cx,
+                                            "移出并排（保留会话标签）",
+                                            palette,
+                                        )
+                                    })
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             this.fm.close_pane_tab(tab_id);
