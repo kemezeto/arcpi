@@ -122,6 +122,7 @@ impl ArcPiShell {
                             .into_any_element()
                         };
 
+                        let fav_drag = self.fm.pinned_session_for_tab(idx);
                         div()
                             .id(SharedString::from(format!("tab-{}", tab.id)))
                             .h(px(tab_h))
@@ -146,6 +147,28 @@ impl ArcPiShell {
                             .gap(px(S_8))
                             .cursor_pointer()
                             .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
+                            .when_some(fav_drag, |el, fav| {
+                                let payload =
+                                    crate::pinned_favorites::DraggedTopTab::from_pinned(fav);
+                                el.on_drag(payload, |dragged, _, _, cx| {
+                                    cx.new(|_| {
+                                        crate::pinned_favorites::DragTopTabGhost::from_dragged(
+                                            dragged,
+                                        )
+                                    })
+                                })
+                            })
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let pos = ev.position;
+                                    this.fm.menu_anchor =
+                                        Some((f32::from(pos.x), f32::from(pos.y)));
+                                    this.fm.overlay = Some(FmOverlay::TopTabMenu { idx });
+                                    cx.notify();
+                                }),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.fm.select_tab(idx);
                                 cx.notify();

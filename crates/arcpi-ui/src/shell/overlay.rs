@@ -313,6 +313,154 @@ impl ArcPiShell {
                 crate::active_chat_popovers::render_chat_more_menu(&self.fm, &palette, cx)
             }
             FmOverlay::RightPanelNewTabMenu => render_new_tab_menu(&palette, cx),
+            FmOverlay::TopTabMenu { idx } => {
+                let idx = *idx;
+                let fav = self.fm.pinned_session_for_tab(idx);
+                let tabs_len = self.fm.tabs.len();
+                let mut menu = menu_surface(204.0, &palette);
+                if let Some(fav_item) = fav {
+                    let pinned = self.fm.is_session_pinned_to_favorites(&fav_item.chat_key);
+                    let item_click = fav_item.clone();
+                    menu = menu.child(
+                        menu_row(
+                            "top-tab-pin-fav",
+                            if pinned {
+                                "从常用移除"
+                            } else {
+                                "固定到常用"
+                            },
+                            Some(LucideIcon::Pin),
+                            pinned,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            if this.fm.is_session_pinned_to_favorites(&item_click.chat_key) {
+                                this.fm.unpin_session_from_favorites(&item_click.chat_key);
+                                this.fm.toast = Some(ToastNotice {
+                                    message: format!("已从常用移除「{}」", item_click.title),
+                                    can_undo: false,
+                                });
+                            } else {
+                                this.fm.pin_session_to_favorites(item_click.clone());
+                                this.fm.toast = Some(ToastNotice {
+                                    message: format!("已固定「{}」到常用", item_click.title),
+                                    can_undo: false,
+                                });
+                            }
+                            cx.notify();
+                        })),
+                    );
+                }
+                if tabs_len > 1 {
+                    menu = menu
+                        .child(
+                            menu_row(
+                                "top-tab-close",
+                                "关闭标签页",
+                                Some(LucideIcon::X),
+                                false,
+                                None,
+                                &palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.fm.overlay = None;
+                                    this.fm.menu_anchor = None;
+                                    this.fm.close_tab(idx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            menu_row(
+                                "top-tab-close-others",
+                                "关闭其他标签页",
+                                Some(LucideIcon::X),
+                                false,
+                                None,
+                                &palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.fm.overlay = None;
+                                    this.fm.menu_anchor = None;
+                                    this.fm.close_other_tabs(idx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                }
+                menu.into_any_element()
+            }
+            FmOverlay::FavoriteSessionMenu { chat_key } => {
+                let key_open = chat_key.clone();
+                let key_unpin = chat_key.clone();
+                let item_opt = self
+                    .fm
+                    .pinned_favorite_sessions
+                    .iter()
+                    .find(|i| i.chat_key == *chat_key)
+                    .cloned();
+                menu_surface(184.0, &palette)
+                    .child(
+                        menu_row(
+                            "fav-sess-open",
+                            "打开会话",
+                            Some(LucideIcon::MessageSquare),
+                            false,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            if let Some(ref item) = item_opt {
+                                if let Some(raw_sid) = item
+                                    .db_session_id
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty())
+                                {
+                                    let sid = SessionId::from_raw(raw_sid);
+                                    this.open_persisted_session(
+                                        &item.project_name,
+                                        &item.title,
+                                        &item.agent,
+                                        &sid,
+                                        cx,
+                                    );
+                                    cx.notify();
+                                    return;
+                                }
+                            }
+                            this.open_chat_key(&key_open, cx);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        menu_row(
+                            "fav-sess-unpin",
+                            "从常用移除",
+                            Some(LucideIcon::Pin),
+                            false,
+                            None,
+                            &palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fm.overlay = None;
+                            this.fm.menu_anchor = None;
+                            this.fm.unpin_session_from_favorites(&key_unpin);
+                            this.fm.toast = Some(ToastNotice {
+                                message: "已从常用移除".to_owned(),
+                                can_undo: false,
+                            });
+                            cx.notify();
+                        })),
+                    )
+                    .into_any_element()
+            }
             FmOverlay::RightPanelTabMenu { idx } => {
                 crate::right_panel::render_right_panel_tab_menu(&self.fm, *idx, &palette, cx)
             }
@@ -1536,6 +1684,8 @@ impl ArcPiShell {
             FmOverlay::ChatSpeedMenu => Some((308.0, 314.0)),
             FmOverlay::ChatMoreMenu => Some((220.0, 142.0)),
             FmOverlay::RightPanelNewTabMenu => Some((252.0, 356.0)),
+            FmOverlay::TopTabMenu { .. } => Some((204.0, 124.0)),
+            FmOverlay::FavoriteSessionMenu { .. } => Some((184.0, 88.0)),
             FmOverlay::RightPanelTabMenu { .. } => Some((176.0, 208.0)),
             FmOverlay::RightPanelTabListMenu => Some((236.0, 240.0)),
             FmOverlay::RightPanelFileMenu { .. } => Some((224.0, 184.0)),

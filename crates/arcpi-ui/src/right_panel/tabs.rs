@@ -457,6 +457,11 @@ impl ArcPiShell {
                             this.fm.toggle_right_panel_solo();
                             if this.fm.right_panel.active_mode() == RightPanelMode::Terminal {
                                 this.fm.right_terminal_focused = true;
+                                if let Some(tab_id) =
+                                    this.fm.right_panel.active_tab().map(|tab| tab.id)
+                                {
+                                    this.ensure_right_terminal_started(tab_id, cx);
+                                }
                             }
                             cx.notify();
                         }))

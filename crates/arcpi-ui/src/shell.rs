@@ -472,7 +472,7 @@ impl ArcPiShell {
         self.runtime.sync_platform_settings(&settings);
     }
 
-    fn open_chat_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn open_chat_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         if let Some(idx) = self.fm.tabs.iter().position(|tab| tab.chat_key() == key) {
             self.fm.select_tab(idx);
             self.fm.overlay = None;
@@ -1287,7 +1287,7 @@ impl ArcPiShell {
     }
 
     /// 打开持久化 Claude 会话：必要时从 SQLite 恢复历史消息与工具调用。
-    fn open_persisted_session(
+    pub(crate) fn open_persisted_session(
         &mut self,
         project_name: &str,
         session_title: &str,

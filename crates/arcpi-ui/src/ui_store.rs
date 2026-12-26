@@ -400,6 +400,8 @@ pub struct PersistedUiState {
     pub session_telemetry: BTreeMap<String, PersistedSessionTelemetry>,
     pub pending_agent_handoffs: BTreeMap<String, String>,
     pub wsl_agent_versions: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default)]
+    pub pinned_favorite_sessions: Vec<crate::pinned_favorites::PinnedFavoriteSession>,
 }
 
 pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
@@ -524,6 +526,7 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         wsl_agent_versions: fm.wsl_agent_versions.clone(),
+        pinned_favorite_sessions: fm.pinned_favorite_sessions.clone(),
     }
 }
 
@@ -734,6 +737,7 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
         .collect();
 
     fm.wsl_agent_versions = loaded.ui.wsl_agent_versions.clone();
+    fm.pinned_favorite_sessions = loaded.ui.pinned_favorite_sessions.clone();
 
     for (key, p) in &loaded.ui.session_telemetry {
         let tel = crate::fm_state::SessionTelemetry {
@@ -1092,7 +1096,7 @@ mod tests {
         fm.toggle_right_panel_solo();
         assert!(fm.right_panel.open);
         assert!(fm.right_panel.solo_mode);
-        assert_eq!(fm.right_panel.active_mode(), RightPanelMode::Terminal);
+        assert_eq!(fm.right_panel.active_mode(), RightPanelMode::Launcher);
 
         let ui = snapshot_ui_state(&fm, 260.0);
         let layout = build_layout_record(&fm, 260.0);
@@ -1114,6 +1118,33 @@ mod tests {
         }
         assert!(!restored.right_panel.open);
         assert!(!restored.right_panel.solo_mode);
+    }
+
+    #[test]
+    fn pinned_favorite_sessions_persist_and_deduplicate() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let mut fm = FmState::new();
+        let fav = crate::pinned_favorites::PinnedFavoriteSession {
+            chat_key: "arcpi/测试会话".to_owned(),
+            title: "测试会话".to_owned(),
+            agent: "Claude Code".to_owned(),
+            project_name: "arcpi".to_owned(),
+            db_session_id: None,
+        };
+        assert!(fm.pin_session_to_favorites(fav.clone()));
+        assert!(!fm.pin_session_to_favorites(fav.clone()));
+        assert!(fm.is_session_pinned_to_favorites("arcpi/测试会话"));
+        assert_eq!(fm.pinned_favorite_sessions.len(), 1);
+
+        let ui = snapshot_ui_state(&fm, 260.0);
+        let layout = build_layout_record(&fm, 260.0);
+        persist_ui_state(&mut core, &ui, &layout).expect("persist pinned favorites");
+
+        let mut restored = FmState::new();
+        let _ = restore_ui_state(&core, &mut restored);
+        assert_eq!(restored.pinned_favorite_sessions, vec![fav]);
+        assert!(restored.unpin_session_from_favorites("arcpi/测试会话"));
+        assert!(restored.pinned_favorite_sessions.is_empty());
     }
 
     #[test]

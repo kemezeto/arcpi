@@ -1864,6 +1864,12 @@ pub enum FmOverlay {
     ChatContextMenu,
     ChatMoreMenu,
     RightPanelNewTabMenu,
+    TopTabMenu {
+        idx: usize,
+    },
+    FavoriteSessionMenu {
+        chat_key: String,
+    },
     RightPanelTabMenu {
         idx: usize,
     },
@@ -2131,6 +2137,8 @@ pub struct FmState {
     pub slash_menu_selected: usize,
     /// 用户显式 Esc 或确认后抑制重复弹出的 `/` 起始字节位置（瞬态）。
     pub slash_menu_dismissed_start: Option<usize>,
+    /// 固定到左侧栏「常用」区块的会话标签页（随 `ui_state` 持久化）。
+    pub pinned_favorite_sessions: Vec<crate::pinned_favorites::PinnedFavoriteSession>,
 }
 
 #[derive(Clone)]

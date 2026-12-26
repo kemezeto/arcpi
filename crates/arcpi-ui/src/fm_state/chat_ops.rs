@@ -71,6 +71,7 @@ impl FmState {
             chat_text_selection: None,
             slash_menu_selected: 0,
             slash_menu_dismissed_start: None,
+            pinned_favorite_sessions: Vec::new(),
             project_rank_seq: 400,
             tabs,
             active_tab_idx: 0,

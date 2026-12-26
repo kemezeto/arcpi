@@ -455,17 +455,40 @@ impl ArcPiShell {
                     .into_any_element()
             }
             SidebarSectionId::Favorites => {
-                let pinned = self.fm.global_pinned_projects();
-                if pinned.is_empty() {
-                    return div().into_any_element();
-                }
+                let pinned_projects = self.fm.global_pinned_projects();
+                let pinned_sessions = self.fm.pinned_favorite_sessions.clone();
+                let is_empty = pinned_projects.is_empty() && pinned_sessions.is_empty();
+                let active_chat_key = self.fm.active_tab().chat_key().to_owned();
+                let signal_wash = palette.signal_wash();
+                let signal_line = palette.signal_line();
                 let fav_probe = self.sidebar_probe("sidebar-fav-hdr");
                 let fav_probe_draw = fav_probe.clone();
                 let fav_root = glide_root;
                 div()
+                    .id("sec-fav-drop-zone")
                     .flex()
                     .flex_col()
                     .gap(px(S_4))
+                    .rounded(px(R_8))
+                    .border_1()
+                    .border_color(palette.clear())
+                    .drag_over::<crate::pinned_favorites::DraggedTopTab>(move |s, _, _, _| {
+                        s.bg(signal_wash).border_color(signal_line)
+                    })
+                    .on_drop(cx.listener(
+                        |this, dragged: &crate::pinned_favorites::DraggedTopTab, _, cx| {
+                            let added = this.fm.pin_session_to_favorites(dragged.to_pinned());
+                            this.fm.toast = Some(ToastNotice {
+                                message: if added {
+                                    format!("已固定「{}」到常用", dragged.title)
+                                } else {
+                                    format!("「{}」已在常用中", dragged.title)
+                                },
+                                can_undo: false,
+                            });
+                            cx.notify();
+                        },
+                    ))
                     .child(side_rule(&palette))
                     .child(
                         div()
@@ -508,38 +531,88 @@ impl ArcPiShell {
                             .child(icon(LucideIcon::Pin, 15.0, palette.text_muted()))
                             .child("常用"),
                     )
-                    .when(sec.expanded, |el| {
-                        let tiles: Vec<(String, String, String, Rgba)> = pinned
-                            .into_iter()
-                            .map(|p| {
-                                (
-                                    format!("fav-pin-{}", p.id),
-                                    p.name,
-                                    p.path,
-                                    palette.signal(),
-                                )
-                            })
-                            .collect();
-                        let rows: Vec<Vec<(String, String, String, Rgba)>> =
-                            tiles.chunks(3).map(|chunk| chunk.to_vec()).collect();
+                    .when(sec.expanded && is_empty, |el| {
+                        el.child(
+                            div()
+                                .h(px(30.0))
+                                .mx(px(S_4))
+                                .mb(px(S_2))
+                                .px(px(S_8))
+                                .rounded(px(R_8))
+                                .border_1()
+                                .border_color(palette.line())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(FS_12))
+                                .text_color(palette.text_disabled())
+                                .child("拖入会话标签固定到常用"),
+                        )
+                    })
+                    .when(sec.expanded && !is_empty, |el| {
+                        enum FavTileItem {
+                            Project(String, String, String, Rgba),
+                            Session(crate::pinned_favorites::PinnedFavoriteSession),
+                        }
+                        let mut tiles: Vec<FavTileItem> =
+                            Vec::with_capacity(pinned_projects.len() + pinned_sessions.len());
+                        for p in pinned_projects {
+                            tiles.push(FavTileItem::Project(
+                                format!("fav-pin-{}", p.id),
+                                p.name,
+                                p.path,
+                                palette.signal(),
+                            ));
+                        }
+                        for s in pinned_sessions {
+                            tiles.push(FavTileItem::Session(s));
+                        }
+                        let rows: Vec<Vec<FavTileItem>> = {
+                            let mut out = Vec::new();
+                            let mut iter = tiles.into_iter();
+                            loop {
+                                let mut chunk = Vec::with_capacity(3);
+                                for _ in 0..3 {
+                                    if let Some(item) = iter.next() {
+                                        chunk.push(item);
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                if chunk.is_empty() {
+                                    break;
+                                }
+                                out.push(chunk);
+                            }
+                            out
+                        };
                         el.child(div().flex().flex_col().gap(px(S_4)).children(
                             rows.into_iter().map(|row| {
                                 let pad = 3usize.saturating_sub(row.len());
                                 div()
                                     .flex()
                                     .gap(px(S_4))
-                                    .children(row.into_iter().map(
-                                        |(id, label, target_path, color)| {
-                                            self.fav_tile_dyn(
-                                                id,
-                                                label,
-                                                target_path,
-                                                color,
-                                                palette,
-                                                cx,
-                                            )
-                                        },
-                                    ))
+                                    .children(row.into_iter().map(|item| {
+                                        match item {
+                                            FavTileItem::Project(id, label, target_path, color) => {
+                                                self.fav_tile_dyn(
+                                                    id,
+                                                    label,
+                                                    target_path,
+                                                    color,
+                                                    palette,
+                                                    cx,
+                                                )
+                                                .into_any_element()
+                                            }
+                                            FavTileItem::Session(sess) => {
+                                                let active = active_chat_key == sess.chat_key;
+                                                crate::pinned_favorites::render_fav_session_tile(
+                                                    &sess, active, palette, cx,
+                                                )
+                                            }
+                                        }
+                                    }))
                                     .children((0..pad).map(|_| div().flex_1()))
                             }),
                         ))

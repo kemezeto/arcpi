@@ -203,9 +203,7 @@ impl FmState {
             return;
         }
         self.right_panel.open = true;
-        if self.right_panel.active_mode() == RightPanelMode::Launcher {
-            self.set_right_panel_mode(RightPanelMode::Terminal);
-        }
+        self.right_panel.ensure_non_empty();
         self.right_panel.solo_mode = true;
     }
 
@@ -533,6 +531,95 @@ impl FmState {
             .filter(|p| p.pinned_global && !p.archived)
             .cloned()
             .collect()
+    }
+
+    pub fn is_session_pinned_to_favorites(&self, chat_key: &str) -> bool {
+        self.pinned_favorite_sessions
+            .iter()
+            .any(|item| item.chat_key == chat_key)
+    }
+
+    /// 固定会话到左侧栏「常用」区块；按 `chat_key` 去重并自动展开「常用」。
+    pub fn pin_session_to_favorites(
+        &mut self,
+        item: crate::pinned_favorites::PinnedFavoriteSession,
+    ) -> bool {
+        if self.is_session_pinned_to_favorites(&item.chat_key) {
+            return false;
+        }
+        self.pinned_favorite_sessions.push(item);
+        if let Some(sec) = self
+            .sidebar_sections
+            .iter_mut()
+            .find(|s| s.id == SidebarSectionId::Favorites)
+        {
+            sec.visible = true;
+            sec.expanded = true;
+        }
+        true
+    }
+
+    pub fn unpin_session_from_favorites(&mut self, chat_key: &str) -> bool {
+        let before = self.pinned_favorite_sessions.len();
+        self.pinned_favorite_sessions
+            .retain(|item| item.chat_key != chat_key);
+        self.pinned_favorite_sessions.len() != before
+    }
+
+    /// 将指定顶部会话标签解析为可固定的常用会话信息（仅 `Workspace` 且有 Agent 的标签）。
+    pub fn pinned_session_for_tab(
+        &self,
+        idx: usize,
+    ) -> Option<crate::pinned_favorites::PinnedFavoriteSession> {
+        let tab = self.tabs.get(idx)?;
+        if tab.kind != TabKind::Workspace {
+            return None;
+        }
+        let agent = tab.agent.clone()?;
+        let chat_key = tab.chat_key().to_owned();
+        let db_session_id = self
+            .active_thread_db_session(&chat_key)
+            .map(|id| id.as_str().to_owned());
+        let project_name = self
+            .host_projects
+            .iter()
+            .find(|p| {
+                p.sessions.iter().any(|s| {
+                    (db_session_id.is_some()
+                        && s.db_session_id.as_ref().map(|id| id.as_str())
+                            == db_session_id.as_deref())
+                        || Self::session_chat_key(&p.name, &s.title, s.db_session_id.as_ref())
+                            == chat_key
+                })
+            })
+            .map(|p| p.name.clone())
+            .or_else(|| tab.path.split('/').next().map(str::to_owned))
+            .unwrap_or_default();
+        Some(crate::pinned_favorites::PinnedFavoriteSession {
+            chat_key,
+            title: tab.display_title(),
+            agent,
+            project_name,
+            db_session_id,
+        })
+    }
+
+    /// 关闭除 `keep_idx` 外的所有顶部标签页。
+    pub fn close_other_tabs(&mut self, keep_idx: usize) {
+        if keep_idx >= self.tabs.len() || self.tabs.len() <= 1 {
+            return;
+        }
+        let kept = self.tabs.remove(keep_idx);
+        let kept_id = kept.id;
+        for removed in self.tabs.drain(..) {
+            self.chat_drafts.remove(removed.chat_key());
+        }
+        self.tabs.push(kept);
+        self.active_tab_idx = 0;
+        self.clear_split();
+        self.focused_secondary = false;
+        self.last_chat_tab_id = Some(kept_id);
+        self.sync_settings_flag();
     }
 
     pub fn host_project_by_id(&self, id: u64) -> Option<&HostProject> {
