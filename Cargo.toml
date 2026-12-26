@@ -36,6 +36,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "json", "env-filter"] }
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
+gpui-component = { version = "=1.1.0", default-features = false, features = ["gpui-pre"] }
 snow = { version = "=0.10.3", default-features = false, features = ["default-resolver", "use-aes-gcm", "use-curve25519", "use-sha2", "use-getrandom", "std"] }
 base64 = "=0.22.1"
 getrandom = "=0.3.4"

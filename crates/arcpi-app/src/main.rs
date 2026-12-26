@@ -421,6 +421,7 @@ fn launch_window(
     gpui_platform::application()
         .with_assets(ArcPiAssetSource)
         .run(move |cx: &mut App| {
+            gpui_component::init(cx);
             cx.bind_keys(default_key_bindings());
             let bounds = Bounds::centered(
                 None,
@@ -462,7 +463,7 @@ fn launch_window(
                         event_hub,
                         remote::DEFAULT_REMOTE_PORT,
                     ));
-                cx.new(move |cx| {
+                let shell_view = cx.new(move |cx| {
                     let mut shell = ArcPiShell::new(core, runtime, focus, cx);
                     shell.attach_remote_bridge(bridge);
                     shell.attach_remote_access(controller);
@@ -470,7 +471,8 @@ fn launch_window(
                         shell.open_startup_project_path(dir, cx);
                     }
                     shell
-                })
+                });
+                cx.new(|cx| gpui_component::Root::new(shell_view, window, cx))
             });
             cx.spawn(async move |cx| {
                 if let Err(err) = open_task.await {

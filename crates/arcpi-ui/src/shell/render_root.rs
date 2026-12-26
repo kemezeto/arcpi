@@ -45,6 +45,14 @@ impl Render for ArcPiShell {
         self.sync_platform_settings();
         crate::motion::set_reduce_motion(self.fm.settings.reduce_motion);
         let palette = FmPalette::for_arke_theme(self.theme);
+        let desired_kit_mode = if palette.is_dark {
+            gpui_component::ThemeMode::Dark
+        } else {
+            gpui_component::ThemeMode::Light
+        };
+        if gpui_component::Theme::global(cx).mode != desired_kit_mode {
+            gpui_component::Theme::change(desired_kit_mode, Some(window), cx);
+        }
         let sidebar_glide = self.sidebar_glide.tick(window);
         self.right_panel_glide_frame
             .set(self.right_panel_glide.tick(window));

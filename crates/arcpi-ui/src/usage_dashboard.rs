@@ -9,17 +9,16 @@ use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
 
 use crate::components::{
     breakdown_rank_row, composition_bar, composition_bar_with_legend, compute_proportional_ratio,
-    compute_trend_axis_ticks, compute_trend_summary, empty_state, icon, metric_kpi_card,
-    metric_surface_card, segment_item, segmented_track, stacked_trend_chart_card, BadgeTone,
-    BreakdownRankRowProps, CompositionSegment, KpiCardProps, StackedTrendChartProps, TrendBarDatum,
-    TrendLegendItem, TrendStackSegment,
+    compute_trend_summary, empty_state, icon, metric_kpi_card, metric_surface_card, segment_item,
+    segmented_track, BadgeTone, BreakdownRankRowProps, CompositionSegment, KpiCardProps,
 };
 use crate::fm_state::{ChatMessageItem, FmState};
 use crate::icons::LucideIcon;
 use crate::shell::ArcPiShell;
 use crate::theme::{
-    FmPalette, FS_12, FS_14, FS_24, FW_STRONG, R_8, R_FULL, S_12, S_16, S_2, S_20, S_6, S_8,
+    FmPalette, FS_12, FS_14, FS_24, FW_STRONG, R_8, R_FULL, S_12, S_16, S_2, S_20, S_4, S_6, S_8,
 };
+use gpui_component::chart::BarChart;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UsageRange {
@@ -52,7 +51,7 @@ impl UsageRange {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum UsageMetric {
     #[default]
     Tokens,
@@ -574,6 +573,19 @@ fn render_trend_chart(
     metric: UsageMetric,
     palette: &FmPalette,
 ) -> AnyElement {
+    #[derive(Clone)]
+    struct ChartPoint {
+        label: SharedString,
+        day_key: SharedString,
+        value: f64,
+        requests: usize,
+        cost_usd: f64,
+        claude_tokens: u64,
+        codex_tokens: u64,
+        pi_tokens: u64,
+        bar_color: gpui::Rgba,
+    }
+
     let day_val = |d: &DayBucket| -> f64 {
         match metric {
             UsageMetric::Tokens => d.total_tokens() as f64,
@@ -583,17 +595,28 @@ fn render_trend_chart(
     };
     let values: Vec<f64> = view.days.iter().map(day_val).collect();
     let max_raw = values.iter().copied().fold(0.0_f64, f64::max);
-    let (max_tick, mid_tick, zero_tick) = compute_trend_axis_ticks(max_raw);
     let (daily_avg, active_days) = compute_trend_summary(&values);
 
-    let (title, subtitle) = match metric {
-        UsageMetric::Tokens => ("每日 Token 趋势", "按 Agent 堆叠"),
-        UsageMetric::Requests => ("每日请求数趋势", "按 Agent 堆叠"),
-        UsageMetric::Cost => ("每日费用趋势", "按内置 API 单价估算"),
+    let (title, subtitle, series_name) = match metric {
+        UsageMetric::Tokens => (
+            "每日 Token 趋势",
+            "gpui-kit BarChart · 悬停高亮与动态入场",
+            "Token",
+        ),
+        UsageMetric::Requests => (
+            "每日请求数趋势",
+            "gpui-kit BarChart · 悬停高亮与动态入场",
+            "请求数",
+        ),
+        UsageMetric::Cost => (
+            "每日费用趋势",
+            "gpui-kit BarChart · 按内置 API 单价估算",
+            "估算费用",
+        ),
     };
 
     let bar_count = view.days.len();
-    let show_every = if bar_count > 20 {
+    let tick_stride = if bar_count > 20 {
         4
     } else if bar_count > 12 {
         2
@@ -601,52 +624,33 @@ fn render_trend_chart(
         1
     };
 
-    let bars = view
+    let points: Vec<ChartPoint> = view
         .days
         .iter()
-        .enumerate()
-        .map(|(idx, d)| {
-            let total = day_val(d);
-            let tok_sum = d.total_tokens().max(1) as f64;
-            let weight = if tok_sum > 0.0 { total / tok_sum } else { 0.0 };
-            let x_label = if idx % show_every == 0 || idx + 1 == bar_count {
-                d.day_key.get(5..).unwrap_or(&d.day_key).to_owned()
+        .map(|d| {
+            let short = d.day_key.get(5..).unwrap_or(&d.day_key).to_owned();
+            let bar_color = if d.codex_tokens >= d.claude_tokens && d.codex_tokens >= d.pi_tokens {
+                palette.agent_codex()
+            } else if d.pi_tokens >= d.claude_tokens {
+                palette.agent_pi()
             } else {
-                String::new()
+                palette.agent_claude()
             };
-            let tooltip = format!(
-                "{}\n总计 {} token · {} 次请求 · 估算 {}\nClaude {} · Codex {} · Pi {}",
-                d.day_key,
-                format_token_count(d.total_tokens()),
-                d.requests,
-                format_usd(d.cost_usd),
-                format_token_count(d.claude_tokens),
-                format_token_count(d.codex_tokens),
-                format_token_count(d.pi_tokens),
-            );
-            TrendBarDatum {
-                x_label: x_label.into(),
-                total,
-                tooltip: tooltip.into(),
-                segments: vec![
-                    TrendStackSegment {
-                        value: d.claude_tokens as f64 * weight,
-                        color: palette.agent_claude(),
-                    },
-                    TrendStackSegment {
-                        value: d.codex_tokens as f64 * weight,
-                        color: palette.agent_codex(),
-                    },
-                    TrendStackSegment {
-                        value: d.pi_tokens as f64 * weight,
-                        color: palette.agent_pi(),
-                    },
-                ],
+            ChartPoint {
+                label: short.into(),
+                day_key: d.day_key.clone().into(),
+                value: day_val(d),
+                requests: d.requests,
+                cost_usd: d.cost_usd,
+                claude_tokens: d.claude_tokens,
+                codex_tokens: d.codex_tokens,
+                pi_tokens: d.pi_tokens,
+                bar_color,
             }
         })
         .collect();
 
-    let footer_items = if view.days.is_empty() {
+    let footer_items: Vec<(SharedString, SharedString)> = if view.days.is_empty() {
         Vec::new()
     } else {
         vec![
@@ -656,34 +660,140 @@ fn render_trend_chart(
         ]
     };
 
-    stacked_trend_chart_card(
-        StackedTrendChartProps {
-            title: title.into(),
-            subtitle: Some(subtitle.into()),
-            legend: vec![
-                TrendLegendItem {
-                    label: "Claude".into(),
-                    color: palette.agent_claude(),
-                },
-                TrendLegendItem {
-                    label: "Codex".into(),
-                    color: palette.agent_codex(),
-                },
-                TrendLegendItem {
-                    label: "Pi".into(),
-                    color: palette.agent_pi(),
-                },
-            ],
-            bars,
-            max_tick_label: format_axis_value(metric, max_tick),
-            mid_tick_label: format_axis_value(metric, mid_tick),
-            zero_tick_label: format_axis_value(metric, zero_tick),
-            footer_items,
-            empty_title: "暂无趋势数据".into(),
-            empty_subtitle: "点击右上角「立即同步」读取本机与 WSL 的 Agent 会话日志。".into(),
-        },
-        palette,
-    )
+    let pal = *palette;
+    let appear_key = (metric, bar_count, max_raw.to_bits());
+    metric_surface_card(palette)
+        .w_full()
+        .p(px(S_16))
+        .flex()
+        .flex_col()
+        .gap(px(S_12))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(S_8))
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(S_8))
+                        .child(
+                            div()
+                                .text_size(px(FS_14))
+                                .font_weight(FW_STRONG)
+                                .text_color(palette.text())
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FS_12))
+                                .text_color(palette.text_subtle())
+                                .child(subtitle),
+                        ),
+                )
+                .child(
+                    div().flex().items_center().gap(px(S_12)).children(
+                        [
+                            ("Claude", palette.agent_claude()),
+                            ("Codex", palette.agent_codex()),
+                            ("Pi", palette.agent_pi()),
+                        ]
+                        .into_iter()
+                        .map(|(name, color)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_4))
+                                .text_size(px(11.0))
+                                .text_color(palette.text_subtle())
+                                .child(div().size(px(7.0)).rounded(px(R_FULL)).bg(color))
+                                .child(name)
+                        }),
+                    ),
+                ),
+        )
+        .when(points.is_empty(), |el| {
+            el.child(empty_state(
+                Some(LucideIcon::ChartColumn),
+                "暂无趋势数据",
+                Some("点击右上角「立即同步」读取本机与 WSL 的 Agent 会话日志。".into()),
+                palette,
+            ))
+        })
+        .when(!points.is_empty(), |el| {
+            el.child(
+                div().w_full().h(px(196.0)).child(
+                    BarChart::new(points)
+                        .id("usage-gpui-kit-bar-chart")
+                        .appear_key(appear_key)
+                        .name(series_name)
+                        .band(|p| p.label.clone())
+                        .value(|p| p.value)
+                        .fill_gradient(|p, _, _| {
+                            let c: gpui::Hsla = p.bar_color.into();
+                            [
+                                gpui::linear_color_stop(c.opacity(0.45), 0.0),
+                                gpui::linear_color_stop(c, 1.0),
+                            ]
+                        })
+                        .corner_radii(gpui::Corners {
+                            top_left: px(4.0),
+                            top_right: px(4.0),
+                            bottom_left: px(0.0),
+                            bottom_right: px(0.0),
+                        })
+                        .grid(true)
+                        .grid_dashed(true)
+                        .value_axis(true)
+                        .value_tick_count(4)
+                        .value_tick_format(move |v| format_axis_value(metric, v))
+                        .tick_margin(tick_stride)
+                        .tooltip_title(|p| p.day_key.clone())
+                        .tooltip_value(move |p, v| {
+                            let main = format_axis_value(metric, v);
+                            SharedString::from(format!(
+                                "{main} · {} 次 · {} · C {} / X {} / P {}",
+                                p.requests,
+                                format_usd(p.cost_usd),
+                                format_token_count(p.claude_tokens),
+                                format_token_count(p.codex_tokens),
+                                format_token_count(p.pi_tokens),
+                            ))
+                        })
+                        .tooltip_value_color(move |_, _| pal.text()),
+                ),
+            )
+        })
+        .when(!footer_items.is_empty(), |el| {
+            el.child(div().h(px(1.0)).w_full().bg(palette.line()))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(S_16))
+                        .children(footer_items.into_iter().map(|(label, val)| {
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(px(S_6))
+                                .text_size(px(FS_12))
+                                .child(div().text_color(palette.text_subtle()).child(label))
+                                .child(
+                                    div()
+                                        .font_weight(FW_STRONG)
+                                        .text_color(palette.text())
+                                        .child(val),
+                                )
+                        })),
+                )
+        })
+        .into_any_element()
 }
 
 /// 渲染 Kettu 风格用量统计看板（同时服务于左侧栏独立「用量」页与设置页「用量统计」）。
