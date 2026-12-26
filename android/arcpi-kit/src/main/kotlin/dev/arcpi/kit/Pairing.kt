@@ -130,6 +130,19 @@ data class PairingPayload(
             payload.validate()
             return payload
         }
+
+        /** 兼容 `arcpi://pair#<b64>` 与网页链接 `http://<host>:<port>/#pair=<b64>`。 */
+        fun fromAnyLink(raw: String): PairingPayload {
+            val trimmed = raw.trim()
+            val idxHashPair = trimmed.indexOf("#pair=")
+            val b64 = when {
+                trimmed.startsWith(PAIRING_LINK_PREFIX) -> trimmed.removePrefix(PAIRING_LINK_PREFIX)
+                idxHashPair >= 0 -> trimmed.substring(idxHashPair + 6)
+                trimmed.contains('#') -> trimmed.substring(trimmed.indexOf('#') + 1)
+                else -> trimmed
+            }.trim()
+            return fromLink(PAIRING_LINK_PREFIX + b64)
+        }
     }
 }
 
