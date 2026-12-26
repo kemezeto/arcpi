@@ -1,6 +1,6 @@
 //! `shell.rs` 拆分模块：terminal_ops（由 ADR-012 记录）。
 
-use crate::fm_state::{RightPanelMode, ToastNotice};
+use crate::fm_state::{RightPanelMode, TabKind, ToastNotice};
 use crate::shell::ArcPiShell;
 use crate::terminal_text::resolve_cd_command;
 use gpui::{ClipboardItem, Context};
@@ -542,6 +542,19 @@ impl ArcPiShell {
         };
 
         self.fm.overlay = None;
+        self.fm.settings_open = false;
+        let in_chat = matches!(self.fm.active_tab().kind, TabKind::NewChat)
+            || (self.fm.active_tab().kind == TabKind::Workspace
+                && self.fm.active_tab().agent.is_some());
+        if !in_chat {
+            if let Some(chat_idx) = self.fm.tabs.iter().rposition(|t| {
+                t.kind == TabKind::NewChat || (t.kind == TabKind::Workspace && t.agent.is_some())
+            }) {
+                self.fm.active_tab_idx = chat_idx;
+            } else {
+                self.fm.open_new_chat_tab(self.fm.new_chat.project_id);
+            }
+        }
         self.fm.right_panel.open = true;
         let idx = self.fm.right_panel.alloc_tab(RightPanelMode::Terminal);
         let tab_id = self.fm.right_panel.tabs[idx].id;

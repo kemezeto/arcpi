@@ -7,14 +7,15 @@ use std::rc::Rc;
 
 use arcpi_core::{GitCommitFile, GitCommitSummary, GitWorktreeInfo};
 use gpui::{
-    div, prelude::*, px, rgb, uniform_list, AnyElement, Context, MouseButton, SharedString, Window,
+    div, prelude::*, px, uniform_list, AnyElement, Context, MouseButton, SharedString, Window,
 };
 
 use crate::components::{blinking_caret, icon, icon_button, IconButtonSize};
 use crate::fm_state::{FmOverlay, FmState, GitConfirmKind};
+pub use crate::git_diff_preview::render_git_diff_preview;
 use crate::git_panel_tree::{
     commit_button_label, commit_message_hint, compute_sync_next_step, get_or_build_flat_cache,
-    DiffLineKind, GitDiffDoc, GitFlatCache, GitFlatRow, GitGroupKind,
+    GitDiffDoc, GitFlatCache, GitFlatRow, GitGroupKind,
 };
 use crate::icons::LucideIcon;
 use crate::input::render_field_text_content;
@@ -140,24 +141,35 @@ pub fn render_git_panel(
         let repo_for_ul = repo_path.map(SharedString::from);
         let pal = *palette;
         div()
+            .id("rp-git-changes-wrap")
             .flex_1()
             .min_h_0()
             .w_full()
             .overflow_hidden()
             .px(px(S_6))
             .py(px(S_4))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.right_panel_glide.clear();
+                    cx.notify();
+                }
+            }))
             .child(
                 uniform_list(
                     "rp-git-changes-ul",
                     row_count,
-                    cx.processor(move |_this, range: std::ops::Range<usize>, _window, cx| {
+                    cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                        let glide = this.right_panel_glide_frame.get();
+                        let root = this.right_panel_root_probe.clone();
                         range
                             .map(|idx| {
+                                let probe = this.right_panel_probe(&format!("rp-git-{idx}"));
                                 render_flat_row(
                                     repo_for_ul.as_ref(),
                                     &rows_for_ul[idx],
                                     idx,
                                     is_busy,
+                                    (glide, probe, root.clone()),
                                     &pal,
                                     cx,
                                 )
@@ -632,15 +644,35 @@ fn render_count_pill(count: usize, palette: &FmPalette) -> AnyElement {
         .into_any_element()
 }
 
-/// 单行虚拟滚动渲染分发器（每行固定 `h(px(26.0))`，严禁使用 `.hidden()` 防止 GPUI `prepaint` panic）。
+/// 单行虚拟滚动渲染分发器（接入 `right_panel_glide` 滑块高亮与行尾操作同步渐显）。
 fn render_flat_row(
     repo_path: Option<&SharedString>,
     row: &GitFlatRow,
     row_idx: usize,
     is_busy: bool,
+    glide_ctx: (
+        (f32, f32, f32),
+        crate::shell::SidebarRectProbe,
+        crate::shell::SidebarRectProbe,
+    ),
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
+    let (glide, probe, root) = glide_ctx;
+    let act_op = match (probe.get(), root.get()) {
+        (Some(r), Some(rt)) => crate::glide_fill::glide_row_action_opacity(
+            glide.0,
+            glide.1,
+            glide.2,
+            r[1] - rt[1],
+            r[3],
+        ),
+        _ => 0.0,
+    };
+    let probe_draw = probe.clone();
+    let probe_hov = probe;
+    let root_hov = root;
+    let glide_key = format!("rp-git-{row_idx}");
     match row {
         GitFlatRow::GroupHeader {
             group,
@@ -653,7 +685,6 @@ fn render_flat_row(
         } => {
             let group = *group;
             let gkey = group.key();
-            let grp_id: SharedString = format!("rp-git-grp-{gkey}").into();
             let show_actions = group != GitGroupKind::Conflicts && !is_busy && repo_path.is_some();
             let dot_color = match group {
                 GitGroupKind::Conflicts => palette.danger,
@@ -663,7 +694,16 @@ fn render_flat_row(
             };
             div()
                 .id(SharedString::from(format!("rp-git-group-hd-{gkey}")))
-                .group(grp_id.clone())
+                .relative()
+                .child(ArcPiShell::right_panel_probe_canvas(probe_draw))
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        if let (Some(r), Some(rt)) = (probe_hov.get(), root_hov.get()) {
+                            this.right_panel_glide.point_at(glide_key.clone(), r[1] - rt[1], r[3]);
+                        }
+                        cx.notify();
+                    }
+                }))
                 .w_full()
                 .h(px(28.0))
                 .px(px(S_6))
@@ -673,7 +713,6 @@ fn render_flat_row(
                 .justify_between()
                 .gap(px(S_6))
                 .cursor_pointer()
-                .hover(|s| s.bg(palette.wash()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(tab) = this.fm.right_panel.active_tab_mut() {
                         if !tab.git_collapsed_groups.remove(gkey) {
@@ -724,9 +763,7 @@ fn render_flat_row(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .when(show_actions, |el| {
-                                            el.group_hover(grp_id.clone(), |s| s.invisible())
-                                        })
+                                        .when(show_actions, |el| el.opacity(1.0 - act_op))
                                         .child(render_line_stat(*add_total, *del_total, palette)),
                                 )
                                 .when(show_actions, |el| {
@@ -742,8 +779,8 @@ fn render_flat_row(
                                             .flex()
                                             .items_center()
                                             .gap(px(S_2))
-                                            .invisible()
-                                            .group_hover(grp_id.clone(), |s| s.visible())
+                                            .when(act_op <= 0.01, |d| d.invisible())
+                                            .when(act_op > 0.01, |d| d.opacity(act_op))
                                             .when(group != GitGroupKind::Staged, |row| {
                                                 let cnt = disc_act.len();
                                                 row.child(
@@ -847,12 +884,21 @@ fn render_flat_row(
         } => {
             let group = *group;
             let gkey = group.key();
-            let dir_id: SharedString = format!("rp-git-dir-{gkey}-{row_idx}").into();
             let key_toggle = key.to_string();
             let show_actions = group != GitGroupKind::Conflicts && !is_busy && repo_path.is_some();
             div()
                 .id(SharedString::from(format!("rp-git-drow-{gkey}-{row_idx}")))
-                .group(dir_id.clone())
+                .relative()
+                .child(ArcPiShell::right_panel_probe_canvas(probe_draw))
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        if let (Some(r), Some(rt)) = (probe_hov.get(), root_hov.get()) {
+                            this.right_panel_glide
+                                .point_at(glide_key.clone(), r[1] - rt[1], r[3]);
+                        }
+                        cx.notify();
+                    }
+                }))
                 .w_full()
                 .h(px(28.0))
                 .pl(px(14.0 + *depth as f32 * 12.0))
@@ -863,7 +909,6 @@ fn render_flat_row(
                 .justify_between()
                 .gap(px(S_6))
                 .cursor_pointer()
-                .hover(|s| s.bg(palette.wash()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(tab) = this.fm.right_panel.active_tab_mut() {
                         if !tab.git_collapsed_dirs.remove(&key_toggle) {
@@ -914,8 +959,8 @@ fn render_flat_row(
                                         "rp-git-dstage-{gkey}-{row_idx}"
                                     )))
                                     .flex()
-                                    .invisible()
-                                    .group_hover(dir_id.clone(), |s| s.visible())
+                                    .when(act_op <= 0.01, |d| d.invisible())
+                                    .when(act_op > 0.01, |d| d.opacity(act_op))
                                     .size(px(20.0))
                                     .rounded(px(R_4))
                                     .items_center()
@@ -967,7 +1012,6 @@ fn render_flat_row(
                 "?" => (palette.text_subtle(), palette.wash_strong()),
                 _ => (palette.signal(), palette.signal_wash()),
             };
-            let row_id: SharedString = format!("rp-git-fgrp-{}-{idx}", group.key()).into();
             let rp_clk = repo_path.map(|s| s.to_string());
             let path_clk = rel_path.to_string();
             let menu_path = match repo_path {
@@ -984,12 +1028,17 @@ fn render_flat_row(
             let can_act = group != GitGroupKind::Conflicts && !is_busy && repo_path.is_some();
 
             div()
-                .id(SharedString::from(format!(
-                    "rp-git-change-{}-{idx}",
-                    group.key()
-                )))
-                .group(row_id.clone())
+                .id(SharedString::from(format!("rp-git-change-{}-{idx}", group.key())))
                 .relative()
+                .child(ArcPiShell::right_panel_probe_canvas(probe_draw))
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        if let (Some(r), Some(rt)) = (probe_hov.get(), root_hov.get()) {
+                            this.right_panel_glide.point_at(glide_key.clone(), r[1] - rt[1], r[3]);
+                        }
+                        cx.notify();
+                    }
+                }))
                 .w_full()
                 .h(px(28.0))
                 .pl(px(16.0 + *depth as f32 * 16.0))
@@ -1000,7 +1049,6 @@ fn render_flat_row(
                 .gap(px(S_6))
                 .rounded(px(R_8))
                 .cursor_pointer()
-                .hover(|s| s.bg(palette.wash()))
                 .when(*depth > 0, |el| {
                     el.child(
                         div()
@@ -1075,9 +1123,7 @@ fn render_flat_row(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .when(can_act, |d| {
-                                                d.group_hover(row_id.clone(), |s| s.invisible())
-                                            })
+                                            .when(can_act, |d| d.opacity(1.0 - act_op))
                                             .child(render_line_stat(add, del, palette)),
                                     )
                                 })
@@ -1095,8 +1141,8 @@ fn render_flat_row(
                                             .flex()
                                             .items_center()
                                             .gap(px(S_2))
-                                            .invisible()
-                                            .group_hover(row_id.clone(), |s| s.visible())
+                                            .when(act_op <= 0.01, |d| d.invisible())
+                                            .when(act_op > 0.01, |d| d.opacity(act_op))
                                             .when(!staged, |r| {
                                                 r.child(
                                                     div()
@@ -1838,160 +1884,5 @@ fn render_history_drawer(
                     })),
             )
         })
-        .into_any_element()
-}
-
-/// 渲染后台单遍预解析后的 `GitDiffDoc`（零 `.lines()` 重扫描与字符串拷贝）。
-pub fn render_git_diff_preview(
-    doc: &GitDiffDoc,
-    expanded: bool,
-    palette: &FmPalette,
-    cx: &mut Context<ArcPiShell>,
-) -> AnyElement {
-    let total_lines = doc.total_lines;
-    let truncated = !expanded && total_lines > 120;
-    let limit = if expanded { total_lines } else { 120 };
-    let visible_lines = &doc.lines[..doc.lines.len().min(limit)];
-    let empty = visible_lines.is_empty();
-    let dark = palette.is_dark;
-    let add_bg = if dark { rgb(0x132b1c) } else { rgb(0xe7f6ec) };
-    let del_bg = if dark { rgb(0x351a1c) } else { rgb(0xfceaea) };
-    let add_fg = if dark { rgb(0x86efac) } else { rgb(0x166534) };
-    let del_fg = if dark { rgb(0xfca5a5) } else { rgb(0x991b1b) };
-    let hunk_fg = if dark { rgb(0x93c5fd) } else { rgb(0x1d4ed8) };
-
-    div()
-        .id("rp-git-diff-card")
-        .w_full()
-        .rounded(px(10.0))
-        .bg(palette.card())
-        .border_1()
-        .border_color(palette.line())
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .w_full()
-                .px(px(S_8))
-                .py(px(6.0))
-                .bg(palette.wash())
-                .border_b_1()
-                .border_color(palette.line())
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(S_8))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .mono_font()
-                        .text_size(px(FS_12))
-                        .text_color(palette.text())
-                        .truncate()
-                        .child(doc.file_path.clone()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(S_4))
-                        .mono_font()
-                        .text_size(px(FS_11))
-                        .child(
-                            div()
-                                .px(px(5.0))
-                                .py(px(1.0))
-                                .rounded(px(R_4))
-                                .bg(palette.diff_add_fg().alpha(0.14))
-                                .text_color(palette.diff_add_fg())
-                                .child(format!("+{}", doc.additions)),
-                        )
-                        .child(
-                            div()
-                                .px(px(5.0))
-                                .py(px(1.0))
-                                .rounded(px(R_4))
-                                .bg(palette.danger.alpha(0.14))
-                                .text_color(palette.danger)
-                                .child(format!("-{}", doc.deletions)),
-                        ),
-                )
-                .when(total_lines > 120, |el| {
-                    el.child(
-                        div()
-                            .id("rp-git-diff-expand")
-                            .px(px(S_6))
-                            .py(px(2.0))
-                            .rounded(px(R_4))
-                            .text_size(px(FS_12))
-                            .text_color(palette.text_muted())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(palette.wash_strong()).text_color(palette.text()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.fm.settings.git_diff_expanded =
-                                    !this.fm.settings.git_diff_expanded;
-                                cx.notify();
-                            }))
-                            .child(if truncated {
-                                format!("展开全部 {total_lines} 行")
-                            } else {
-                                "收起至 120 行".to_owned()
-                            }),
-                    )
-                })
-                .child(
-                    div()
-                        .id("rp-git-diff-close")
-                        .p(px(2.0))
-                        .rounded(px(R_4))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(palette.wash_strong()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.git_diff_view = None;
-                            cx.notify();
-                        }))
-                        .child(icon(LucideIcon::X, 12.0, palette.text_subtle())),
-                ),
-        )
-        .child(
-            div()
-                .id("rp-git-diff-scroll")
-                .w_full()
-                .max_h(px(220.0))
-                .overflow_y_scroll()
-                .overflow_x_scroll()
-                .p(px(S_4))
-                .flex()
-                .flex_col()
-                .when(empty, |el| {
-                    el.child(
-                        div()
-                            .p(px(S_8))
-                            .text_size(px(FS_12))
-                            .text_color(palette.text_subtle())
-                            .child("无文本差异（可能是未跟踪新文件或二进制文件）。"),
-                    )
-                })
-                .children(visible_lines.iter().map(|(kind, line)| {
-                    let (bg, fg) = match kind {
-                        DiffLineKind::Added => (add_bg, add_fg),
-                        DiffLineKind::Deleted => (del_bg, del_fg),
-                        DiffLineKind::Hunk => (gpui::rgba(0x00000000), hunk_fg),
-                        DiffLineKind::Context => (gpui::rgba(0x00000000), palette.text_muted()),
-                    };
-                    div()
-                        .w_full()
-                        .px(px(S_6))
-                        .bg(bg)
-                        .mono_font()
-                        .text_size(px(FS_12))
-                        .line_height(px(18.0))
-                        .text_color(fg)
-                        .child(line.clone())
-                })),
-        )
         .into_any_element()
 }

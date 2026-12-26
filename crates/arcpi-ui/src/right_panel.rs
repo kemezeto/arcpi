@@ -13,7 +13,6 @@ pub use launcher::render_new_tab_menu;
 pub use tabs::{render_right_panel_tab_list_menu, render_right_panel_tab_menu};
 pub use terminal::{render_terminal_menu, render_terminal_shell_menu};
 
-use launcher::render_launcher;
 use requests::render_requests_panel;
 use web::render_web_panel;
 
@@ -248,7 +247,7 @@ pub(crate) fn with_tooltip(
 }
 
 impl ArcPiShell {
-    pub(super) fn right_panel_probe(&self, key: &str) -> SidebarRectProbe {
+    pub(crate) fn right_panel_probe(&self, key: &str) -> SidebarRectProbe {
         self.right_panel_row_probes
             .borrow_mut()
             .entry(key.to_owned())
@@ -256,7 +255,7 @@ impl ArcPiShell {
             .clone()
     }
 
-    pub(super) fn right_panel_probe_canvas(probe: SidebarRectProbe) -> AnyElement {
+    pub(crate) fn right_panel_probe_canvas(probe: SidebarRectProbe) -> AnyElement {
         canvas(
             move |bounds, _w, _cx| {
                 probe.set(Some([
@@ -301,6 +300,7 @@ impl ArcPiShell {
         cx: &mut Context<Self>,
     ) {
         self.fm.set_right_panel_mode(mode);
+        self.right_panel_glide.clear();
         if matches!(self.fm.overlay, Some(FmOverlay::RightPanelNewTabMenu))
             || matches!(self.fm.overlay, Some(FmOverlay::RightPanelTabMenu { .. }))
             || matches!(self.fm.overlay, Some(FmOverlay::RightPanelTabListMenu))
@@ -351,7 +351,7 @@ impl ArcPiShell {
         let fm = &self.fm;
         let mode = fm.right_panel.active_mode();
         let body = match mode {
-            RightPanelMode::Launcher => render_launcher(palette, cx),
+            RightPanelMode::Launcher => self.render_launcher(palette, cx),
             RightPanelMode::Files => self.render_files_browser(window, palette, cx),
             RightPanelMode::Terminal => self.render_terminal_panel(window, palette, cx),
             RightPanelMode::Git => {
@@ -385,14 +385,19 @@ impl ArcPiShell {
             .child(Self::right_panel_probe_canvas(
                 self.right_panel_root_probe.clone(),
             ))
-            .child(crate::glide_fill::render_glide_fill_layer_x(
-                glide.0,
-                glide.1,
-                glide.2,
-                S_8,
-                S_8,
-                palette.wash(),
-            ))
+            .when(
+                matches!(mode, RightPanelMode::Files | RightPanelMode::Git),
+                |el| {
+                    el.child(crate::glide_fill::render_glide_fill_layer_x(
+                        glide.0,
+                        glide.1,
+                        glide.2,
+                        S_8,
+                        S_8,
+                        palette.wash(),
+                    ))
+                },
+            )
             .child(
                 inner
                     .child(self.render_right_panel_header(palette, cx))

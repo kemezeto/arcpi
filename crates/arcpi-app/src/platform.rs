@@ -664,26 +664,39 @@ mod win {
     }
 
     pub fn open_url(url: &str) -> AppResult<()> {
-        let operation = wide("open");
-        let target = wide(url);
-        let result = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                operation.as_ptr(),
-                target.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                1,
-            )
-        };
-        if result > 32 {
-            Ok(())
-        } else {
-            Err(AppError::new(
-                AppErrorCode::AdapterSpawnFailed,
-                format!("系统浏览器打开链接失败（ShellExecuteW={result}）"),
-            ))
-        }
+        let target_url = url.to_owned();
+        // ShellExecuteW 可能在 STA UI 线程内启动嵌套 COM/DDE 消息泵导致重入 panic，
+        // 故统一放到后台线程异步执行。
+        std::thread::Builder::new()
+            .name("arcpi-open-url".to_owned())
+            .spawn(move || {
+                let operation = wide("open");
+                let target = wide(&target_url);
+                let result = unsafe {
+                    ShellExecuteW(
+                        std::ptr::null_mut(),
+                        operation.as_ptr(),
+                        target.as_ptr(),
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        1,
+                    )
+                };
+                if result <= 32 {
+                    tracing::warn!(
+                        url = %target_url,
+                        code = result,
+                        "ShellExecuteW failed to open url"
+                    );
+                }
+            })
+            .map_err(|err| {
+                AppError::new(
+                    AppErrorCode::AdapterSpawnFailed,
+                    format!("启动后台打开链接线程失败：{err}"),
+                )
+            })?;
+        Ok(())
     }
 }
 

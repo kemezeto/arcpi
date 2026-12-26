@@ -204,57 +204,147 @@ fn convert_line(line: &Line) -> TerminalRowSnapshot {
 }
 
 /// 完整的交互式 PTY 终端会话（供 `arcpi-app` 桥接给 `arcpi-ui::SessionRuntime`）。
+///
+/// `spawn` 在后台线程异步创建 ConPTY 与子进程，并在内存中缓冲早期写入，确保 UI 线程零阻塞。
 pub struct PtyTerminalSession {
-    pty: ConPty,
+    pty_slot: Arc<Mutex<Option<ConPty>>>,
+    write_tx: Arc<Mutex<Option<mpsc::Sender<Vec<u8>>>>>,
     state: Arc<Mutex<TerminalState>>,
     plain_rx: Receiver<Vec<u8>>,
     pending_utf8: Vec<u8>,
+    pending_size: Arc<Mutex<(u16, u16)>>,
     closed: Arc<AtomicBool>,
-    exit_code: Option<i32>,
+    cancelled: Arc<AtomicBool>,
+    exit_code: Arc<Mutex<Option<i32>>>,
     is_wsl: bool,
 }
 
 impl PtyTerminalSession {
-    /// 启动交互式 ConPTY 终端并在后台线程持续驱动 `arcpi-pty::Terminal`。
+    /// 异步启动交互式 ConPTY 终端并在后台线程持续驱动 `arcpi-pty::Terminal`。
     pub fn spawn(cwd: Option<&str>, shell: &str, cols: u16, rows: u16) -> AppResult<Self> {
         let cols = cols.max(2);
         let rows = rows.max(1);
-        let (pty, mut reader, is_wsl) = spawn_conpty(cwd, shell, cols, rows)?;
+        let is_wsl = cfg!(windows) && cwd.and_then(arcpi_contract::wsl_target_for_path).is_some();
         let state = Arc::new(Mutex::new(TerminalState::new(cols, rows)));
         let closed = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let exit_code = Arc::new(Mutex::new(None));
+        let pending_size = Arc::new(Mutex::new((cols, rows)));
+        let pty_slot: Arc<Mutex<Option<ConPty>>> = Arc::new(Mutex::new(None));
         let (plain_tx, plain_rx) = mpsc::channel::<Vec<u8>>();
+        let (write_tx_inner, write_rx) = mpsc::channel::<Vec<u8>>();
+        let write_tx = Arc::new(Mutex::new(Some(write_tx_inner)));
 
+        let cwd_owned = cwd.map(str::to_owned);
+        let shell_owned = shell.to_owned();
         let state_bg = Arc::clone(&state);
         let closed_bg = Arc::clone(&closed);
-        let writer_bg = pty.writer();
-        thread::spawn(move || {
-            let mut buf = [0u8; 8192];
-            loop {
-                let n = reader.read(&mut buf);
-                if n == 0 {
-                    break;
+        let cancelled_bg = Arc::clone(&cancelled);
+        let exit_code_bg = Arc::clone(&exit_code);
+        let pending_size_bg = Arc::clone(&pending_size);
+        let pty_slot_bg = Arc::clone(&pty_slot);
+        let write_tx_bg = Arc::clone(&write_tx);
+
+        thread::Builder::new()
+            .name("arcpi-conpty-session".to_owned())
+            .spawn(move || {
+                if cancelled_bg.load(Ordering::SeqCst) {
+                    closed_bg.store(true, Ordering::SeqCst);
+                    return;
                 }
-                let chunk = &buf[..n];
-                let replies = if let Ok(mut guard) = state_bg.lock() {
-                    guard.feed(chunk)
+                let (mut pty, mut reader, _) =
+                    match spawn_conpty(cwd_owned.as_deref(), &shell_owned, cols, rows) {
+                        Ok(res) => res,
+                        Err(err) => {
+                            let msg = format!("启动终端失败：{}\r\n", err.message);
+                            if let Ok(mut guard) = state_bg.lock() {
+                                let _ = guard.feed(msg.as_bytes());
+                            }
+                            let _ = plain_tx.send(msg.into_bytes());
+                            if let Ok(mut ec) = exit_code_bg.lock() {
+                                *ec = Some(-1);
+                            }
+                            closed_bg.store(true, Ordering::SeqCst);
+                            return;
+                        }
+                    };
+                if cancelled_bg.load(Ordering::SeqCst) {
+                    pty.terminate();
+                    closed_bg.store(true, Ordering::SeqCst);
+                    return;
+                }
+                if let Ok(sz) = pending_size_bg.lock() {
+                    if *sz != (cols, rows) {
+                        let _ = pty.resize(sz.0, sz.1);
+                    }
+                }
+                let writer_fwd = pty.writer();
+                let _ = thread::Builder::new()
+                    .name("arcpi-conpty-fwd".to_owned())
+                    .spawn(move || {
+                        while let Ok(chunk) = write_rx.recv() {
+                            if writer_fwd.write_all(&chunk).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                if let Ok(mut slot) = pty_slot_bg.lock() {
+                    *slot = Some(pty);
                 } else {
-                    Vec::new()
-                };
-                if !replies.is_empty() {
-                    let _ = writer_bg.write_all(&replies);
+                    pty.terminate();
+                    closed_bg.store(true, Ordering::SeqCst);
+                    return;
                 }
-                let _ = plain_tx.send(chunk.to_vec());
-            }
-            closed_bg.store(true, Ordering::SeqCst);
-        });
+
+                let mut buf = [0u8; 8192];
+                loop {
+                    let n = reader.read(&mut buf);
+                    if n == 0 {
+                        break;
+                    }
+                    let chunk = &buf[..n];
+                    let replies = if let Ok(mut guard) = state_bg.lock() {
+                        guard.feed(chunk)
+                    } else {
+                        Vec::new()
+                    };
+                    if !replies.is_empty() {
+                        if let Ok(tx_guard) = write_tx_bg.lock() {
+                            if let Some(tx) = tx_guard.as_ref() {
+                                let _ = tx.send(replies);
+                            }
+                        }
+                    }
+                    let _ = plain_tx.send(chunk.to_vec());
+                }
+                if let Ok(slot) = pty_slot_bg.lock() {
+                    if let Some(pty) = slot.as_ref() {
+                        if let Some(code) = pty.try_exit_code() {
+                            if let Ok(mut ec) = exit_code_bg.lock() {
+                                *ec = Some(code);
+                            }
+                        }
+                    }
+                }
+                closed_bg.store(true, Ordering::SeqCst);
+            })
+            .map_err(|err| {
+                arcpi_contract::AppError::new(
+                    arcpi_contract::AppErrorCode::AdapterSpawnFailed,
+                    format!("启动 ConPTY 后台线程失败：{err}"),
+                )
+            })?;
 
         Ok(Self {
-            pty,
+            pty_slot,
+            write_tx,
             state,
             plain_rx,
             pending_utf8: Vec::new(),
+            pending_size,
             closed,
-            exit_code: None,
+            cancelled,
+            exit_code,
             is_wsl,
         })
     }
@@ -263,7 +353,24 @@ impl PtyTerminalSession {
         if let Ok(mut guard) = self.state.lock() {
             guard.reset_scroll();
         }
-        self.pty.write_bytes(bytes)
+        let guard = self.write_tx.lock().map_err(|_| {
+            arcpi_contract::AppError::new(
+                arcpi_contract::AppErrorCode::AdapterProtocolError,
+                "终端写锁异常",
+            )
+        })?;
+        let Some(tx) = guard.as_ref() else {
+            return Err(arcpi_contract::AppError::new(
+                arcpi_contract::AppErrorCode::AdapterProtocolError,
+                "终端输入管道已关闭",
+            ));
+        };
+        tx.send(bytes.to_vec()).map_err(|_| {
+            arcpi_contract::AppError::new(
+                arcpi_contract::AppErrorCode::AdapterProtocolError,
+                "写入 ConPTY 输入失败",
+            )
+        })
     }
 
     pub fn send_line(&mut self, line: &str) -> AppResult<()> {
@@ -278,10 +385,18 @@ impl PtyTerminalSession {
     pub fn resize(&mut self, cols: u16, rows: u16) -> AppResult<()> {
         let cols = cols.max(2);
         let rows = rows.max(1);
+        if let Ok(mut sz) = self.pending_size.lock() {
+            *sz = (cols, rows);
+        }
         if let Ok(mut guard) = self.state.lock() {
             guard.resize(cols, rows);
         }
-        self.pty.resize(cols, rows)
+        if let Ok(slot) = self.pty_slot.lock() {
+            if let Some(pty) = slot.as_ref() {
+                return pty.resize(cols, rows);
+            }
+        }
+        Ok(())
     }
 
     pub fn scroll(&mut self, delta: isize) {
@@ -310,26 +425,37 @@ impl PtyTerminalSession {
     }
 
     pub fn is_running(&mut self) -> bool {
-        if self.closed.load(Ordering::SeqCst) {
-            if self.exit_code.is_none() {
-                self.exit_code = self.pty.try_exit_code();
-            }
+        if self.closed.load(Ordering::SeqCst) || self.cancelled.load(Ordering::SeqCst) {
             return false;
         }
-        if let Some(code) = self.pty.try_exit_code() {
-            self.exit_code = Some(code);
-            self.closed.store(true, Ordering::SeqCst);
-            return false;
+        if let Ok(slot) = self.pty_slot.lock() {
+            if let Some(pty) = slot.as_ref() {
+                if let Some(code) = pty.try_exit_code() {
+                    if let Ok(mut ec) = self.exit_code.lock() {
+                        *ec = Some(code);
+                    }
+                    self.closed.store(true, Ordering::SeqCst);
+                    return false;
+                }
+            }
         }
         true
     }
 
     pub fn exit_code(&self) -> Option<i32> {
-        self.exit_code
+        self.exit_code.lock().ok().and_then(|ec| *ec)
     }
 
     pub fn terminate(&mut self) {
-        self.pty.terminate();
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Ok(mut tx) = self.write_tx.lock() {
+            tx.take();
+        }
+        if let Ok(mut slot) = self.pty_slot.lock() {
+            if let Some(mut pty) = slot.take() {
+                pty.terminate();
+            }
+        }
         self.closed.store(true, Ordering::SeqCst);
     }
 }

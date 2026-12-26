@@ -446,6 +446,33 @@ mod tests {
     }
 
     #[test]
+    fn terminal_bridge_runs_powershell_command() {
+        let mut bridge = ProcessRuntimeBridge::new();
+        let id = "test-terminal-ps";
+        bridge
+            .terminal_start_with_shell(id, None, "powershell")
+            .expect("start powershell terminal");
+        bridge
+            .terminal_send_line(id, "Write-Output arcpi_ps_conpty_ok")
+            .expect("send powershell line");
+        let mut output = String::new();
+        for _ in 0..160 {
+            output.push_str(&bridge.terminal_drain(id));
+            if output.contains("arcpi_ps_conpty_ok") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            output.contains("arcpi_ps_conpty_ok"),
+            "powershell terminal output missing marker: {output:?}"
+        );
+        assert!(bridge.terminal_is_running(id));
+        bridge.terminal_stop(id);
+        assert!(!bridge.terminal_is_running(id));
+    }
+
+    #[test]
     fn send_command_to_unknown_session_returns_error() {
         let mut bridge = ProcessRuntimeBridge::new();
         let session_id = SessionId::new_v7();

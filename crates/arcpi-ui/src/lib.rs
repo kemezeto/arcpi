@@ -18,6 +18,7 @@ pub mod fm_files;
 pub mod fm_mock;
 pub mod fm_state;
 pub mod fm_views;
+mod git_diff_preview;
 pub mod git_panel_ext;
 pub mod git_panel_tree;
 pub mod idle_compact;

@@ -282,15 +282,15 @@ mod win {
         }
     }
 
-    /// 线程安全的 ConPTY 输入写入句柄封装。
+    /// 线程安全的非阻塞 ConPTY 输入写入封装（由独立写线程串行调用 `WriteFile`，避免管道满死锁或阻塞 UI）。
     #[derive(Clone)]
     pub(crate) struct ConPtyWriter {
-        inner: std::sync::Arc<std::sync::Mutex<RawHandle>>,
+        tx: std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>>>,
     }
 
     struct RawHandle(Handle);
 
-    // SAFETY: 由 Mutex 串行化访问，保证同一时间只有一个线程写入或关闭。
+    // SAFETY: 写端句柄只移交到唯一写线程，析构时独占关闭。
     unsafe impl Send for RawHandle {}
 
     impl Drop for RawHandle {
@@ -307,55 +307,60 @@ mod win {
 
     impl ConPtyWriter {
         fn new(handle: Handle) -> Self {
+            let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+            let raw = RawHandle(handle);
+            let _ = std::thread::Builder::new()
+                .name("arcpi-conpty-writer".to_owned())
+                .spawn(move || {
+                    let handle = raw;
+                    while let Ok(bytes) = rx.recv() {
+                        if handle.0.is_null() {
+                            break;
+                        }
+                        let mut offset = 0usize;
+                        while offset < bytes.len() {
+                            let mut written: u32 = 0;
+                            // SAFETY: `handle.0` 有效且切片在调用期间存活。
+                            let ok = unsafe {
+                                WriteFile(
+                                    handle.0,
+                                    bytes[offset..].as_ptr(),
+                                    (bytes.len() - offset) as u32,
+                                    &mut written,
+                                    ptr::null_mut(),
+                                )
+                            };
+                            if ok == 0 || written == 0 {
+                                return;
+                            }
+                            offset += written as usize;
+                        }
+                    }
+                });
             Self {
-                inner: std::sync::Arc::new(std::sync::Mutex::new(RawHandle(handle))),
+                tx: std::sync::Arc::new(std::sync::Mutex::new(Some(tx))),
             }
         }
 
         pub(crate) fn write_all(&self, bytes: &[u8]) -> AppResult<()> {
             let guard = self
-                .inner
+                .tx
                 .lock()
                 .map_err(|_| AppError::new(AppErrorCode::AdapterProtocolError, "终端写锁异常"))?;
-            if guard.0.is_null() {
+            let Some(tx) = guard.as_ref() else {
                 return Err(AppError::new(
                     AppErrorCode::AdapterProtocolError,
                     "终端输入管道已关闭",
                 ));
-            }
-            let mut offset = 0usize;
-            while offset < bytes.len() {
-                let mut written: u32 = 0;
-                // SAFETY: `guard.0` 有效且切片在调用期间存活。
-                let ok = unsafe {
-                    WriteFile(
-                        guard.0,
-                        bytes[offset..].as_ptr(),
-                        (bytes.len() - offset) as u32,
-                        &mut written,
-                        ptr::null_mut(),
-                    )
-                };
-                if ok == 0 || written == 0 {
-                    return Err(AppError::new(
-                        AppErrorCode::AdapterProtocolError,
-                        "写入 ConPTY 输入失败",
-                    ));
-                }
-                offset += written as usize;
-            }
-            Ok(())
+            };
+            tx.send(bytes.to_vec()).map_err(|_| {
+                AppError::new(AppErrorCode::AdapterProtocolError, "写入 ConPTY 输入失败")
+            })
         }
 
         pub(crate) fn close(&self) {
-            if let Ok(mut guard) = self.inner.lock() {
-                if !guard.0.is_null() {
-                    // SAFETY: 在锁内关闭并置空，避免重复释放。
-                    unsafe {
-                        let _ = CloseHandle(guard.0);
-                    }
-                    guard.0 = ptr::null_mut();
-                }
+            if let Ok(mut guard) = self.tx.lock() {
+                guard.take();
             }
         }
     }
@@ -511,10 +516,6 @@ mod win {
             self.writer.clone()
         }
 
-        pub(crate) fn write_bytes(&self, bytes: &[u8]) -> AppResult<()> {
-            self.writer.write_all(bytes)
-        }
-
         pub(crate) fn resize(&self, cols: u16, rows: u16) -> AppResult<()> {
             if self.hpc.is_null() {
                 return Ok(());
@@ -562,11 +563,23 @@ mod win {
                 self.process = ptr::null_mut();
             }
             if !self.hpc.is_null() {
-                // SAFETY: 关闭 ConPTY 会同步解除读线程阻塞。
-                unsafe {
-                    ClosePseudoConsole(self.hpc);
-                }
+                let hpc_raw = self.hpc as usize;
                 self.hpc = ptr::null_mut();
+                // ClosePseudoConsole 会同步等待控制台进程退出，放入后台线程避免阻塞 UI。
+                let spawned = std::thread::Builder::new()
+                    .name("arcpi-conpty-close".to_owned())
+                    .spawn(move || {
+                        // SAFETY: 句柄已从 self 移走，仅在后台线程关闭一次。
+                        unsafe {
+                            ClosePseudoConsole(hpc_raw as Hpc);
+                        }
+                    });
+                if spawned.is_err() {
+                    // SAFETY: 无法创建后台线程时在当前线程兜底关闭。
+                    unsafe {
+                        ClosePseudoConsole(hpc_raw as Hpc);
+                    }
+                }
             }
         }
     }
@@ -614,10 +627,6 @@ mod win {
 
         pub(crate) fn writer(&self) -> ConPtyWriter {
             ConPtyWriter
-        }
-
-        pub(crate) fn write_bytes(&self, _bytes: &[u8]) -> AppResult<()> {
-            Ok(())
         }
 
         pub(crate) fn resize(&self, _cols: u16, _rows: u16) -> AppResult<()> {

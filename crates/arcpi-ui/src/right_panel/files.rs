@@ -108,6 +108,7 @@ impl ArcPiShell {
 
         let crumbs = browse_path.as_deref().map(path_crumbs).unwrap_or_default();
 
+        let glide = self.right_panel_glide_frame.get();
         let glide_root = self.right_panel_root_probe.clone();
         let glide_probe_prefix = format!("rp-file-{tab_id}-");
         let mut rows: Vec<AnyElement> = Vec::with_capacity(entries.len() + 1);
@@ -128,11 +129,19 @@ impl ArcPiShell {
             let glide_probe = self.right_panel_probe(&glide_key);
             let glide_probe_draw = glide_probe.clone();
             let glide_root_row = glide_root.clone();
-            let row_group: SharedString = format!("rp-file-row-{tab_id}-{idx}").into();
+            let action_opacity = match (glide_probe.get(), glide_root.get()) {
+                (Some(row), Some(root)) => crate::glide_fill::glide_row_action_opacity(
+                    glide.0,
+                    glide.1,
+                    glide.2,
+                    row[1] - root[1],
+                    row[3],
+                ),
+                _ => 0.0,
+            };
             rows.push(
                 div()
                     .id(SharedString::from(format!("rp-entry-{idx}")))
-                    .group(row_group.clone())
                     .relative()
                     .child(Self::right_panel_probe_canvas(glide_probe_draw))
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -255,8 +264,8 @@ impl ArcPiShell {
                                     .id(SharedString::from(format!(
                                         "rp-entry-actions-{tab_id}-{idx}"
                                     )))
-                                    .invisible()
-                                    .group_hover(row_group.clone(), |s| s.visible())
+                                    .when(action_opacity <= 0.01, |el| el.invisible())
+                                    .when(action_opacity > 0.01, |el| el.opacity(action_opacity))
                                     .flex()
                                     .items_center()
                                     .gap(px(1.0))

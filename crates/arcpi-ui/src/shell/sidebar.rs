@@ -395,49 +395,73 @@ impl ArcPiShell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let cur = self.fm.current_path();
-        let hover_bg = palette.wash();
+        let text_hi = palette.text();
+        let glide_root = self.sidebar_root_probe.clone();
         match sec.id {
-            SidebarSectionId::Home => div()
-                .id("sec-home")
-                .h(px(H_ROW_SIDE))
-                .px(px(S_8))
-                .rounded(px(R_ROW))
-                .flex()
-                .items_center()
-                .gap(px(S_8))
-                .bg(if cur == "主页" {
-                    palette.selection()
-                } else {
-                    palette.clear().into()
-                })
-                .text_size(px(FS_14))
-                .text_color(if cur == "主页" {
-                    palette.text()
-                } else {
-                    palette.text_muted()
-                })
-                .cursor_pointer()
-                .when(cur != "主页", |el| el.hover(move |s| s.bg(hover_bg)))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.fm.navigate_current("主页");
-                    cx.notify();
-                }))
-                .child(icon(
-                    LucideIcon::House,
-                    16.0,
-                    if cur == "主页" {
-                        palette.signal()
+            SidebarSectionId::Home => {
+                let is_home = cur == "主页";
+                let home_probe = self.sidebar_probe("sidebar-home");
+                let home_probe_draw = home_probe.clone();
+                let home_root = glide_root;
+                div()
+                    .id("sec-home")
+                    .relative()
+                    .child(Self::sidebar_probe_canvas(home_probe_draw))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            if is_home {
+                                this.sidebar_glide.clear();
+                            } else if let (Some(r), Some(rt)) = (home_probe.get(), home_root.get())
+                            {
+                                this.sidebar_glide
+                                    .point_at("sidebar-home", r[1] - rt[1], r[3]);
+                            }
+                            cx.notify();
+                        }
+                    }))
+                    .h(px(H_ROW_SIDE))
+                    .px(px(S_8))
+                    .rounded(px(R_ROW))
+                    .flex()
+                    .items_center()
+                    .gap(px(S_8))
+                    .bg(if is_home {
+                        palette.selection()
+                    } else {
+                        palette.clear().into()
+                    })
+                    .text_size(px(FS_14))
+                    .text_color(if is_home {
+                        palette.text()
                     } else {
                         palette.text_muted()
-                    },
-                ))
-                .child("主页")
-                .into_any_element(),
+                    })
+                    .cursor_pointer()
+                    .when(!is_home, |el| el.hover(move |s| s.text_color(text_hi)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.fm.navigate_current("主页");
+                        cx.notify();
+                    }))
+                    .child(icon(
+                        LucideIcon::House,
+                        16.0,
+                        if is_home {
+                            palette.signal()
+                        } else {
+                            palette.text_muted()
+                        },
+                    ))
+                    .child("主页")
+                    .into_any_element()
+            }
             SidebarSectionId::Favorites => {
                 let pinned = self.fm.global_pinned_projects();
                 if pinned.is_empty() {
                     return div().into_any_element();
                 }
+                let fav_probe = self.sidebar_probe("sidebar-fav-hdr");
+                let fav_probe_draw = fav_probe.clone();
+                let fav_root = glide_root;
                 div()
                     .flex()
                     .flex_col()
@@ -446,6 +470,20 @@ impl ArcPiShell {
                     .child(
                         div()
                             .id("sec-fav-hdr")
+                            .relative()
+                            .child(Self::sidebar_probe_canvas(fav_probe_draw))
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    if let (Some(r), Some(rt)) = (fav_probe.get(), fav_root.get()) {
+                                        this.sidebar_glide.point_at(
+                                            "sidebar-fav-hdr",
+                                            r[1] - rt[1],
+                                            r[3],
+                                        );
+                                    }
+                                    cx.notify();
+                                }
+                            }))
                             .h(px(H_ROW_SIDE))
                             .px(px(S_8))
                             .rounded(px(R_ROW))
@@ -456,7 +494,6 @@ impl ArcPiShell {
                             .font_weight(FW_STRONG)
                             .text_color(palette.text())
                             .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(s) = this
                                     .fm
@@ -527,7 +564,6 @@ impl ArcPiShell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let cur_path = self.fm.current_path();
-        let hover_bg = palette.wash();
         let text_hi = palette.text();
         let host_label = host.label();
         let host_brand = match host {
@@ -569,9 +605,31 @@ impl ArcPiShell {
                     .items_center()
                     .justify_between()
                     .gap(px(S_2))
-                    .child(
+                    .child({
+                        let host_key = format!("sidebar-host-{id_prefix}");
+                        let host_probe = self.sidebar_probe(&host_key);
+                        let host_probe_draw = host_probe.clone();
+                        let host_root = self.sidebar_root_probe.clone();
                         div()
                             .id(SharedString::from(format!("sec-{id_prefix}")))
+                            .relative()
+                            .child(Self::sidebar_probe_canvas(host_probe_draw))
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    if is_active {
+                                        this.sidebar_glide.clear();
+                                    } else if let (Some(r), Some(rt)) =
+                                        (host_probe.get(), host_root.get())
+                                    {
+                                        this.sidebar_glide.point_at(
+                                            host_key.clone(),
+                                            r[1] - rt[1],
+                                            r[3],
+                                        );
+                                    }
+                                    cx.notify();
+                                }
+                            }))
                             .flex_1()
                             .min_w_0()
                             .h_full()
@@ -592,9 +650,7 @@ impl ArcPiShell {
                                 palette.text_muted()
                             })
                             .cursor_pointer()
-                            .when(!is_active, |el| {
-                                el.hover(move |s| s.bg(hover_bg).text_color(text_hi))
-                            })
+                            .when(!is_active, |el| el.hover(move |s| s.text_color(text_hi)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(s) = this
                                     .fm
@@ -617,8 +673,8 @@ impl ArcPiShell {
                                 palette.text_subtle(),
                             ))
                             .child(arcpi_kit::components::os_icon(host_brand, 15.0))
-                            .child(host_label),
-                    )
+                            .child(host_label)
+                    })
                     .child(
                         div()
                             .flex()
@@ -678,9 +734,27 @@ impl ArcPiShell {
             )
             // 展开的项目列表（每行左侧带箭头 + 拖动手柄，右侧放「置顶 + ···」）
             .when(expanded && projects.is_empty(), |el| {
+                let empty_key = format!("sidebar-empty-proj-{id_prefix}");
+                let empty_probe = self.sidebar_probe(&empty_key);
+                let empty_probe_draw = empty_probe.clone();
+                let empty_root = self.sidebar_root_probe.clone();
                 el.child(
                     div()
                         .id(SharedString::from(format!("host-empty-{id_prefix}")))
+                        .relative()
+                        .child(Self::sidebar_probe_canvas(empty_probe_draw))
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                if let (Some(r), Some(rt)) = (empty_probe.get(), empty_root.get()) {
+                                    this.sidebar_glide.point_at(
+                                        empty_key.clone(),
+                                        r[1] - rt[1],
+                                        r[3],
+                                    );
+                                }
+                                cx.notify();
+                            }
+                        }))
                         .h(px(26.0))
                         .pl(px(28.0))
                         .pr(px(S_8))
@@ -690,7 +764,7 @@ impl ArcPiShell {
                         .text_size(px(FS_12))
                         .text_color(palette.text_subtle())
                         .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg).text_color(text_hi))
+                        .hover(move |s| s.text_color(text_hi))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_project_picker(host, cx);
                         }))
@@ -717,6 +791,17 @@ impl ArcPiShell {
                     let glide_probe = self.sidebar_probe(&glide_key);
                     let glide_probe_draw = glide_probe.clone();
                     let glide_root = self.sidebar_root_probe.clone();
+                    let sidebar_glide = self.sidebar_glide.snapshot();
+                    let proj_action_opacity = match (glide_probe.get(), glide_root.get()) {
+                        (Some(row), Some(root)) => crate::glide_fill::glide_row_action_opacity(
+                            sidebar_glide.0,
+                            sidebar_glide.1,
+                            sidebar_glide.2,
+                            row[1] - root[1],
+                            row[3],
+                        ),
+                        _ => 0.0,
+                    };
                     let drag_payload = DraggedHostProject {
                         host,
                         id: proj_id,
@@ -776,7 +861,7 @@ impl ArcPiShell {
                                 })
                                 .cursor_pointer()
                                 .when(!is_proj_active, |el| {
-                                    el.hover(move |s| s.bg(hover_bg).text_color(text_hi))
+                                    el.hover(move |s| s.text_color(text_hi))
                                 })
                                 .on_drag(drag_payload, |dragged, _, _, cx| {
                                     cx.new(|_| DragProjectGhost {
@@ -821,8 +906,20 @@ impl ArcPiShell {
                                             el.child(
                                                 div()
                                                     .flex_none()
-                                                    .invisible()
-                                                    .group_hover(row_group.clone(), |s| s.visible())
+                                                    .when(is_proj_active, |d| {
+                                                        d.invisible()
+                                                            .group_hover(row_group.clone(), |s| {
+                                                                s.visible()
+                                                            })
+                                                    })
+                                                    .when(!is_proj_active, |d| {
+                                                        d.when(proj_action_opacity <= 0.01, |x| {
+                                                            x.invisible()
+                                                        })
+                                                        .when(proj_action_opacity > 0.01, |x| {
+                                                            x.opacity(proj_action_opacity)
+                                                        })
+                                                    })
                                                     .child(icon(
                                                         LucideIcon::GripVertical,
                                                         12.0,
@@ -918,8 +1015,21 @@ impl ArcPiShell {
                                         .items_center()
                                         .gap(px(S_2))
                                         .when(!menu_open, |el| {
-                                            el.invisible()
-                                                .group_hover(row_group.clone(), |s| s.visible())
+                                            el.when(is_proj_active, |d| {
+                                                d.invisible()
+                                                    .group_hover(row_group.clone(), |s| s.visible())
+                                            })
+                                            .when(
+                                                !is_proj_active,
+                                                |d| {
+                                                    d.when(proj_action_opacity <= 0.01, |x| {
+                                                        x.invisible()
+                                                    })
+                                                    .when(proj_action_opacity > 0.01, |x| {
+                                                        x.opacity(proj_action_opacity)
+                                                    })
+                                                },
+                                            )
                                         })
                                         .child(
                                             icon_button(
@@ -1001,11 +1111,33 @@ impl ArcPiShell {
                                     .collect();
                             let no_sessions = sessions.is_empty();
                             el.when(no_sessions, |el| {
+                                let empty_key = format!("sidebar-empty-sess-{proj_id}");
+                                let empty_probe = self.sidebar_probe(&empty_key);
+                                let empty_probe_draw = empty_probe.clone();
+                                let empty_root = self.sidebar_root_probe.clone();
                                 el.child(
                                     div()
                                         .id(SharedString::from(format!(
                                             "proj-empty-sess-{proj_id}"
                                         )))
+                                        .relative()
+                                        .child(Self::sidebar_probe_canvas(empty_probe_draw))
+                                        .on_hover(cx.listener(
+                                            move |this, hovered: &bool, _, cx| {
+                                                if *hovered {
+                                                    if let (Some(r), Some(rt)) =
+                                                        (empty_probe.get(), empty_root.get())
+                                                    {
+                                                        this.sidebar_glide.point_at(
+                                                            empty_key.clone(),
+                                                            r[1] - rt[1],
+                                                            r[3],
+                                                        );
+                                                    }
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
                                         .h(px(24.0))
                                         .pl(px(30.0))
                                         .pr(px(S_8))
@@ -1015,7 +1147,7 @@ impl ArcPiShell {
                                         .text_size(px(FS_12))
                                         .text_color(palette.text_subtle())
                                         .cursor_pointer()
-                                        .hover(move |s| s.bg(hover_bg).text_color(text_hi))
+                                        .hover(move |s| s.text_color(text_hi))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.fm.open_new_chat_tab(Some(proj_id));
                                             cx.notify();
@@ -1070,6 +1202,20 @@ impl ArcPiShell {
                                 let glide_probe = self.sidebar_probe(&glide_key);
                                 let glide_probe_draw = glide_probe.clone();
                                 let glide_root = self.sidebar_root_probe.clone();
+                                let sidebar_glide = self.sidebar_glide.snapshot();
+                                let sess_action_opacity =
+                                    match (glide_probe.get(), glide_root.get()) {
+                                        (Some(row), Some(root)) => {
+                                            crate::glide_fill::glide_row_action_opacity(
+                                                sidebar_glide.0,
+                                                sidebar_glide.1,
+                                                sidebar_glide.2,
+                                                row[1] - root[1],
+                                                row[3],
+                                            )
+                                        }
+                                        _ => 0.0,
+                                    };
                                 div()
                                     .id(SharedString::from(format!(
                                         "host-sess-{proj_id}-{sess_id}"
@@ -1133,7 +1279,7 @@ impl ArcPiShell {
                                     })
                                     .cursor_pointer()
                                     .when(!is_sess_active, |el| {
-                                        el.hover(move |s| s.bg(hover_bg).text_color(text_hi))
+                                        el.hover(move |s| s.text_color(text_hi))
                                     })
                                     .on_mouse_down(
                                         MouseButton::Right,
@@ -1220,10 +1366,22 @@ impl ArcPiShell {
                                             .child(
                                                 div()
                                                     .when(!sess_menu_open, |el| {
-                                                        el.invisible().group_hover(
-                                                            sess_group.clone(),
-                                                            |s| s.visible(),
-                                                        )
+                                                        el.when(is_sess_active, |d| {
+                                                            d.invisible().group_hover(
+                                                                sess_group.clone(),
+                                                                |s| s.visible(),
+                                                            )
+                                                        })
+                                                        .when(!is_sess_active, |d| {
+                                                            d.when(
+                                                                sess_action_opacity <= 0.01,
+                                                                |x| x.invisible(),
+                                                            )
+                                                            .when(
+                                                                sess_action_opacity > 0.01,
+                                                                |x| x.opacity(sess_action_opacity),
+                                                            )
+                                                        })
                                                     })
                                                     .child(
                                                         icon_button(
@@ -1272,10 +1430,22 @@ impl ArcPiShell {
                                             .child(
                                                 div()
                                                     .when(!sess.pinned && !sess_menu_open, |el| {
-                                                        el.invisible().group_hover(
-                                                            sess_group,
-                                                            |s| s.visible(),
-                                                        )
+                                                        el.when(is_sess_active, |d| {
+                                                            d.invisible()
+                                                                .group_hover(sess_group, |s| {
+                                                                    s.visible()
+                                                                })
+                                                        })
+                                                        .when(!is_sess_active, |d| {
+                                                            d.when(
+                                                                sess_action_opacity <= 0.01,
+                                                                |x| x.invisible(),
+                                                            )
+                                                            .when(
+                                                                sess_action_opacity > 0.01,
+                                                                |x| x.opacity(sess_action_opacity),
+                                                            )
+                                                        })
                                                     })
                                                     .child(
                                                         icon_button(

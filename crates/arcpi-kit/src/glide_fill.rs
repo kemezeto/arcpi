@@ -77,6 +77,24 @@ impl GlideFillState {
     }
 }
 
+/// 计算行尾快捷操作图标与共享滑块高亮的垂直重叠透明度，确保图标随滑块同步淡入淡出。
+pub fn glide_row_action_opacity(
+    glide_y: f32,
+    glide_h: f32,
+    glide_opacity: f32,
+    row_y: f32,
+    row_h: f32,
+) -> f32 {
+    if glide_opacity <= 0.01 || glide_h <= 1.0 || row_h <= 1.0 {
+        return 0.0;
+    }
+    let overlap_top = glide_y.max(row_y);
+    let overlap_bottom = (glide_y + glide_h).min(row_y + row_h);
+    let overlap = (overlap_bottom - overlap_top).max(0.0);
+    let ratio = (overlap / row_h).clamp(0.0, 1.0);
+    ((ratio - 0.35) / 0.65).clamp(0.0, 1.0) * glide_opacity
+}
+
 /// 渲染共享滑块背景层（置于相对定位列表容器的首个绝对定位子节点）。
 pub fn render_glide_fill_layer(
     top_px: f32,
@@ -127,5 +145,19 @@ mod tests {
 
         glide.clear();
         assert!(glide.hovered_key().is_none());
+    }
+
+    #[test]
+    fn glide_row_action_opacity_tracks_highlight_overlap() {
+        // 不重叠或滑块未显现时完全隐藏
+        assert_eq!(glide_row_action_opacity(0.0, 32.0, 1.0, 64.0, 32.0), 0.0);
+        assert_eq!(glide_row_action_opacity(64.0, 32.0, 0.0, 64.0, 32.0), 0.0);
+        // 重叠不超过 35% 时仍隐藏（避免提前闪现）
+        assert_eq!(glide_row_action_opacity(43.2, 32.0, 1.0, 64.0, 32.0), 0.0);
+        // 重叠 35% -> 100% 期间平滑渐显
+        let mid = glide_row_action_opacity(54.0, 32.0, 1.0, 64.0, 32.0);
+        assert!(mid > 0.0 && mid < 1.0, "expected mid opacity, got {mid}");
+        // 完全重叠时等于滑块自身透明度
+        assert!((glide_row_action_opacity(64.0, 32.0, 0.8, 64.0, 32.0) - 0.8).abs() < 1e-5);
     }
 }

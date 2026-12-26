@@ -534,14 +534,20 @@ impl ArcPiShell {
         }
         self.runtime_poll_active = true;
         cx.spawn(async move |this, cx| {
+            use gpui::AppContext as _;
             let mut last_tick_notify = std::time::Instant::now();
             let mut last_stream_notify = std::time::Instant::now();
             let mut last_ui_persist = std::time::Instant::now();
             let mut pending_stream_notify = false;
             loop {
-                // 流式生成期 16ms 批刷新（对齐 C10），空闲等待期降频至 120ms
-                let (delay_ms, any_streaming) = this
-                    .read_with(cx, |shell, _| {
+                // 流式生成期 16ms 批刷新（对齐 C10），空闲等待期降频至 120ms；
+                // 使用 with_window（内部 try_borrow_mut）避免 Win32 嵌套消息泵重入时 panic。
+                let Some(entity) = this.upgrade() else {
+                    break;
+                };
+                let (delay_ms, any_streaming) = cx
+                    .with_window(entity.entity_id(), |_, app| {
+                        let shell = entity.read(app);
                         let streaming = shell.fm.chat_threads.values().any(|t| t.is_streaming);
                         let terminal_active = shell
                             .fm
@@ -565,8 +571,12 @@ impl ArcPiShell {
                 cx.background_executor()
                     .timer(Duration::from_millis(delay_ms))
                     .await;
-                let keep_polling = this
-                    .update(cx, |shell, cx| {
+                let Some(entity) = this.upgrade() else {
+                    break;
+                };
+                let keep_polling = cx
+                    .with_window(entity.entity_id(), |_, app| {
+                        entity.update(app, |shell, cx| {
                         shell.process_remote_requests();
                         let remote_updated = shell.sync_remote_access();
                         let events = shell.runtime.drain_events();
@@ -1034,8 +1044,9 @@ impl ArcPiShell {
                         // 轮询器常驻以消费托盘/通知点击等平台事件；无活动任务时已降频到 180ms。
                         let _ = (&shell.live_sessions, &shell.fm.probing_profile);
                         true
+                        })
                     })
-                    .unwrap_or(false);
+                    .unwrap_or(true);
                 if !keep_polling {
                     break;
                 }
