@@ -1,13 +1,3 @@
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
-use std::time::Instant;
-
-use arcpi_contract::{
-    AgentEvent, AgentKind, ApprovalKind, PermissionMode, PinState, ProfileId, SessionId, SpaceId,
-};
-use arcpi_core::{AgentProfileRecord, AppCore};
-
 pub use crate::fm_files::{
     format_file_size, read_local_dir, read_local_dir_limited, read_text_preview, AuxiliaryPanel,
     FileSortField, GroupMode, LocalDirEntry, MockEntry, RightPanelMode, RightPanelState,
@@ -21,7 +11,14 @@ pub(crate) use crate::trace_util::{
     ensure_current_trace_group, map_tool_kind_and_label, refresh_trace_summary, summarize_inline,
     summarize_tool_input,
 };
-
+use arcpi_contract::{
+    AgentEvent, AgentKind, ApprovalKind, PermissionMode, PinState, ProfileId, SessionId, SpaceId,
+};
+use arcpi_core::{AgentProfileRecord, AppCore};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::Instant;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarSectionId {
     Home,
@@ -76,7 +73,6 @@ impl Default for FolderPrefs {
         }
     }
 }
-
 /// 工作区目录的异步加载/错误/截断状态。
 #[derive(Debug, Clone, Default)]
 pub struct DirUiState {
@@ -94,14 +90,12 @@ pub enum TabStripPlace {
 }
 impl TabStripPlace {
     pub const ALL: [Self; 2] = [Self::TitleBar, Self::OwnRow];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::TitleBar => "标题栏",
             Self::OwnRow => "独立一行",
         }
     }
-
     pub fn description(self) -> &'static str {
         match self {
             Self::TitleBar => "标签页与窗口按钮同行，更省纵向空间",
@@ -135,7 +129,6 @@ impl ApprovalMode {
         Self::Auto,
         Self::FullAccess,
     ];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::AskBeforeEdit => "编辑前询问",
@@ -145,7 +138,6 @@ impl ApprovalMode {
             Self::FullAccess => "完全访问",
         }
     }
-
     pub fn shortcut_num(self) -> Option<&'static str> {
         match self {
             Self::AskBeforeEdit => Some("1"),
@@ -155,7 +147,6 @@ impl ApprovalMode {
             Self::FullAccess => Some("5"),
         }
     }
-
     pub fn description(self, agent_name: &str) -> String {
         match self {
             Self::AskBeforeEdit => "修改文件、运行命令前先询问".to_owned(),
@@ -165,7 +156,6 @@ impl ApprovalMode {
             Self::FullAccess => "从不询问。请在沙箱或工作树里使用".to_owned(),
         }
     }
-
     pub fn is_dangerous(self) -> bool {
         matches!(self, Self::FullAccess)
     }
@@ -1777,6 +1767,8 @@ pub struct SettingsState {
     pub terminal_shell: String,
     /// 右侧终端字号（px，10.0..=22.0；Ctrl+= / Ctrl+- / Ctrl+0 调整）。
     pub terminal_font_size: f32,
+    /// 终端字体连字（Cascadia Mono 等支持连字的字体）。
+    pub terminal_ligatures: bool,
     /// P0/P1 扩展设置项。
     pub ext: crate::settings_extras::ExtendedSettings,
     /// 最近一次本地存储空间扫描缓存（瞬态，不持久化）。
@@ -1820,6 +1812,7 @@ impl Default for SettingsState {
             reduce_motion: false,
             terminal_shell: "powershell".to_owned(),
             terminal_font_size: 13.0,
+            terminal_ligatures: false,
             ext: crate::settings_extras::ExtendedSettings::default(),
             storage_scan: None,
             git_cli_status: None,
@@ -1987,7 +1980,6 @@ struct CachedDir {
     entries: Vec<MockEntry>,
     loaded_at: Instant,
 }
-
 const DIR_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Default for FmState {

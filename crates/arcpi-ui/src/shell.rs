@@ -49,7 +49,6 @@ use crate::right_panel::{
 };
 use crate::runtime::{PlatformEvent, PlatformSettings, SessionRuntime, SystemNotification};
 use crate::settings_page::{render_settings_page, render_tab_strip_layout_choices};
-use crate::terminal_text::normalize_terminal_output;
 use crate::theme::{
     ArkeTheme, FmPalette, UiFont as _, DIALOG_W, DIALOG_W_WIDE, FS_12, FS_13, FS_14, FS_15,
     FW_STRONG, H_BAR, H_CTL, H_CTL_SM, H_ROW_SIDE, LIST_INSET, PAPER_GAP, RAIL_W, R_12, R_8,
@@ -93,6 +92,7 @@ mod render_root;
 mod sidebar;
 mod split_ops;
 mod terminal_ops;
+mod terminal_poll;
 mod text_input;
 mod titlebar;
 mod workspace;
@@ -246,6 +246,7 @@ fn agent_display_label(kind: AgentKind) -> &'static str {
 
 /// 1:1 复刻 Arke 设计系统与「框架 + 圆角纸面」布局壳（保留用户定制的标题栏精简与侧栏命名）。
 pub(crate) type SidebarRectProbe = Rc<Cell<Option<[f32; 4]>>>;
+pub(crate) use terminal_ops::terminal_runtime_id;
 
 /// 工作区详情列宽拖动状态。
 #[derive(Clone, Debug)]
@@ -310,12 +311,13 @@ pub struct ArcPiShell {
     pub(crate) right_panel_glide_frame: Cell<(f32, f32, f32)>,
     pub(crate) right_panel_root_probe: SidebarRectProbe,
     pub(crate) right_panel_row_probes: RefCell<HashMap<String, SidebarRectProbe>>,
-    pub(crate) right_terminal_scrolls: RefCell<HashMap<u64, RightTerminalScrollState>>,
-    pub(crate) right_terminal_viewports: RefCell<HashMap<u64, TerminalViewportProbe>>,
-    pub(crate) right_terminal_origins: RefCell<HashMap<u64, TerminalViewportProbe>>,
-    pub(crate) right_terminal_cells: RefCell<HashMap<u64, TerminalViewportProbe>>,
-    pub(crate) right_terminal_row_caches:
-        RefCell<HashMap<u64, Rc<RefCell<crate::right_panel::terminal_canvas::TerminalRowCache>>>>,
+    pub(crate) right_terminal_scrolls: RefCell<HashMap<String, RightTerminalScrollState>>,
+    pub(crate) right_terminal_viewports: RefCell<HashMap<String, TerminalViewportProbe>>,
+    pub(crate) right_terminal_origins: RefCell<HashMap<String, TerminalViewportProbe>>,
+    pub(crate) right_terminal_cells: RefCell<HashMap<String, TerminalViewportProbe>>,
+    pub(crate) right_terminal_row_caches: RefCell<
+        HashMap<String, Rc<RefCell<crate::right_panel::terminal_canvas::TerminalRowCache>>>,
+    >,
     pub(crate) terminal_blink_epoch: std::time::Instant,
     pub(crate) terminal_blink_on: bool,
     pub(crate) workspace_primary_scroll: ScrollHandle,
@@ -329,6 +331,11 @@ pub struct ArcPiShell {
     pub(crate) column_drag: Option<ColumnDrag>,
     pub(crate) ops_filter: TextFieldState,
     pub(crate) ops_filter_focused: bool,
+    pub(crate) window_active: bool,
+    pub(crate) preview_target_line: Option<(String, usize, usize)>,
+    pub(crate) term_drag_autoscroll: Option<(u64, isize)>,
+    pub(crate) term_split_probe: Rc<Cell<Option<[f32; 4]>>>,
+    pub(crate) term_split_drag: Option<(u64, usize)>,
     pub(crate) architecture_cache:
         RefCell<HashMap<String, crate::code_architecture::ArchitectureOverview>>,
     pub(crate) architecture_pending: RefCell<HashSet<String>>,
@@ -458,6 +465,11 @@ impl ArcPiShell {
             column_drag: None,
             ops_filter: TextFieldState::new("筛选操作记录…"),
             ops_filter_focused: false,
+            window_active: false,
+            preview_target_line: None,
+            term_drag_autoscroll: None,
+            term_split_probe: Rc::new(Cell::new(None)),
+            term_split_drag: None,
             architecture_cache: RefCell::new(HashMap::new()),
             architecture_pending: RefCell::new(HashSet::new()),
             architecture_tab: 0,

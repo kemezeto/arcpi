@@ -61,7 +61,10 @@ impl ArcPiShell {
                 stopped = 1;
             }
             self.stop_right_terminal_tab(tab_id);
-            self.right_terminal_scrolls.borrow_mut().remove(&tab_id);
+            let prefix = format!("right-term-{tab_id}");
+            self.right_terminal_scrolls
+                .borrow_mut()
+                .retain(|key, _| !key.starts_with(&prefix));
         }
         self.fm.close_right_panel_tab(idx);
         if !self.fm.right_panel.open {
@@ -97,7 +100,10 @@ impl ArcPiShell {
                     stopped += 1;
                 }
                 self.stop_right_terminal_tab(tab_id);
-                self.right_terminal_scrolls.borrow_mut().remove(&tab_id);
+                let prefix = format!("right-term-{tab_id}");
+                self.right_terminal_scrolls
+                    .borrow_mut()
+                    .retain(|key, _| !key.starts_with(&prefix));
             }
         }
         self.fm.close_right_panel_other_tabs(keep_idx);
@@ -128,7 +134,10 @@ impl ArcPiShell {
             }
         }
         for (id, _, _) in removed {
-            self.right_terminal_scrolls.borrow_mut().remove(&id);
+            let prefix = format!("right-term-{id}");
+            self.right_terminal_scrolls
+                .borrow_mut()
+                .retain(|key, _| !key.starts_with(&prefix));
         }
         self.fm.close_right_panel_tabs_to_right(idx);
         self.fm.right_terminal_focused =
@@ -217,7 +226,7 @@ impl ArcPiShell {
                     });
                 let term_dot = if tab.mode != RightPanelMode::Terminal {
                     None
-                } else if status_urgent {
+                } else if status_urgent || (tab.term_unseen && idx != active_idx) {
                     Some(palette.danger)
                 } else if tab.term_running {
                     Some(palette.signal())

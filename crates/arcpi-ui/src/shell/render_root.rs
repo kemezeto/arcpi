@@ -42,6 +42,7 @@ impl Render for ArcPiShell {
                 }
             });
         }
+        self.window_active = window.is_window_active();
         self.sync_platform_settings();
         crate::motion::set_reduce_motion(self.fm.settings.reduce_motion);
         let palette = FmPalette::for_arke_theme(self.theme);
@@ -307,6 +308,45 @@ impl Render for ArcPiShell {
                     }
                     return;
                 }
+                if let Some((drag_tab_id, divider_idx)) = this.term_split_drag {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        this.term_split_drag = None;
+                        cx.notify();
+                        return;
+                    }
+                    if let Some([left, top, width, height]) = this.term_split_probe.get() {
+                        if let Some(tab) = this
+                            .fm
+                            .right_panel
+                            .tabs
+                            .iter_mut()
+                            .find(|tab| tab.id == drag_tab_id)
+                        {
+                            let axis_row = tab.term_split_axis.unwrap_or(true);
+                            let total = if axis_row { width } else { height }.max(1.0);
+                            let pos = if axis_row {
+                                f32::from(ev.position.x) - left
+                            } else {
+                                f32::from(ev.position.y) - top
+                            };
+                            let n = tab.term_split_ratios.len();
+                            if divider_idx + 1 < n {
+                                let sum_all: f32 =
+                                    tab.term_split_ratios.iter().sum::<f32>().max(0.001);
+                                let pointer_ratio = (pos / total).clamp(0.0, 1.0) * sum_all;
+                                let prefix: f32 = tab.term_split_ratios[..divider_idx].iter().sum();
+                                let pair = tab.term_split_ratios[divider_idx]
+                                    + tab.term_split_ratios[divider_idx + 1];
+                                let first =
+                                    (pointer_ratio - prefix).clamp(pair * 0.15, pair * 0.85);
+                                tab.term_split_ratios[divider_idx] = first;
+                                tab.term_split_ratios[divider_idx + 1] = pair - first;
+                                cx.notify();
+                            }
+                        }
+                    }
+                    return;
+                }
                 if let Some(drag) = this.column_drag.clone() {
                     if ev.pressed_button != Some(MouseButton::Left) {
                         this.column_drag = None;
@@ -359,6 +399,7 @@ impl Render for ArcPiShell {
                     let cleared_sb = this.sidebar_drag.take().is_some();
                     let cleared_pane = this.pane_drag.take().is_some();
                     let cleared_col = this.column_drag.take().is_some();
+                    let cleared_term_split = this.term_split_drag.take().is_some();
                     let cleared_comp = this.fm.composer_drag.take().is_some();
                     let cleared_selection =
                         this.fm
@@ -380,6 +421,7 @@ impl Render for ArcPiShell {
                         || cleared_sb
                         || cleared_pane
                         || cleared_col
+                        || cleared_term_split
                         || cleared_comp
                         || cleared_selection
                         || cleared_text
@@ -395,6 +437,7 @@ impl Render for ArcPiShell {
                     let cleared_sb = this.sidebar_drag.take().is_some();
                     let cleared_pane = this.pane_drag.take().is_some();
                     let cleared_col = this.column_drag.take().is_some();
+                    let cleared_term_split = this.term_split_drag.take().is_some();
                     let cleared_comp = this.fm.composer_drag.take().is_some();
                     let cleared_selection =
                         this.fm
@@ -416,6 +459,7 @@ impl Render for ArcPiShell {
                         || cleared_sb
                         || cleared_pane
                         || cleared_col
+                        || cleared_term_split
                         || cleared_comp
                         || cleared_selection
                         || cleared_text

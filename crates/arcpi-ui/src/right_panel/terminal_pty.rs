@@ -42,7 +42,84 @@ pub(crate) fn terminal_shell_label(raw: &str) -> String {
         TerminalShell::PowerShell => "PowerShell".to_owned(),
         TerminalShell::Pwsh => "pwsh 7".to_owned(),
         TerminalShell::Wsl(distro) => format!("WSL · {distro}"),
+        TerminalShell::GitBash => "Git Bash".to_owned(),
+        TerminalShell::Msys2Bash => "MSYS2 Bash".to_owned(),
+        TerminalShell::Nu => "Nushell".to_owned(),
+        TerminalShell::Unix(name) => format!("{name} (Unix)"),
     }
+}
+
+fn find_program_in_path(names: &[&str]) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn standard_git_bash() -> bool {
+    let mut candidates = Vec::new();
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        candidates.push(std::path::Path::new(&pf).join("Git/bin/bash.exe"));
+        candidates.push(std::path::Path::new(&pf).join("Git/usr/bin/bash.exe"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(std::path::Path::new(&local).join("Programs/Git/bin/bash.exe"));
+    }
+    candidates.iter().any(|path| path.is_file()) || find_program_in_path(&["bash.exe"]).is_some()
+}
+
+fn standard_msys2_bash() -> bool {
+    let mut roots = Vec::new();
+    if let Some(system_drive) = std::env::var_os("SystemDrive") {
+        roots.push(std::path::Path::new(&system_drive).join("msys64"));
+    }
+    roots.push(std::path::PathBuf::from("C:/msys64"));
+    roots
+        .iter()
+        .any(|root| root.join("usr/bin/bash.exe").is_file())
+}
+
+/// 探测本机可选 Shell（Git Bash / MSYS2 / Nushell / Unix 常见 shell），供终端 Shell 菜单动态列出。
+pub(crate) fn detected_extra_shells() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if standard_git_bash() {
+        out.push(("git-bash".to_owned(), "Git Bash".to_owned()));
+    }
+    if standard_msys2_bash() {
+        out.push(("msys2-bash".to_owned(), "MSYS2 Bash".to_owned()));
+    }
+    if find_program_in_path(&["nu.exe", "nu"]).is_some() {
+        out.push(("nu".to_owned(), "Nushell".to_owned()));
+    }
+    #[cfg(not(windows))]
+    {
+        for (name, label) in [
+            ("zsh", "zsh"),
+            ("bash", "bash"),
+            ("fish", "fish"),
+            ("nu", "nu"),
+            ("pwsh", "pwsh"),
+        ] {
+            if std::path::Path::new(&format!("/etc/shells")).is_file()
+                && (find_program_in_path(&[name]).is_some()
+                    || std::fs::read_to_string("/etc/shells")
+                        .map(|s| {
+                            s.lines()
+                                .any(|line| line.trim().ends_with(&format!("/{name}")))
+                        })
+                        .unwrap_or(false))
+            {
+                out.push((format!("unix:{name}"), format!("{label} (Unix)")));
+            }
+        }
+    }
+    out
 }
 
 /// 按字号的估算单元格高度（与实测字宽配合使用）。
@@ -270,6 +347,52 @@ pub(crate) fn find_osc8_link_at_col(
     None
 }
 
+/// 在终端快照中查找指定列命中的 OSC 8 超链接及其列范围。
+pub(crate) fn find_osc8_link_span(
+    snap: &TerminalScreenSnapshot,
+    row: usize,
+    col: usize,
+) -> Option<(usize, usize, String)> {
+    let line = snap.lines.get(row)?;
+    let mut cur_col = 0usize;
+    let mut link_id = None;
+    let mut start_col = 0usize;
+    for run in &line.runs {
+        let width: usize = run.text.chars().map(char_display_width).sum();
+        if run.style.link != 0 {
+            if link_id == Some(run.style.link) && col >= cur_col && col < cur_col + width {
+                // 继续扫描到同一链接结束，得到完整选区范围。
+                let mut end_col = cur_col + width;
+                for later in line
+                    .runs
+                    .iter()
+                    .skip_while(|r| !std::ptr::eq(*r, run))
+                    .skip(1)
+                {
+                    if later.style.link != run.style.link {
+                        break;
+                    }
+                    end_col += later.text.chars().map(char_display_width).sum::<usize>();
+                }
+                let url = snap
+                    .links
+                    .iter()
+                    .find(|link| link.id == run.style.link)
+                    .map(|link| link.url.clone())?;
+                return Some((start_col, end_col, url));
+            }
+            if link_id != Some(run.style.link) {
+                link_id = Some(run.style.link);
+                start_col = cur_col;
+            }
+        } else {
+            link_id = None;
+        }
+        cur_col += width;
+    }
+    None
+}
+
 /// 在单行文本中查找指定显示列命中的 URL 或文件路径。
 pub(crate) fn find_link_at_col(line_text: &str, col: usize) -> Option<TerminalLink> {
     let mut cur_col = 0usize;
@@ -320,6 +443,67 @@ pub(crate) fn find_link_at_col(line_text: &str, col: usize) -> Option<TerminalLi
     None
 }
 
+/// 返回指定显示列命中链接的 `(start_col, end_col, link)`，供悬停高亮与提示使用。
+pub(crate) fn find_link_span_at_col(
+    line_text: &str,
+    col: usize,
+) -> Option<(usize, usize, TerminalLink)> {
+    let mut cur_col = 0usize;
+    let mut token_start_col = 0usize;
+    let mut token_start_byte = 0usize;
+    let mut in_token = false;
+    let check = |raw: &str, s_col: usize, e_col: usize| -> Option<(usize, usize, TerminalLink)> {
+        if col < s_col || col >= e_col {
+            return None;
+        }
+        let trimmed = raw
+            .trim_start_matches(['(', '[', '"', '\'', '<', '`'])
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '"', '\'', '>', '`']);
+        let link = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            Some(TerminalLink::Url(trimmed.to_owned()))
+        } else {
+            let (path, line) = split_path_and_line(trimmed);
+            looks_like_file_path(&path).then_some(TerminalLink::FilePath { path, line })
+        }?;
+        Some((s_col, e_col, link))
+    };
+    for (byte_idx, ch) in line_text.char_indices() {
+        let w = char_display_width(ch);
+        if ch.is_whitespace() {
+            if in_token {
+                if let Some(found) = check(
+                    &line_text[token_start_byte..byte_idx],
+                    token_start_col,
+                    cur_col,
+                ) {
+                    return Some(found);
+                }
+                in_token = false;
+            }
+        } else if !in_token {
+            in_token = true;
+            token_start_col = cur_col;
+            token_start_byte = byte_idx;
+        }
+        cur_col += w;
+    }
+    if in_token {
+        return check(&line_text[token_start_byte..], token_start_col, cur_col);
+    }
+    None
+}
+
+/// 终端链接展示标签（悬停提示用）。
+pub(crate) fn link_hover_label(link: &TerminalLink) -> String {
+    match link {
+        TerminalLink::Url(url) => url.clone(),
+        TerminalLink::FilePath { path, line } => match line {
+            Some(line) => format!("{path}:{line}"),
+            None => path.clone(),
+        },
+    }
+}
+
 /// 编码 SGR 1006 鼠标事件（`button`: 0 左键 / 2 右键 / 64 滚轮上 / 65 滚轮下）。
 pub(crate) fn encode_sgr_mouse(button: u8, col: usize, row: usize, pressed: bool) -> Vec<u8> {
     let suffix = if pressed { 'M' } else { 'm' };
@@ -331,6 +515,15 @@ fn word_boundary_ok(text: &str, start: usize, end: usize) -> bool {
     let before = text[..start].chars().next_back();
     let after = text[end..].chars().next();
     !before.is_some_and(is_word) && !after.is_some_and(is_word)
+}
+
+/// 当前查找是否处于无效正则状态。
+pub(crate) fn search_regex_invalid(query: &str, case_sensitive: bool, regex: bool) -> bool {
+    if !regex {
+        return false;
+    }
+    let raw = query.trim();
+    !raw.is_empty() && compile_search_regex(raw, case_sensitive).is_none()
 }
 
 fn compile_search_regex(query: &str, case_sensitive: bool) -> Option<regex::Regex> {
@@ -610,6 +803,8 @@ pub(crate) struct PtyCanvasProps<'a> {
     pub cell_probe: Rc<Cell<(f32, f32)>>,
     pub row_cache: Rc<std::cell::RefCell<super::terminal_canvas::TerminalRowCache>>,
     pub palette: &'a FmPalette,
+    pub ligatures: bool,
+    pub hover_link: Option<&'a crate::fm_files::TerminalLinkHover>,
 }
 
 /// 渲染交互式 ConPTY 终端画布（动态字宽、选区复制、搜索高亮、链接点击、光标形状、IME 浮层、鼠标透传与回滚条）。
@@ -625,6 +820,9 @@ pub(crate) fn render_pty_terminal_canvas(
     let focused = props.focused;
     let palette = props.palette;
     let font_size = props.font_size;
+    let ligatures = props.ligatures;
+    let hover_link = props.hover_link.cloned();
+    let hover_for_paint = hover_link.clone();
     let (cell_w, cell_h) = measure_terminal_cell_size(window, font_size);
     props.cell_probe.set((cell_w, cell_h));
 
@@ -654,6 +852,7 @@ pub(crate) fn render_pty_terminal_canvas(
     let viewport_for_paint = props.viewport_probe.clone();
     let origin_for_down = props.origin_probe.clone();
     let origin_for_move = props.origin_probe.clone();
+    let viewport_for_move = props.viewport_probe.clone();
     let origin_for_up = props.origin_probe.clone();
     let origin_for_scroll = props.origin_probe.clone();
     let viewport_for_bar = props.viewport_probe.clone();
@@ -921,17 +1120,68 @@ pub(crate) fn render_pty_terminal_canvas(
                 .iter()
                 .find(|tab| tab.id == tab_id)
                 .is_some_and(|tab| tab.term_selecting);
-            if !selecting {
+            let (ox, oy) = origin_for_move.get();
+            if selecting {
+                let (display_row, col) = pixel_to_cell(
+                    (f32::from(ev.position.x), f32::from(ev.position.y)),
+                    (ox, oy),
+                    (cell_w, cell_h),
+                    (cols_count, rows_count),
+                );
+                let row = this
+                    .fm
+                    .right_panel
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .and_then(|tab| {
+                        let snap = tab.term_snapshot.as_ref()?;
+                        let view = super::terminal_canvas::build_terminal_view(
+                            snap,
+                            &tab.term_folded_blocks,
+                        );
+                        super::terminal_canvas::view_snapshot_row(&view, display_row)
+                    });
+                let (vp_w, vp_h) = viewport_for_move.get();
+                let rel_x = f32::from(ev.position.x) - ox;
+                let rel_y = f32::from(ev.position.y) - oy;
+                let outside = if rel_y < 0.0 {
+                    Some(1isize)
+                } else if rel_y > vp_h.max(1.0) {
+                    Some(-1isize)
+                } else if rel_x < 0.0 {
+                    Some(1isize)
+                } else if rel_x > vp_w.max(1.0) {
+                    Some(-1isize)
+                } else {
+                    None
+                };
+                this.term_drag_autoscroll = outside.map(|dir| (tab_id, dir));
+                let Some(row) = row else {
+                    return;
+                };
+                if let Some(tab) = this
+                    .fm
+                    .right_panel
+                    .tabs
+                    .iter_mut()
+                    .find(|tab| tab.id == tab_id)
+                {
+                    if let Some((start, _)) = tab.term_selection {
+                        tab.term_selection = Some((start, (row, col)));
+                        cx.notify();
+                    }
+                }
                 return;
             }
-            let (ox, oy) = origin_for_move.get();
+            this.term_drag_autoscroll = None;
             let (display_row, col) = pixel_to_cell(
                 (f32::from(ev.position.x), f32::from(ev.position.y)),
                 (ox, oy),
                 (cell_w, cell_h),
                 (cols_count, rows_count),
             );
-            let row = this
+            let hover = this
                 .fm
                 .right_panel
                 .tabs
@@ -941,27 +1191,43 @@ pub(crate) fn render_pty_terminal_canvas(
                     let snap = tab.term_snapshot.as_ref()?;
                     let view =
                         super::terminal_canvas::build_terminal_view(snap, &tab.term_folded_blocks);
-                    super::terminal_canvas::view_snapshot_row(&view, display_row)
+                    let super::terminal_canvas::TerminalViewRow::Line { snapshot_row, .. } =
+                        view.get(display_row).copied()?
+                    else {
+                        return None;
+                    };
+                    let line_text = row_plain_text(snap, snapshot_row);
+                    let span = find_osc8_link_span(snap, snapshot_row, col).or_else(|| {
+                        find_link_span_at_col(&line_text, col)
+                            .map(|(start, end, link)| (start, end, link_hover_label(&link)))
+                    })?;
+                    Some(crate::fm_files::TerminalLinkHover {
+                        display_row,
+                        start_col: span.0,
+                        end_col: span.1,
+                        label: span.2,
+                        x: f32::from(ev.position.x) - ox,
+                        y: f32::from(ev.position.y) - oy,
+                    })
                 });
-            let Some(row) = row else {
-                return;
-            };
-            if let Some(tab) = this
+            let changed = this
                 .fm
                 .right_panel
                 .tabs
-                .iter_mut()
-                .find(|tab| tab.id == tab_id)
-            {
-                if let Some((start, _)) = tab.term_selection {
-                    tab.term_selection = Some((start, (row, col)));
-                    cx.notify();
+                .iter()
+                .find(|t| t.id == tab_id)
+                .is_some_and(|tab| tab.term_hover_link != hover);
+            if changed {
+                if let Some(tab) = this.fm.right_panel.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    tab.term_hover_link = hover;
                 }
+                cx.notify();
             }
         }))
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(move |this, ev: &gpui::MouseUpEvent, _, cx| {
+                this.term_drag_autoscroll = None;
                 let (ox, oy) = origin_for_up.get();
                 let (display_row, col) = pixel_to_cell(
                     (f32::from(ev.position.x), f32::from(ev.position.y)),
@@ -1020,9 +1286,7 @@ pub(crate) fn render_pty_terminal_canvas(
                 if this.copy_right_terminal_selection(tab_id, cx) {
                     return;
                 }
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    this.paste_into_right_terminal(&text, cx);
-                }
+                this.paste_right_terminal_clipboard(tab_id, cx);
                 cx.notify();
             }),
         )
@@ -1083,6 +1347,10 @@ pub(crate) fn render_pty_terminal_canvas(
                             images: &images_owned,
                             palette: &palette_copy,
                             cache: &row_cache,
+                            ligatures,
+                            hover_link: hover_for_paint
+                                .as_ref()
+                                .map(|hover| (hover.display_row, hover.start_col, hover.end_col)),
                             bounds,
                         },
                         window,
@@ -1095,6 +1363,26 @@ pub(crate) fn render_pty_terminal_canvas(
             .left_0()
             .size_full(),
         )
+        .when_some(hover_link, |el, hover| {
+            el.child(
+                div()
+                    .absolute()
+                    .left(px((hover.x + 12.0).max(4.0)))
+                    .top(px((hover.y + 16.0).max(4.0)))
+                    .max_w(px(320.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(palette.overlay())
+                    .border_1()
+                    .border_color(palette.line())
+                    .shadow(palette.elev_float())
+                    .text_size(px(11.0))
+                    .text_color(palette.text())
+                    .truncate()
+                    .child(hover.label),
+            )
+        })
         .when_some(scrollbar_el, |el, sb| el.child(sb))
         .when(scroll_offset > 0, |el| {
             el.child(
@@ -1123,6 +1411,77 @@ pub(crate) fn render_pty_terminal_canvas(
                     .child(format!("回到底部（↑{scroll_offset}）")),
             )
         })
+        .into_any_element()
+}
+
+/// 拆分窗格中非激活终端的只读预览画布（复用同一套网格渲染，不绑定交互）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_terminal_preview_canvas(
+    tab_id: u64,
+    pane_id: u64,
+    snap: &TerminalScreenSnapshot,
+    images: &super::terminal_images::TerminalImages,
+    folded: &std::collections::HashSet<u32>,
+    palette: &FmPalette,
+    font_size: f32,
+    ligatures: bool,
+    row_cache: Rc<std::cell::RefCell<super::terminal_canvas::TerminalRowCache>>,
+    window: &Window,
+) -> AnyElement {
+    let (cell_w, cell_h) = measure_terminal_cell_size(window, font_size);
+    let snap_owned = snap.clone();
+    let palette_copy = *palette;
+    let images_owned = images.clone();
+    let folded_owned = folded.clone();
+    let empty_query = String::new();
+    let empty_ime = String::new();
+    div()
+        .id(SharedString::from(format!(
+            "rp-pty-preview-{tab_id}-{pane_id}"
+        )))
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_hidden()
+        .bg(super::terminal_canvas::terminal_bg(palette))
+        .child(
+            canvas(
+                move |_bounds, _w, _cx| {},
+                move |bounds, (), window, cx| {
+                    super::terminal_canvas::paint_terminal_grid(
+                        super::terminal_canvas::TerminalCanvasPaint {
+                            snap: &snap_owned,
+                            focused: false,
+                            selection: None,
+                            search_query: &empty_query,
+                            search_active: None,
+                            search_case_sensitive: false,
+                            search_whole_word: false,
+                            search_regex: false,
+                            ime_preedit: &empty_ime,
+                            font_size,
+                            cell_w,
+                            cell_h,
+                            cursor_blink_on: true,
+                            folded_blocks: &folded_owned,
+                            images: &images_owned,
+                            palette: &palette_copy,
+                            cache: &row_cache,
+                            ligatures,
+                            hover_link: None,
+                            bounds,
+                        },
+                        window,
+                        cx,
+                    );
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
         .into_any_element()
 }
 
@@ -1295,5 +1654,16 @@ mod tests {
             resolve_terminal_color(TerminalColor::Indexed(232), true, &palette),
             rgb(0x080808)
         );
+    }
+
+    #[test]
+    fn invalid_regex_is_detected_and_link_hover_span_covered() {
+        assert!(search_regex_invalid("([", false, true));
+        assert!(!search_regex_invalid("(", false, false));
+        assert!(!search_regex_invalid("abc", false, true));
+        let found = find_link_span_at_col("see https://example.com now", 10).expect("link");
+        assert_eq!(found.0, 4);
+        assert_eq!(found.2, TerminalLink::Url("https://example.com".to_owned()));
+        assert!(find_osc8_link_span(&sample_snap(&["plain"]), 0, 0).is_none());
     }
 }

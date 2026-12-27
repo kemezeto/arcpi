@@ -324,6 +324,7 @@ pub(crate) struct TerminalRowCache {
     font_size_bits: u32,
     theme_key: u32,
     reverse: bool,
+    ligatures: bool,
 }
 
 impl TerminalRowCache {
@@ -331,14 +332,19 @@ impl TerminalRowCache {
         Self::default()
     }
 
-    fn sync(&mut self, font_size: f32, palette: &FmPalette, reverse: bool) {
+    fn sync(&mut self, font_size: f32, palette: &FmPalette, reverse: bool, ligatures: bool) {
         let bits = font_size.to_bits();
         let theme_key = u32::from(palette.surface()) ^ u32::from(palette.text()).rotate_left(13);
-        if bits != self.font_size_bits || theme_key != self.theme_key || reverse != self.reverse {
+        if bits != self.font_size_bits
+            || theme_key != self.theme_key
+            || reverse != self.reverse
+            || ligatures != self.ligatures
+        {
             self.rows.clear();
             self.font_size_bits = bits;
             self.theme_key = theme_key;
             self.reverse = reverse;
+            self.ligatures = ligatures;
         }
     }
 
@@ -355,6 +361,7 @@ impl TerminalRowCache {
         style.font_size.to_bits().hash(&mut hasher);
         self.theme_key.hash(&mut hasher);
         style.reverse.hash(&mut hasher);
+        style.ligatures.hash(&mut hasher);
         for segment in &pending {
             segment.start_col.hash(&mut hasher);
             segment.cells.hash(&mut hasher);
@@ -395,6 +402,7 @@ struct RowStyle<'a> {
     font_size: f32,
     palette: &'a FmPalette,
     reverse: bool,
+    ligatures: bool,
 }
 
 /// 查找光标所在列的字符、显示宽度与样式；空白格或越界返回 `None`。
@@ -564,6 +572,9 @@ fn shape_segment(segment: PendingSegment, style: RowStyle<'_>, window: &Window) 
     }
     if segment.style.italic {
         text_font.style = FontStyle::Italic;
+    }
+    if style.ligatures {
+        text_font.features = crate::theme::mono_ligature_features();
     }
     let run = TextRun {
         len: segment.text.len(),
@@ -913,6 +924,8 @@ pub(crate) struct TerminalCanvasPaint<'a> {
     pub images: &'a TerminalImages,
     pub palette: &'a FmPalette,
     pub cache: &'a Rc<RefCell<TerminalRowCache>>,
+    pub ligatures: bool,
+    pub hover_link: Option<(usize, usize, usize)>,
     pub bounds: Bounds<Pixels>,
 }
 
@@ -1252,6 +1265,8 @@ pub(crate) fn paint_terminal_grid(
         images,
         palette,
         cache,
+        ligatures,
+        hover_link,
         bounds,
     } = props;
     let cols = snap.cols.max(1) as usize;
@@ -1280,7 +1295,7 @@ pub(crate) fn paint_terminal_grid(
     let selection = selection.map(normalize_selection).filter(|(a, b)| a != b);
 
     let mut cache = cache.borrow_mut();
-    cache.sync(font_size, palette, reverse);
+    cache.sync(font_size, palette, reverse, ligatures);
 
     for (display_row, view_row) in view.iter().enumerate() {
         let y = PAD_Y + display_row as f32 * cell_h;
@@ -1320,6 +1335,7 @@ pub(crate) fn paint_terminal_grid(
                 font_size,
                 palette,
                 reverse,
+                ligatures,
             },
             window,
         );
@@ -1383,6 +1399,25 @@ pub(crate) fn paint_terminal_grid(
                             cell_h,
                         ),
                         selection_bg,
+                    ));
+                }
+            }
+        }
+
+        if let Some((hover_row, hover_start, hover_end)) = hover_link {
+            if hover_row == display_row && hover_end > hover_start {
+                let start_col = hover_start.min(cols);
+                let end_col = hover_end.min(cols);
+                if end_col > start_col {
+                    let x = PAD_X + start_col as f32 * cell_w;
+                    let w = (end_col - start_col) as f32 * cell_w;
+                    window.paint_quad(fill(
+                        cell_bounds(origin, x, y, w, cell_h),
+                        palette.signal().alpha(0.16),
+                    ));
+                    window.paint_quad(fill(
+                        cell_bounds(origin, x, y + cell_h - 1.0, w, 1.0),
+                        palette.signal().alpha(0.85),
                     ));
                 }
             }

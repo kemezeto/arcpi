@@ -44,6 +44,7 @@ pub struct PersistedSettings {
     pub reduce_motion: bool,
     pub terminal_shell: String,
     pub terminal_font_size: f32,
+    pub terminal_ligatures: bool,
     pub ext: crate::settings_extras::ExtendedSettings,
 }
 
@@ -111,6 +112,7 @@ pub fn snapshot_settings(settings: &SettingsState) -> PersistedSettings {
         reduce_motion: settings.reduce_motion,
         terminal_shell: settings.terminal_shell.clone(),
         terminal_font_size: settings.terminal_font_size,
+        terminal_ligatures: settings.terminal_ligatures,
         ext: settings.ext.clone(),
     }
 }
@@ -188,6 +190,7 @@ pub fn apply_settings(settings: &mut SettingsState, persisted: &PersistedSetting
     };
     settings.terminal_font_size =
         crate::right_panel::terminal_pty::clamp_terminal_font_size(persisted.terminal_font_size);
+    settings.terminal_ligatures = persisted.terminal_ligatures;
     settings.ext = persisted.ext.clone();
 }
 
@@ -1606,17 +1609,21 @@ mod tests {
         let persisted = PersistedSettings {
             terminal_shell: "powershell".to_owned(),
             terminal_font_size: 16.0,
+            terminal_ligatures: true,
             ..Default::default()
         };
         apply_settings(&mut settings, &persisted);
         assert_eq!(settings.terminal_shell, "powershell");
         assert_eq!(settings.terminal_font_size, 16.0);
+        assert!(settings.terminal_ligatures);
         assert_eq!(snapshot_settings(&settings).terminal_shell, "powershell");
         assert_eq!(snapshot_settings(&settings).terminal_font_size, 16.0);
+        assert!(snapshot_settings(&settings).terminal_ligatures);
 
         let bad = PersistedSettings {
             terminal_shell: "cmd.exe & calc".to_owned(),
             terminal_font_size: 99.0,
+            terminal_ligatures: false,
             ..Default::default()
         };
         apply_settings(&mut settings, &bad);
@@ -1626,11 +1633,13 @@ mod tests {
         let wsl = PersistedSettings {
             terminal_shell: "wsl:Ubuntu".to_owned(),
             terminal_font_size: 1.0,
+            terminal_ligatures: true,
             ..Default::default()
         };
         apply_settings(&mut settings, &wsl);
         assert_eq!(settings.terminal_shell, "wsl:Ubuntu");
         assert_eq!(settings.terminal_font_size, 10.0);
+        assert!(settings.terminal_ligatures);
     }
 
     #[test]
@@ -1646,6 +1655,7 @@ mod tests {
         let explicit = PersistedSettings {
             settings_version: Some(2),
             terminal_shell: "cmd".to_owned(),
+            terminal_ligatures: false,
             ..Default::default()
         };
         apply_settings(&mut settings, &explicit);

@@ -1618,6 +1618,12 @@ impl ArcPiShell {
                 .right_panel
                 .active_tab()
                 .is_some_and(|tab| tab.term_snapshot.is_some());
+            let alt_screen = self
+                .fm
+                .right_panel
+                .active_tab()
+                .and_then(|tab| tab.term_snapshot.as_ref())
+                .is_some_and(|snap| snap.alt_screen);
             if is_pty {
                 if ctrl && shift && !alt && key == "c" {
                     self.copy_active_right_terminal_output(cx);
@@ -1642,8 +1648,9 @@ impl ArcPiShell {
                     }
                 }
                 if ctrl && !alt && key == "v" {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        self.paste_into_right_terminal(&text, cx);
+                    let tab_id = self.fm.right_panel.active_tab().map(|tab| tab.id);
+                    if let Some(tab_id) = tab_id {
+                        self.paste_right_terminal_clipboard(tab_id, cx);
                     }
                     return;
                 }
@@ -1657,12 +1664,21 @@ impl ArcPiShell {
                     cx.notify();
                     return;
                 }
-                if ctrl && shift && !alt && matches!(key, "up" | "down") {
+                if ctrl && shift && !alt && !alt_screen && matches!(key, "up" | "down") {
                     self.jump_right_terminal_block(if key == "down" { 1 } else { -1 }, cx);
                     return;
                 }
                 if key == "f8" && !ctrl && !alt {
                     self.jump_right_terminal_failed_block(if shift { -1 } else { 1 }, cx);
+                    return;
+                }
+                if !alt_screen
+                    && ctrl
+                    && (alt || shift)
+                    && matches!(key, "[" | "bracketleft" | "]" | "bracketright")
+                {
+                    let fold = matches!(key, "[" | "bracketleft");
+                    self.fold_right_terminal_output(fold, cx);
                     return;
                 }
                 if ctrl && !alt && matches!(key, "=" | "+" | "plus") {

@@ -6,7 +6,8 @@ use crate::wsl::is_safe_wsl_distro_name;
 
 /// 右侧内置终端可启动的 Shell。
 ///
-/// 存储值由 [`TerminalShell::as_setting`] 生成：`cmd` / `powershell` / `pwsh` / `wsl:<distro>`。
+/// 存储值由 [`TerminalShell::as_setting`] 生成：`cmd` / `powershell` / `pwsh` / `wsl:<distro>` /
+/// `git-bash` / `msys2-bash` / `nu` / `unix:<shell>`。
 /// 未知值统一回退到 [`TerminalShell::PowerShell`]，避免把任意可执行文件名注入子进程。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum TerminalShell {
@@ -17,6 +18,14 @@ pub enum TerminalShell {
     Pwsh,
     /// 指定 WSL 发行版的默认登录 Shell。
     Wsl(String),
+    /// Git Bash（`bash.exe --login -i`）。
+    GitBash,
+    /// MSYS2 自带 bash（`msys64\usr\bin\bash.exe --login -i`）。
+    Msys2Bash,
+    /// Nushell（`nu`）。
+    Nu,
+    /// Unix 常见交互 Shell（`sh / bash / zsh / fish / nu / pwsh`）。
+    Unix(String),
 }
 
 impl TerminalShell {
@@ -31,10 +40,23 @@ impl TerminalShell {
             }
             return Self::PowerShell;
         }
+        if lower.starts_with("unix:") {
+            let name = raw[5..].trim().to_ascii_lowercase();
+            if matches!(
+                name.as_str(),
+                "sh" | "bash" | "zsh" | "fish" | "nu" | "pwsh"
+            ) {
+                return Self::Unix(name);
+            }
+            return Self::PowerShell;
+        }
         match lower.as_str() {
             "cmd" | "cmd.exe" => Self::Cmd,
             "pwsh" | "pwsh.exe" => Self::Pwsh,
             "powershell" | "powershell.exe" => Self::PowerShell,
+            "git-bash" | "gitbash" | "git_bash" => Self::GitBash,
+            "msys2-bash" | "msys2" | "msys2_bash" => Self::Msys2Bash,
+            "nu" | "nushell" | "nu.exe" => Self::Nu,
             _ => Self::PowerShell,
         }
     }
@@ -46,6 +68,10 @@ impl TerminalShell {
             Self::PowerShell => "powershell".to_owned(),
             Self::Pwsh => "pwsh".to_owned(),
             Self::Wsl(distro) => format!("wsl:{distro}"),
+            Self::GitBash => "git-bash".to_owned(),
+            Self::Msys2Bash => "msys2-bash".to_owned(),
+            Self::Nu => "nu".to_owned(),
+            Self::Unix(name) => format!("unix:{name}"),
         }
     }
 
@@ -390,6 +416,12 @@ mod tests {
             TerminalShell::PowerShell
         );
         assert_eq!(TerminalShell::parse(""), TerminalShell::PowerShell);
+        assert_eq!(TerminalShell::parse("unix:evil"), TerminalShell::PowerShell);
+        assert_eq!(
+            TerminalShell::parse("unix:zsh"),
+            TerminalShell::Unix("zsh".to_owned())
+        );
+        assert_eq!(TerminalShell::parse("git-bash"), TerminalShell::GitBash);
     }
 
     #[test]
@@ -399,6 +431,10 @@ mod tests {
             TerminalShell::PowerShell,
             TerminalShell::Pwsh,
             TerminalShell::Wsl("Ubuntu".to_owned()),
+            TerminalShell::GitBash,
+            TerminalShell::Msys2Bash,
+            TerminalShell::Nu,
+            TerminalShell::Unix("zsh".to_owned()),
         ] {
             assert_eq!(TerminalShell::parse(&shell.as_setting()), shell);
         }

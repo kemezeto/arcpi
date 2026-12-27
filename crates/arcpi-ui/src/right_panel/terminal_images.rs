@@ -62,6 +62,19 @@ impl TerminalImages {
         self.placements.is_empty()
     }
 
+    /// 回滚缓冲推进时淘汰已完全滚出历史顶部的图片放置（对齐 Winc `prune_history`）。
+    pub(crate) fn prune_history(&mut self, oldest_line: u64) {
+        if self.placements.is_empty() {
+            return;
+        }
+        let before = self.placements.len();
+        self.placements
+            .retain(|p| p.alt || p.line.saturating_add(u64::from(p.rows)) > oldest_line);
+        if self.placements.len() != before {
+            self.prune_unreferenced();
+        }
+    }
+
     /// 处理一条 Kitty 图形协议事件。
     pub(crate) fn apply(&mut self, event: TerminalGraphicsEvent) {
         match event {
@@ -415,5 +428,25 @@ mod tests {
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].0.image_id, 7);
         assert_eq!(visible[0].1.original, (1, 1));
+    }
+
+    #[test]
+    fn prune_history_drops_placements_scrolled_above_oldest_line() {
+        let mut images = TerminalImages::default();
+        images.placements.push(TerminalImagePlacement {
+            image_id: 1,
+            line: 2,
+            rows: 2,
+            ..Default::default()
+        });
+        images.placements.push(TerminalImagePlacement {
+            image_id: 2,
+            line: 10,
+            rows: 2,
+            ..Default::default()
+        });
+        images.prune_history(5);
+        assert_eq!(images.placements.len(), 1);
+        assert_eq!(images.placements[0].image_id, 2);
     }
 }

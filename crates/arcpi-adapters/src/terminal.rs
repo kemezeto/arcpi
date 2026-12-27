@@ -38,8 +38,88 @@ pub fn resolve_pwsh_program() -> Option<String> {
 pub fn normalize_shell_name(raw: &str) -> &'static str {
     match TerminalShell::parse(raw) {
         TerminalShell::Cmd => "cmd",
-        TerminalShell::PowerShell | TerminalShell::Pwsh | TerminalShell::Wsl(_) => "powershell",
+        TerminalShell::GitBash | TerminalShell::Msys2Bash => "bash",
+        TerminalShell::Nu => "nu",
+        TerminalShell::PowerShell
+        | TerminalShell::Pwsh
+        | TerminalShell::Wsl(_)
+        | TerminalShell::Unix(_) => "powershell",
     }
+}
+
+fn find_in_path(program: &str) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(program);
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+/// 探测本机 Git Bash 的 `bash.exe`（常见安装路径优先，其次 PATH）。
+pub fn resolve_git_bash_program() -> Option<String> {
+    let mut candidates = Vec::new();
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        candidates.push(Path::new(&pf).join("Git").join("bin").join("bash.exe"));
+        candidates.push(
+            Path::new(&pf)
+                .join("Git")
+                .join("usr")
+                .join("bin")
+                .join("bash.exe"),
+        );
+    }
+    if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
+        candidates.push(Path::new(&pf86).join("Git").join("bin").join("bash.exe"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(
+            Path::new(&local)
+                .join("Programs")
+                .join("Git")
+                .join("bin")
+                .join("bash.exe"),
+        );
+    }
+    candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .map(|path| path.to_string_lossy().into_owned())
+        .or_else(|| find_in_path("bash.exe"))
+        .or_else(|| find_in_path("bash"))
+}
+
+/// 探测本机 MSYS2 的 `usr/bin/bash.exe`。
+pub fn resolve_msys2_bash_program() -> Option<String> {
+    let mut roots = Vec::new();
+    if let Some(system_drive) = std::env::var_os("SystemDrive") {
+        roots.push(Path::new(&system_drive).join("msys64"));
+        roots.push(Path::new(&system_drive).join("tools").join("msys64"));
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        roots.push(
+            Path::new(&profile)
+                .join("scoop")
+                .join("apps")
+                .join("msys2")
+                .join("current"),
+        );
+    }
+    for root in ["C:\\msys64", "C:\\tools\\msys64"] {
+        roots.push(Path::new(root).to_path_buf());
+    }
+    roots
+        .into_iter()
+        .map(|root| root.join("usr").join("bin").join("bash.exe"))
+        .find(|path| path.is_file())
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// 探测本机 Nushell 可执行文件。
+pub fn resolve_nu_program() -> Option<String> {
+    find_in_path("nu.exe").or_else(|| find_in_path("nu"))
 }
 
 impl TerminalSession {
@@ -79,6 +159,34 @@ impl TerminalSession {
             cmd.args(wsl_args).env("WSL_UTF8", "1");
             cmd.creation_flags(0x0800_0000);
             cmd
+        } else if matches!(
+            &shell_spec,
+            TerminalShell::GitBash | TerminalShell::Msys2Bash
+        ) {
+            use std::os::windows::process::CommandExt as _;
+            let program = if shell_spec == TerminalShell::GitBash {
+                resolve_git_bash_program().unwrap_or_else(|| "bash.exe".to_owned())
+            } else {
+                resolve_msys2_bash_program().unwrap_or_else(|| "bash.exe".to_owned())
+            };
+            let mut cmd = Command::new(program);
+            cmd.args(["--login", "-i"]);
+            cmd.creation_flags(0x0800_0000);
+            cmd
+        } else if shell_spec == TerminalShell::Nu {
+            use std::os::windows::process::CommandExt as _;
+            let program = resolve_nu_program().unwrap_or_else(|| "nu.exe".to_owned());
+            let mut cmd = Command::new(program);
+            cmd.creation_flags(0x0800_0000);
+            cmd
+        } else if let TerminalShell::Unix(name) = &shell_spec {
+            use std::os::windows::process::CommandExt as _;
+            let wsl_exe = crate::wsl::resolve_wsl_executable();
+            let mut cmd = Command::new(wsl_exe);
+            cmd.args(["-e", name]);
+            cmd.env("WSL_UTF8", "1");
+            cmd.creation_flags(0x0800_0000);
+            cmd
         } else if matches!(&shell_spec, TerminalShell::PowerShell | TerminalShell::Pwsh) {
             use std::os::windows::process::CommandExt as _;
             let program = match &shell_spec {
@@ -106,9 +214,22 @@ impl TerminalSession {
         };
         #[cfg(not(windows))]
         let mut command = {
-            let _ = (shell_spec, is_wsl);
-            let mut cmd = Command::new("sh");
-            cmd.arg("-i");
+            let (program, args): (String, Vec<&str>) = match &shell_spec {
+                TerminalShell::GitBash | TerminalShell::Msys2Bash | TerminalShell::Unix(_) => {
+                    let name = match &shell_spec {
+                        TerminalShell::Unix(name) => name.clone(),
+                        _ => "bash".to_owned(),
+                    };
+                    (name, vec!["--login", "-i"])
+                }
+                TerminalShell::Nu => ("nu".to_owned(), Vec::new()),
+                TerminalShell::PowerShell | TerminalShell::Pwsh => ("pwsh".to_owned(), Vec::new()),
+                TerminalShell::Wsl(_) => ("wsl".to_owned(), Vec::new()),
+                TerminalShell::Cmd => ("sh".to_owned(), vec!["-i"]),
+            };
+            let _ = is_wsl;
+            let mut cmd = Command::new(program);
+            cmd.args(args);
             cmd
         };
         if !is_wsl {
@@ -294,6 +415,8 @@ mod tests {
         assert_eq!(normalize_shell_name("PowerShell"), "powershell");
         assert_eq!(normalize_shell_name("pwsh"), "powershell");
         assert_eq!(normalize_shell_name("cmd"), "cmd");
+        assert_eq!(normalize_shell_name("git-bash"), "bash");
+        assert_eq!(normalize_shell_name("nu"), "nu");
         assert_eq!(normalize_shell_name("evil.exe"), "powershell");
         assert_eq!(normalize_shell_name(""), "powershell");
     }

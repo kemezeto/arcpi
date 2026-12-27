@@ -13,6 +13,15 @@ use gpui::{ClipboardItem, Context};
 /// 失败命令输出里最多检查的行数（与 Winc `ERROR_LINES` 一致）。
 const ERROR_LINES: u64 = 20_000;
 
+/// 右侧终端窗格的运行时 ID：首个窗格沿用 `right-term-{tab_id}`，拆分窗格追加 `-p{pane_id}`。
+pub(crate) fn terminal_runtime_id(tab_id: u64, pane_id: u64) -> String {
+    if pane_id == 0 {
+        format!("right-term-{tab_id}")
+    } else {
+        format!("right-term-{tab_id}-p{pane_id}")
+    }
+}
+
 fn resolve_error_path(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     let path = Path::new(raw);
     let resolved = if path.is_absolute() {
@@ -50,7 +59,14 @@ impl ArcPiShell {
             return;
         }
         self.clear_right_terminal_text_selection(tab_id);
-        let term_id = format!("right-term-{tab_id}");
+        let term_id = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| terminal_runtime_id(tab.id, tab.term_pane_id))
+            .unwrap_or_else(|| format!("right-term-{tab_id}"));
         let shell_name = self
             .fm
             .right_panel
@@ -196,7 +212,14 @@ impl ArcPiShell {
         else {
             return;
         };
-        let term_id = format!("right-term-{tab_id}");
+        let term_id = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| terminal_runtime_id(tab.id, tab.term_pane_id))
+            .unwrap_or_else(|| format!("right-term-{tab_id}"));
         self.reset_terminal_blink();
         if !started {
             match self
@@ -207,14 +230,14 @@ impl ArcPiShell {
                     let vp = self
                         .right_terminal_viewports
                         .borrow()
-                        .get(&tab_id)
+                        .get(&term_id)
                         .map(|c| c.get())
                         .unwrap_or((0.0, 0.0));
                     let initial_cells = if vp.0 > 32.0 && vp.1 > 32.0 {
                         let measured_cell = self
                             .right_terminal_cells
                             .borrow()
-                            .get(&tab_id)
+                            .get(&term_id)
                             .map(|c| c.get());
                         let (cols, rows) = match measured_cell {
                             Some((cell_w, cell_h)) => {
@@ -260,6 +283,13 @@ impl ArcPiShell {
                         tab.term_exit_code = None;
                         tab.term_cwd = cwd;
                         tab.term_restore_output = None;
+                        if let Some(snapshot) = &snap {
+                            tab.term_finished_blocks
+                                .extend(snapshot.blocks.iter().filter_map(|block| {
+                                    (block.end.is_some() && block.exit.is_some())
+                                        .then_some(block.id)
+                                }));
+                        }
                         tab.term_snapshot = snap;
                         tab.term_viewport_cells = initial_cells;
                     }
@@ -311,7 +341,14 @@ impl ArcPiShell {
             return;
         };
         self.ensure_right_terminal_started(tab_id, cx);
-        let term_id = format!("right-term-{tab_id}");
+        let term_id = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| terminal_runtime_id(tab.id, tab.term_pane_id))
+            .unwrap_or_else(|| format!("right-term-{tab_id}"));
         if let Err(err) = self.runtime.terminal_write_bytes(&term_id, bytes) {
             if let Some(tab) = self
                 .fm
@@ -336,6 +373,114 @@ impl ArcPiShell {
             }
         }
         self.ensure_runtime_poller(cx);
+        cx.notify();
+    }
+
+    /// 请求粘贴文本：非括号粘贴模式下的多行文本先展示确认条，避免一次执行多行命令。
+    pub(crate) fn request_terminal_paste(&mut self, text: String, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        let bracketed = self
+            .fm
+            .right_panel
+            .active_tab()
+            .and_then(|tab| tab.term_snapshot.as_ref())
+            .is_some_and(|snap| snap.bracketed_paste);
+        if !bracketed && text.contains('\n') {
+            if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                tab.term_paste_confirm = Some(text);
+            }
+            cx.notify();
+            return;
+        }
+        self.paste_into_right_terminal(&text, cx);
+    }
+
+    /// 终端右键 / Ctrl+V：按 Winc 优先级处理剪贴板文件、图片与文本。
+    pub(crate) fn paste_right_terminal_clipboard(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let mut paths: Vec<String> = Vec::new();
+        let mut image: Option<(Vec<u8>, &'static str)> = None;
+        let mut text = String::new();
+        if let Some(item) = cx.read_from_clipboard() {
+            for entry in item.entries() {
+                match entry {
+                    gpui::ClipboardEntry::ExternalPaths(p) => {
+                        for path in p.paths() {
+                            paths.push(path.to_string_lossy().into_owned());
+                        }
+                    }
+                    gpui::ClipboardEntry::Image(img) => {
+                        if image.is_none() {
+                            let ext = match img.format {
+                                gpui::ImageFormat::Jpeg => "jpg",
+                                gpui::ImageFormat::Webp => "webp",
+                                gpui::ImageFormat::Gif => "gif",
+                                gpui::ImageFormat::Bmp => "bmp",
+                                _ => "png",
+                            };
+                            image = Some((img.bytes.clone(), ext));
+                        }
+                    }
+                    gpui::ClipboardEntry::String(_) => {}
+                }
+            }
+            if let Some(t) = item.text() {
+                text = t;
+            }
+        }
+        if !paths.is_empty() {
+            let joined = paths
+                .iter()
+                .map(|path| {
+                    if path.contains(char::is_whitespace) {
+                        format!("\"{path}\"")
+                    } else {
+                        path.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            self.request_terminal_paste(joined, cx);
+            return;
+        }
+        if let Some((bytes, ext)) = image {
+            match crate::composer_extras::save_pasted_image_bytes(&bytes, ext) {
+                Ok(path) => {
+                    self.request_terminal_paste(path.to_string_lossy().into_owned(), cx);
+                }
+                Err(err) => {
+                    self.fm.toast = Some(ToastNotice {
+                        message: format!("保存剪贴板图片失败：{err}"),
+                        can_undo: false,
+                    });
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        let _ = tab_id;
+        if !text.is_empty() {
+            self.request_terminal_paste(text, cx);
+        }
+    }
+
+    pub(crate) fn confirm_terminal_paste(&mut self, cx: &mut Context<Self>) {
+        let text = self
+            .fm
+            .right_panel
+            .active_tab_mut()
+            .and_then(|tab| tab.term_paste_confirm.take());
+        if let Some(text) = text {
+            self.paste_into_right_terminal(&text, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_terminal_paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+            tab.term_paste_confirm = None;
+        }
         cx.notify();
     }
 
@@ -368,7 +513,14 @@ impl ArcPiShell {
         delta: isize,
         cx: &mut Context<Self>,
     ) {
-        let term_id = format!("right-term-{tab_id}");
+        let term_id = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| terminal_runtime_id(tab.id, tab.term_pane_id))
+            .unwrap_or_else(|| format!("right-term-{tab_id}"));
         self.runtime.terminal_scroll(&term_id, delta);
         if let Some(snap) = self.runtime.terminal_snapshot(&term_id) {
             if let Some(tab) = self
@@ -493,6 +645,98 @@ impl ArcPiShell {
         if let Some(delta) = scroll_delta {
             self.scroll_right_terminal(tab_id, delta, cx);
         }
+    }
+
+    /// Winc `FoldOutput` / `UnfoldOutput`：折叠或展开一条命令块输出。
+    pub(crate) fn fold_right_terminal_output(&mut self, fold: bool, cx: &mut Context<Self>) {
+        let Some(tab) = self
+            .fm
+            .right_panel
+            .active_tab_mut()
+            .filter(|tab| tab.mode == RightPanelMode::Terminal)
+        else {
+            return;
+        };
+        let Some(snap) = tab.term_snapshot.as_ref() else {
+            return;
+        };
+        if snap.alt_screen || snap.blocks.is_empty() {
+            return;
+        }
+        let target = if fold {
+            snap.blocks
+                .iter()
+                .find(|block| {
+                    crate::right_panel::terminal_canvas::block_fold_range(block).is_some()
+                        && !tab.term_folded_blocks.contains(&block.id)
+                })
+                .map(|block| block.id)
+        } else {
+            snap.blocks
+                .iter()
+                .find(|block| {
+                    tab.term_folded_blocks.contains(&block.id)
+                        && crate::right_panel::terminal_canvas::block_fold_range(block).is_some()
+                })
+                .map(|block| block.id)
+        };
+        let Some(block_id) = target else {
+            self.fm.toast = Some(ToastNotice {
+                message: if fold {
+                    "没有可折叠的命令输出"
+                } else {
+                    "没有已折叠的命令输出"
+                }
+                .to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        };
+        if fold {
+            tab.term_folded_blocks.insert(block_id);
+        } else {
+            tab.term_folded_blocks.remove(&block_id);
+        }
+        cx.notify();
+    }
+
+    /// Winc 右键「重新运行」：Ctrl+U 清空当前输入行，再以粘贴方式发送上一条命令并回车。
+    pub(crate) fn rerun_last_right_terminal_block(&mut self, cx: &mut Context<Self>) {
+        let Some((tab_id, text, bracketed)) = self
+            .fm
+            .right_panel
+            .active_tab()
+            .filter(|tab| tab.mode == RightPanelMode::Terminal)
+            .and_then(|tab| {
+                let snap = tab.term_snapshot.as_ref()?;
+                let block = snap
+                    .blocks
+                    .iter()
+                    .rev()
+                    .find(|block| !block.text.trim().is_empty())?;
+                Some((tab.id, block.text.clone(), snap.bracketed_paste))
+            })
+        else {
+            self.fm.toast = Some(ToastNotice {
+                message: "没有可重新运行的命令".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        };
+        self.ensure_right_terminal_started(tab_id, cx);
+        let mut bytes = Vec::with_capacity(text.len() + 16);
+        bytes.push(0x15);
+        if bracketed {
+            bytes.extend_from_slice(b"\x1b[200~");
+            bytes.extend_from_slice(text.as_bytes());
+            bytes.extend_from_slice(b"\x1b[201~");
+        } else {
+            bytes.extend_from_slice(text.as_bytes());
+        }
+        bytes.push(b'\r');
+        self.send_right_terminal_bytes(&bytes, cx);
     }
 
     /// 在命令块之间跳转（Ctrl+Shift+↑/↓）：滚到上一个/下一个提示符。
@@ -646,7 +890,14 @@ impl ArcPiShell {
         let hist_end = snap.first_line.saturating_add(snap.scroll_offset as u64);
         let needed = hist_end.saturating_sub(output).saturating_add(1);
         let max_lines = needed.min(100_000) as usize;
-        let term_id = format!("right-term-{tab_id}");
+        let term_id = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| terminal_runtime_id(tab.id, tab.term_pane_id))
+            .unwrap_or_else(|| format!("right-term-{tab_id}"));
         let Some(history) = self.runtime.terminal_history_text(&term_id, max_lines) else {
             return;
         };
@@ -828,12 +1079,13 @@ impl ArcPiShell {
                     .max(start_col.saturating_add(1))
                     .min(cols);
                 let matches = tab.term_selection == Some(((row, start_col), (row, end_col)));
-                matches.then(|| spot.path.clone())
+                matches.then(|| (spot.path.clone(), spot.file_line, spot.file_col))
             });
-        let Some(path) = selected else {
+        let Some((path, file_line, file_col)) = selected else {
             self.clear_right_terminal_error_nav();
             return false;
         };
+        self.preview_target_line = Some((path.clone(), file_line.max(1), file_col.max(1)));
         self.clear_right_terminal_error_nav();
         self.open_right_panel_file_preview(path, cx);
         true
@@ -949,7 +1201,15 @@ impl ArcPiShell {
         if started {
             self.stop_right_terminal_tab(tab_id);
         }
-        self.right_terminal_scrolls.borrow_mut().remove(&tab_id);
+        let term_id = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| terminal_runtime_id(tab.id, tab.term_pane_id))
+            .unwrap_or_else(|| format!("right-term-{tab_id}"));
+        self.right_terminal_scrolls.borrow_mut().remove(&term_id);
         if let Some(tab) = self
             .fm
             .right_panel
@@ -1058,7 +1318,15 @@ impl ArcPiShell {
             }
         }
         if let Some(id) = tab_id {
-            if let Some(st) = self.right_terminal_scrolls.borrow_mut().get_mut(&id) {
+            let term_id = self
+                .fm
+                .right_panel
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .map(|tab| terminal_runtime_id(tab.id, tab.term_pane_id))
+                .unwrap_or_else(|| format!("right-term-{id}"));
+            if let Some(st) = self.right_terminal_scrolls.borrow_mut().get_mut(&term_id) {
                 st.last_len = 0;
                 st.was_bottom = true;
                 st.handle.scroll_to_bottom();
@@ -1072,7 +1340,14 @@ impl ArcPiShell {
     }
 
     fn capture_right_terminal_recent_output(&mut self, tab_id: u64) {
-        let term_id = format!("right-term-{tab_id}");
+        let term_id = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| terminal_runtime_id(tab.id, tab.term_pane_id))
+            .unwrap_or_else(|| format!("right-term-{tab_id}"));
         if let Some(bytes) = self.runtime.terminal_recent_output(&term_id) {
             if !bytes.is_empty() {
                 if let Some(tab) = self
@@ -1104,9 +1379,16 @@ impl ArcPiShell {
             return;
         }
         self.capture_right_terminal_recent_output(tab_id);
-        let term_id = format!("right-term-{tab_id}");
+        let term_id = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| terminal_runtime_id(tab.id, tab.term_pane_id))
+            .unwrap_or_else(|| format!("right-term-{tab_id}"));
         self.runtime.terminal_stop(&term_id);
-        self.right_terminal_scrolls.borrow_mut().remove(&tab_id);
+        self.right_terminal_scrolls.borrow_mut().remove(&term_id);
         if let Some(tab) = self.fm.right_panel.active_tab_mut() {
             tab.term_running = false;
             tab.term_started = false;
@@ -1144,7 +1426,14 @@ impl ArcPiShell {
             return;
         }
         self.capture_right_terminal_recent_output(tab_id);
-        let term_id = format!("right-term-{tab_id}");
+        let term_id = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| terminal_runtime_id(tab.id, tab.term_pane_id))
+            .unwrap_or_else(|| format!("right-term-{tab_id}"));
         self.runtime.terminal_stop(&term_id);
         if let Some(tab) = self.fm.right_panel.active_tab_mut() {
             tab.term_running = false;
@@ -1176,11 +1465,23 @@ impl ArcPiShell {
 
     pub(crate) fn stop_right_terminal_tab(&mut self, tab_id: u64) {
         self.capture_right_terminal_recent_output(tab_id);
-        let term_id = format!("right-term-{tab_id}");
-        self.runtime.terminal_stop(&term_id);
-        self.right_terminal_viewports.borrow_mut().remove(&tab_id);
-        self.right_terminal_origins.borrow_mut().remove(&tab_id);
-        self.right_terminal_cells.borrow_mut().remove(&tab_id);
+        let pane_ids = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| tab.terminal_pane_ids())
+            .unwrap_or_default();
+        for pane_id in &pane_ids {
+            let term_id = terminal_runtime_id(tab_id, *pane_id);
+            self.runtime.terminal_stop(&term_id);
+            self.right_terminal_scrolls.borrow_mut().remove(&term_id);
+            self.right_terminal_viewports.borrow_mut().remove(&term_id);
+            self.right_terminal_origins.borrow_mut().remove(&term_id);
+            self.right_terminal_cells.borrow_mut().remove(&term_id);
+            self.right_terminal_row_caches.borrow_mut().remove(&term_id);
+        }
         if let Some(tab) = self.fm.right_panel.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.term_running = false;
             tab.term_started = false;
@@ -1195,8 +1496,274 @@ impl ArcPiShell {
             tab.term_error_spots.clear();
             tab.term_error_block = None;
             tab.term_error_idx = None;
+            tab.term_hover_link = None;
+            tab.term_paste_confirm = None;
+            for extra in &mut tab.term_extra_panes {
+                extra.term_running = false;
+                extra.term_started = false;
+                extra.term_snapshot = None;
+                extra.term_selection = None;
+                extra.term_selecting = false;
+                extra.term_images = Default::default();
+                extra.term_error_spots.clear();
+                extra.term_error_block = None;
+                extra.term_error_idx = None;
+            }
         }
-        self.right_terminal_row_caches.borrow_mut().remove(&tab_id);
+    }
+
+    /// 拆分当前右侧终端标签（`row = true` 左右，`false` 上下），新窗格继承当前 Shell 与工作目录并立即启动。
+    pub(crate) fn split_active_right_terminal(&mut self, row: bool, cx: &mut Context<Self>) {
+        let Some(active_id) = self
+            .fm
+            .right_panel
+            .active_tab()
+            .filter(|tab| tab.mode == RightPanelMode::Terminal)
+            .map(|tab| tab.id)
+        else {
+            return;
+        };
+        let Some(tab_idx) = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .position(|tab| tab.id == active_id)
+        else {
+            return;
+        };
+        if self.fm.right_panel.tabs[tab_idx].term_pane_order.len() >= 4 {
+            self.fm.toast = Some(ToastNotice {
+                message: "当前终端最多拆分为 4 个窗格".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        }
+        let global_shell = self.fm.settings.terminal_shell.clone();
+        let project_path = self.fm.active_project_path();
+        let (new_pane_id, shell, cwd, new_term_id) = {
+            let tab = &mut self.fm.right_panel.tabs[tab_idx];
+            let new_pane_id = tab.term_next_pane_id;
+            tab.term_next_pane_id += 1;
+            let shell = tab
+                .term_shell
+                .clone()
+                .unwrap_or_else(|| global_shell.clone());
+            let cwd = tab.term_cwd.clone().or_else(|| project_path.clone());
+            let new_term_id = terminal_runtime_id(tab.id, new_pane_id);
+            (new_pane_id, shell, cwd, new_term_id)
+        };
+        let mut saved = crate::fm_files::TerminalSavedPane::new_empty(new_pane_id);
+        saved.term_shell = self.fm.right_panel.tabs[tab_idx].term_shell.clone();
+        saved.term_cwd = cwd.clone();
+        saved.term_auto_started = true;
+        match self
+            .runtime
+            .terminal_start_with_shell(&new_term_id, cwd.as_deref(), &shell)
+        {
+            Ok(()) => {
+                saved.term_started = true;
+                saved.term_running = true;
+                saved.term_snapshot = self.runtime.terminal_snapshot(&new_term_id);
+                if let Some(snapshot) = &saved.term_snapshot {
+                    saved
+                        .term_finished_blocks
+                        .extend(snapshot.blocks.iter().filter_map(|block| {
+                            (block.end.is_some() && block.exit.is_some()).then_some(block.id)
+                        }));
+                }
+            }
+            Err(err) => {
+                saved.term_start_error = Some(err.message);
+            }
+        }
+        {
+            let tab = &mut self.fm.right_panel.tabs[tab_idx];
+            tab.term_extra_panes.push(saved);
+            if tab.term_pane_order.is_empty() {
+                tab.term_pane_order = vec![tab.term_pane_id];
+                tab.term_split_ratios = vec![1.0];
+            }
+            let insert_at = tab
+                .term_pane_order
+                .iter()
+                .position(|id| *id == tab.term_pane_id)
+                .map(|pos| pos + 1)
+                .unwrap_or(tab.term_pane_order.len());
+            tab.term_pane_order.insert(insert_at, new_pane_id);
+            tab.term_split_ratios.insert(insert_at, 1.0);
+            tab.term_split_axis = Some(row);
+            tab.term_unseen = false;
+        }
+        self.fm.right_terminal_focused = true;
+        self.fm.toast = Some(ToastNotice {
+            message: if row {
+                "已向右拆分终端窗格".to_owned()
+            } else {
+                "已向下拆分终端窗格".to_owned()
+            },
+            can_undo: false,
+        });
+        self.ensure_runtime_poller(cx);
+        cx.notify();
+    }
+
+    /// 切换当前终端标签内获得焦点的拆分窗格（与后台保存状态互换）。
+    pub(crate) fn focus_right_terminal_pane(
+        &mut self,
+        tab_id: u64,
+        pane_id: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_idx) = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .position(|tab| tab.id == tab_id && tab.mode == RightPanelMode::Terminal)
+        else {
+            return;
+        };
+        if self.fm.right_panel.tabs[tab_idx].term_pane_id == pane_id {
+            self.fm.right_terminal_focused = true;
+            self.ensure_right_terminal_started(tab_id, cx);
+            return;
+        }
+        let loaded = {
+            let tab = &mut self.fm.right_panel.tabs[tab_idx];
+            let Some(pos) = tab
+                .term_extra_panes
+                .iter()
+                .position(|pane| pane.pane_id == pane_id)
+            else {
+                return;
+            };
+            let target = tab.term_extra_panes.remove(pos);
+            let current = tab.save_active_terminal_pane();
+            tab.load_terminal_pane(target);
+            tab.term_extra_panes.push(current);
+            tab.term_hover_link = None;
+            tab.term_paste_confirm = None;
+            tab.term_unseen = false;
+            tab.term_started
+        };
+        self.fm.right_terminal_focused = true;
+        if !loaded {
+            self.ensure_right_terminal_started(tab_id, cx);
+        }
+        self.ensure_runtime_poller(cx);
+        cx.notify();
+    }
+
+    /// 切换到当前终端标签的下一个窗格。
+    pub(crate) fn focus_next_right_terminal_pane(&mut self, cx: &mut Context<Self>) {
+        let Some((tab_id, next)) = self
+            .fm
+            .right_panel
+            .active_tab()
+            .filter(|tab| tab.mode == RightPanelMode::Terminal && tab.is_terminal_split())
+            .and_then(|tab| {
+                let order = tab.terminal_pane_ids();
+                let cur = order.iter().position(|id| *id == tab.term_pane_id)?;
+                Some((tab.id, order[(cur + 1) % order.len()]))
+            })
+        else {
+            return;
+        };
+        self.focus_right_terminal_pane(tab_id, next, cx);
+    }
+
+    /// 关闭当前激活的终端窗格并合并布局；最后一个窗格不退化为空（至少保留一个）。
+    pub(crate) fn close_active_right_terminal_pane(&mut self, cx: &mut Context<Self>) {
+        let Some(tab_idx) = self
+            .fm
+            .right_panel
+            .active_tab()
+            .filter(|tab| tab.mode == RightPanelMode::Terminal && tab.is_terminal_split())
+            .and_then(|active| {
+                self.fm
+                    .right_panel
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.id == active.id)
+            })
+        else {
+            return;
+        };
+        let (tab_id, closing_pane_id, neighbor_id, closing_term_id) = {
+            let tab = &mut self.fm.right_panel.tabs[tab_idx];
+            let order = tab.terminal_pane_ids();
+            let Some(pos) = order.iter().position(|id| *id == tab.term_pane_id) else {
+                return;
+            };
+            let closing_pane_id = tab.term_pane_id;
+            let neighbor_id = if pos + 1 < order.len() {
+                order[pos + 1]
+            } else {
+                order[pos.saturating_sub(1)]
+            };
+            let closing_term_id = terminal_runtime_id(tab.id, closing_pane_id);
+            (tab.id, closing_pane_id, neighbor_id, closing_term_id)
+        };
+        self.runtime.terminal_stop(&closing_term_id);
+        self.right_terminal_scrolls
+            .borrow_mut()
+            .remove(&closing_term_id);
+        self.right_terminal_viewports
+            .borrow_mut()
+            .remove(&closing_term_id);
+        self.right_terminal_origins
+            .borrow_mut()
+            .remove(&closing_term_id);
+        self.right_terminal_cells
+            .borrow_mut()
+            .remove(&closing_term_id);
+        self.right_terminal_row_caches
+            .borrow_mut()
+            .remove(&closing_term_id);
+        self.clear_right_terminal_text_selection(tab_id);
+        let neighbor_term_id = terminal_runtime_id(tab_id, neighbor_id);
+        let (target_saved, target_started) = {
+            let tab = &mut self.fm.right_panel.tabs[tab_idx];
+            let Some(pos) = tab
+                .term_extra_panes
+                .iter()
+                .position(|pane| pane.pane_id == neighbor_id)
+            else {
+                return;
+            };
+            let saved = tab.term_extra_panes.remove(pos);
+            let started = saved.term_started;
+            tab.load_terminal_pane(saved);
+            if let Some(pos) = tab
+                .term_pane_order
+                .iter()
+                .position(|id| *id == closing_pane_id)
+            {
+                tab.term_pane_order.remove(pos);
+                if pos < tab.term_split_ratios.len() {
+                    tab.term_split_ratios.remove(pos);
+                }
+            }
+            if tab.term_pane_order.len() <= 1 {
+                tab.term_pane_order.clear();
+                tab.term_split_ratios.clear();
+                tab.term_split_axis = None;
+            }
+            tab.term_hover_link = None;
+            tab.term_paste_confirm = None;
+            tab.term_unseen = false;
+            (closing_pane_id, started)
+        };
+        let _ = target_saved;
+        let _ = neighbor_term_id;
+        self.fm.right_terminal_focused = true;
+        if !target_started {
+            self.ensure_right_terminal_started(tab_id, cx);
+        }
+        self.ensure_runtime_poller(cx);
+        cx.notify();
     }
 
     /// 打开独立的右侧内置终端标签并执行 `arcpi-contract` 中静态白名单安装命令。
@@ -1265,7 +1832,14 @@ impl ArcPiShell {
         self.fm.right_terminal_focused = true;
         self.ensure_right_terminal_started(tab_id, cx);
 
-        let term_id = format!("right-term-{tab_id}");
+        let term_id = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| terminal_runtime_id(tab.id, tab.term_pane_id))
+            .unwrap_or_else(|| format!("right-term-{tab_id}"));
         if let Err(err) = self.runtime.terminal_send_line(&term_id, route.command) {
             self.fm.toast = Some(ToastNotice {
                 message: format!("启动安装命令失败：{}", err.message),

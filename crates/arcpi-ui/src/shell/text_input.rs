@@ -149,13 +149,13 @@ impl EntityInputHandler for ArcPiShell {
                     let (ox, oy) = self
                         .right_terminal_origins
                         .borrow()
-                        .get(&tab.id)
+                        .get(&crate::shell::terminal_runtime_id(tab.id, tab.term_pane_id))
                         .map(|c| c.get())
                         .unwrap_or(tab.term_canvas_origin);
                     let (cw, ch) = self
                         .right_terminal_cells
                         .borrow()
-                        .get(&tab.id)
+                        .get(&crate::shell::terminal_runtime_id(tab.id, tab.term_pane_id))
                         .map(|c| c.get())
                         .unwrap_or(tab.term_cell_size);
                     let cx_px =

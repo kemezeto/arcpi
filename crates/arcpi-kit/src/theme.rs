@@ -78,6 +78,14 @@ pub fn ui_font_features() -> FontFeatures {
         .clone()
 }
 
+/// 等宽终端连字 OpenType 特性（`calt` / `liga`），按需启用。
+pub fn mono_ligature_features() -> FontFeatures {
+    FontFeatures(Arc::new(vec![
+        ("calt".to_owned(), 1),
+        ("liga".to_owned(), 1),
+    ]))
+}
+
 pub trait UiFont: Styled + Sized {
     #[must_use]
     fn ui_font(mut self) -> Self {

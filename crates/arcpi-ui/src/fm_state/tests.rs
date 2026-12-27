@@ -12,7 +12,6 @@ fn fm_state_remembers_view_and_sort_per_folder() {
     assert_eq!(state.prefs_for("项目1").view, ViewMode::Details);
     assert_eq!(state.prefs_for("项目1").sort_field, SortField::Name);
 }
-
 #[test]
 fn fm_state_real_directory_listing_hidden_filter_and_create_folder() {
     let tmp = std::env::temp_dir().join(format!("arcpi-fm-real-{}", std::process::id()));
@@ -49,7 +48,6 @@ fn fm_state_real_directory_listing_hidden_filter_and_create_folder() {
     assert!(tmp.join("visible.txt").exists());
     let _ = std::fs::remove_dir_all(&tmp);
 }
-
 #[test]
 fn fm_state_sidebar_sections_reorder_and_tabs_manage() {
     let mut state = FmState::new();
@@ -65,7 +63,6 @@ fn fm_state_sidebar_sections_reorder_and_tabs_manage() {
     state.close_tab(1);
     assert_eq!(state.tabs.len(), 1);
 }
-
 #[test]
 fn palette_candidates_include_real_projects_sessions_and_actions() {
     let state = FmState::new();
@@ -84,7 +81,6 @@ fn palette_candidates_include_real_projects_sessions_and_actions() {
     let waiting = state.palette_candidates("复刻");
     assert_eq!(waiting[0].hint, "会话");
 }
-
 #[test]
 fn pending_approval_details_toggle() {
     let mut state = FmState::new();
@@ -103,7 +99,6 @@ fn pending_approval_details_toggle() {
     state.toggle_pending_approval_details(&key, "req-toggle");
     assert!(state.ensure_chat_thread(&key).pending_approvals[0].expanded);
 }
-
 #[test]
 fn palette_candidates_switch_between_places_and_commands() {
     let state = FmState::new();
@@ -138,7 +133,6 @@ fn palette_candidates_switch_between_places_and_commands() {
         .iter()
         .any(|c| matches!(c.target, PaletteTarget::Command("show_shortcuts"))));
 }
-
 #[test]
 fn wsl_project_paths_canonicalize_host_and_duplicate_detection() {
     assert_eq!(
@@ -175,7 +169,6 @@ fn wsl_project_paths_canonicalize_host_and_duplicate_detection() {
         1
     );
 }
-
 #[test]
 fn host_project_expand_toggle_works() {
     let mut state = FmState::new();
@@ -188,7 +181,6 @@ fn host_project_expand_toggle_works() {
     state.toggle_host_project_expand(id);
     assert!(!state.host_project_by_id(id).unwrap().expanded);
 }
-
 #[test]
 fn host_project_sort_pin_add_rename_archive_delete_and_undo() {
     let mut state = FmState::new();
@@ -238,7 +230,6 @@ fn host_project_sort_pin_add_rename_archive_delete_and_undo() {
     assert!(state.undo_last().is_some());
     assert!(state.host_project_by_id(new_id).is_some());
 }
-
 #[test]
 fn clamp_menu_pos_keeps_popover_inside_viewport() {
     // 正常区域：就在按钮右下方弹出
@@ -252,7 +243,6 @@ fn clamp_menu_pos_keeps_popover_inside_viewport() {
     assert!(y + 190.0 <= 780.0 - 8.0);
     assert!(x >= 8.0 && y >= 8.0);
 }
-
 #[test]
 fn project_sessions_create_sort_pin_archive_delete_and_undo() {
     let mut state = FmState::new();
@@ -277,7 +267,6 @@ fn project_sessions_create_sort_pin_archive_delete_and_undo() {
         state.set_project_session_sort(pid, mode);
         assert_eq!(state.host_project_by_id(pid).unwrap().session_sort, mode);
     }
-
     // 重命名、归档 + 显示已归档、撤销归档
     assert!(state.rename_session(pid, sid, "重构会话菜单".to_owned()));
     state.toggle_session_archive(pid, sid);
@@ -309,7 +298,6 @@ fn project_sessions_create_sort_pin_archive_delete_and_undo() {
         3
     );
 }
-
 #[test]
 fn settings_categories_groups_search_and_reset_work() {
     assert_eq!(SettingsCategory::all().len(), 18);
@@ -333,7 +321,6 @@ fn settings_categories_groups_search_and_reset_work() {
     state.navigate_current("主页");
     assert!(!state.settings_open);
 }
-
 #[test]
 fn settings_placeholder_categories_are_marked() {
     assert!(SettingsCategory::Memory.is_placeholder());
@@ -342,7 +329,6 @@ fn settings_placeholder_categories_are_marked() {
     assert!(!SettingsCategory::General.is_placeholder());
     assert!(!SettingsCategory::Remote.is_placeholder());
 }
-
 #[test]
 fn tab_strip_place_and_unified_tabs_work() {
     let mut state = FmState::new();
@@ -397,7 +383,6 @@ fn tab_strip_place_and_unified_tabs_work() {
     state.close_tab(s_idx);
     assert!(!state.settings_open);
 }
-
 #[test]
 fn new_chat_draft_defaults_manual_and_submits_into_session_tab() {
     let mut state = FmState::new();
@@ -449,7 +434,6 @@ fn new_chat_draft_defaults_manual_and_submits_into_session_tab() {
     assert!(y < 500.0);
     assert!(x >= 8.0);
 }
-
 #[test]
 fn active_chat_trace_toggle_and_reply_append_work() {
     let mut state = FmState::new();

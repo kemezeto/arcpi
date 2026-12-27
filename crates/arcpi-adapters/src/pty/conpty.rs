@@ -29,6 +29,34 @@ pub(crate) fn build_pty_command(cwd: Option<&str>, shell: &str) -> (String, Opti
                 crate::terminal::resolve_pwsh_program().unwrap_or_else(|| "pwsh.exe".to_owned());
             (powershell_command(&program), workdir(cwd), false)
         }
+        TerminalShell::GitBash => {
+            let program = crate::terminal::resolve_git_bash_program()
+                .unwrap_or_else(|| "bash.exe".to_owned());
+            (
+                format!("{} --login -i", quote_win_arg(&program)),
+                workdir(cwd),
+                false,
+            )
+        }
+        TerminalShell::Msys2Bash => {
+            let program = crate::terminal::resolve_msys2_bash_program()
+                .unwrap_or_else(|| "bash.exe".to_owned());
+            (
+                format!("{} --login -i", quote_win_arg(&program)),
+                workdir(cwd),
+                false,
+            )
+        }
+        TerminalShell::Nu => {
+            let program =
+                crate::terminal::resolve_nu_program().unwrap_or_else(|| "nu.exe".to_owned());
+            (quote_win_arg(&program), workdir(cwd), false)
+        }
+        TerminalShell::Unix(name) => {
+            let wsl_exe = crate::wsl::resolve_wsl_executable();
+            let cmdline = format!("{} -e {}", quote_win_arg(&wsl_exe.to_string_lossy()), name);
+            (cmdline, None, true)
+        }
     }
 }
 

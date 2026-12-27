@@ -844,6 +844,13 @@ mod tests {
         assert!(pwsh.contains("pwsh.exe"));
         assert!(pwsh.contains("UTF8Encoding"));
 
+        let (git_bash, _, _) = build_pty_command(None, "git-bash");
+        assert!(git_bash.contains("bash") && git_bash.contains("--login -i"));
+        let (msys2, _, _) = build_pty_command(None, "msys2-bash");
+        assert!(msys2.contains("bash") && msys2.contains("--login -i"));
+        let (nu, _, _) = build_pty_command(None, "nu");
+        assert!(nu.contains("nu"));
+
         if cfg!(windows) {
             let (wsl, cwd, is_wsl) =
                 build_pty_command(Some(r"\\wsl.localhost\Ubuntu\home\dev"), "cmd");

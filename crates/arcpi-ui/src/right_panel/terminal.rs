@@ -12,6 +12,246 @@ impl ArcPiShell {
         palette: &FmPalette,
         cx: &mut Context<ArcPiShell>,
     ) -> AnyElement {
+        let Some(tab) = self.fm.right_panel.active_tab() else {
+            return div().into_any_element();
+        };
+        if !tab.is_terminal_split() {
+            return self.render_terminal_active_pane_content(window, palette, cx);
+        }
+        let tab_id = tab.id;
+        let axis_row = tab.term_split_axis.unwrap_or(true);
+        let active_id = tab.term_pane_id;
+        let order = tab.terminal_pane_ids();
+        let ratios = tab.term_split_ratios.clone();
+        let probe = self.term_split_probe.clone();
+        let mut container = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .when(axis_row, |el| el.flex_row())
+            .when(!axis_row, |el| el.flex_col())
+            .overflow_hidden()
+            .child(
+                canvas(
+                    move |bounds, _w, _cx| {
+                        probe.set(Some([
+                            f32::from(bounds.origin.x),
+                            f32::from(bounds.origin.y),
+                            f32::from(bounds.size.width),
+                            f32::from(bounds.size.height),
+                        ]));
+                    },
+                    |_bounds, (), _w, _cx| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+        for (idx, pane_id) in order.iter().enumerate() {
+            if idx > 0 {
+                let divider_idx = idx - 1;
+                container = container.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "rp-term-split-divider-{tab_id}-{divider_idx}"
+                        )))
+                        .flex_none()
+                        .when(axis_row, |el| el.w(px(4.0)).h_full())
+                        .when(!axis_row, |el| el.h(px(4.0)).w_full())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.term_split_drag = Some((tab_id, divider_idx));
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .when(axis_row, |el| el.w(px(2.0)).h(px(28.0)))
+                                .when(!axis_row, |el| el.h(px(2.0)).w(px(28.0)))
+                                .rounded_full()
+                                .bg(palette.line_strong()),
+                        ),
+                );
+            }
+            let is_active = *pane_id == active_id;
+            let ratio = ratios.get(idx).copied().unwrap_or(1.0).max(0.1);
+            let mut cell = div()
+                .flex_grow(ratio)
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .when(axis_row, |el| el.h_full())
+                .when(!axis_row, |el| el.w_full())
+                .border_1()
+                .border_color(if is_active {
+                    palette.signal_line()
+                } else {
+                    palette.line()
+                });
+            if is_active {
+                cell = cell.child(self.render_terminal_active_pane_content(window, palette, cx));
+            } else if let Some(saved) = tab
+                .term_extra_panes
+                .iter()
+                .find(|pane| pane.pane_id == *pane_id)
+            {
+                cell =
+                    cell.child(self.render_inactive_terminal_pane(
+                        tab_id, *pane_id, saved, window, palette, cx,
+                    ));
+            }
+            container = container.child(cell);
+        }
+        container.into_any_element()
+    }
+
+    fn render_inactive_terminal_pane(
+        &self,
+        tab_id: u64,
+        pane_id: u64,
+        saved: &crate::fm_files::TerminalSavedPane,
+        window: &Window,
+        palette: &FmPalette,
+        cx: &mut Context<ArcPiShell>,
+    ) -> AnyElement {
+        let term_id = crate::shell::terminal_runtime_id(tab_id, pane_id);
+        let row_cache = self
+            .right_terminal_row_caches
+            .borrow_mut()
+            .entry(term_id)
+            .or_insert_with(|| {
+                std::rc::Rc::new(std::cell::RefCell::new(
+                    crate::right_panel::terminal_canvas::TerminalRowCache::new(),
+                ))
+            })
+            .clone();
+        let shell = saved
+            .term_shell
+            .clone()
+            .unwrap_or_else(|| self.fm.settings.terminal_shell.clone());
+        let shell_label = crate::right_panel::terminal_pty::terminal_shell_label(&shell);
+        let cwd = saved
+            .term_cwd
+            .clone()
+            .or_else(|| self.fm.active_project_path())
+            .unwrap_or_default();
+        let cwd_label = std::path::Path::new(&cwd)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| cwd.clone());
+        let font_size = self.fm.settings.terminal_font_size;
+        let body: AnyElement = if let Some(snap) = saved.term_snapshot.as_ref() {
+            crate::right_panel::terminal_pty::render_terminal_preview_canvas(
+                tab_id,
+                pane_id,
+                snap,
+                &saved.term_images,
+                &saved.term_folded_blocks,
+                palette,
+                font_size,
+                self.fm.settings.terminal_ligatures,
+                row_cache,
+                window,
+            )
+        } else if let Some(err) = &saved.term_start_error {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(S_12))
+                .text_size(px(FS_12))
+                .text_color(palette.danger)
+                .child(err.clone())
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(FS_12))
+                .text_color(palette.text_subtle())
+                .child("正在启动终端…")
+                .into_any_element()
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.focus_right_terminal_pane(tab_id, pane_id, cx);
+                }),
+            )
+            .child(
+                div()
+                    .h(px(24.0))
+                    .flex_none()
+                    .px(px(S_8))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(S_6))
+                    .border_b_1()
+                    .border_color(palette.line())
+                    .bg(palette.wash())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(FS_11))
+                            .text_color(palette.text_muted())
+                            .child(format!(
+                                "{shell_label} · {}",
+                                if cwd_label.is_empty() {
+                                    "默认目录".to_owned()
+                                } else {
+                                    cwd_label
+                                }
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(FS_11))
+                            .text_color(palette.text_subtle())
+                            .child("点击聚焦"),
+                    ),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
+    fn render_terminal_active_pane_content(
+        &self,
+        window: &Window,
+        palette: &FmPalette,
+        cx: &mut Context<ArcPiShell>,
+    ) -> AnyElement {
         let fm = &self.fm;
         let Some(tab) = fm.right_panel.active_tab() else {
             return div().into_any_element();
@@ -37,6 +277,12 @@ impl ArcPiShell {
         let search_case_sensitive = tab.term_search_case_sensitive;
         let search_whole_word = tab.term_search_whole_word;
         let search_regex = tab.term_search_regex;
+        let search_invalid = tab.term_search_invalid
+            || crate::right_panel::terminal_pty::search_regex_invalid(
+                &search_query,
+                search_case_sensitive,
+                search_regex,
+            );
 
         tab.term_input.prepare_layout(13.0);
         let layout_paint = tab.term_input.layout_cell();
@@ -152,22 +398,24 @@ impl ArcPiShell {
         };
         let term_selection = tab.term_selection;
         let term_ime_preedit = tab.term_ime_preedit.clone();
+        let term_id = crate::shell::terminal_runtime_id(tab_id, tab.term_pane_id);
+        let active_pane_id = tab.term_pane_id;
         let viewport_probe = self
             .right_terminal_viewports
             .borrow_mut()
-            .entry(tab_id)
+            .entry(term_id.clone())
             .or_insert_with(|| std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0))))
             .clone();
         let origin_probe = self
             .right_terminal_origins
             .borrow_mut()
-            .entry(tab_id)
+            .entry(term_id.clone())
             .or_insert_with(|| std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0))))
             .clone();
         let cell_probe = self
             .right_terminal_cells
             .borrow_mut()
-            .entry(tab_id)
+            .entry(term_id.clone())
             .or_insert_with(|| {
                 std::rc::Rc::new(std::cell::Cell::new((
                     crate::right_panel::terminal_pty::CELL_W,
@@ -178,7 +426,7 @@ impl ArcPiShell {
         let row_cache = self
             .right_terminal_row_caches
             .borrow_mut()
-            .entry(tab_id)
+            .entry(term_id.clone())
             .or_insert_with(|| {
                 std::rc::Rc::new(std::cell::RefCell::new(
                     crate::right_panel::terminal_canvas::TerminalRowCache::new(),
@@ -190,7 +438,7 @@ impl ArcPiShell {
             let mut map = self.right_terminal_scrolls.borrow_mut();
             let tab_follow = tab.term_follow;
             let entry = map
-                .entry(tab_id)
+                .entry(term_id.clone())
                 .or_insert_with(|| RightTerminalScrollState {
                     handle: ScrollHandle::new(),
                     last_len: output.len(),
@@ -200,7 +448,7 @@ impl ArcPiShell {
         };
         let show_jump = {
             let mut map = self.right_terminal_scrolls.borrow_mut();
-            if let Some(st) = map.get_mut(&tab_id) {
+            if let Some(st) = map.get_mut(&term_id) {
                 let max_y = f32::from(st.handle.max_offset().y).max(0.0);
                 let cur_y = f32::from(st.handle.offset().y).clamp(-max_y, 0.0);
                 let at_bottom = max_y <= 1.0 || (max_y + cur_y) <= 8.0;
@@ -278,7 +526,9 @@ impl ArcPiShell {
                                 .rounded(px(R_8))
                                 .bg(palette.wash())
                                 .border_1()
-                                .border_color(if search_focused {
+                                .border_color(if search_invalid {
+                                    palette.danger
+                                } else if search_focused {
                                     palette.signal_line()
                                 } else {
                                     palette.line()
@@ -453,7 +703,9 @@ impl ArcPiShell {
                                     )
                                 })
                                 .when(!search_empty, |el| {
-                                    let count_label = if pty_mode {
+                                    let count_label = if search_invalid {
+                                        "正则无效".to_owned()
+                                    } else if pty_mode {
                                         if match_lines == 0 {
                                             "0/0".to_owned()
                                         } else {
@@ -470,10 +722,14 @@ impl ArcPiShell {
                                         div()
                                             .flex_none()
                                             .text_size(px(FS_11))
-                                            .text_color(palette.text_subtle())
+                                            .text_color(if search_invalid {
+                                                palette.danger
+                                            } else {
+                                                palette.text_subtle()
+                                            })
                                             .child(count_label),
                                     )
-                                    .when(pty_mode && match_lines > 0, |el| {
+                                    .when(pty_mode && match_lines > 0 && !search_invalid, |el| {
                                         el.child(
                                             div()
                                                 .id(SharedString::from(format!(
@@ -647,6 +903,8 @@ impl ArcPiShell {
                         cell_probe: cell_probe.clone(),
                         row_cache: row_cache.clone(),
                         palette,
+                        ligatures: fm.settings.terminal_ligatures,
+                        hover_link: tab.term_hover_link.as_ref(),
                     },
                     window,
                     cx,
@@ -807,7 +1065,7 @@ impl ArcPiShell {
                                         tab.term_follow = true;
                                     }
                                     if let Some(st) =
-                                        this.right_terminal_scrolls.borrow_mut().get_mut(&tab_id)
+                                        this.right_terminal_scrolls.borrow_mut().get_mut(&crate::shell::terminal_runtime_id(tab_id, active_pane_id))
                                     {
                                         st.was_bottom = true;
                                         st.handle.scroll_to_bottom();
@@ -938,6 +1196,64 @@ impl ArcPiShell {
                                 }),
                             ),
                     ),
+                )
+            })
+            .when_some(tab.term_paste_confirm.clone(), |el, pending| {
+                let lines = pending.lines().count();
+                el.child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .px(px(S_8))
+                        .py(px(S_6))
+                        .border_t_1()
+                        .border_color(palette.line())
+                        .bg(palette.signal_wash())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(S_8))
+                        .child(
+                            div()
+                                .text_size(px(FS_11))
+                                .text_color(palette.text())
+                                .child(format!(
+                                    "将粘贴 {lines} 行文本到终端（程序未开启括号粘贴，确认继续？）"
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(S_4))
+                                .child(
+                                    button(
+                                        format!("rp-term-paste-cancel-{tab_id}"),
+                                        "取消",
+                                        None,
+                                        ButtonVariant::Quiet,
+                                        ButtonSize::Small,
+                                        palette,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_terminal_paste(cx);
+                                    })),
+                                )
+                                .child(
+                                    button(
+                                        format!("rp-term-paste-confirm-{tab_id}"),
+                                        "粘贴",
+                                        None,
+                                        ButtonVariant::Primary,
+                                        ButtonSize::Small,
+                                        palette,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_terminal_paste(cx);
+                                    })),
+                                ),
+                        ),
                 )
             })
             .child(render_terminal_status_bar(tab, fm, palette, cx))
@@ -1210,6 +1526,9 @@ pub fn render_terminal_shell_menu(
         (Some("pwsh".to_owned()), "pwsh 7".to_owned()),
         (Some("cmd".to_owned()), "cmd".to_owned()),
     ];
+    for (value, label) in crate::right_panel::terminal_pty::detected_extra_shells() {
+        options.push((Some(value), label));
+    }
     for distro in fm.wsl_distros.iter().take(6) {
         options.push((
             Some(format!("wsl:{}", distro.name)),
@@ -1310,6 +1629,113 @@ pub fn render_terminal_menu(
                 this.fm.overlay = None;
                 this.fm.menu_anchor = None;
                 this.open_active_right_terminal_external(cx);
+            })),
+        )
+        .child(
+            menu_row(
+                "rp-term-menu-split-right",
+                "向右拆分终端",
+                Some(LucideIcon::Columns2),
+                false,
+                None,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.fm.overlay = None;
+                this.fm.menu_anchor = None;
+                this.split_active_right_terminal(true, cx);
+            })),
+        )
+        .child(
+            menu_row(
+                "rp-term-menu-split-down",
+                "向下拆分终端",
+                Some(LucideIcon::LayoutList),
+                false,
+                None,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.fm.overlay = None;
+                this.fm.menu_anchor = None;
+                this.split_active_right_terminal(false, cx);
+            })),
+        )
+        .when(tab.is_terminal_split(), |el| {
+            el.child(
+                menu_row(
+                    "rp-term-menu-next-pane",
+                    "切换到下一窗格",
+                    Some(LucideIcon::WorkflowGraph),
+                    false,
+                    None,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.fm.overlay = None;
+                    this.fm.menu_anchor = None;
+                    this.focus_next_right_terminal_pane(cx);
+                })),
+            )
+            .child(
+                menu_row(
+                    "rp-term-menu-close-pane",
+                    "关闭当前窗格",
+                    Some(LucideIcon::X),
+                    false,
+                    None,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.fm.overlay = None;
+                    this.fm.menu_anchor = None;
+                    this.close_active_right_terminal_pane(cx);
+                })),
+            )
+        })
+        .child(
+            menu_row(
+                "rp-term-menu-rerun",
+                "重新运行上一条命令",
+                Some(LucideIcon::Undo2),
+                false,
+                None,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.fm.overlay = None;
+                this.fm.menu_anchor = None;
+                this.rerun_last_right_terminal_block(cx);
+            })),
+        )
+        .child(
+            menu_row(
+                "rp-term-menu-fold",
+                "折叠命令输出",
+                Some(LucideIcon::ChevronUp),
+                false,
+                None,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.fm.overlay = None;
+                this.fm.menu_anchor = None;
+                this.fold_right_terminal_output(true, cx);
+            })),
+        )
+        .child(
+            menu_row(
+                "rp-term-menu-unfold",
+                "展开折叠输出",
+                Some(LucideIcon::ChevronDown),
+                false,
+                None,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.fm.overlay = None;
+                this.fm.menu_anchor = None;
+                this.fold_right_terminal_output(false, cx);
             })),
         )
         .child(

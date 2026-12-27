@@ -162,6 +162,17 @@ pub struct TerminalSearchMatch {
     pub end: usize,
 }
 
+/// 终端链接悬停反馈（画布内相对坐标 + 命中列范围）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerminalLinkHover {
+    pub display_row: usize,
+    pub start_col: usize,
+    pub end_col: usize,
+    pub label: String,
+    pub x: f32,
+    pub y: f32,
+}
+
 /// F8 在失败命令输出里定位到的一处报错文件位置（绝对行号 + 行内列范围）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalErrorSpot {
@@ -171,6 +182,106 @@ pub struct TerminalErrorSpot {
     pub path: String,
     pub file_line: usize,
     pub file_col: usize,
+}
+
+/// 终端拆分窗格中非当前激活窗格的完整可恢复状态（切换焦点时与激活字段互换）。
+#[derive(Debug, Clone)]
+pub struct TerminalSavedPane {
+    pub pane_id: u64,
+    pub term_input: TextFieldState,
+    pub term_output: String,
+    pub term_started: bool,
+    pub term_running: bool,
+    pub term_auto_started: bool,
+    pub term_start_error: Option<String>,
+    pub term_history: Vec<String>,
+    pub term_history_idx: Option<usize>,
+    pub term_exit_code: Option<i32>,
+    pub term_cwd: Option<String>,
+    pub term_search: TextFieldState,
+    pub term_search_open: bool,
+    pub term_search_focused: bool,
+    pub term_shell: Option<String>,
+    pub term_follow: bool,
+    pub term_snapshot: Option<arcpi_contract::TerminalScreenSnapshot>,
+    pub term_viewport_cells: (u16, u16),
+    pub term_selection: Option<((usize, usize), (usize, usize))>,
+    pub term_selecting: bool,
+    pub term_ime_preedit: String,
+    pub term_cell_size: (f32, f32),
+    pub term_canvas_origin: (f32, f32),
+    pub term_search_match_idx: usize,
+    pub term_search_history: Option<arcpi_contract::TerminalHistoryText>,
+    pub term_history_key: String,
+    pub term_search_matches: Vec<TerminalSearchMatch>,
+    pub term_search_case_sensitive: bool,
+    pub term_search_whole_word: bool,
+    pub term_search_regex: bool,
+    pub term_search_invalid: bool,
+    pub term_search_snapshot_revision: u64,
+    pub term_search_refreshed_at: Option<std::time::Instant>,
+    pub term_finished_blocks: std::collections::HashSet<u32>,
+    pub term_unseen: bool,
+    pub term_hover_link: Option<TerminalLinkHover>,
+    pub term_paste_confirm: Option<String>,
+    pub term_folded_blocks: std::collections::HashSet<u32>,
+    pub term_restore_output: Option<String>,
+    pub term_recent_output: Option<String>,
+    pub term_error_spots: Vec<TerminalErrorSpot>,
+    pub term_error_block: Option<u32>,
+    pub term_error_idx: Option<usize>,
+    pub term_images: crate::right_panel::terminal_images::TerminalImages,
+}
+
+impl TerminalSavedPane {
+    pub fn new_empty(pane_id: u64) -> Self {
+        Self {
+            pane_id,
+            term_input: TextFieldState::new("输入命令后按 Enter 执行…"),
+            term_output: String::new(),
+            term_started: false,
+            term_running: false,
+            term_auto_started: false,
+            term_start_error: None,
+            term_history: Vec::new(),
+            term_history_idx: None,
+            term_exit_code: None,
+            term_cwd: None,
+            term_search: TextFieldState::new("查找终端输出…"),
+            term_search_open: false,
+            term_search_focused: false,
+            term_shell: None,
+            term_follow: true,
+            term_snapshot: None,
+            term_viewport_cells: (0, 0),
+            term_selection: None,
+            term_selecting: false,
+            term_ime_preedit: String::new(),
+            term_cell_size: (7.8, 19.0),
+            term_canvas_origin: (0.0, 0.0),
+            term_search_match_idx: 0,
+            term_search_history: None,
+            term_history_key: String::new(),
+            term_search_matches: Vec::new(),
+            term_search_case_sensitive: false,
+            term_search_whole_word: false,
+            term_search_regex: false,
+            term_search_invalid: false,
+            term_search_snapshot_revision: 0,
+            term_search_refreshed_at: None,
+            term_finished_blocks: std::collections::HashSet::new(),
+            term_unseen: false,
+            term_hover_link: None,
+            term_paste_confirm: None,
+            term_folded_blocks: std::collections::HashSet::new(),
+            term_restore_output: None,
+            term_recent_output: None,
+            term_error_spots: Vec::new(),
+            term_error_block: None,
+            term_error_idx: None,
+            term_images: crate::right_panel::terminal_images::TerminalImages::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -226,6 +337,20 @@ pub struct RightPanelTab {
     pub term_search_case_sensitive: bool,
     pub term_search_whole_word: bool,
     pub term_search_regex: bool,
+    /// 当前正则表达式是否无效（查找条展示错误状态）。
+    pub term_search_invalid: bool,
+    /// 上次刷新全量查找结果的快照修订号与时间（用于新输出时节流重算）。
+    pub term_search_snapshot_revision: u64,
+    pub term_search_refreshed_at: Option<std::time::Instant>,
+    /// 已结束并处理过的命令块编号（长命令完成提醒去重）。
+    pub term_finished_blocks: std::collections::HashSet<u32>,
+    /// 后台终端标签是否有未查看的失败/长时间命令完成。
+    pub term_unseen: bool,
+    /// 链接悬停反馈（瞬态）。
+    pub term_hover_link: Option<TerminalLinkHover>,
+    /// 非括号粘贴模式下多行文本粘贴确认（瞬态）。
+    pub term_paste_confirm: Option<String>,
+    /// 拖动选区越界时的自动滚动状态 `(tab_id, 每帧行数)` 由 shell 持有。
     /// 已折叠输出的 OSC 133 命令块编号。
     pub term_folded_blocks: std::collections::HashSet<u32>,
     /// 上次退出时保存的最近输出（待下次启动时回放）。
@@ -238,6 +363,13 @@ pub struct RightPanelTab {
     pub term_error_idx: Option<usize>,
     /// Kitty 内联图片缓存与放置状态（瞬态）。
     pub term_images: crate::right_panel::terminal_images::TerminalImages,
+    /// 终端拆分窗格：当前激活 pane_id（默认 0）、顺序、比例与其余窗格保存状态。
+    pub term_pane_id: u64,
+    pub term_next_pane_id: u64,
+    pub term_split_axis: Option<bool>,
+    pub term_pane_order: Vec<u64>,
+    pub term_split_ratios: Vec<f32>,
+    pub term_extra_panes: Vec<TerminalSavedPane>,
     /// 用户自定义标签标题（空/None 时回退默认标题）。
     pub title_override: Option<String>,
     /// 右侧文件面板排序/隐藏文件/截断/选中与路径编辑状态。
@@ -312,6 +444,13 @@ impl RightPanelTab {
             term_search_case_sensitive: false,
             term_search_whole_word: false,
             term_search_regex: false,
+            term_search_invalid: false,
+            term_search_snapshot_revision: 0,
+            term_search_refreshed_at: None,
+            term_finished_blocks: std::collections::HashSet::new(),
+            term_unseen: false,
+            term_hover_link: None,
+            term_paste_confirm: None,
             term_folded_blocks: std::collections::HashSet::new(),
             term_restore_output: None,
             term_recent_output: None,
@@ -319,6 +458,12 @@ impl RightPanelTab {
             term_error_block: None,
             term_error_idx: None,
             term_images: crate::right_panel::terminal_images::TerminalImages::default(),
+            term_pane_id: 0,
+            term_next_pane_id: 1,
+            term_split_axis: None,
+            term_pane_order: Vec::new(),
+            term_split_ratios: Vec::new(),
+            term_extra_panes: Vec::new(),
             title_override: None,
             file_sort: FileSortField::default(),
             file_sort_desc: false,
@@ -383,6 +528,116 @@ impl RightPanelTab {
             }
         }
         self.mode.label().to_owned()
+    }
+}
+
+impl RightPanelTab {
+    pub fn save_active_terminal_pane(&self) -> TerminalSavedPane {
+        TerminalSavedPane {
+            pane_id: self.term_pane_id,
+            term_input: self.term_input.clone(),
+            term_output: self.term_output.clone(),
+            term_started: self.term_started,
+            term_running: self.term_running,
+            term_auto_started: self.term_auto_started,
+            term_start_error: self.term_start_error.clone(),
+            term_history: self.term_history.clone(),
+            term_history_idx: self.term_history_idx,
+            term_exit_code: self.term_exit_code,
+            term_cwd: self.term_cwd.clone(),
+            term_search: self.term_search.clone(),
+            term_search_open: self.term_search_open,
+            term_search_focused: self.term_search_focused,
+            term_shell: self.term_shell.clone(),
+            term_follow: self.term_follow,
+            term_snapshot: self.term_snapshot.clone(),
+            term_viewport_cells: self.term_viewport_cells,
+            term_selection: self.term_selection,
+            term_selecting: self.term_selecting,
+            term_ime_preedit: self.term_ime_preedit.clone(),
+            term_cell_size: self.term_cell_size,
+            term_canvas_origin: self.term_canvas_origin,
+            term_search_match_idx: self.term_search_match_idx,
+            term_search_history: self.term_search_history.clone(),
+            term_history_key: self.term_history_key.clone(),
+            term_search_matches: self.term_search_matches.clone(),
+            term_search_case_sensitive: self.term_search_case_sensitive,
+            term_search_whole_word: self.term_search_whole_word,
+            term_search_regex: self.term_search_regex,
+            term_search_invalid: self.term_search_invalid,
+            term_search_snapshot_revision: self.term_search_snapshot_revision,
+            term_search_refreshed_at: self.term_search_refreshed_at,
+            term_finished_blocks: self.term_finished_blocks.clone(),
+            term_unseen: self.term_unseen,
+            term_hover_link: self.term_hover_link.clone(),
+            term_paste_confirm: self.term_paste_confirm.clone(),
+            term_folded_blocks: self.term_folded_blocks.clone(),
+            term_restore_output: self.term_restore_output.clone(),
+            term_recent_output: self.term_recent_output.clone(),
+            term_error_spots: self.term_error_spots.clone(),
+            term_error_block: self.term_error_block,
+            term_error_idx: self.term_error_idx,
+            term_images: self.term_images.clone(),
+        }
+    }
+
+    pub fn load_terminal_pane(&mut self, pane: TerminalSavedPane) {
+        self.term_pane_id = pane.pane_id;
+        self.term_input = pane.term_input;
+        self.term_output = pane.term_output;
+        self.term_started = pane.term_started;
+        self.term_running = pane.term_running;
+        self.term_auto_started = pane.term_auto_started;
+        self.term_start_error = pane.term_start_error;
+        self.term_history = pane.term_history;
+        self.term_history_idx = pane.term_history_idx;
+        self.term_exit_code = pane.term_exit_code;
+        self.term_cwd = pane.term_cwd;
+        self.term_search = pane.term_search;
+        self.term_search_open = pane.term_search_open;
+        self.term_search_focused = pane.term_search_focused;
+        self.term_shell = pane.term_shell;
+        self.term_follow = pane.term_follow;
+        self.term_snapshot = pane.term_snapshot;
+        self.term_viewport_cells = pane.term_viewport_cells;
+        self.term_selection = pane.term_selection;
+        self.term_selecting = pane.term_selecting;
+        self.term_ime_preedit = pane.term_ime_preedit;
+        self.term_cell_size = pane.term_cell_size;
+        self.term_canvas_origin = pane.term_canvas_origin;
+        self.term_search_match_idx = pane.term_search_match_idx;
+        self.term_search_history = pane.term_search_history;
+        self.term_history_key = pane.term_history_key;
+        self.term_search_matches = pane.term_search_matches;
+        self.term_search_case_sensitive = pane.term_search_case_sensitive;
+        self.term_search_whole_word = pane.term_search_whole_word;
+        self.term_search_regex = pane.term_search_regex;
+        self.term_search_invalid = pane.term_search_invalid;
+        self.term_search_snapshot_revision = pane.term_search_snapshot_revision;
+        self.term_search_refreshed_at = pane.term_search_refreshed_at;
+        self.term_finished_blocks = pane.term_finished_blocks;
+        self.term_unseen = pane.term_unseen;
+        self.term_hover_link = pane.term_hover_link;
+        self.term_paste_confirm = pane.term_paste_confirm;
+        self.term_folded_blocks = pane.term_folded_blocks;
+        self.term_restore_output = pane.term_restore_output;
+        self.term_recent_output = pane.term_recent_output;
+        self.term_error_spots = pane.term_error_spots;
+        self.term_error_block = pane.term_error_block;
+        self.term_error_idx = pane.term_error_idx;
+        self.term_images = pane.term_images;
+    }
+
+    pub fn is_terminal_split(&self) -> bool {
+        self.mode == RightPanelMode::Terminal && self.term_pane_order.len() > 1
+    }
+
+    pub fn terminal_pane_ids(&self) -> Vec<u64> {
+        if self.term_pane_order.is_empty() {
+            vec![self.term_pane_id]
+        } else {
+            self.term_pane_order.clone()
+        }
     }
 }
 
@@ -908,5 +1163,39 @@ mod right_panel_entries_tests {
             assert_eq!(FileSortField::parse(field.as_str()), field);
         }
         assert_eq!(FileSortField::parse("unknown"), FileSortField::Name);
+    }
+}
+
+#[cfg(test)]
+mod terminal_pane_tests {
+    use super::*;
+    use crate::fm_state::RightPanelMode;
+
+    #[test]
+    fn terminal_saved_pane_swaps_fields_and_runtime_ids_are_pane_aware() {
+        assert_eq!(crate::shell::terminal_runtime_id(7, 0), "right-term-7");
+        assert_eq!(crate::shell::terminal_runtime_id(7, 3), "right-term-7-p3");
+
+        let mut tab = RightPanelTab::new(5, RightPanelMode::Terminal);
+        tab.term_cwd = Some("C:\\alpha".to_owned());
+        tab.term_pane_id = 0;
+        tab.term_pane_order = vec![0, 1];
+        tab.term_split_axis = Some(true);
+        assert!(tab.is_terminal_split());
+        let saved = tab.save_active_terminal_pane();
+        assert_eq!(saved.pane_id, 0);
+        assert_eq!(saved.term_cwd.as_deref(), Some("C:\\alpha"));
+
+        let mut second = TerminalSavedPane::new_empty(1);
+        second.term_cwd = Some("C:\\beta".to_owned());
+        second.pane_id = 1;
+        tab.load_terminal_pane(second);
+        assert_eq!(tab.term_pane_id, 1);
+        assert_eq!(tab.term_cwd.as_deref(), Some("C:\\beta"));
+
+        tab.term_pane_order.clear();
+        tab.term_pane_order.push(tab.term_pane_id);
+        assert!(!tab.is_terminal_split());
+        assert_eq!(tab.terminal_pane_ids(), vec![1]);
     }
 }

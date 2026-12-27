@@ -284,6 +284,7 @@ impl SettingsState {
     pub fn devtools_modified_count(&self) -> usize {
         usize::from(self.terminal_shell != "powershell")
             + usize::from((self.terminal_font_size - 13.0).abs() > f32::EPSILON)
+            + usize::from(self.terminal_ligatures)
             + self.ext.devtools_modified_count()
     }
 
@@ -333,6 +334,7 @@ impl SettingsState {
             SettingsCategory::DevTools => {
                 self.terminal_shell = def.terminal_shell;
                 self.terminal_font_size = def.terminal_font_size;
+                self.terminal_ligatures = def.terminal_ligatures;
                 self.ext.new_session_workspace = def.ext.new_session_workspace;
             }
             _ => {}
@@ -361,6 +363,7 @@ impl SettingsState {
         self.reduce_motion = def.reduce_motion;
         self.terminal_shell = def.terminal_shell;
         self.terminal_font_size = def.terminal_font_size;
+        self.terminal_ligatures = def.terminal_ligatures;
         self.ext = def.ext;
         self.active = active;
     }

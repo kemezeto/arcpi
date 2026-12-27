@@ -1,5 +1,3 @@
-use gpui::{canvas, div, img, prelude::*, px, AnyElement, Context, SharedString, Window};
-
 use crate::components::blinking_caret;
 use crate::components::{
     button, card, icon, icon_button, keycap, segment_item, segmented_track, switch,
@@ -13,7 +11,7 @@ use crate::theme::{
     ArkeTheme, FmPalette, FS_11, FS_12, FS_13, FS_14, FS_15, FS_24, FW_STRONG, H_ROW_SIDE,
     PAPER_GAP, R_4, R_8, R_PAPER, R_ROW, S_12, S_16, S_2, S_20, S_24, S_4, S_6, S_8,
 };
-
+use gpui::{canvas, div, img, prelude::*, px, AnyElement, Context, SharedString, Window};
 pub fn category_icon(cat: SettingsCategory) -> LucideIcon {
     match cat {
         SettingsCategory::General => LucideIcon::Settings,
@@ -36,7 +34,6 @@ pub fn category_icon(cat: SettingsCategory) -> LucideIcon {
         SettingsCategory::About => LucideIcon::Info,
     }
 }
-
 /// 完整设置页面（1:1 复刻 Arke 设置页截图：左侧 3 组导航 + 右侧卡片详情，含修改项左侧橙色指示条）。
 pub fn render_settings_page(
     fm: &FmState,
@@ -82,7 +79,6 @@ pub fn render_settings_page(
     let mut flat_nav_top = nav_search_offset;
     fm.settings.search.prepare_layout(13.0);
     let search_layout_paint = fm.settings.search.layout_cell();
-
     div()
         .flex_1()
         .min_w_0()
@@ -456,7 +452,6 @@ pub fn render_settings_page(
                 ),
         )
 }
-
 fn render_page_header(
     fm: &FmState,
     cat: SettingsCategory,
@@ -476,7 +471,6 @@ fn render_page_header(
     } else {
         "重置此页".to_owned()
     };
-
     div()
         .w_full()
         .flex()
@@ -508,7 +502,6 @@ fn render_page_header(
             })),
         )
 }
-
 fn render_category_body(
     fm: &FmState,
     usage_state: &crate::usage_dashboard::UsageDashboardState,
@@ -1417,32 +1410,8 @@ fn render_category_body(
             .child(settings_group_card(
                 Some("终端与 Git"),
                 vec![
-                    setting_row(
-                        LucideIcon::Terminal,
-                        "右侧终端 Shell",
-                        Some("默认 PowerShell（优先 pwsh）；Ctrl+= / Ctrl+- / Ctrl+0 调整字号"),
-                        fm.settings.terminal_shell != "powershell",
-                        palette,
-                        segmented_track(palette).children(
-                            [("cmd", "cmd"), ("powershell", "PowerShell"), ("pwsh", "pwsh 7")]
-                                .map(|(value, label)| {
-                                    let selected = fm.settings.terminal_shell == value;
-                                    segment_item(
-                                        format!("st-term-shell-{value}"),
-                                        None,
-                                        Some(label),
-                                        selected,
-                                        palette,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.fm.settings.terminal_shell = value.to_owned();
-                                            cx.notify();
-                                        },
-                                    ))
-                                }),
-                        ),
-                    ),
+                    crate::settings_terminal::render_terminal_shell_setting(fm, palette, cx),
+                    crate::settings_terminal::render_terminal_ligatures_setting(fm, palette, cx),
                     setting_row(
                         LucideIcon::GitFork,
                         "新会话默认工作区",
@@ -1572,7 +1541,6 @@ fn render_category_body(
         .into_any_element(),
     }
 }
-
 fn info_module_card(
     heading: &'static str,
     rows: Vec<(LucideIcon, &'static str, &'static str, AnyElement)>,

@@ -124,9 +124,26 @@ impl ArcPiShell {
         let save_path = full_path.clone();
         let save_name = entry.name.clone();
 
+        let target_line = self
+            .preview_target_line
+            .as_ref()
+            .filter(|(path, _, _)| path == &full_path)
+            .map(|(_, line, col)| (*line, *col));
         dialog_surface(dialog_w, palette)
             .p(px(S_20))
             .gap(px(S_16))
+            .when_some(target_line, |el, (line, col)| {
+                el.child(
+                    div()
+                        .px(px(S_8))
+                        .py(px(4.0))
+                        .rounded(px(R_8))
+                        .bg(palette.signal_wash())
+                        .text_size(px(FS_12))
+                        .text_color(palette.signal())
+                        .child(format!("定位：第 {line} 行 · 第 {col} 列")),
+                )
+            })
             .child(
                 div()
                     .flex()
