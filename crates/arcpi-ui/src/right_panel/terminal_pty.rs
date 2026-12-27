@@ -326,31 +326,48 @@ pub(crate) fn encode_sgr_mouse(button: u8, col: usize, row: usize, pressed: bool
     format!("\x1b[<{};{};{}{}", button, col + 1, row + 1, suffix).into_bytes()
 }
 
-/// 在屏幕快照中搜索所有命中 `(row_idx, byte_range)`（大小写不敏感）。
+/// 在屏幕快照中搜索所有命中 `(row_idx, byte_range)`，支持大小写敏感与全字匹配。
 pub(crate) fn find_search_matches(
     snap: &TerminalScreenSnapshot,
     query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
 ) -> Vec<(usize, Range<usize>)> {
-    let needle = query.trim().to_lowercase();
-    if needle.is_empty() {
+    let raw = query.trim();
+    if raw.is_empty() {
         return Vec::new();
     }
+    let needle = if case_sensitive {
+        raw.to_owned()
+    } else {
+        raw.to_lowercase()
+    };
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let mut matches = Vec::new();
     for (row_idx, row) in snap.lines.iter().enumerate() {
         let mut line = String::new();
         for run in &row.runs {
             line.push_str(&run.text);
         }
-        let lower = line.to_lowercase();
+        let hay = if case_sensitive {
+            line.clone()
+        } else {
+            line.to_lowercase()
+        };
         let mut offset = 0usize;
-        while let Some(pos) = lower[offset..].find(&needle) {
+        while let Some(pos) = hay[offset..].find(&needle) {
             let start = offset + pos;
             let end = start + needle.len();
-            if start <= line.len() && end <= line.len() {
+            let boundary_ok = !whole_word || {
+                let before = hay[..start].chars().next_back();
+                let after = hay[end..].chars().next();
+                !before.is_some_and(is_word) && !after.is_some_and(is_word)
+            };
+            if boundary_ok && start <= line.len() && end <= line.len() {
                 matches.push((row_idx, start..end));
             }
             offset = end.max(offset + 1);
-            if offset >= lower.len() {
+            if offset >= hay.len() {
                 break;
             }
         }
@@ -541,6 +558,8 @@ pub(crate) struct PtyCanvasProps<'a> {
     pub focused: bool,
     pub selection: Option<((usize, usize), (usize, usize))>,
     pub search_query: &'a str,
+    pub search_case_sensitive: bool,
+    pub search_whole_word: bool,
     pub search_active: Option<usize>,
     pub ime_preedit: &'a str,
     pub font_size: f32,
@@ -572,6 +591,8 @@ pub(crate) fn render_pty_terminal_canvas(
     let snap_owned = snap.clone();
     let selection = props.selection;
     let search_query = props.search_query.to_owned();
+    let search_case_sensitive = props.search_case_sensitive;
+    let search_whole_word = props.search_whole_word;
     let search_active = props.search_active;
     let ime_preedit = props.ime_preedit.to_owned();
     let row_cache = props.row_cache.clone();
@@ -1007,6 +1028,8 @@ pub(crate) fn render_pty_terminal_canvas(
                             focused: focused_copy,
                             selection,
                             search_query: &search_query,
+                            search_case_sensitive,
+                            search_whole_word,
                             search_active,
                             ime_preedit: &ime_preedit,
                             font_size,
@@ -1116,8 +1139,13 @@ mod tests {
             })
         );
         let snap = sample_snap(&["Alpha beta", "BETA gamma"]);
-        let m = find_search_matches(&snap, "beta");
+        let m = find_search_matches(&snap, "beta", false, false);
         assert_eq!(m, vec![(0, 6..10), (1, 0..4)]);
+        assert_eq!(
+            find_search_matches(&snap, "beta", true, false),
+            vec![(0, 6..10)]
+        );
+        assert!(find_search_matches(&snap, "bet", false, true).is_empty());
         assert_eq!(encode_sgr_mouse(0, 4, 2, true), b"\x1b[<0;5;3M");
         assert_eq!(encode_sgr_mouse(64, 0, 0, true), b"\x1b[<64;1;1M");
     }

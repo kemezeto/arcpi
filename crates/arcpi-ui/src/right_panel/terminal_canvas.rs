@@ -899,6 +899,8 @@ pub(crate) struct TerminalCanvasPaint<'a> {
     pub selection: Option<((usize, usize), (usize, usize))>,
     pub search_query: &'a str,
     pub search_active: Option<usize>,
+    pub search_case_sensitive: bool,
+    pub search_whole_word: bool,
     pub ime_preedit: &'a str,
     pub font_size: f32,
     pub cell_w: f32,
@@ -1142,6 +1144,8 @@ pub(crate) fn paint_terminal_grid(
         selection,
         search_query,
         search_active,
+        search_case_sensitive,
+        search_whole_word,
         ime_preedit,
         font_size,
         cell_w,
@@ -1158,7 +1162,7 @@ pub(crate) fn paint_terminal_grid(
     let base_bg = resolve_bg(TerminalColor::Default, palette, reverse);
     window.paint_quad(fill(bounds, base_bg));
 
-    let matches = find_search_matches(snap, search_query);
+    let matches = find_search_matches(snap, search_query, search_case_sensitive, search_whole_word);
     let active_idx = search_active;
     let normal_search_bg = gpui::rgb(0xf59e0b).alpha(0.32);
     let active_search_bg = palette.signal().alpha(0.55);

@@ -110,7 +110,14 @@ impl ArcPiShell {
         let pty_mode = pty_snapshot.is_some();
         let visible_matches = pty_snapshot
             .as_ref()
-            .map(|snap| crate::right_panel::terminal_pty::find_search_matches(snap, &search_query))
+            .map(|snap| {
+                crate::right_panel::terminal_pty::find_search_matches(
+                    snap,
+                    &search_query,
+                    search_case_sensitive,
+                    search_whole_word,
+                )
+            })
             .unwrap_or_default();
         let pty_matches = if tab.term_search_history.is_some() {
             tab.term_search_matches.len()
@@ -580,6 +587,8 @@ impl ArcPiShell {
                         focused: input_focused,
                         selection: term_selection,
                         search_query: &search_query,
+                        search_case_sensitive,
+                        search_whole_word,
                         search_active,
                         ime_preedit: &term_ime_preedit,
                         font_size,

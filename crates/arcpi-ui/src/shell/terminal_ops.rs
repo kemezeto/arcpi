@@ -464,6 +464,8 @@ impl ArcPiShell {
                         crate::right_panel::terminal_pty::find_search_matches(
                             snap,
                             &tab.term_search.value,
+                            tab.term_search_case_sensitive,
+                            tab.term_search_whole_word,
                         )
                         .len()
                     })
