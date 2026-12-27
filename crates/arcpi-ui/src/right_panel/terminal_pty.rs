@@ -604,6 +604,7 @@ pub(crate) struct PtyCanvasProps<'a> {
     pub font_size: f32,
     pub cursor_blink_on: bool,
     pub folded_blocks: &'a std::collections::HashSet<u32>,
+    pub images: &'a super::terminal_images::TerminalImages,
     pub viewport_probe: Rc<Cell<(f32, f32)>>,
     pub origin_probe: Rc<Cell<(f32, f32)>>,
     pub cell_probe: Rc<Cell<(f32, f32)>>,
@@ -640,6 +641,7 @@ pub(crate) fn render_pty_terminal_canvas(
     let focused_copy = focused;
     let cursor_blink_on = props.cursor_blink_on;
     let folded_owned = props.folded_blocks.clone();
+    let images_owned = props.images.clone();
 
     let scroll_offset = snap.scroll_offset;
     let scrollback_len = snap.scrollback_len;
@@ -1078,6 +1080,7 @@ pub(crate) fn render_pty_terminal_canvas(
                             cell_h,
                             cursor_blink_on,
                             folded_blocks: &folded_owned,
+                            images: &images_owned,
                             palette: &palette_copy,
                             cache: &row_cache,
                             bounds,

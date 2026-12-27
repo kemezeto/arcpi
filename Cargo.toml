@@ -45,6 +45,9 @@ vte = { version = "=0.15.0", default-features = false, features = ["std"] }
 unicode-width = "0.2"
 # 终端查找的正则模式（已随 gpui 锁定在 Cargo.lock；显式锁定版本，用于 Winc 对齐的查找选项）。
 regex = { version = "=1.13.2", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
+# 终端 Kitty 内联图片解码（均已随 gpui/png 锁定在 Cargo.lock）。
+image = { version = "=0.25.10", default-features = false, features = ["png", "gif", "jpeg"] }
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 
 # 调试信息仅保留行号，依赖不开调试信息并开启 opt-level = 2，兼顾编译速度与开发期交互流畅度。
 [profile.dev]

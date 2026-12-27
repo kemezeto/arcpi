@@ -23,8 +23,8 @@ use arcpi_contract::{
     TerminalUnderlineStyle,
 };
 use gpui::{
-    fill, font, outline, point, px, size, App, Bounds, FontStyle, FontWeight, PathBuilder, Pixels,
-    Rgba, ShapedLine, SharedString, TextAlign, TextRun, Window,
+    fill, font, outline, point, px, size, App, Bounds, Corners, FontStyle, FontWeight, PathBuilder,
+    Pixels, Rgba, ShapedLine, SharedString, TextAlign, TextRun, Window,
 };
 
 use crate::theme::FmPalette;
@@ -33,6 +33,8 @@ use super::terminal_pty::{
     char_display_width, find_search_matches, normalize_selection, resolve_terminal_color, PAD_X,
     PAD_Y,
 };
+
+use super::terminal_images::TerminalImages;
 
 /// 终端专用深色底与浅色底（与普通面板形成层级，不跟随 `palette.surface()`）。
 const TERMINAL_BG_DARK: u32 = 0x111318;
@@ -908,6 +910,7 @@ pub(crate) struct TerminalCanvasPaint<'a> {
     pub cell_h: f32,
     pub cursor_blink_on: bool,
     pub folded_blocks: &'a HashSet<u32>,
+    pub images: &'a TerminalImages,
     pub palette: &'a FmPalette,
     pub cache: &'a Rc<RefCell<TerminalRowCache>>,
     pub bounds: Bounds<Pixels>,
@@ -1133,6 +1136,98 @@ fn paint_sticky_command(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_terminal_images(
+    window: &mut Window,
+    snap: &TerminalScreenSnapshot,
+    images: &TerminalImages,
+    view: &[TerminalViewRow],
+    origin: gpui::Point<Pixels>,
+    cell_w: f32,
+    cell_h: f32,
+    clip_bounds: Bounds<Pixels>,
+    below_text: bool,
+) {
+    let alt = snap.alt_screen;
+    let scale = window.scale_factor().max(1.0);
+    for (placement, img) in images.iter_visible(alt, below_text) {
+        let anchor = if placement.alt {
+            snap.first_line.saturating_add(placement.line)
+        } else {
+            placement.line
+        };
+        let Some(snapshot_row) = anchor
+            .checked_sub(snap.first_line)
+            .and_then(|value| usize::try_from(value).ok())
+        else {
+            continue;
+        };
+        let Some(display_row) = view_display_row_of_snapshot(view, snapshot_row) else {
+            continue;
+        };
+        let x = PAD_X + f32::from(placement.col) * cell_w + f32::from(placement.cell_x) / scale;
+        let y = PAD_Y + display_row as f32 * cell_h + f32::from(placement.cell_y) / scale;
+        let box_w = f32::from(placement.cols.max(1)) * cell_w;
+        let box_h = f32::from(placement.rows.max(1)) * cell_h;
+
+        let (orig_w, orig_h) = img.original;
+        if orig_w == 0 || orig_h == 0 {
+            continue;
+        }
+        let sx = placement.src_x.min(orig_w);
+        let sy = placement.src_y.min(orig_h);
+        let sw = if placement.src_w > 0 {
+            placement.src_w.min(orig_w.saturating_sub(sx))
+        } else {
+            orig_w.saturating_sub(sx)
+        };
+        let sh = if placement.src_h > 0 {
+            placement.src_h.min(orig_h.saturating_sub(sy))
+        } else {
+            orig_h.saturating_sub(sy)
+        };
+        if sw == 0 || sh == 0 {
+            continue;
+        }
+        let (draw_w, draw_h) = if placement.fit_cells {
+            let aspect = sw as f32 / sh as f32;
+            if box_w / box_h > aspect {
+                (box_h * aspect, box_h)
+            } else {
+                (box_w, box_w / aspect)
+            }
+        } else {
+            let nat_w = sw as f32 / scale;
+            let nat_h = sh as f32 / scale;
+            if nat_w <= box_w && nat_h <= box_h {
+                (nat_w, nat_h)
+            } else {
+                let factor = (box_w / nat_w).min(box_h / nat_h);
+                (nat_w * factor, nat_h * factor)
+            }
+        };
+        let target = cell_bounds(origin, x, y, draw_w, draw_h);
+        let visible = target.intersect(&clip_bounds);
+        if f32::from(visible.size.width) <= 0.0 || f32::from(visible.size.height) <= 0.0 {
+            continue;
+        }
+        // 不重建纹理：把整张图放到按源裁剪比例对齐的 `image_bounds`，再由 `visible` 裁出目标区域。
+        let full_w = draw_w * orig_w as f32 / sw as f32;
+        let full_h = draw_h * orig_h as f32 / sh as f32;
+        let full_x = x - sx as f32 * draw_w / sw as f32;
+        let full_y = y - sy as f32 * draw_h / sh as f32;
+        let image_bounds = cell_bounds(origin, full_x, full_y, full_w, full_h);
+        let _ = window.paint_image(
+            visible,
+            image_bounds,
+            Corners::default(),
+            img.render.clone(),
+            0,
+            false,
+        );
+    }
+}
+
 /// 把整屏快照绘制到单 Canvas。
 pub(crate) fn paint_terminal_grid(
     props: TerminalCanvasPaint<'_>,
@@ -1154,6 +1249,7 @@ pub(crate) fn paint_terminal_grid(
         cell_h,
         cursor_blink_on,
         folded_blocks,
+        images,
         palette,
         cache,
         bounds,
@@ -1163,6 +1259,12 @@ pub(crate) fn paint_terminal_grid(
     let reverse = (snap.modes_bits & arcpi_pty::protocol::Modes::REVERSE) != 0;
     let base_bg = resolve_bg(TerminalColor::Default, palette, reverse);
     window.paint_quad(fill(bounds, base_bg));
+    let view = build_terminal_view(snap, folded_blocks);
+    if !images.is_empty() {
+        draw_terminal_images(
+            window, snap, images, &view, origin, cell_w, cell_h, bounds, true,
+        );
+    }
 
     let matches = find_search_matches(
         snap,
@@ -1180,7 +1282,6 @@ pub(crate) fn paint_terminal_grid(
     let mut cache = cache.borrow_mut();
     cache.sync(font_size, palette, reverse);
 
-    let view = build_terminal_view(snap, folded_blocks);
     for (display_row, view_row) in view.iter().enumerate() {
         let y = PAD_Y + display_row as f32 * cell_h;
         let metrics = RowMetrics {
@@ -1324,6 +1425,12 @@ pub(crate) fn paint_terminal_grid(
             );
         }
         paint_block_outcome(window, cx, snap, row_idx, abs_line, &metrics, palette);
+    }
+
+    if !images.is_empty() {
+        draw_terminal_images(
+            window, snap, images, &view, origin, cell_w, cell_h, bounds, false,
+        );
     }
 
     if let Some(first) = view.first() {

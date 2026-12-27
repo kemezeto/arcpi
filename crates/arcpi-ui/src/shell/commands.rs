@@ -1056,6 +1056,10 @@ impl ArcPiShell {
                                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                                     }
                                     arcpi_contract::TerminalRuntimeEvent::Link { .. } => {}
+                                    arcpi_contract::TerminalRuntimeEvent::Graphics(graphics) => {
+                                        tab.term_images.apply(graphics);
+                                        terminal_updated = true;
+                                    }
                                 }
                             }
                             let query = tab.term_search.value.trim().to_owned();

@@ -96,6 +96,12 @@ impl TerminalState {
                 Event::Status(status) => {
                     self.program_status = status.map(convert_program_status);
                 }
+                Event::Graphics(graphics) => {
+                    self.events
+                        .push(arcpi_contract::TerminalRuntimeEvent::Graphics(
+                            convert_graphics(graphics),
+                        ));
+                }
                 _ => {}
             }
         }
@@ -314,6 +320,102 @@ fn convert_program_status(
         app: status.app,
         title: status.title,
         msg: status.msg,
+    }
+}
+
+fn convert_graphics(
+    graphics: arcpi_pty::protocol::GraphicsEvent,
+) -> arcpi_contract::TerminalGraphicsEvent {
+    use arcpi_contract::{
+        TerminalGraphicsEvent, TerminalImageDelete, TerminalImageFormat, TerminalImagePlacement,
+    };
+    use arcpi_pty::protocol::{GraphicsEvent, ImageDelete, ImageFormat, ImagePlacement};
+
+    fn placement(p: ImagePlacement) -> TerminalImagePlacement {
+        TerminalImagePlacement {
+            image_id: p.image_id,
+            placement_id: p.placement_id,
+            alt: p.alt,
+            line: p.line,
+            col: p.col,
+            cols: p.cols,
+            rows: p.rows,
+            fit_cells: p.fit_cells,
+            src_x: p.src_x,
+            src_y: p.src_y,
+            src_w: p.src_w,
+            src_h: p.src_h,
+            cell_x: p.cell_x,
+            cell_y: p.cell_y,
+            z: p.z,
+        }
+    }
+
+    match graphics {
+        GraphicsEvent::Transmit {
+            id,
+            format,
+            compressed,
+            width,
+            height,
+            data,
+            placement: at,
+        } => TerminalGraphicsEvent::Transmit {
+            id,
+            format: match format {
+                ImageFormat::Rgb => TerminalImageFormat::Rgb,
+                ImageFormat::Rgba => TerminalImageFormat::Rgba,
+                ImageFormat::Png => TerminalImageFormat::Png,
+            },
+            compressed,
+            width,
+            height,
+            data,
+            placement: at.map(placement),
+        },
+        GraphicsEvent::Place(p) => TerminalGraphicsEvent::Place(placement(p)),
+        GraphicsEvent::Delete(delete) => TerminalGraphicsEvent::Delete(match delete {
+            ImageDelete::All { alt, free } => TerminalImageDelete::All { alt, free },
+            ImageDelete::ById {
+                id,
+                placement_id,
+                free,
+            } => TerminalImageDelete::ById {
+                id,
+                placement_id,
+                free,
+            },
+            ImageDelete::AtCursor {
+                alt,
+                line,
+                col,
+                free,
+            } => TerminalImageDelete::AtCursor {
+                alt,
+                line,
+                col,
+                free,
+            },
+            ImageDelete::AtCell {
+                alt,
+                line,
+                col,
+                z,
+                free,
+            } => TerminalImageDelete::AtCell {
+                alt,
+                line,
+                col,
+                z,
+                free,
+            },
+            ImageDelete::ByCol { alt, col, free } => TerminalImageDelete::ByCol { alt, col, free },
+            ImageDelete::ByRow { alt, line, free } => {
+                TerminalImageDelete::ByRow { alt, line, free }
+            }
+            ImageDelete::ByZ { alt, z, free } => TerminalImageDelete::ByZ { alt, z, free },
+            ImageDelete::ClearScreen { alt } => TerminalImageDelete::ClearScreen { alt },
+        }),
     }
 }
 

@@ -151,6 +151,96 @@ pub struct TerminalLinkEntry {
     pub url: String,
 }
 
+/// 终端内联图片来源格式（Kitty 图形协议）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TerminalImageFormat {
+    Rgb,
+    #[default]
+    Rgba,
+    Png,
+}
+
+/// Kitty 图形协议中的图片放置位置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TerminalImagePlacement {
+    pub image_id: u32,
+    pub placement_id: u32,
+    pub alt: bool,
+    pub line: u64,
+    pub col: u16,
+    pub cols: u16,
+    pub rows: u16,
+    pub fit_cells: bool,
+    pub src_x: u32,
+    pub src_y: u32,
+    pub src_w: u32,
+    pub src_h: u32,
+    pub cell_x: u16,
+    pub cell_y: u16,
+    pub z: i32,
+}
+
+/// Kitty 图形协议删除操作。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TerminalImageDelete {
+    All {
+        alt: bool,
+        free: bool,
+    },
+    ById {
+        id: u32,
+        placement_id: u32,
+        free: bool,
+    },
+    AtCursor {
+        alt: bool,
+        line: u64,
+        col: u16,
+        free: bool,
+    },
+    AtCell {
+        alt: bool,
+        line: u64,
+        col: u16,
+        z: Option<i32>,
+        free: bool,
+    },
+    ByCol {
+        alt: bool,
+        col: u16,
+        free: bool,
+    },
+    ByRow {
+        alt: bool,
+        line: u64,
+        free: bool,
+    },
+    ByZ {
+        alt: bool,
+        z: i32,
+        free: bool,
+    },
+    ClearScreen {
+        alt: bool,
+    },
+}
+
+/// 终端图形协议事件（由运行时的 VT 仿真产生，供 UI 解码与绘制）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TerminalGraphicsEvent {
+    Transmit {
+        id: u32,
+        format: TerminalImageFormat,
+        compressed: bool,
+        width: u32,
+        height: u32,
+        data: Vec<u8>,
+        placement: Option<TerminalImagePlacement>,
+    },
+    Place(TerminalImagePlacement),
+    Delete(TerminalImageDelete),
+}
+
 /// 终端运行时事件（不进入屏幕快照，按需从运行时取出）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TerminalRuntimeEvent {
@@ -164,6 +254,8 @@ pub enum TerminalRuntimeEvent {
     Clipboard(String),
     /// OSC 8 超链接定义。
     Link { id: u16, url: String },
+    /// Kitty 图形协议事件（图片传输 / 放置 / 删除）。
+    Graphics(TerminalGraphicsEvent),
 }
 
 /// 终端程序状态（OSC 7501）。

@@ -21,7 +21,8 @@ pub use event::{
 pub use ids::{AgentKind, ApprovalId, MessageId, ProfileId, SessionId, SpaceId, ToolCallId};
 pub use status::{ApprovalDecision, PinState, SessionStatus, ToolCallStatus};
 pub use terminal::{
-    TerminalBlock, TerminalColor, TerminalCursorShape, TerminalHistoryLine, TerminalHistoryText,
+    TerminalBlock, TerminalColor, TerminalCursorShape, TerminalGraphicsEvent, TerminalHistoryLine,
+    TerminalHistoryText, TerminalImageDelete, TerminalImageFormat, TerminalImagePlacement,
     TerminalLinkEntry, TerminalProgramStatus, TerminalRowSnapshot, TerminalRun,
     TerminalRuntimeEvent, TerminalScreenSnapshot, TerminalShell, TerminalStatusKind,
     TerminalStatusState, TerminalStyle, TerminalUnderlineStyle,

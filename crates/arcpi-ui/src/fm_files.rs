@@ -236,6 +236,8 @@ pub struct RightPanelTab {
     pub term_error_spots: Vec<TerminalErrorSpot>,
     pub term_error_block: Option<u32>,
     pub term_error_idx: Option<usize>,
+    /// Kitty 内联图片缓存与放置状态（瞬态）。
+    pub term_images: crate::right_panel::terminal_images::TerminalImages,
     /// 用户自定义标签标题（空/None 时回退默认标题）。
     pub title_override: Option<String>,
     /// 右侧文件面板排序/隐藏文件/截断/选中与路径编辑状态。
@@ -316,6 +318,7 @@ impl RightPanelTab {
             term_error_spots: Vec::new(),
             term_error_block: None,
             term_error_idx: None,
+            term_images: crate::right_panel::terminal_images::TerminalImages::default(),
             title_override: None,
             file_sort: FileSortField::default(),
             file_sort_desc: false,
