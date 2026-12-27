@@ -152,6 +152,68 @@ pub enum TerminalRuntimeEvent {
     Link { id: u16, url: String },
 }
 
+/// 终端程序状态（OSC 7501）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TerminalStatusState {
+    #[default]
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
+}
+
+impl TerminalStatusState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Working => "working",
+            Self::Done => "done",
+            Self::Blocked => "blocked",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// 程序停在 Blocked 时需要的用户操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TerminalStatusKind {
+    Permission,
+    Question,
+    Auth,
+}
+
+/// 终端程序报告的状态（OSC 7501）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TerminalProgramStatus {
+    pub state: TerminalStatusState,
+    pub kind: Option<TerminalStatusKind>,
+    pub progress: Option<u8>,
+    pub app: Option<String>,
+    pub title: Option<String>,
+    pub msg: Option<String>,
+}
+
+/// shell 集成（OSC 133）划分的一条命令块；行号是绝对行号。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalBlock {
+    pub id: u32,
+    pub prompt: u64,
+    pub command: u64,
+    pub output: Option<u64>,
+    pub end: Option<u64>,
+    pub exit: Option<i32>,
+    pub duration_ms: Option<u32>,
+    pub text: String,
+    pub cwd: String,
+}
+
+impl TerminalBlock {
+    pub fn running(&self) -> bool {
+        self.output.is_some() && self.exit.is_none()
+    }
+}
+
 /// 终端可见屏幕完整快照（主屏 / 备用屏 / 回滚视图统一表示）。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TerminalScreenSnapshot {
@@ -177,6 +239,15 @@ pub struct TerminalScreenSnapshot {
     /// 当前屏幕引用的 OSC 8 超链接地址。
     #[serde(default)]
     pub links: Vec<TerminalLinkEntry>,
+    /// 当前可见第一行的绝对行号（用于把 OSC 133 命令块映射到屏幕行）。
+    #[serde(default)]
+    pub first_line: u64,
+    /// shell 集成报告的命令块（OSC 133）。
+    #[serde(default)]
+    pub blocks: Vec<TerminalBlock>,
+    /// 程序报告的状态（OSC 7501）。
+    #[serde(default)]
+    pub program_status: Option<TerminalProgramStatus>,
 }
 
 #[cfg(test)]

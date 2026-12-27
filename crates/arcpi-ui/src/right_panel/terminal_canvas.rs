@@ -782,6 +782,46 @@ pub(crate) struct TerminalCanvasPaint<'a> {
     pub bounds: Bounds<Pixels>,
 }
 
+fn block_band_color(block: &arcpi_contract::TerminalBlock, palette: &FmPalette) -> Option<Rgba> {
+    block.output?;
+    if block.running() {
+        return Some(palette.text_subtle().alpha(0.6));
+    }
+    match block.exit {
+        Some(0) => Some(palette.success.alpha(0.65)),
+        Some(_) => Some(palette.danger.alpha(0.8)),
+        None => Some(palette.text_subtle().alpha(0.6)),
+    }
+}
+
+fn paint_block_bands(
+    window: &mut Window,
+    snap: &TerminalScreenSnapshot,
+    origin: gpui::Point<Pixels>,
+    y: f32,
+    row_idx: usize,
+    cell_h: f32,
+    palette: &FmPalette,
+) {
+    if snap.alt_screen || snap.blocks.is_empty() {
+        return;
+    }
+    let line = snap.first_line.saturating_add(row_idx as u64);
+    for block in &snap.blocks {
+        let end = block.end.unwrap_or(u64::MAX);
+        if line < block.prompt || line > end {
+            continue;
+        }
+        let Some(color) = block_band_color(block, palette) else {
+            continue;
+        };
+        let top = if line == block.prompt { 2.0 } else { 0.0 };
+        let bottom = if block.end == Some(line) { 2.0 } else { 0.0 };
+        let height = (cell_h - top - bottom).max(0.0);
+        window.paint_quad(fill(cell_bounds(origin, 2.0, y + top, 2.0, height), color));
+    }
+}
+
 /// 把整屏快照绘制到单 Canvas。
 pub(crate) fn paint_terminal_grid(
     props: TerminalCanvasPaint<'_>,
@@ -826,6 +866,7 @@ pub(crate) fn paint_terminal_grid(
 
     for (row_idx, row) in snap.lines.iter().take(rows).enumerate() {
         let y = PAD_Y + row_idx as f32 * cell_h;
+        paint_block_bands(window, snap, origin, y, row_idx, cell_h, palette);
         let cached = cache.row(
             row_idx,
             row,

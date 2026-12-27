@@ -29,6 +29,8 @@ struct TerminalState {
     title: Option<String>,
     links: std::collections::HashMap<u16, String>,
     events: Vec<arcpi_contract::TerminalRuntimeEvent>,
+    blocks: Vec<arcpi_contract::TerminalBlock>,
+    program_status: Option<arcpi_contract::TerminalProgramStatus>,
 }
 
 impl TerminalState {
@@ -44,6 +46,8 @@ impl TerminalState {
             title: None,
             links: std::collections::HashMap::new(),
             events: Vec::new(),
+            blocks: Vec::new(),
+            program_status: None,
         }
     }
 
@@ -89,8 +93,14 @@ impl TerminalState {
                     self.events
                         .push(arcpi_contract::TerminalRuntimeEvent::Link { id, url });
                 }
+                Event::Status(status) => {
+                    self.program_status = status.map(convert_program_status);
+                }
                 _ => {}
             }
+        }
+        if let Some(blocks) = self.term.take_blocks() {
+            self.blocks = blocks.into_iter().map(convert_block).collect();
         }
         self.term.take_responses()
     }
@@ -178,6 +188,11 @@ impl TerminalState {
             CursorShape::Underline => TerminalCursorShape::Underline,
             CursorShape::Bar => TerminalCursorShape::Bar,
         };
+        let first_line = if alt_screen || eff_offset == 0 {
+            self.history_range.1
+        } else {
+            self.history_range.1.saturating_sub(eff_offset as u64)
+        };
 
         TerminalScreenSnapshot {
             cols,
@@ -203,6 +218,9 @@ impl TerminalState {
                     url: url.clone(),
                 })
                 .collect(),
+            first_line,
+            blocks: self.blocks.clone(),
+            program_status: self.program_status.clone(),
         }
     }
 }
@@ -242,6 +260,48 @@ fn convert_style(style: Style) -> TerminalStyle {
         hidden: style.attrs.has(Attrs::HIDDEN),
         blink: style.attrs.has(Attrs::BLINK),
         link: style.link,
+    }
+}
+
+fn convert_program_status(
+    status: arcpi_pty::protocol::ProgramStatus,
+) -> arcpi_contract::TerminalProgramStatus {
+    use arcpi_contract::{TerminalStatusKind, TerminalStatusState};
+    use arcpi_pty::protocol::{StatusKind, StatusState};
+
+    let state = match status.state {
+        StatusState::Idle => TerminalStatusState::Idle,
+        StatusState::Working => TerminalStatusState::Working,
+        StatusState::Done => TerminalStatusState::Done,
+        StatusState::Blocked => TerminalStatusState::Blocked,
+        StatusState::Error => TerminalStatusState::Error,
+    };
+    let kind = status.kind.map(|kind| match kind {
+        StatusKind::Permission => TerminalStatusKind::Permission,
+        StatusKind::Question => TerminalStatusKind::Question,
+        StatusKind::Auth => TerminalStatusKind::Auth,
+    });
+    arcpi_contract::TerminalProgramStatus {
+        state,
+        kind,
+        progress: status.progress,
+        app: status.app,
+        title: status.title,
+        msg: status.msg,
+    }
+}
+
+fn convert_block(block: arcpi_pty::protocol::Block) -> arcpi_contract::TerminalBlock {
+    arcpi_contract::TerminalBlock {
+        id: block.id,
+        prompt: block.prompt,
+        command: block.command,
+        output: block.output,
+        end: block.end,
+        exit: block.exit,
+        duration_ms: block.duration,
+        text: block.text,
+        cwd: String::from_utf8_lossy(&block.cwd).into_owned(),
     }
 }
 
@@ -564,6 +624,49 @@ mod tests {
     use super::TerminalState;
     use arcpi_contract::TerminalColor;
     use arcpi_pty::Modes;
+
+    #[test]
+    fn convert_block_and_program_status_preserve_fields() {
+        let block = arcpi_pty::protocol::Block {
+            id: 3,
+            prompt: 10,
+            command: 11,
+            output: Some(12),
+            end: Some(20),
+            exit: Some(0),
+            duration: Some(123),
+            text: "ls".to_owned(),
+            cwd: b"/tmp".to_vec(),
+        };
+        let converted = super::convert_block(block);
+        assert_eq!(converted.id, 3);
+        assert_eq!(converted.prompt, 10);
+        assert_eq!(converted.output, Some(12));
+        assert_eq!(converted.duration_ms, Some(123));
+        assert_eq!(converted.text, "ls");
+        assert_eq!(converted.cwd, "/tmp");
+        assert!(!converted.running());
+
+        let status = arcpi_pty::protocol::ProgramStatus {
+            state: arcpi_pty::protocol::StatusState::Blocked,
+            kind: Some(arcpi_pty::protocol::StatusKind::Permission),
+            progress: Some(40),
+            app: Some("claude".to_owned()),
+            title: Some("Approve".to_owned()),
+            msg: None,
+        };
+        let converted = super::convert_program_status(status);
+        assert_eq!(
+            converted.state,
+            arcpi_contract::TerminalStatusState::Blocked
+        );
+        assert_eq!(
+            converted.kind,
+            Some(arcpi_contract::TerminalStatusKind::Permission)
+        );
+        assert_eq!(converted.progress, Some(40));
+        assert_eq!(converted.app.as_deref(), Some("claude"));
+    }
 
     fn row_text(snap: &arcpi_contract::TerminalScreenSnapshot, row: usize) -> String {
         snap.lines[row]

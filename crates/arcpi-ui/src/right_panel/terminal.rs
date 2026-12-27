@@ -815,6 +815,25 @@ fn render_terminal_status_bar(
     } else {
         "启动中".to_owned()
     };
+    let program_status = tab
+        .term_snapshot
+        .as_ref()
+        .and_then(|snap| snap.program_status.as_ref())
+        .and_then(|status| {
+            if status.state == arcpi_contract::TerminalStatusState::Idle {
+                return None;
+            }
+            let mut label = status.state.as_str().to_owned();
+            if let Some(progress) = status.progress {
+                label = format!("{label} {progress}%");
+            }
+            let color = match status.state {
+                arcpi_contract::TerminalStatusState::Error => palette.danger,
+                arcpi_contract::TerminalStatusState::Blocked => palette.warning,
+                _ => palette.signal(),
+            };
+            Some((label, color))
+        });
 
     div()
         .flex_none()
@@ -867,6 +886,9 @@ fn render_terminal_status_bar(
                     cwd_label
                 }),
         )
+        .when_some(program_status, |el, (label, color)| {
+            el.child(div().flex_none().text_color(color).child(label))
+        })
         .child(format!("{cols}×{rows}"))
         .when((font_size - 13.0).abs() > f32::EPSILON, |el| {
             el.child(format!("{font_size:.0}px"))
