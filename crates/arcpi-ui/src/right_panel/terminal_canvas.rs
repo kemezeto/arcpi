@@ -765,6 +765,15 @@ fn cell_bounds(origin: gpui::Point<Pixels>, x: f32, y: f32, w: f32, h: f32) -> B
     )
 }
 
+struct RowMetrics {
+    origin: gpui::Point<Pixels>,
+    y: f32,
+    cols: usize,
+    cell_w: f32,
+    cell_h: f32,
+    font_size: f32,
+}
+
 /// 单 Canvas 网格绘制参数（避免超长参数列表）。
 pub(crate) struct TerminalCanvasPaint<'a> {
     pub snap: &'a TerminalScreenSnapshot,
@@ -820,6 +829,93 @@ fn paint_block_bands(
         let height = (cell_h - top - bottom).max(0.0);
         window.paint_quad(fill(cell_bounds(origin, 2.0, y + top, 2.0, height), color));
     }
+}
+
+fn format_duration_ms(ms: u32) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else if ms < 60_000 {
+        format!("{:.1}s", ms as f32 / 1000.0)
+    } else {
+        format!("{}m{}s", ms / 60_000, (ms % 60_000) / 1000)
+    }
+}
+
+/// 命令块结束时在命令行右侧显示退出状态与耗时（对齐 Winc `draw_outcome`）。
+fn paint_block_outcome(
+    window: &mut Window,
+    cx: &mut App,
+    snap: &TerminalScreenSnapshot,
+    row_idx: usize,
+    metrics: &RowMetrics,
+    palette: &FmPalette,
+) {
+    if snap.alt_screen || snap.blocks.is_empty() {
+        return;
+    }
+    let line_no = snap.first_line.saturating_add(row_idx as u64);
+    let Some(block) = snap.blocks.iter().find(|block| block.command == line_no) else {
+        return;
+    };
+    let Some(exit) = block.exit.filter(|_| block.output.is_some()) else {
+        return;
+    };
+    let duration = block
+        .duration_ms
+        .filter(|&ms| exit != 0 || ms >= 1000)
+        .map(format_duration_ms);
+    if exit == 0 && duration.is_none() {
+        return;
+    }
+    let used_cells: usize = snap
+        .lines
+        .get(row_idx)
+        .map(|row| {
+            row.runs
+                .iter()
+                .flat_map(|run| run.text.chars())
+                .map(char_display_width)
+                .sum()
+        })
+        .unwrap_or(0);
+    let mut label = if exit == 0 {
+        "✓".to_owned()
+    } else {
+        format!("✗ {exit}")
+    };
+    if let Some(duration) = duration {
+        label.push(' ');
+        label.push_str(&duration);
+    }
+    let color = if exit == 0 {
+        palette.success
+    } else {
+        palette.danger
+    };
+    let mut text_font = font(crate::theme::WINDOWS_MONO_FONT);
+    text_font.weight = FontWeight::BOLD;
+    let run = TextRun {
+        len: label.len(),
+        font: text_font,
+        color: color.into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = shape_line(window, &label, metrics.font_size, &run);
+    let width = f32::from(shaped.width());
+    let x = metrics.cols as f32 * metrics.cell_w - width - 2.0 * metrics.cell_w;
+    if x < PAD_X + used_cells as f32 * metrics.cell_w + 2.0 * metrics.cell_w {
+        return;
+    }
+    let _ = shaped.paint(
+        point(metrics.origin.x + px(x), metrics.origin.y + px(metrics.y)),
+        px(metrics.cell_h),
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
 }
 
 /// 把整屏快照绘制到单 Canvas。
@@ -975,6 +1071,21 @@ pub(crate) fn paint_terminal_grid(
                 cell_h,
             );
         }
+        paint_block_outcome(
+            window,
+            cx,
+            snap,
+            row_idx,
+            &RowMetrics {
+                origin,
+                y,
+                cols,
+                cell_w,
+                cell_h,
+                font_size,
+            },
+            palette,
+        );
     }
 
     if snap.cursor_visible && (!focused || cursor_blink_on) {

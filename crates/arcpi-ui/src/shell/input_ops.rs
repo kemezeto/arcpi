@@ -1631,6 +1631,10 @@ impl ArcPiShell {
                     cx.notify();
                     return;
                 }
+                if ctrl && shift && !alt && matches!(key, "up" | "down") {
+                    self.jump_right_terminal_block(if key == "down" { 1 } else { -1 }, cx);
+                    return;
+                }
                 if ctrl && !alt && matches!(key, "=" | "+" | "plus") {
                     self.adjust_terminal_font_size(1.0, cx);
                     return;

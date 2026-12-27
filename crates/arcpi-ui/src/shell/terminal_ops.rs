@@ -459,6 +459,55 @@ impl ArcPiShell {
         }
     }
 
+    /// 在命令块之间跳转（Ctrl+Shift+↑/↓）：滚到上一个/下一个提示符。
+    pub(crate) fn jump_right_terminal_block(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(tab_id) = self
+            .fm
+            .right_panel
+            .active_tab()
+            .filter(|tab| tab.mode == RightPanelMode::Terminal)
+            .map(|tab| tab.id)
+        else {
+            return;
+        };
+        let Some((target_line, snap_first, snap_offset, scrollback_len)) = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| tab.term_snapshot.as_ref())
+            .and_then(|snap| {
+                let current = snap.first_line;
+                let mut targets: Vec<u64> = snap.blocks.iter().map(|block| block.prompt).collect();
+                targets.sort_unstable();
+                targets.dedup();
+                let target = if delta >= 0 {
+                    targets.into_iter().find(|&line| line > current)
+                } else {
+                    targets.into_iter().rev().find(|&line| line < current)
+                }?;
+                Some((
+                    target,
+                    snap.first_line,
+                    snap.scroll_offset,
+                    snap.scrollback_len,
+                ))
+            })
+        else {
+            return;
+        };
+        let _ = snap_first;
+        let history_end = snap_first.saturating_add(snap_offset as u64);
+        let target_offset = history_end
+            .saturating_sub(target_line)
+            .min(scrollback_len as u64) as usize;
+        let delta = target_offset as isize - snap_offset as isize;
+        if delta != 0 {
+            self.scroll_right_terminal(tab_id, delta, cx);
+        }
+    }
+
     /// 打开终端中 `Ctrl+点击` 命中的 URL 或本地文件。
     pub(crate) fn open_terminal_link(
         &mut self,
