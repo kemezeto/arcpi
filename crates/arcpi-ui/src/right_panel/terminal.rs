@@ -34,6 +34,8 @@ impl ArcPiShell {
         let search_open = tab.term_search_open;
         let search_focused = tab.term_search_focused;
         let search_query = tab.term_search.value.clone();
+        let search_case_sensitive = tab.term_search_case_sensitive;
+        let search_whole_word = tab.term_search_whole_word;
 
         tab.term_input.prepare_layout(13.0);
         let layout_paint = tab.term_input.layout_cell();
@@ -106,12 +108,15 @@ impl ArcPiShell {
         let (display_output, hidden_lines) = terminal_display_window(&display_source, 1200);
         let pty_snapshot = tab.term_snapshot.clone();
         let pty_mode = pty_snapshot.is_some();
-        let pty_matches = pty_snapshot
+        let visible_matches = pty_snapshot
             .as_ref()
-            .map(|snap| {
-                crate::right_panel::terminal_pty::find_search_matches(snap, &search_query).len()
-            })
-            .unwrap_or(0);
+            .map(|snap| crate::right_panel::terminal_pty::find_search_matches(snap, &search_query))
+            .unwrap_or_default();
+        let pty_matches = if tab.term_search_history.is_some() {
+            tab.term_search_matches.len()
+        } else {
+            visible_matches.len()
+        };
         let match_lines = if search_query.trim().is_empty() {
             0
         } else if pty_mode {
@@ -120,6 +125,22 @@ impl ArcPiShell {
             display_source.lines().count()
         };
         let search_match_idx = tab.term_search_match_idx;
+        let search_active = if search_query.trim().is_empty() {
+            None
+        } else if !tab.term_search_matches.is_empty() {
+            let current =
+                &tab.term_search_matches[search_match_idx % tab.term_search_matches.len()];
+            pty_snapshot.as_ref().and_then(|snap| {
+                visible_matches.iter().position(|(row, range)| {
+                    snap.first_line.saturating_add(*row as u64) == current.line
+                        && *range == (current.start..current.end)
+                })
+            })
+        } else if !visible_matches.is_empty() {
+            Some(search_match_idx % visible_matches.len())
+        } else {
+            None
+        };
         let term_selection = tab.term_selection;
         let term_ime_preedit = tab.term_ime_preedit.clone();
         let viewport_probe = self
@@ -286,6 +307,98 @@ impl ArcPiShell {
                                     .size_full(),
                                 )
                                 .child(div().flex_1().min_w_0().child(search_inner))
+                                .when(pty_mode, |el| {
+                                    el.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "rp-term-search-case-{tab_id}"
+                                            )))
+                                            .flex_none()
+                                            .h(px(18.0))
+                                            .px(px(S_4))
+                                            .rounded(px(R_4))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(FS_11))
+                                            .text_color(if search_case_sensitive {
+                                                palette.text()
+                                            } else {
+                                                palette.text_subtle()
+                                            })
+                                            .bg(if search_case_sensitive {
+                                                palette.wash_strong()
+                                            } else {
+                                                palette.clear().into()
+                                            })
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(palette.wash_strong()))
+                                            .child("Aa")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(tab) = this
+                                                    .fm
+                                                    .right_panel
+                                                    .tabs
+                                                    .iter_mut()
+                                                    .find(|tab| tab.id == tab_id)
+                                                {
+                                                    tab.term_search_case_sensitive =
+                                                        !search_case_sensitive;
+                                                    tab.term_history_key.clear();
+                                                    tab.term_search_history = None;
+                                                    tab.term_search_matches.clear();
+                                                    tab.term_search_match_idx = 0;
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "rp-term-search-word-{tab_id}"
+                                            )))
+                                            .flex_none()
+                                            .h(px(18.0))
+                                            .px(px(S_4))
+                                            .rounded(px(R_4))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(FS_11))
+                                            .text_color(if search_whole_word {
+                                                palette.text()
+                                            } else {
+                                                palette.text_subtle()
+                                            })
+                                            .bg(if search_whole_word {
+                                                palette.wash_strong()
+                                            } else {
+                                                palette.clear().into()
+                                            })
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(palette.wash_strong()))
+                                            .child("W")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(tab) = this
+                                                    .fm
+                                                    .right_panel
+                                                    .tabs
+                                                    .iter_mut()
+                                                    .find(|tab| tab.id == tab_id)
+                                                {
+                                                    tab.term_search_whole_word =
+                                                        !search_whole_word;
+                                                    tab.term_history_key.clear();
+                                                    tab.term_search_history = None;
+                                                    tab.term_search_matches.clear();
+                                                    tab.term_search_match_idx = 0;
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
+                                })
                                 .when(!search_empty, |el| {
                                     let count_label = if pty_mode {
                                         if match_lines == 0 {
@@ -467,7 +580,7 @@ impl ArcPiShell {
                         focused: input_focused,
                         selection: term_selection,
                         search_query: &search_query,
-                        search_match_idx,
+                        search_active,
                         ime_preedit: &term_ime_preedit,
                         font_size,
                         cursor_blink_on: self.terminal_blink_on,

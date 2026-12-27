@@ -154,6 +154,14 @@ pub struct LocalDirEntry {
     pub modified_secs: Option<u64>,
 }
 
+/// 终端全量查找命中（绝对行号 + 行内字节范围）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalSearchMatch {
+    pub line: u64,
+    pub start: usize,
+    pub end: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct RightPanelTab {
     pub id: u64,
@@ -200,6 +208,12 @@ pub struct RightPanelTab {
     pub term_canvas_origin: (f32, f32),
     /// PTY 画布搜索高亮当前命中的序号（瞬态）。
     pub term_search_match_idx: usize,
+    /// 终端全量查找：回滚缓冲 + 屏幕文本与匹配缓存（瞬态）。
+    pub term_search_history: Option<arcpi_contract::TerminalHistoryText>,
+    pub term_history_key: String,
+    pub term_search_matches: Vec<TerminalSearchMatch>,
+    pub term_search_case_sensitive: bool,
+    pub term_search_whole_word: bool,
     /// 右侧文件面板排序/隐藏文件/截断/选中与路径编辑状态。
     pub file_sort: FileSortField,
     pub file_sort_desc: bool,
@@ -266,6 +280,11 @@ impl RightPanelTab {
             term_cell_size: (7.8, 19.0),
             term_canvas_origin: (0.0, 0.0),
             term_search_match_idx: 0,
+            term_search_history: None,
+            term_history_key: String::new(),
+            term_search_matches: Vec::new(),
+            term_search_case_sensitive: false,
+            term_search_whole_word: false,
             file_sort: FileSortField::default(),
             file_sort_desc: false,
             show_hidden: false,

@@ -414,25 +414,48 @@ impl ArcPiShell {
         delta: isize,
         cx: &mut Context<Self>,
     ) {
+        let mut scroll_delta = None;
         if let Some(tab) = self.fm.right_panel.tabs.iter_mut().find(|t| t.id == tab_id) {
-            let count = tab
-                .term_snapshot
-                .as_ref()
-                .map(|snap| {
-                    crate::right_panel::terminal_pty::find_search_matches(
-                        snap,
-                        &tab.term_search.value,
-                    )
-                    .len()
-                })
-                .unwrap_or(0);
-            if count > 0 {
-                let cur = (tab.term_search_match_idx % count) as isize;
-                tab.term_search_match_idx = (cur + delta).rem_euclid(count as isize) as usize;
+            let mut target_line = None;
+            if !tab.term_search_matches.is_empty() {
+                let count = tab.term_search_matches.len();
+                let cur = tab.term_search_match_idx % count;
+                let next = (cur as isize + delta).rem_euclid(count as isize) as usize;
+                tab.term_search_match_idx = next;
+                target_line = Some(tab.term_search_matches[next].line);
             } else {
-                tab.term_search_match_idx = 0;
+                let count = tab
+                    .term_snapshot
+                    .as_ref()
+                    .map(|snap| {
+                        crate::right_panel::terminal_pty::find_search_matches(
+                            snap,
+                            &tab.term_search.value,
+                        )
+                        .len()
+                    })
+                    .unwrap_or(0);
+                if count > 0 {
+                    let cur = (tab.term_search_match_idx % count) as isize;
+                    tab.term_search_match_idx = (cur + delta).rem_euclid(count as isize) as usize;
+                } else {
+                    tab.term_search_match_idx = 0;
+                }
+            }
+            if let (Some(line), Some(snap)) = (target_line, tab.term_snapshot.as_ref()) {
+                let history_end = snap.first_line.saturating_add(snap.scroll_offset as u64);
+                let target_offset = history_end
+                    .saturating_sub(line)
+                    .min(snap.scrollback_len as u64) as usize;
+                let delta = target_offset as isize - snap.scroll_offset as isize;
+                if delta != 0 {
+                    scroll_delta = Some(delta);
+                }
             }
             cx.notify();
+        }
+        if let Some(delta) = scroll_delta {
+            self.scroll_right_terminal(tab_id, delta, cx);
         }
     }
 

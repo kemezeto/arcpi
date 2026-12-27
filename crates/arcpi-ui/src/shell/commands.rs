@@ -1058,6 +1058,44 @@ impl ArcPiShell {
                                     arcpi_contract::TerminalRuntimeEvent::Link { .. } => {}
                                 }
                             }
+                            let query = tab.term_search.value.trim().to_owned();
+                            let history_key = format!(
+                                "{query}\u{1}{}\u{1}{}",
+                                tab.term_search_case_sensitive, tab.term_search_whole_word
+                            );
+                            if query.is_empty() {
+                                if tab.term_search_history.is_some()
+                                    || !tab.term_search_matches.is_empty()
+                                    || !tab.term_history_key.is_empty()
+                                {
+                                    tab.term_search_history = None;
+                                    tab.term_search_matches.clear();
+                                    tab.term_history_key.clear();
+                                    tab.term_search_match_idx = 0;
+                                    terminal_updated = true;
+                                }
+                            } else if tab.term_history_key != history_key
+                                || tab.term_search_history.is_none()
+                            {
+                                tab.term_search_history = shell
+                                    .runtime
+                                    .terminal_history_text(&term_id, 5000);
+                                tab.term_search_matches = tab
+                                    .term_search_history
+                                    .as_ref()
+                                    .map(|history| {
+                                        crate::right_panel::terminal_pty::find_history_matches(
+                                            history,
+                                            &query,
+                                            tab.term_search_case_sensitive,
+                                            tab.term_search_whole_word,
+                                        )
+                                    })
+                                    .unwrap_or_default();
+                                tab.term_history_key = history_key;
+                                tab.term_search_match_idx = 0;
+                                terminal_updated = true;
+                            }
                             let running = shell.runtime.terminal_is_running(&term_id);
                             if tab.term_running != running {
                                 tab.term_running = running;

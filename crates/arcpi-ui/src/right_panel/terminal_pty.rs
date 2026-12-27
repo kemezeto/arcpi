@@ -4,11 +4,12 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use arcpi_contract::{TerminalColor, TerminalScreenSnapshot, TerminalShell};
+use arcpi_contract::{TerminalColor, TerminalHistoryText, TerminalScreenSnapshot, TerminalShell};
 use gpui::{
     canvas, div, prelude::*, px, rgb, AnyElement, Context, MouseButton, Rgba, SharedString, Window,
 };
 
+use crate::fm_files::TerminalSearchMatch;
 use crate::shell::ArcPiShell;
 use crate::theme::{FmPalette, FS_11, R_FULL, S_6, S_8};
 
@@ -357,6 +358,55 @@ pub(crate) fn find_search_matches(
     matches
 }
 
+/// 全量查找：回滚缓冲 + 当前屏幕，支持大小写敏感与全字匹配。
+pub(crate) fn find_history_matches(
+    history: &TerminalHistoryText,
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Vec<TerminalSearchMatch> {
+    let raw = query.trim();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let needle = if case_sensitive {
+        raw.to_owned()
+    } else {
+        raw.to_lowercase()
+    };
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut matches = Vec::new();
+    for (idx, line) in history.lines.iter().enumerate() {
+        let hay = if case_sensitive {
+            line.text.clone()
+        } else {
+            line.text.to_lowercase()
+        };
+        let mut offset = 0usize;
+        while let Some(pos) = hay[offset..].find(&needle) {
+            let start = offset + pos;
+            let end = start + needle.len();
+            let boundary_ok = !whole_word || {
+                let before = hay[..start].chars().next_back();
+                let after = hay[end..].chars().next();
+                !before.is_some_and(is_word) && !after.is_some_and(is_word)
+            };
+            if boundary_ok {
+                matches.push(TerminalSearchMatch {
+                    line: history.start_line.saturating_add(idx as u64),
+                    start,
+                    end,
+                });
+            }
+            offset = end.max(offset + 1);
+            if offset >= hay.len() {
+                break;
+            }
+        }
+    }
+    matches
+}
+
 /// 将 GPUI 按键事件委托给 `arcpi_pty::input::encode`（源自 Winc `winc-pty`），
 /// 完整支持 `APP_CURSOR`（`\x1bOA`）、Kitty 键盘协议与 `modifyOtherKeys`。
 pub(crate) fn encode_terminal_key(
@@ -491,7 +541,7 @@ pub(crate) struct PtyCanvasProps<'a> {
     pub focused: bool,
     pub selection: Option<((usize, usize), (usize, usize))>,
     pub search_query: &'a str,
-    pub search_match_idx: usize,
+    pub search_active: Option<usize>,
     pub ime_preedit: &'a str,
     pub font_size: f32,
     pub cursor_blink_on: bool,
@@ -521,7 +571,7 @@ pub(crate) fn render_pty_terminal_canvas(
     let snap_owned = snap.clone();
     let selection = props.selection;
     let search_query = props.search_query.to_owned();
-    let search_match_idx = props.search_match_idx;
+    let search_active = props.search_active;
     let ime_preedit = props.ime_preedit.to_owned();
     let row_cache = props.row_cache.clone();
     let palette_copy = *palette;
@@ -804,7 +854,7 @@ pub(crate) fn render_pty_terminal_canvas(
                             focused: focused_copy,
                             selection,
                             search_query: &search_query,
-                            search_match_idx,
+                            search_active,
                             ime_preedit: &ime_preedit,
                             font_size,
                             cell_w,
@@ -933,6 +983,35 @@ mod tests {
         assert_eq!(find_osc8_link_at_col(&snap, 1, 0), None);
         snap.lines[0].runs[0].style.link = 0;
         assert_eq!(find_osc8_link_at_col(&snap, 0, 0), None);
+    }
+
+    #[test]
+    fn history_search_supports_case_and_whole_word() {
+        let history = TerminalHistoryText {
+            start_line: 10,
+            lines: vec![
+                arcpi_contract::TerminalHistoryLine {
+                    text: "hello world".to_owned(),
+                    wrapped: false,
+                },
+                arcpi_contract::TerminalHistoryLine {
+                    text: "Hello WORLD hello!".to_owned(),
+                    wrapped: true,
+                },
+            ],
+        };
+        let insensitive = find_history_matches(&history, "hello", false, false);
+        assert_eq!(insensitive.len(), 3);
+        assert_eq!(insensitive[0].line, 10);
+        assert_eq!(insensitive[1].line, 11);
+        assert_eq!(insensitive[2].line, 11);
+        let sensitive = find_history_matches(&history, "Hello", true, false);
+        assert_eq!(sensitive.len(), 1);
+        assert_eq!(sensitive[0].line, 11);
+        let whole = find_history_matches(&history, "hello", false, true);
+        assert_eq!(whole.len(), 3);
+        assert!(whole.iter().any(|m| m.line == 11 && m.start == 0));
+        assert!(whole.iter().any(|m| m.line == 11 && m.start == 12));
     }
 
     #[test]

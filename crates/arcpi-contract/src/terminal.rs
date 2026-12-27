@@ -130,6 +130,20 @@ pub enum TerminalCursorShape {
     Bar,
 }
 
+/// 回滚缓冲 + 屏幕的纯文本行（供终端全量查找）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TerminalHistoryLine {
+    pub text: String,
+    pub wrapped: bool,
+}
+
+/// 一段历史的文本快照；`start_line` 是第一条的绝对行号。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TerminalHistoryText {
+    pub start_line: u64,
+    pub lines: Vec<TerminalHistoryLine>,
+}
+
 /// OSC 8 超链接编号到地址的映射（快照内只保留当前屏幕仍引用的链接）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalLinkEntry {

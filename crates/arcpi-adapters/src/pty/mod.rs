@@ -154,6 +154,32 @@ impl TerminalState {
         }
     }
 
+    fn history_text(&self, max_lines: usize) -> arcpi_contract::TerminalHistoryText {
+        let (hist_start, hist_end) = self.history_range;
+        let total = hist_end.saturating_sub(hist_start);
+        let take = (max_lines.max(1) as u64).min(total);
+        let start = hist_end.saturating_sub(take);
+        let (_, history) = self.term.history(start, hist_end);
+        let mut lines: Vec<arcpi_contract::TerminalHistoryLine> = history
+            .into_iter()
+            .map(|line| arcpi_contract::TerminalHistoryLine {
+                text: line.text,
+                wrapped: line.wrapped,
+            })
+            .collect();
+        for row in 0..self.term.rows() {
+            let line = self.term.line(row);
+            lines.push(arcpi_contract::TerminalHistoryLine {
+                text: line.text,
+                wrapped: line.wrapped,
+            });
+        }
+        arcpi_contract::TerminalHistoryText {
+            start_line: start,
+            lines,
+        }
+    }
+
     fn snapshot(&self) -> TerminalScreenSnapshot {
         let modes = self.term.modes();
         let alt_screen = modes.has(Modes::ALT_SCREEN);
@@ -561,6 +587,14 @@ impl PtyTerminalSession {
         self.state
             .lock()
             .map(|mut guard| std::mem::take(&mut guard.events))
+            .unwrap_or_default()
+    }
+
+    /// 回滚缓冲末尾 `max_lines` 行 + 当前屏幕文本。
+    pub fn history_text(&self, max_lines: usize) -> arcpi_contract::TerminalHistoryText {
+        self.state
+            .lock()
+            .map(|guard| guard.history_text(max_lines))
             .unwrap_or_default()
     }
 

@@ -139,6 +139,16 @@ pub trait SessionRuntime: Send {
         Vec::new()
     }
 
+    /// 读取终端回滚缓冲 + 当前屏幕文本（供全量查找）。
+    fn terminal_history_text(
+        &mut self,
+        terminal_id: &str,
+        max_lines: usize,
+    ) -> Option<arcpi_contract::TerminalHistoryText> {
+        let _ = (terminal_id, max_lines);
+        None
+    }
+
     /// 把设置页中的平台相关偏好同步到宿主（启动项/托盘/后台常驻）。
     fn sync_platform_settings(&mut self, settings: &PlatformSettings) {
         let _ = settings;

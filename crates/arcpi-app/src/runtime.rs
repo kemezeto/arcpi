@@ -61,6 +61,13 @@ impl TerminalSlot {
         }
     }
 
+    fn history_text(&self, max_lines: usize) -> Option<arcpi_contract::TerminalHistoryText> {
+        match self {
+            Self::Pty(s) => Some(s.history_text(max_lines)),
+            Self::Pipe(_) => None,
+        }
+    }
+
     fn drain_output(&mut self) -> String {
         match self {
             Self::Pty(s) => s.drain_output(),
@@ -329,6 +336,16 @@ impl SessionRuntime for ProcessRuntimeBridge {
             .get_mut(terminal_id)
             .map(TerminalSlot::take_events)
             .unwrap_or_default()
+    }
+
+    fn terminal_history_text(
+        &mut self,
+        terminal_id: &str,
+        max_lines: usize,
+    ) -> Option<arcpi_contract::TerminalHistoryText> {
+        self.terminals
+            .get(terminal_id)
+            .and_then(|slot| slot.history_text(max_lines))
     }
 
     fn terminal_drain(&mut self, terminal_id: &str) -> String {

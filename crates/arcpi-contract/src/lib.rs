@@ -21,9 +21,10 @@ pub use event::{
 pub use ids::{AgentKind, ApprovalId, MessageId, ProfileId, SessionId, SpaceId, ToolCallId};
 pub use status::{ApprovalDecision, PinState, SessionStatus, ToolCallStatus};
 pub use terminal::{
-    TerminalBlock, TerminalColor, TerminalCursorShape, TerminalLinkEntry, TerminalProgramStatus,
-    TerminalRowSnapshot, TerminalRun, TerminalRuntimeEvent, TerminalScreenSnapshot, TerminalShell,
-    TerminalStatusKind, TerminalStatusState, TerminalStyle, TerminalUnderlineStyle,
+    TerminalBlock, TerminalColor, TerminalCursorShape, TerminalHistoryLine, TerminalHistoryText,
+    TerminalLinkEntry, TerminalProgramStatus, TerminalRowSnapshot, TerminalRun,
+    TerminalRuntimeEvent, TerminalScreenSnapshot, TerminalShell, TerminalStatusKind,
+    TerminalStatusState, TerminalStyle, TerminalUnderlineStyle,
 };
 pub use wsl::{
     is_safe_wsl_distro_name, map_windows_path_to_wsl, map_wsl_path_to_canonical_unc,

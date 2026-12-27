@@ -771,7 +771,7 @@ pub(crate) struct TerminalCanvasPaint<'a> {
     pub focused: bool,
     pub selection: Option<((usize, usize), (usize, usize))>,
     pub search_query: &'a str,
-    pub search_match_idx: usize,
+    pub search_active: Option<usize>,
     pub ime_preedit: &'a str,
     pub font_size: f32,
     pub cell_w: f32,
@@ -833,7 +833,7 @@ pub(crate) fn paint_terminal_grid(
         focused,
         selection,
         search_query,
-        search_match_idx,
+        search_active,
         ime_preedit,
         font_size,
         cell_w,
@@ -851,11 +851,7 @@ pub(crate) fn paint_terminal_grid(
     window.paint_quad(fill(bounds, base_bg));
 
     let matches = find_search_matches(snap, search_query);
-    let active_idx = if matches.is_empty() {
-        0
-    } else {
-        search_match_idx % matches.len()
-    };
+    let active_idx = search_active;
     let normal_search_bg = gpui::rgb(0xf59e0b).alpha(0.32);
     let active_search_bg = palette.signal().alpha(0.55);
     let selection_bg = palette.selection();
@@ -898,7 +894,7 @@ pub(crate) fn paint_terminal_grid(
                     continue;
                 }
                 let end_col = end_col.min(cols);
-                let color = if match_idx == active_idx {
+                let color = if active_idx == Some(match_idx) {
                     active_search_bg
                 } else {
                     normal_search_bg
