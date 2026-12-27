@@ -247,6 +247,28 @@ fn split_path_and_line(raw: &str) -> (String, Option<usize>) {
     (raw.to_owned(), None)
 }
 
+/// 在终端快照的指定行列查找 OSC 8 超链接地址。
+pub(crate) fn find_osc8_link_at_col(
+    snap: &TerminalScreenSnapshot,
+    row: usize,
+    col: usize,
+) -> Option<String> {
+    let line = snap.lines.get(row)?;
+    let mut cur_col = 0usize;
+    for run in &line.runs {
+        let width: usize = run.text.chars().map(char_display_width).sum();
+        if run.style.link != 0 && col >= cur_col && col < cur_col + width {
+            return snap
+                .links
+                .iter()
+                .find(|link| link.id == run.style.link)
+                .map(|link| link.url.clone());
+        }
+        cur_col += width;
+    }
+    None
+}
+
 /// 在单行文本中查找指定显示列命中的 URL 或文件路径。
 pub(crate) fn find_link_at_col(line_text: &str, col: usize) -> Option<TerminalLink> {
     let mut cur_col = 0usize;
@@ -602,7 +624,11 @@ pub(crate) fn render_pty_terminal_canvas(
                         .iter()
                         .find(|t| t.id == tab_id)
                         .and_then(|t| t.term_snapshot.as_ref())
-                        .and_then(|s| find_link_at_col(&row_plain_text(s, row), col));
+                        .and_then(|s| {
+                            find_osc8_link_at_col(s, row, col)
+                                .map(TerminalLink::Url)
+                                .or_else(|| find_link_at_col(&row_plain_text(s, row), col))
+                        });
                     if let Some(link) = clicked_link {
                         this.open_terminal_link(tab_id, link, cx);
                         return;
@@ -625,7 +651,17 @@ pub(crate) fn render_pty_terminal_canvas(
                     tab.list_focused = false;
                     tab.term_canvas_origin = (ox, oy);
                     tab.term_cell_size = (cell_w, cell_h);
-                    if ev.click_count >= 2 {
+                    if ev.modifiers.shift {
+                        if let Some((start, _)) = tab.term_selection {
+                            tab.term_selection = Some((start, (row, col)));
+                        } else {
+                            tab.term_selection = Some(((row, col), (row, col)));
+                        }
+                        tab.term_selecting = true;
+                    } else if ev.click_count >= 3 {
+                        tab.term_selection = Some(((row, 0), (row, cols_count)));
+                        tab.term_selecting = false;
+                    } else if ev.click_count >= 2 {
                         if let Some(s) = tab.term_snapshot.as_ref() {
                             let (wc_start, wc_end) = word_bounds_at(&row_plain_text(s, row), col);
                             tab.term_selection = Some(((row, wc_start), (row, wc_end)));
@@ -876,6 +912,23 @@ mod tests {
         assert_eq!(m, vec![(0, 6..10), (1, 0..4)]);
         assert_eq!(encode_sgr_mouse(0, 4, 2, true), b"\x1b[<0;5;3M");
         assert_eq!(encode_sgr_mouse(64, 0, 0, true), b"\x1b[<64;1;1M");
+    }
+
+    #[test]
+    fn osc8_link_lookup_uses_run_columns_and_snapshot_links() {
+        let mut snap = sample_snap(&["click here"]);
+        snap.lines[0].runs[0].style.link = 7;
+        snap.links.push(arcpi_contract::TerminalLinkEntry {
+            id: 7,
+            url: "https://example.com/doc".to_owned(),
+        });
+        assert_eq!(
+            find_osc8_link_at_col(&snap, 0, 3),
+            Some("https://example.com/doc".to_owned())
+        );
+        assert_eq!(find_osc8_link_at_col(&snap, 1, 0), None);
+        snap.lines[0].runs[0].style.link = 0;
+        assert_eq!(find_osc8_link_at_col(&snap, 0, 0), None);
     }
 
     #[test]

@@ -130,6 +130,15 @@ pub trait SessionRuntime: Send {
         None
     }
 
+    /// 取出终端运行时事件（Cwd / Bell / Notify / Clipboard / Link）。
+    fn terminal_take_events(
+        &mut self,
+        terminal_id: &str,
+    ) -> Vec<arcpi_contract::TerminalRuntimeEvent> {
+        let _ = terminal_id;
+        Vec::new()
+    }
+
     /// 把设置页中的平台相关偏好同步到宿主（启动项/托盘/后台常驻）。
     fn sync_platform_settings(&mut self, settings: &PlatformSettings) {
         let _ = settings;

@@ -54,6 +54,13 @@ impl TerminalSlot {
         }
     }
 
+    fn take_events(&mut self) -> Vec<arcpi_contract::TerminalRuntimeEvent> {
+        match self {
+            Self::Pty(s) => s.take_events(),
+            Self::Pipe(_) => Vec::new(),
+        }
+    }
+
     fn drain_output(&mut self) -> String {
         match self {
             Self::Pty(s) => s.drain_output(),
@@ -312,6 +319,16 @@ impl SessionRuntime for ProcessRuntimeBridge {
         self.terminals
             .get(terminal_id)
             .and_then(TerminalSlot::snapshot)
+    }
+
+    fn terminal_take_events(
+        &mut self,
+        terminal_id: &str,
+    ) -> Vec<arcpi_contract::TerminalRuntimeEvent> {
+        self.terminals
+            .get_mut(terminal_id)
+            .map(TerminalSlot::take_events)
+            .unwrap_or_default()
     }
 
     fn terminal_drain(&mut self, terminal_id: &str) -> String {

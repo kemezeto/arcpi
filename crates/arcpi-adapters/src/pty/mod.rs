@@ -9,9 +9,9 @@ use std::thread;
 
 use arcpi_contract::{
     AppResult, TerminalColor, TerminalCursorShape, TerminalRowSnapshot, TerminalRun,
-    TerminalScreenSnapshot, TerminalStyle,
+    TerminalScreenSnapshot, TerminalStyle, TerminalUnderlineStyle,
 };
-use arcpi_pty::protocol::{Attrs, Color, CursorShape, Event, Line, Modes, Style};
+use arcpi_pty::protocol::{Attrs, Color, CursorShape, Event, Line, Modes, Style, Underline};
 use arcpi_pty::{width, Terminal};
 
 use self::conpty::{spawn_conpty, ConPty};
@@ -27,6 +27,8 @@ struct TerminalState {
     scroll_offset: usize,
     revision: u64,
     title: Option<String>,
+    links: std::collections::HashMap<u16, String>,
+    events: Vec<arcpi_contract::TerminalRuntimeEvent>,
 }
 
 impl TerminalState {
@@ -40,6 +42,8 @@ impl TerminalState {
             scroll_offset: 0,
             revision: 0,
             title: None,
+            links: std::collections::HashMap::new(),
+            events: Vec::new(),
         }
     }
 
@@ -59,9 +63,33 @@ impl TerminalState {
             self.revision = self.revision.wrapping_add(1);
         }
         for event in self.term.take_events() {
-            if let Event::Title(title) = event {
-                self.title = Some(title);
-                self.revision = self.revision.wrapping_add(1);
+            match event {
+                Event::Title(title) => {
+                    self.title = Some(title);
+                    self.revision = self.revision.wrapping_add(1);
+                }
+                Event::Cwd(path) => {
+                    self.events.push(arcpi_contract::TerminalRuntimeEvent::Cwd(
+                        String::from_utf8_lossy(&path).into_owned(),
+                    ));
+                }
+                Event::Bell => {
+                    self.events.push(arcpi_contract::TerminalRuntimeEvent::Bell);
+                }
+                Event::Notify { title, body } => {
+                    self.events
+                        .push(arcpi_contract::TerminalRuntimeEvent::Notify { title, body });
+                }
+                Event::Clipboard(text) => {
+                    self.events
+                        .push(arcpi_contract::TerminalRuntimeEvent::Clipboard(text));
+                }
+                Event::Link(id, url) => {
+                    self.links.insert(id, url.clone());
+                    self.events
+                        .push(arcpi_contract::TerminalRuntimeEvent::Link { id, url });
+                }
+                _ => {}
             }
         }
         self.term.take_responses()
@@ -167,6 +195,14 @@ impl TerminalState {
             modes_bits: modes.0,
             keyboard_flags: self.keyboard_flags,
             lines,
+            links: self
+                .links
+                .iter()
+                .map(|(&id, url)| arcpi_contract::TerminalLinkEntry {
+                    id,
+                    url: url.clone(),
+                })
+                .collect(),
         }
     }
 }
@@ -179,15 +215,33 @@ fn convert_color(color: Color) -> TerminalColor {
     }
 }
 
+fn convert_underline(underline: Underline) -> TerminalUnderlineStyle {
+    match underline {
+        Underline::None => TerminalUnderlineStyle::None,
+        Underline::Single => TerminalUnderlineStyle::Single,
+        Underline::Double => TerminalUnderlineStyle::Double,
+        Underline::Curly => TerminalUnderlineStyle::Curly,
+        Underline::Dotted => TerminalUnderlineStyle::Dotted,
+        Underline::Dashed => TerminalUnderlineStyle::Dashed,
+    }
+}
+
 fn convert_style(style: Style) -> TerminalStyle {
+    let underline = style.attrs.underline();
     TerminalStyle {
         fg: convert_color(style.fg),
         bg: convert_color(style.bg),
         bold: style.attrs.has(Attrs::BOLD),
         dim: style.attrs.has(Attrs::DIM),
         italic: style.attrs.has(Attrs::ITALIC),
-        underline: style.attrs.underline() != arcpi_pty::Underline::None,
+        underline: underline != Underline::None,
         inverse: style.attrs.has(Attrs::INVERSE),
+        underline_style: convert_underline(underline),
+        underline_color: convert_color(style.underline_color),
+        strike: style.attrs.has(Attrs::STRIKE),
+        hidden: style.attrs.has(Attrs::HIDDEN),
+        blink: style.attrs.has(Attrs::BLINK),
+        link: style.link,
     }
 }
 
@@ -439,6 +493,14 @@ impl PtyTerminalSession {
         self.state
             .lock()
             .map(|guard| guard.snapshot())
+            .unwrap_or_default()
+    }
+
+    /// 取出自上次调用以来的终端运行时事件（Cwd / Bell / Notify / Clipboard / Link）。
+    pub fn take_events(&mut self) -> Vec<arcpi_contract::TerminalRuntimeEvent> {
+        self.state
+            .lock()
+            .map(|mut guard| std::mem::take(&mut guard.events))
             .unwrap_or_default()
     }
 

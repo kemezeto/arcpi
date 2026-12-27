@@ -6,6 +6,10 @@
 //!
 //! 所有位置都以同一组 `(cell_w, cell_h)` 和 `(origin + PAD)` 为基准，宽字符按列锚定，
 //! 避免逐行 `div`/`StyledText` 在中英文混排时产生整行偏移。
+//!
+//! Portions derived from Winc (https://github.com/DEEIX-AI/Winc),
+//! Copyright 2026 Chenyme and DEEIX AI, GPL-3.0-or-later; modified for ArcPi.
+//! See `NOTICE` and `LICENSES/GPL-3.0-or-later.txt`.
 
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
@@ -16,10 +20,11 @@ use std::rc::Rc;
 
 use arcpi_contract::{
     TerminalColor, TerminalCursorShape, TerminalRowSnapshot, TerminalScreenSnapshot, TerminalStyle,
+    TerminalUnderlineStyle,
 };
 use gpui::{
-    fill, font, outline, point, px, size, App, Bounds, FontStyle, FontWeight, Pixels, Rgba,
-    ShapedLine, SharedString, TextAlign, TextRun, UnderlineStyle, Window,
+    fill, font, outline, point, px, size, App, Bounds, FontStyle, FontWeight, PathBuilder, Pixels,
+    Rgba, ShapedLine, SharedString, TextAlign, TextRun, Window,
 };
 
 use crate::theme::FmPalette;
@@ -64,6 +69,11 @@ pub(crate) fn is_block_element(ch: char) -> bool {
     matches!(ch as u32, 0x2580..=0x259f)
 }
 
+/// Powerline 分隔符 U+E0B0–E0BF：由渲染器自绘，避免字体字形在行高内留下缝隙。
+pub(crate) fn is_powerline_char(ch: char) -> bool {
+    matches!(ch as u32, 0xe0b0..=0xe0bf)
+}
+
 /// Nerd Font 等私有区图标：不参与对比度偏移，避免破坏图标原始观感。
 pub(crate) fn is_private_use(ch: char) -> bool {
     matches!(ch as u32, 0xe000..=0xf8ff | 0xf0000..=0xffffd | 0x100000..=0x10fffd)
@@ -89,17 +99,25 @@ fn hash_style(style: &TerminalStyle, hasher: &mut impl Hasher) {
     style.inverse.hash(hasher);
 }
 
-fn resolve_fg(color: TerminalColor, palette: &FmPalette) -> Rgba {
+fn resolve_fg(color: TerminalColor, palette: &FmPalette, reverse: bool) -> Rgba {
     if color == TerminalColor::Default {
-        terminal_fg(palette)
+        if reverse {
+            terminal_bg(palette)
+        } else {
+            terminal_fg(palette)
+        }
     } else {
         resolve_terminal_color(color, true, palette)
     }
 }
 
-fn resolve_bg(color: TerminalColor, palette: &FmPalette) -> Rgba {
+fn resolve_bg(color: TerminalColor, palette: &FmPalette, reverse: bool) -> Rgba {
     if color == TerminalColor::Default {
-        terminal_bg(palette)
+        if reverse {
+            terminal_fg(palette)
+        } else {
+            terminal_bg(palette)
+        }
     } else {
         resolve_terminal_color(color, false, palette)
     }
@@ -171,6 +189,7 @@ struct PendingSegment {
     is_shape: bool,
     is_icon: bool,
     is_block: bool,
+    is_powerline: bool,
 }
 
 struct CachedSegment {
@@ -180,7 +199,13 @@ struct CachedSegment {
     bg: Option<Rgba>,
     /// 方块元素（U+2580–259F）直接画矩形，不用字体字形，避免相邻行/列露出底色。
     block: Option<char>,
+    /// Powerline 分隔符（U+E0B0–E0BF）直接按格子画几何形状。
+    powerline: Option<char>,
     fg: Rgba,
+    underline: TerminalUnderlineStyle,
+    underline_color: Option<Rgba>,
+    strike: bool,
+    hidden: bool,
 }
 
 struct BgSpan {
@@ -201,6 +226,7 @@ pub(crate) struct TerminalRowCache {
     rows: HashMap<usize, CachedRow>,
     font_size_bits: u32,
     theme_key: u32,
+    reverse: bool,
 }
 
 impl TerminalRowCache {
@@ -208,13 +234,14 @@ impl TerminalRowCache {
         Self::default()
     }
 
-    fn sync(&mut self, font_size: f32, palette: &FmPalette) {
+    fn sync(&mut self, font_size: f32, palette: &FmPalette, reverse: bool) {
         let bits = font_size.to_bits();
         let theme_key = u32::from(palette.surface()) ^ u32::from(palette.text()).rotate_left(13);
-        if bits != self.font_size_bits || theme_key != self.theme_key {
+        if bits != self.font_size_bits || theme_key != self.theme_key || reverse != self.reverse {
             self.rows.clear();
             self.font_size_bits = bits;
             self.theme_key = theme_key;
+            self.reverse = reverse;
         }
     }
 
@@ -223,14 +250,14 @@ impl TerminalRowCache {
         row_idx: usize,
         row: &TerminalRowSnapshot,
         cols: usize,
-        font_size: f32,
-        palette: &FmPalette,
+        style: RowStyle<'_>,
         window: &Window,
     ) -> &CachedRow {
         let pending = build_segments(row, cols);
         let mut hasher = DefaultHasher::new();
-        font_size.to_bits().hash(&mut hasher);
+        style.font_size.to_bits().hash(&mut hasher);
         self.theme_key.hash(&mut hasher);
+        style.reverse.hash(&mut hasher);
         for segment in &pending {
             segment.start_col.hash(&mut hasher);
             segment.cells.hash(&mut hasher);
@@ -239,6 +266,7 @@ impl TerminalRowCache {
             segment.is_shape.hash(&mut hasher);
             segment.is_icon.hash(&mut hasher);
             segment.is_block.hash(&mut hasher);
+            segment.is_powerline.hash(&mut hasher);
         }
         let hash = hasher.finish();
         let stale = self
@@ -248,7 +276,7 @@ impl TerminalRowCache {
         if stale {
             let segments = pending
                 .into_iter()
-                .map(|segment| shape_segment(segment, font_size, palette, window))
+                .map(|segment| shape_segment(segment, style, window))
                 .collect::<Vec<_>>();
             let bg_spans = build_bg_spans(&segments);
             self.rows.insert(
@@ -262,6 +290,14 @@ impl TerminalRowCache {
         }
         self.rows.get(&row_idx).expect("terminal row cache insert")
     }
+}
+
+/// 一行整形所需的字号、配色与整屏反色状态。
+#[derive(Clone, Copy)]
+struct RowStyle<'a> {
+    font_size: f32,
+    palette: &'a FmPalette,
+    reverse: bool,
 }
 
 fn build_segments(row: &TerminalRowSnapshot, cols: usize) -> Vec<PendingSegment> {
@@ -288,12 +324,15 @@ fn build_segments(row: &TerminalRowSnapshot, cols: usize) -> Vec<PendingSegment>
             let is_shape = is_shape_char(ch);
             let is_icon = is_private_use(ch);
             let is_block = is_block_element(ch);
+            let is_powerline = is_powerline_char(ch);
             let same_run = pending.as_ref().is_some_and(|segment| {
                 segment.style == run.style
                     && segment.is_shape == is_shape
                     && segment.is_icon == is_icon
                     && segment.is_block == is_block
+                    && segment.is_powerline == is_powerline
                     && !is_block
+                    && !is_powerline
             });
             let can_append = same_run
                 && (width == 0
@@ -312,6 +351,7 @@ fn build_segments(row: &TerminalRowSnapshot, cols: usize) -> Vec<PendingSegment>
                     is_shape,
                     is_icon,
                     is_block,
+                    is_powerline,
                 });
             }
             if let Some(segment) = pending.as_mut() {
@@ -328,48 +368,73 @@ fn build_segments(row: &TerminalRowSnapshot, cols: usize) -> Vec<PendingSegment>
     out
 }
 
-fn shape_segment(
-    segment: PendingSegment,
-    font_size: f32,
-    palette: &FmPalette,
-    window: &Window,
-) -> CachedSegment {
+fn shape_segment(segment: PendingSegment, style: RowStyle<'_>, window: &Window) -> CachedSegment {
+    let font_size = style.font_size;
+    let palette = style.palette;
+    let reverse = style.reverse;
     let (mut fg, bg) = if segment.style.inverse {
-        // 反色时默认前景/背景要互换：默认背景变成前景（深底），默认前景变成背景（亮块）。
-        let fg = if segment.style.bg == TerminalColor::Default {
-            terminal_bg(palette)
-        } else {
-            resolve_terminal_color(segment.style.bg, false, palette)
-        };
-        let bg = if segment.style.fg == TerminalColor::Default {
-            terminal_fg(palette)
-        } else {
-            resolve_terminal_color(segment.style.fg, true, palette)
-        };
-        (fg, bg)
+        // 反色时默认前景/背景互换。
+        (
+            resolve_bg(segment.style.bg, palette, reverse),
+            resolve_fg(segment.style.fg, palette, reverse),
+        )
     } else {
         (
-            resolve_fg(segment.style.fg, palette),
-            resolve_bg(segment.style.bg, palette),
+            resolve_fg(segment.style.fg, palette, reverse),
+            resolve_bg(segment.style.bg, palette, reverse),
         )
     };
-    if !segment.is_shape && !segment.is_icon {
+    let hidden = segment.style.hidden;
+    let dim = segment.style.dim;
+    if !hidden && !dim && !segment.is_shape && !segment.is_icon {
         fg = ensure_contrast(fg, bg);
     }
-    if segment.style.dim {
-        fg = fg.alpha(0.65);
+    if dim {
+        fg = blend(fg, bg, 0.5);
     }
+    if hidden {
+        fg = bg;
+    }
+    let underline = match segment.style.underline_style {
+        TerminalUnderlineStyle::None if segment.style.underline => TerminalUnderlineStyle::Single,
+        style => style,
+    };
+    let underline_color = if segment.style.underline_color == TerminalColor::Default {
+        Some(fg)
+    } else {
+        Some(resolve_terminal_color(
+            segment.style.underline_color,
+            true,
+            palette,
+        ))
+    };
 
-    let base_bg = terminal_bg(palette);
-    let bg = (bg != base_bg).then_some(bg);
-    if segment.is_block {
+    let default_bg = resolve_bg(TerminalColor::Default, palette, reverse);
+    let bg = (bg != default_bg).then_some(bg);
+    let base = CachedSegment {
+        start_col: segment.start_col,
+        cells: segment.cells,
+        line: ShapedLine::default(),
+        bg,
+        block: None,
+        powerline: None,
+        fg,
+        underline,
+        underline_color,
+        strike: segment.style.strike,
+        hidden,
+    };
+    if segment.is_block || segment.is_powerline {
         return CachedSegment {
-            start_col: segment.start_col,
-            cells: segment.cells,
-            line: ShapedLine::default(),
-            bg,
-            block: segment.text.chars().next(),
-            fg,
+            block: segment
+                .is_block
+                .then(|| segment.text.chars().next())
+                .flatten(),
+            powerline: segment
+                .is_powerline
+                .then(|| segment.text.chars().next())
+                .flatten(),
+            ..base
         };
     }
 
@@ -380,28 +445,16 @@ fn shape_segment(
     if segment.style.italic {
         text_font.style = FontStyle::Italic;
     }
-    let underline = segment.style.underline.then(|| UnderlineStyle {
-        thickness: px(1.0),
-        color: Some(fg.into()),
-        wavy: false,
-    });
     let run = TextRun {
         len: segment.text.len(),
         font: text_font,
         color: fg.into(),
         background_color: None,
-        underline,
+        underline: None,
         strikethrough: None,
     };
     let line = shape_line(window, &segment.text, font_size, &run);
-    CachedSegment {
-        start_col: segment.start_col,
-        cells: segment.cells,
-        line,
-        bg,
-        block: None,
-        fg,
-    }
+    CachedSegment { line, ..base }
 }
 
 fn shape_line(window: &Window, text: &str, font_size: f32, run: &TextRun) -> ShapedLine {
@@ -474,6 +527,183 @@ fn paint_block_element(window: &mut Window, c: char, at: Bounds<Pixels>, color: 
         );
         window.paint_quad(fill(rect, color.alpha(color.a * opacity)));
     });
+}
+
+fn draw_rect_px(
+    window: &mut Window,
+    x: Pixels,
+    y: Pixels,
+    width: Pixels,
+    height: Pixels,
+    color: Rgba,
+) {
+    if width <= px(0.0) || height <= px(0.0) {
+        return;
+    }
+    window.paint_quad(fill(Bounds::new(point(x, y), size(width, height)), color));
+}
+
+/// 绘制下划线 / 删除线（单、双、点、虚、波浪），对齐 Winc `grid.rs::draw_underline`。
+fn draw_text_decorations(
+    window: &mut Window,
+    segment: &CachedSegment,
+    at: Bounds<Pixels>,
+    cell_h: f32,
+) {
+    if segment.cells == 0 {
+        return;
+    }
+    let ascent = if segment.line.width() > px(0.0) {
+        f32::from(segment.line.ascent)
+    } else {
+        cell_h * 0.8
+    };
+    let descent = if segment.line.width() > px(0.0) {
+        f32::from(segment.line.descent)
+    } else {
+        cell_h * 0.2
+    };
+    let baseline = f32::from(at.origin.y) + (cell_h - ascent - descent).max(0.0) / 2.0 + ascent;
+    let x0 = at.origin.x;
+    let x1 = at.origin.x + at.size.width;
+    if segment.underline != TerminalUnderlineStyle::None {
+        let color = segment.underline_color.unwrap_or(segment.fg);
+        let y = px(baseline + 2.0);
+        match segment.underline {
+            TerminalUnderlineStyle::None => {}
+            TerminalUnderlineStyle::Single => {
+                draw_rect_px(window, x0, y, x1 - x0, px(1.0), color);
+            }
+            TerminalUnderlineStyle::Double => {
+                draw_rect_px(window, x0, y, x1 - x0, px(1.0), color);
+                draw_rect_px(window, x0, y + px(2.0), x1 - x0, px(1.0), color);
+            }
+            TerminalUnderlineStyle::Dotted => {
+                let mut x = x0;
+                while x < x1 {
+                    draw_rect_px(window, x, y, px(1.0).min(x1 - x), px(1.0), color);
+                    x += px(2.0);
+                }
+            }
+            TerminalUnderlineStyle::Dashed => {
+                let mut x = x0;
+                while x < x1 {
+                    draw_rect_px(window, x, y, px(3.0).min(x1 - x), px(1.0), color);
+                    x += px(5.0);
+                }
+            }
+            TerminalUnderlineStyle::Curly => {
+                let mut x = x0;
+                let mut phase = 0.0_f32;
+                while x < x1 {
+                    let offset = (phase * std::f32::consts::PI).sin() * 0.8;
+                    draw_rect_px(
+                        window,
+                        x,
+                        y + px(offset),
+                        px(1.5).min(x1 - x),
+                        px(1.0),
+                        color,
+                    );
+                    phase += 0.25;
+                    x += px(1.5);
+                }
+            }
+        }
+    }
+    if segment.strike {
+        let y = px(baseline - cell_h * 0.3);
+        draw_rect_px(window, x0, y, x1 - x0, px(1.0), segment.fg);
+    }
+}
+
+/// Powerline 分隔符：直接按格子画几何形状，对齐 Winc `powerline.rs::draw_powerline`。
+fn paint_powerline(window: &mut Window, c: char, at: Bounds<Pixels>, color: Rgba) {
+    let origin = at.origin;
+    let width = f32::from(at.size.width);
+    let height = f32::from(at.size.height);
+    if let Some(points) = powerline_outline(c) {
+        let mut builder = PathBuilder::stroke(px(1.0));
+        for (index, (x, y)) in points.into_iter().enumerate() {
+            let target = point(origin.x + px(x * width), origin.y + px(y * height));
+            if index == 0 {
+                builder.move_to(target);
+            } else {
+                builder.line_to(target);
+            }
+        }
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color);
+        }
+        return;
+    }
+    if powerline_filled_span(c, 0.5).is_none() {
+        return;
+    }
+    let steps = 24usize;
+    let mut builder = PathBuilder::fill();
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let (left, _) = powerline_filled_span(c, t).unwrap_or((0.0, 0.0));
+        let target = point(origin.x + px(left * width), origin.y + px(t * height));
+        if i == 0 {
+            builder.move_to(target);
+        } else {
+            builder.line_to(target);
+        }
+    }
+    for i in (0..=steps).rev() {
+        let t = i as f32 / steps as f32;
+        let (_, right) = powerline_filled_span(c, t).unwrap_or((0.0, 0.0));
+        builder.line_to(point(
+            origin.x + px(right * width),
+            origin.y + px(t * height),
+        ));
+    }
+    builder.close();
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn powerline_round(t: f32) -> f32 {
+    (1.0 - (2.0 * t - 1.0).powi(2)).max(0.0).sqrt()
+}
+
+fn powerline_filled_span(c: char, t: f32) -> Option<(f32, f32)> {
+    let wedge = 1.0 - (2.0 * t - 1.0).abs();
+    Some(match c {
+        '\u{e0b0}' => (0.0, wedge),
+        '\u{e0b2}' => (1.0 - wedge, 1.0),
+        '\u{e0b4}' => (0.0, powerline_round(t)),
+        '\u{e0b6}' => (1.0 - powerline_round(t), 1.0),
+        '\u{e0b8}' => (0.0, t),
+        '\u{e0ba}' => (1.0 - t, 1.0),
+        '\u{e0bc}' => (0.0, 1.0 - t),
+        '\u{e0be}' => (t, 1.0),
+        _ => return None,
+    })
+}
+
+fn powerline_outline(c: char) -> Option<Vec<(f32, f32)>> {
+    let arc = |x: fn(f32) -> f32| {
+        let steps = 16usize;
+        (0..=steps)
+            .map(|i| {
+                let t = i as f32 / steps as f32;
+                (x(powerline_round(t)), t)
+            })
+            .collect()
+    };
+    Some(match c {
+        '\u{e0b1}' => vec![(0.0, 0.0), (1.0, 0.5), (0.0, 1.0)],
+        '\u{e0b3}' => vec![(1.0, 0.0), (0.0, 0.5), (1.0, 1.0)],
+        '\u{e0b5}' => arc(|w| w),
+        '\u{e0b7}' => arc(|w| 1.0 - w),
+        '\u{e0b9}' | '\u{e0bf}' => vec![(0.0, 0.0), (1.0, 1.0)],
+        '\u{e0bb}' | '\u{e0bd}' => vec![(1.0, 0.0), (0.0, 1.0)],
+        _ => return None,
+    })
 }
 
 fn build_bg_spans(segments: &[CachedSegment]) -> Vec<BgSpan> {
@@ -574,7 +804,8 @@ pub(crate) fn paint_terminal_grid(
     let cols = snap.cols.max(1) as usize;
     let rows = snap.rows.max(1) as usize;
     let origin = bounds.origin;
-    let base_bg = terminal_bg(palette);
+    let reverse = (snap.modes_bits & arcpi_pty::protocol::Modes::REVERSE) != 0;
+    let base_bg = resolve_bg(TerminalColor::Default, palette, reverse);
     window.paint_quad(fill(bounds, base_bg));
 
     let matches = find_search_matches(snap, search_query);
@@ -589,11 +820,21 @@ pub(crate) fn paint_terminal_grid(
     let selection = selection.map(normalize_selection).filter(|(a, b)| a != b);
 
     let mut cache = cache.borrow_mut();
-    cache.sync(font_size, palette);
+    cache.sync(font_size, palette, reverse);
 
     for (row_idx, row) in snap.lines.iter().take(rows).enumerate() {
         let y = PAD_Y + row_idx as f32 * cell_h;
-        let cached = cache.row(row_idx, row, cols, font_size, palette, window);
+        let cached = cache.row(
+            row_idx,
+            row,
+            cols,
+            RowStyle {
+                font_size,
+                palette,
+                reverse,
+            },
+            window,
+        );
 
         for span in &cached.bg_spans {
             let x = PAD_X + span.start_col as f32 * cell_w;
@@ -661,23 +902,39 @@ pub(crate) fn paint_terminal_grid(
 
         for segment in &cached.segments {
             let x = PAD_X + segment.start_col as f32 * cell_w;
-            if let Some(block) = segment.block {
-                paint_block_element(
-                    window,
-                    block,
-                    cell_bounds(origin, x, y, segment.cells as f32 * cell_w, cell_h),
-                    segment.fg,
-                );
-            } else {
-                let _ = segment.line.paint(
-                    point(origin.x + px(x), origin.y + px(y)),
-                    px(cell_h),
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
+            let width = segment.cells as f32 * cell_w;
+            if !segment.hidden {
+                if let Some(block) = segment.block {
+                    paint_block_element(
+                        window,
+                        block,
+                        cell_bounds(origin, x, y, width, cell_h),
+                        segment.fg,
+                    );
+                } else if let Some(powerline) = segment.powerline {
+                    paint_powerline(
+                        window,
+                        powerline,
+                        cell_bounds(origin, x, y, width, cell_h),
+                        segment.fg,
+                    );
+                } else {
+                    let _ = segment.line.paint(
+                        point(origin.x + px(x), origin.y + px(y)),
+                        px(cell_h),
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
             }
+            draw_text_decorations(
+                window,
+                segment,
+                cell_bounds(origin, x, y, width, cell_h),
+                cell_h,
+            );
         }
     }
 
@@ -720,26 +977,18 @@ pub(crate) fn paint_terminal_grid(
             .map(|ch| char_display_width(ch).max(1))
             .sum::<usize>()
             .max(1);
-        let x = PAD_X + snap.cursor_col as f32 * cell_w;
+        let width = (width_cells as f32 * cell_w).max(cell_w);
+        let max_x = f32::from(bounds.size.width) - PAD_X - width;
+        let x = (PAD_X + snap.cursor_col as f32 * cell_w)
+            .min(max_x)
+            .max(0.0);
         let y = PAD_Y + snap.cursor_row as f32 * cell_h;
         window.paint_quad(fill(
-            cell_bounds(
-                origin,
-                x,
-                y,
-                (width_cells as f32 * cell_w).max(cell_w),
-                cell_h,
-            ),
+            cell_bounds(origin, x, y, width, cell_h),
             palette.overlay(),
         ));
         window.paint_quad(fill(
-            cell_bounds(
-                origin,
-                x,
-                y + cell_h - 1.0,
-                (width_cells as f32 * cell_w).max(cell_w),
-                1.0,
-            ),
+            cell_bounds(origin, x, y + cell_h - 1.0, width, 1.0),
             palette.signal(),
         ));
         let run = TextRun {
@@ -759,6 +1008,11 @@ pub(crate) fn paint_terminal_grid(
             window,
             cx,
         );
+        // 输入法组字光标：紧贴组字串末尾。
+        window.paint_quad(fill(
+            cell_bounds(origin, x + width, y + 1.0, 2.0, cell_h - 2.0),
+            palette.signal(),
+        ));
     }
 }
 
@@ -832,6 +1086,21 @@ mod tests {
     }
 
     #[test]
+    fn powerline_geometry_matches_winc_span_and_outline_rules() {
+        assert_eq!(powerline_filled_span('\u{e0b0}', 0.5), Some((0.0, 1.0)));
+        assert_eq!(powerline_filled_span('\u{e0b0}', 0.0), Some((0.0, 0.0)));
+        assert_eq!(powerline_filled_span('\u{e0b8}', 0.25), Some((0.0, 0.25)));
+        assert!(powerline_filled_span('\u{e0b1}', 0.5).is_none());
+        assert_eq!(
+            powerline_outline('\u{e0b1}'),
+            Some(vec![(0.0, 0.0), (1.0, 0.5), (0.0, 1.0)])
+        );
+        assert!(powerline_outline('\u{e0b0}').is_none());
+        assert!(is_powerline_char('\u{e0b0}'));
+        assert!(!is_powerline_char('█'));
+    }
+
+    #[test]
     fn block_elements_are_not_grouped_into_text_runs() {
         let row = TerminalRowSnapshot {
             runs: vec![arcpi_contract::TerminalRun {
@@ -856,7 +1125,12 @@ mod tests {
                 line: ShapedLine::default(),
                 bg: Some(gpui::rgb(0x334455)),
                 block: None,
+                powerline: None,
                 fg: gpui::rgb(0xffffff),
+                underline: TerminalUnderlineStyle::None,
+                underline_color: None,
+                strike: false,
+                hidden: false,
             },
             CachedSegment {
                 start_col: 2,
@@ -864,7 +1138,12 @@ mod tests {
                 line: ShapedLine::default(),
                 bg: Some(gpui::rgb(0x334455)),
                 block: None,
+                powerline: None,
                 fg: gpui::rgb(0xffffff),
+                underline: TerminalUnderlineStyle::None,
+                underline_color: None,
+                strike: false,
+                hidden: false,
             },
             CachedSegment {
                 start_col: 5,
@@ -872,7 +1151,12 @@ mod tests {
                 line: ShapedLine::default(),
                 bg: None,
                 block: None,
+                powerline: None,
                 fg: gpui::rgb(0xffffff),
+                underline: TerminalUnderlineStyle::None,
+                underline_color: None,
+                strike: false,
+                hidden: false,
             },
         ];
         let spans = build_bg_spans(&segments);

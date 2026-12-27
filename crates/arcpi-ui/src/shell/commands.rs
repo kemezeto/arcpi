@@ -1009,6 +1009,44 @@ impl ArcPiShell {
                                 }
                                 terminal_updated = true;
                             }
+                            for event in shell.runtime.terminal_take_events(&term_id) {
+                                match event {
+                                    arcpi_contract::TerminalRuntimeEvent::Cwd(path) => {
+                                        if tab.term_cwd.as_deref() != Some(path.as_str()) {
+                                            tab.term_cwd = Some(path);
+                                            terminal_updated = true;
+                                        }
+                                    }
+                                    arcpi_contract::TerminalRuntimeEvent::Bell => {
+                                        shell.fm.toast = Some(ToastNotice {
+                                            message: "终端响铃".to_owned(),
+                                            can_undo: false,
+                                        });
+                                    }
+                                    arcpi_contract::TerminalRuntimeEvent::Notify {
+                                        title,
+                                        body,
+                                    } => {
+                                        let message = if title.is_empty() {
+                                            body
+                                        } else if body.is_empty() {
+                                            title
+                                        } else {
+                                            format!("{title}：{body}")
+                                        };
+                                        if !message.is_empty() {
+                                            shell.fm.toast = Some(ToastNotice {
+                                                message,
+                                                can_undo: false,
+                                            });
+                                        }
+                                    }
+                                    arcpi_contract::TerminalRuntimeEvent::Clipboard(text) => {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                    }
+                                    arcpi_contract::TerminalRuntimeEvent::Link { .. } => {}
+                                }
+                            }
                             let running = shell.runtime.terminal_is_running(&term_id);
                             if tab.term_running != running {
                                 tab.term_running = running;

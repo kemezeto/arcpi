@@ -65,6 +65,18 @@ pub enum TerminalColor {
     Rgb(u8, u8, u8),
 }
 
+/// 终端下划线样式（SGR `4:n`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TerminalUnderlineStyle {
+    #[default]
+    None,
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
+}
+
 /// 终端单元格文字样式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TerminalStyle {
@@ -75,6 +87,24 @@ pub struct TerminalStyle {
     pub italic: bool,
     pub underline: bool,
     pub inverse: bool,
+    /// 下划线样式（与 `underline` 同步；旧快照缺省时按 `underline` 推断为单线）。
+    #[serde(default)]
+    pub underline_style: TerminalUnderlineStyle,
+    /// 下划线颜色（SGR 58）；`Default` 表示与前景色相同。
+    #[serde(default)]
+    pub underline_color: TerminalColor,
+    /// 删除线（SGR 9）。
+    #[serde(default)]
+    pub strike: bool,
+    /// 隐藏（SGR 8）。
+    #[serde(default)]
+    pub hidden: bool,
+    /// 闪烁（SGR 5/6）。
+    #[serde(default)]
+    pub blink: bool,
+    /// OSC 8 超链接编号；0 表示没有。
+    #[serde(default)]
+    pub link: u16,
 }
 
 /// 同样式连续字符片段，便于 UI 按 run 批量绘制。
@@ -100,6 +130,28 @@ pub enum TerminalCursorShape {
     Bar,
 }
 
+/// OSC 8 超链接编号到地址的映射（快照内只保留当前屏幕仍引用的链接）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalLinkEntry {
+    pub id: u16,
+    pub url: String,
+}
+
+/// 终端运行时事件（不进入屏幕快照，按需从运行时取出）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TerminalRuntimeEvent {
+    /// OSC 7 当前工作目录（已从 `file://` 解码）。
+    Cwd(String),
+    /// 响铃（BEL）。
+    Bell,
+    /// 程序请求发送系统通知（OSC 9 / 777）。
+    Notify { title: String, body: String },
+    /// 程序请求写入剪贴板（OSC 52，已解码）。
+    Clipboard(String),
+    /// OSC 8 超链接定义。
+    Link { id: u16, url: String },
+}
+
 /// 终端可见屏幕完整快照（主屏 / 备用屏 / 回滚视图统一表示）。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TerminalScreenSnapshot {
@@ -122,6 +174,9 @@ pub struct TerminalScreenSnapshot {
     /// 当前程序启用的键盘协议标志位（Kitty 键盘协议 + `modifyOtherKeys`）。
     pub keyboard_flags: u8,
     pub lines: Vec<TerminalRowSnapshot>,
+    /// 当前屏幕引用的 OSC 8 超链接地址。
+    #[serde(default)]
+    pub links: Vec<TerminalLinkEntry>,
 }
 
 #[cfg(test)]
