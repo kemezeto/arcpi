@@ -162,6 +162,17 @@ pub struct TerminalSearchMatch {
     pub end: usize,
 }
 
+/// F8 在失败命令输出里定位到的一处报错文件位置（绝对行号 + 行内列范围）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalErrorSpot {
+    pub line: u64,
+    pub start_col: usize,
+    pub end_col: usize,
+    pub path: String,
+    pub file_line: usize,
+    pub file_col: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct RightPanelTab {
     pub id: u64,
@@ -220,6 +231,10 @@ pub struct RightPanelTab {
     pub term_restore_output: Option<String>,
     /// 本次运行最近一次捕获的最近输出（供 UI 持久化）。
     pub term_recent_output: Option<String>,
+    /// F8 报错位置导航：当前失败块、已识别位置与当前序号（瞬态）。
+    pub term_error_spots: Vec<TerminalErrorSpot>,
+    pub term_error_block: Option<u32>,
+    pub term_error_idx: Option<usize>,
     /// 用户自定义标签标题（空/None 时回退默认标题）。
     pub title_override: Option<String>,
     /// 右侧文件面板排序/隐藏文件/截断/选中与路径编辑状态。
@@ -296,6 +311,9 @@ impl RightPanelTab {
             term_folded_blocks: std::collections::HashSet::new(),
             term_restore_output: None,
             term_recent_output: None,
+            term_error_spots: Vec::new(),
+            term_error_block: None,
+            term_error_idx: None,
             title_override: None,
             file_sort: FileSortField::default(),
             file_sort_desc: false,

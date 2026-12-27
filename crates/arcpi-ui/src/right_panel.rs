@@ -6,6 +6,7 @@ mod requests;
 mod tabs;
 mod terminal;
 pub(crate) mod terminal_canvas;
+pub(crate) mod terminal_locate;
 pub(crate) mod terminal_pty;
 mod web;
 

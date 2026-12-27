@@ -1677,6 +1677,13 @@ impl ArcPiShell {
                     self.adjust_terminal_font_size(0.0, cx);
                     return;
                 }
+                if key == "enter" && !ctrl && !alt {
+                    if self.open_right_terminal_error_location(cx) {
+                        return;
+                    }
+                } else {
+                    self.clear_right_terminal_error_nav();
+                }
                 let (modes_bits, keyboard_flags) = self
                     .fm
                     .right_panel
