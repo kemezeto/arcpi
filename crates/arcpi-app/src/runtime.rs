@@ -68,6 +68,19 @@ impl TerminalSlot {
         }
     }
 
+    fn recent_output(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::Pty(s) => Some(s.recent_output()),
+            Self::Pipe(_) => None,
+        }
+    }
+
+    fn feed_history(&mut self, bytes: &[u8]) {
+        if let Self::Pty(s) = self {
+            s.feed_history(bytes);
+        }
+    }
+
     fn drain_output(&mut self) -> String {
         match self {
             Self::Pty(s) => s.drain_output(),
@@ -346,6 +359,19 @@ impl SessionRuntime for ProcessRuntimeBridge {
         self.terminals
             .get(terminal_id)
             .and_then(|slot| slot.history_text(max_lines))
+    }
+
+    fn terminal_recent_output(&mut self, terminal_id: &str) -> Option<Vec<u8>> {
+        self.terminals
+            .get(terminal_id)
+            .and_then(|slot| slot.recent_output())
+    }
+
+    fn terminal_feed_history(&mut self, terminal_id: &str, bytes: &[u8]) -> AppResult<()> {
+        if let Some(slot) = self.terminals.get_mut(terminal_id) {
+            slot.feed_history(bytes);
+        }
+        Ok(())
     }
 
     fn terminal_drain(&mut self, terminal_id: &str) -> String {

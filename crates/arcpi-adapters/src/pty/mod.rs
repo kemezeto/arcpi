@@ -598,6 +598,21 @@ impl PtyTerminalSession {
             .unwrap_or_default()
     }
 
+    /// 最近输出（主屏 + 回滚末尾，最多 1000 行/1 MiB），用于重开终端时恢复画面。
+    pub fn recent_output(&self) -> Vec<u8> {
+        self.state
+            .lock()
+            .map(|guard| guard.term.recent_output())
+            .unwrap_or_default()
+    }
+
+    /// 向终端仿真器预写入历史输出（在 shell 画面之前）。
+    pub fn feed_history(&mut self, bytes: &[u8]) {
+        if let Ok(mut guard) = self.state.lock() {
+            let _ = guard.feed(bytes);
+        }
+    }
+
     /// 兼容旧版管道模式的原始文本流拉取。
     pub fn drain_output(&mut self) -> String {
         let mut out = String::new();

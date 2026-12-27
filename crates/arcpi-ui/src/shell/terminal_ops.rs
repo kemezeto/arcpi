@@ -213,6 +213,20 @@ impl ArcPiShell {
                     } else {
                         (0, 0)
                     };
+                    let restore_output = self
+                        .fm
+                        .right_panel
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.id == tab_id)
+                        .and_then(|tab| tab.term_restore_output.clone());
+                    if let Some(pending) = restore_output {
+                        if !pending.is_empty() {
+                            let _ = self
+                                .runtime
+                                .terminal_feed_history(&term_id, pending.as_bytes());
+                        }
+                    }
                     let snap = self.runtime.terminal_snapshot(&term_id);
                     if let Some(tab) = self
                         .fm
@@ -227,6 +241,7 @@ impl ArcPiShell {
                         tab.term_start_error = None;
                         tab.term_exit_code = None;
                         tab.term_cwd = cwd;
+                        tab.term_restore_output = None;
                         tab.term_snapshot = snap;
                         tab.term_viewport_cells = initial_cells;
                     }
@@ -806,6 +821,23 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    fn capture_right_terminal_recent_output(&mut self, tab_id: u64) {
+        let term_id = format!("right-term-{tab_id}");
+        if let Some(bytes) = self.runtime.terminal_recent_output(&term_id) {
+            if !bytes.is_empty() {
+                if let Some(tab) = self
+                    .fm
+                    .right_panel
+                    .tabs
+                    .iter_mut()
+                    .find(|tab| tab.id == tab_id)
+                {
+                    tab.term_recent_output = Some(String::from_utf8_lossy(&bytes).into_owned());
+                }
+            }
+        }
+    }
+
     pub(crate) fn restart_active_right_terminal(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.fm.right_panel.active_tab().map(|tab| tab.id) {
             self.clear_right_terminal_text_selection(id);
@@ -821,6 +853,7 @@ impl ArcPiShell {
         {
             return;
         }
+        self.capture_right_terminal_recent_output(tab_id);
         let term_id = format!("right-term-{tab_id}");
         self.runtime.terminal_stop(&term_id);
         self.right_terminal_scrolls.borrow_mut().remove(&tab_id);
@@ -845,12 +878,21 @@ impl ArcPiShell {
         if let Some(id) = self.fm.right_panel.active_tab().map(|tab| tab.id) {
             self.clear_right_terminal_text_selection(id);
         }
+        let Some(tab_id) = self.fm.right_panel.active_tab().map(|tab| tab.id) else {
+            return;
+        };
+        if self
+            .fm
+            .right_panel
+            .active_tab()
+            .is_none_or(|tab| tab.mode != RightPanelMode::Terminal)
+        {
+            return;
+        }
+        self.capture_right_terminal_recent_output(tab_id);
+        let term_id = format!("right-term-{tab_id}");
+        self.runtime.terminal_stop(&term_id);
         if let Some(tab) = self.fm.right_panel.active_tab_mut() {
-            if tab.mode != RightPanelMode::Terminal {
-                return;
-            }
-            let term_id = format!("right-term-{}", tab.id);
-            self.runtime.terminal_stop(&term_id);
             tab.term_running = false;
             tab.term_started = false;
             tab.term_auto_started = true;
@@ -879,6 +921,7 @@ impl ArcPiShell {
     }
 
     pub(crate) fn stop_right_terminal_tab(&mut self, tab_id: u64) {
+        self.capture_right_terminal_recent_output(tab_id);
         let term_id = format!("right-term-{tab_id}");
         self.runtime.terminal_stop(&term_id);
         self.right_terminal_viewports.borrow_mut().remove(&tab_id);

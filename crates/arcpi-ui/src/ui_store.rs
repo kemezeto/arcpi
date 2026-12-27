@@ -224,6 +224,7 @@ pub struct PersistedRightPanelTab {
     pub worktrees_collapsed: bool,
     pub web_history: Vec<String>,
     pub term_shell: Option<String>,
+    pub term_recent_output: Option<String>,
 }
 
 impl Default for PersistedRightPanelTab {
@@ -237,6 +238,7 @@ impl Default for PersistedRightPanelTab {
             worktrees_collapsed: false,
             web_history: Vec::new(),
             term_shell: None,
+            term_recent_output: None,
         }
     }
 }
@@ -493,6 +495,10 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
                 worktrees_collapsed: tab.worktrees_collapsed,
                 web_history: tab.web_history.clone(),
                 term_shell: tab.term_shell.clone(),
+                term_recent_output: tab
+                    .term_recent_output
+                    .clone()
+                    .or_else(|| tab.term_restore_output.clone()),
             })
             .collect(),
         right_panel_active_tab: fm.right_panel.active_tab_idx,
@@ -846,6 +852,8 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
                         .as_deref()
                         .map(crate::right_panel::terminal_pty::normalize_terminal_shell_setting)
                 };
+            tab.term_restore_output = persisted.term_recent_output.clone();
+            tab.term_recent_output = persisted.term_recent_output.clone();
             tabs.push(tab);
         }
         if !tabs.is_empty() {

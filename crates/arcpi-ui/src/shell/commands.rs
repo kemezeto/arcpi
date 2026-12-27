@@ -1097,6 +1097,17 @@ impl ArcPiShell {
                                 terminal_updated = true;
                             }
                             let running = shell.runtime.terminal_is_running(&term_id);
+                            if tab.term_running && !running {
+                                if let Some(bytes) =
+                                    shell.runtime.terminal_recent_output(&term_id)
+                                {
+                                    if !bytes.is_empty() {
+                                        tab.term_recent_output = Some(
+                                            String::from_utf8_lossy(&bytes).into_owned(),
+                                        );
+                                    }
+                                }
+                            }
                             if tab.term_running != running {
                                 tab.term_running = running;
                                 terminal_updated = true;

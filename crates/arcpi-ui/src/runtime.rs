@@ -149,6 +149,18 @@ pub trait SessionRuntime: Send {
         None
     }
 
+    /// 读取终端最近输出（用于恢复上次画面）。
+    fn terminal_recent_output(&mut self, terminal_id: &str) -> Option<Vec<u8>> {
+        let _ = terminal_id;
+        None
+    }
+
+    /// 启动终端后预写入上次保存的最近输出。
+    fn terminal_feed_history(&mut self, terminal_id: &str, bytes: &[u8]) -> AppResult<()> {
+        let _ = (terminal_id, bytes);
+        Ok(())
+    }
+
     /// 把设置页中的平台相关偏好同步到宿主（启动项/托盘/后台常驻）。
     fn sync_platform_settings(&mut self, settings: &PlatformSettings) {
         let _ = settings;
