@@ -225,6 +225,7 @@ pub struct PersistedRightPanelTab {
     pub web_history: Vec<String>,
     pub term_shell: Option<String>,
     pub term_recent_output: Option<String>,
+    pub title_override: Option<String>,
 }
 
 impl Default for PersistedRightPanelTab {
@@ -239,6 +240,7 @@ impl Default for PersistedRightPanelTab {
             web_history: Vec::new(),
             term_shell: None,
             term_recent_output: None,
+            title_override: None,
         }
     }
 }
@@ -499,6 +501,7 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
                     .term_recent_output
                     .clone()
                     .or_else(|| tab.term_restore_output.clone()),
+                title_override: tab.title_override.clone(),
             })
             .collect(),
         right_panel_active_tab: fm.right_panel.active_tab_idx,
@@ -854,6 +857,7 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
                 };
             tab.term_restore_output = persisted.term_recent_output.clone();
             tab.term_recent_output = persisted.term_recent_output.clone();
+            tab.title_override = persisted.title_override.clone();
             tabs.push(tab);
         }
         if !tabs.is_empty() {

@@ -220,6 +220,8 @@ pub struct RightPanelTab {
     pub term_restore_output: Option<String>,
     /// 本次运行最近一次捕获的最近输出（供 UI 持久化）。
     pub term_recent_output: Option<String>,
+    /// 用户自定义标签标题（空/None 时回退默认标题）。
+    pub title_override: Option<String>,
     /// 右侧文件面板排序/隐藏文件/截断/选中与路径编辑状态。
     pub file_sort: FileSortField,
     pub file_sort_desc: bool,
@@ -294,6 +296,7 @@ impl RightPanelTab {
             term_folded_blocks: std::collections::HashSet::new(),
             term_restore_output: None,
             term_recent_output: None,
+            title_override: None,
             file_sort: FileSortField::default(),
             file_sort_desc: false,
             show_hidden: false,
@@ -326,6 +329,14 @@ impl RightPanelTab {
 
     /// 标签短标题；`Files` 动态显示当前目录名，`Terminal` 追加当前工作目录名。
     pub fn title(&self) -> String {
+        if let Some(title) = self
+            .title_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        {
+            return title.to_owned();
+        }
         if self.mode == RightPanelMode::Terminal {
             if let Some(ref cwd) = self.term_cwd {
                 if let Some(name) = std::path::Path::new(cwd)

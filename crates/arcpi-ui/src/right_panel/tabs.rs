@@ -616,6 +616,30 @@ pub fn render_right_panel_tab_menu(
                 cx.notify();
             }),
         ))
+        .child(
+            menu_row(
+                "rp-tab-menu-rename",
+                "重命名标签",
+                Some(LucideIcon::Pencil),
+                false,
+                None,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let current = this
+                    .fm
+                    .right_panel
+                    .tabs
+                    .get(idx)
+                    .map(|tab| tab.title())
+                    .unwrap_or_default();
+                let mut input = crate::input::TextFieldState::new("标签名称…");
+                input.set_value(&current);
+                this.fm.overlay = Some(FmOverlay::RenameRightPanelTabModal { idx, input });
+                this.fm.menu_anchor = None;
+                cx.notify();
+            })),
+        )
         .into_any_element()
 }
 

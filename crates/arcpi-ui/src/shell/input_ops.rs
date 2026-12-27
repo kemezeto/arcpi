@@ -757,6 +757,32 @@ impl ArcPiShell {
             }
         }
 
+        if matches!(
+            self.fm.overlay,
+            Some(FmOverlay::RenameRightPanelTabModal { .. })
+        ) {
+            if let Some(FmOverlay::RenameRightPanelTabModal { idx, mut input }) =
+                self.fm.overlay.take()
+            {
+                if key == "escape" {
+                    cx.notify();
+                    return;
+                }
+                if key == "enter" {
+                    if let Some(tab) = self.fm.right_panel.tabs.get_mut(idx) {
+                        let title = input.value.trim();
+                        tab.title_override = (!title.is_empty()).then(|| title.to_owned());
+                    }
+                    cx.notify();
+                    return;
+                }
+                Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                self.fm.overlay = Some(FmOverlay::RenameRightPanelTabModal { idx, input });
+                cx.notify();
+                return;
+            }
+        }
+
         if matches!(self.fm.overlay, Some(FmOverlay::ProfileEditorModal(_))) {
             if let Some(FmOverlay::ProfileEditorModal(mut state)) = self.fm.overlay.take() {
                 if key == "escape" {
