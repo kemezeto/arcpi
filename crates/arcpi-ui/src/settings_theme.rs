@@ -1,4 +1,4 @@
-//! 设置页「外观 → 界面主题」色卡选择器。
+//! 设置页「外观 → 界面主题」紧凑色卡选择器。
 
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
 
@@ -6,7 +6,8 @@ use crate::components::icon;
 use crate::icons::LucideIcon;
 use crate::shell::ArcPiShell;
 use crate::theme::{
-    ArkeTheme, FmPalette, FS_11, FS_13, FS_14, FW_STRONG, R_12, R_4, S_12, S_16, S_2, S_4, S_8,
+    ArkeTheme, FmPalette, FS_11, FS_12, FS_13, FS_14, FW_STRONG, R_4, R_8, S_12, S_16, S_2, S_4,
+    S_6, S_8,
 };
 
 pub(crate) fn render_theme_picker(
@@ -17,10 +18,10 @@ pub(crate) fn render_theme_picker(
     div()
         .w_full()
         .px(px(S_16))
-        .py(px(S_12))
+        .py(px(S_8))
         .flex()
         .flex_col()
-        .gap(px(S_12))
+        .gap(px(S_8))
         .child(
             div()
                 .flex()
@@ -29,6 +30,8 @@ pub(crate) fn render_theme_picker(
                 .child(icon(LucideIcon::Palette, 15.0, palette.text_muted()))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(S_2))
@@ -50,13 +53,13 @@ pub(crate) fn render_theme_picker(
             div()
                 .flex()
                 .flex_wrap()
-                .gap(px(S_8))
+                .gap(px(S_6))
                 .children(ArkeTheme::ALL.into_iter().map(|t| {
                     let preview = FmPalette::for_arke_theme(t);
                     let selected = theme == t;
                     let swatch = |color: gpui::Rgba, width: f32| {
                         div()
-                            .h(px(22.0))
+                            .h(px(12.0))
                             .w(px(width))
                             .rounded(px(R_4))
                             .bg(color)
@@ -68,9 +71,9 @@ pub(crate) fn render_theme_picker(
                         .role(gpui::Role::Button)
                         .aria_label(t.label())
                         .aria_selected(selected)
-                        .w(px(176.0))
-                        .p(px(S_8))
-                        .rounded(px(R_12))
+                        .w(px(116.0))
+                        .p(px(S_6))
+                        .rounded(px(R_8))
                         .border_1()
                         .border_color(if selected {
                             palette.signal_line()
@@ -84,7 +87,7 @@ pub(crate) fn render_theme_picker(
                         })
                         .flex()
                         .flex_col()
-                        .gap(px(S_8))
+                        .gap(px(S_4))
                         .cursor_pointer()
                         .hover(move |s| s.border_color(palette.line_strong()))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -94,43 +97,47 @@ pub(crate) fn render_theme_picker(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(S_4))
-                                .child(swatch(preview.frame(), 34.0))
-                                .child(swatch(preview.surface(), 34.0))
-                                .child(swatch(preview.overlay(), 26.0))
-                                .child(swatch(preview.signal(), 18.0)),
+                                .gap(px(S_2))
+                                .child(swatch(preview.frame(), 26.0))
+                                .child(swatch(preview.surface(), 26.0))
+                                .child(swatch(preview.overlay(), 20.0))
+                                .child(swatch(preview.signal(), 14.0)),
                         )
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(S_4))
+                                .gap(px(S_2))
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .flex()
                                         .flex_col()
                                         .gap(px(S_2))
                                         .child(
                                             div()
-                                                .text_size(px(FS_13))
+                                                .text_size(px(FS_12))
                                                 .font_weight(FW_STRONG)
                                                 .text_color(if selected {
                                                     palette.text()
                                                 } else {
                                                     palette.text_muted()
                                                 })
+                                                .truncate()
                                                 .child(t.label()),
                                         )
                                         .child(
                                             div()
                                                 .text_size(px(FS_11))
                                                 .text_color(palette.text_subtle())
+                                                .truncate()
                                                 .child(t.description()),
                                         ),
                                 )
                                 .when(selected, |el| {
-                                    el.child(icon(LucideIcon::SquareCheck, 14.0, palette.signal()))
+                                    el.child(icon(LucideIcon::SquareCheck, 12.0, palette.signal()))
                                 }),
                         )
                 })),

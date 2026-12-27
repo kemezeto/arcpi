@@ -1557,17 +1557,14 @@ fn info_module_card(
     )
     .into_any_element()
 }
-
 /// 展示并管理自 SQLite `agent_profiles` 恢复的真实 Agent 模板（新增 / 编辑 / 检测 / 删除）。
 fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>) -> AnyElement {
     use arcpi_contract::AgentKind;
-
     let active_wsl_distro = fm
         .active_project_path()
         .and_then(|path| arcpi_contract::wsl_target_for_path(&path))
         .map(|(distro, _)| distro);
     let probing_all = fm.probing_all_profiles;
-
     let rows: Vec<AnyElement> = fm
         .profiles
         .iter()
@@ -1761,7 +1758,6 @@ fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>
         ))
         .into_any_element()
 }
-
 fn shortcut_row(label: &'static str, key: &'static str, palette: &FmPalette) -> AnyElement {
     setting_row(
         LucideIcon::Keyboard,
@@ -1872,11 +1868,14 @@ pub(crate) fn setting_row_dyn(
                 )
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(S_2))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(FS_14))
                                 .text_color(palette.text())
                                 .child(title),
@@ -1884,6 +1883,7 @@ pub(crate) fn setting_row_dyn(
                         .when_some(desc, |el, d| {
                             el.child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(FS_12))
                                     .text_color(palette.text_subtle())
                                     .child(d),

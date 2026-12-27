@@ -507,35 +507,15 @@ impl ArcPiShell {
                             palette,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
+                            // 仅收起右侧面板：保留终端进程、屏幕快照、回滚与标签状态，
+                            // 重新展开时继续显示原会话内容，不再重启终端。
                             this.right_panel_drag = None;
+                            this.term_drag_autoscroll = None;
+                            this.term_split_drag = None;
                             this.fm.overlay = None;
                             this.fm.menu_anchor = None;
-                            let running_count = this
-                                .fm
-                                .right_panel
-                                .tabs
-                                .iter()
-                                .filter(|tab| {
-                                    tab.mode == RightPanelMode::Terminal && tab.term_running
-                                })
-                                .count();
-                            this.stop_all_right_terminals();
-                            for tab in &mut this.fm.right_panel.tabs {
-                                if tab.mode == RightPanelMode::Terminal {
-                                    tab.term_auto_started = false;
-                                }
-                            }
-                            this.right_terminal_scrolls.borrow_mut().clear();
                             this.fm.right_terminal_focused = false;
                             this.fm.close_right_panel();
-                            if running_count > 0 {
-                                this.fm.toast = Some(ToastNotice {
-                                    message: format!(
-                                        "已停止 {running_count} 个运行中的终端并收起面板"
-                                    ),
-                                    can_undo: false,
-                                });
-                            }
                             cx.notify();
                         })),
                     ),
