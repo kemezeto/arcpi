@@ -204,7 +204,17 @@ impl ArcPiShell {
                 let tab_id = tab.id;
                 let tab_mode = tab.mode;
                 let title = tab.title();
-                let running = tab.mode == RightPanelMode::Terminal && tab.term_running;
+                let term_dot = if tab.mode != RightPanelMode::Terminal {
+                    None
+                } else if tab.term_running {
+                    Some(palette.signal())
+                } else {
+                    match tab.term_exit_code {
+                        Some(0) => Some(palette.success),
+                        Some(_) => Some(palette.danger),
+                        None => None,
+                    }
+                };
                 let is_active = idx == active_idx;
                 let grp: SharedString = format!("rp-tab-grp-{tab_id}").into();
                 let icon_color = if is_active {
@@ -293,14 +303,8 @@ impl ArcPiShell {
                         }),
                     )
                     .child(icon(tab_mode_icon(tab_mode), 13.0, icon_color))
-                    .when(running, |el| {
-                        el.child(
-                            div()
-                                .size(px(6.0))
-                                .rounded_full()
-                                .flex_none()
-                                .bg(palette.signal()),
-                        )
+                    .when_some(term_dot, |el, color| {
+                        el.child(div().size(px(6.0)).rounded_full().flex_none().bg(color))
                     })
                     .child(div().min_w_0().truncate().child(title))
                     .child(
