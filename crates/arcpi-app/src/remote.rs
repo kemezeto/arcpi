@@ -391,6 +391,20 @@ impl RemoteAccessController for RemoteAccessRuntime {
         Ok(())
     }
 
+    fn set_port(&mut self, port: u16) -> AppResult<()> {
+        if port < 1024 {
+            return Err(remote_error("监听端口必须位于 1024..=65535 范围内"));
+        }
+        if self.port == port {
+            return Ok(());
+        }
+        self.port = port;
+        if self.server.is_some() {
+            self.start_server(self.allow_lan)?;
+        }
+        Ok(())
+    }
+
     fn reset_host_identity(&mut self) -> AppResult<()> {
         let new_keys = ChannelKeyPair::generate()?;
         let pub_b64 = URL_SAFE_NO_PAD.encode(new_keys.public_key());
@@ -971,5 +985,21 @@ Wireless LAN adapter WLAN:\r\n\
         assert!(snap.devices.is_empty());
         assert!(runtime.take_dirty_identity().is_some());
         assert!(runtime.take_dirty_devices().is_some_and(|d| d.is_empty()));
+    }
+
+    #[test]
+    fn set_port_rejects_privileged_ports_and_updates_valid_port() {
+        let queue = arcpi_host::RemoteRequestQueue::new();
+        let hub = Arc::new(EventHub::new());
+        let host_keys = ChannelKeyPair::generate().expect("keys");
+        let init = RemoteIdentityInit {
+            host_keys,
+            devices: Vec::new(),
+        };
+        let mut runtime = RemoteAccessRuntime::new(init, queue.sender(), hub, 4567);
+        assert!(runtime.set_port(80).is_err());
+        assert!(runtime.set_port(1023).is_err());
+        assert!(runtime.set_port(9567).is_ok());
+        assert_eq!(runtime.port, 9567);
     }
 }

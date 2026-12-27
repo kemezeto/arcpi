@@ -62,6 +62,8 @@ pub trait RemoteAccessController: Send {
     fn set_enabled(&mut self, enabled: bool, allow_lan: bool) -> AppResult<()>;
     /// 指定局域网模式下绑定的 IPv4（`None` 表示 `0.0.0.0` 全部网卡）。
     fn set_bind_ip(&mut self, bind_ip: Option<String>) -> AppResult<()>;
+    /// 设置远程服务监听端口（需在 `1024..=65535` 范围内）；运行中会自动切换端口重启监听。
+    fn set_port(&mut self, port: u16) -> AppResult<()>;
     /// 重新生成主机身份密钥并清空所有已配对设备与活动连接。
     fn reset_host_identity(&mut self) -> AppResult<()>;
     /// 配置自托管加密中继（传 `None` 表示停用中继）。

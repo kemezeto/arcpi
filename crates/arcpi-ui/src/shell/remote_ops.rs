@@ -90,6 +90,67 @@ impl ArcPiShell {
                 thread.view_revision = thread.view_revision.wrapping_add(1);
                 true
             }
+            "sessions.set_model" => {
+                let model = params
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                thread.launch_model = model.clone();
+                thread.config_model = model;
+                thread.view_revision = thread.view_revision.wrapping_add(1);
+                true
+            }
+            "sessions.set_permission_mode" => {
+                let mode = params
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .and_then(|raw| match raw {
+                        "manual" => Some(arcpi_contract::PermissionMode::Manual),
+                        "accept_edits" => Some(arcpi_contract::PermissionMode::AcceptEdits),
+                        "read_only" => Some(arcpi_contract::PermissionMode::ReadOnly),
+                        "auto" => Some(arcpi_contract::PermissionMode::Auto),
+                        _ => None,
+                    });
+                if let Some(mode) = mode {
+                    thread.config_permission = Some(mode);
+                    thread.launch_permission = Some(mode);
+                    thread.view_revision = thread.view_revision.wrapping_add(1);
+                    true
+                } else {
+                    false
+                }
+            }
+            "sessions.set_effort" => {
+                let effort = params
+                    .get("effort")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                thread.launch_effort = effort;
+                thread.view_revision = thread.view_revision.wrapping_add(1);
+                true
+            }
+            "sessions.set_fast_mode" => {
+                if let Some(fast) = params.get("fast").and_then(|v| v.as_bool()) {
+                    thread.launch_fast_mode = Some(fast);
+                    thread.view_revision = thread.view_revision.wrapping_add(1);
+                    true
+                } else {
+                    false
+                }
+            }
+            "sessions.set_ultracode" => {
+                if let Some(enabled) = params.get("enabled").and_then(|v| v.as_bool()) {
+                    thread.launch_ultracode = Some(enabled);
+                    thread.view_revision = thread.view_revision.wrapping_add(1);
+                    true
+                } else {
+                    false
+                }
+            }
             _ => false,
         }
     }
@@ -124,6 +185,7 @@ impl ArcPiShell {
         let Some(controller) = self.remote_controller.as_mut() else {
             return;
         };
+        let _ = controller.set_port(self.fm.settings.remote_port);
         let _ = controller.set_bind_ip(bind_ip);
         let _ = controller.set_relay(relay_url, relay_key);
         if let Err(err) = controller.set_enabled(desired, allow_lan) {
@@ -286,6 +348,43 @@ impl ArcPiShell {
                 });
             }
             None => {}
+        }
+        self.sync_remote_access();
+        self.persist_ui_state_if_dirty();
+        cx.notify();
+    }
+
+    pub(crate) fn set_remote_port(&mut self, port: u16, cx: &mut Context<Self>) {
+        if port < 1024 {
+            self.fm.toast = Some(ToastNotice {
+                message: "监听端口必须位于 1024..=65535 范围内".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        }
+        let result = self
+            .remote_controller
+            .as_mut()
+            .map(|controller| controller.set_port(port));
+        match result {
+            Some(Ok(())) | None => {
+                self.fm.settings.remote_port = port;
+                self.fm.toast = Some(ToastNotice {
+                    message: if self.fm.settings.remote_enabled {
+                        format!("远程监听端口已切换为 {port}（服务已重启）")
+                    } else {
+                        format!("已保存远程监听端口：{port}")
+                    },
+                    can_undo: false,
+                });
+            }
+            Some(Err(err)) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("切换端口失败：{}", err.message),
+                    can_undo: false,
+                });
+            }
         }
         self.sync_remote_access();
         self.persist_ui_state_if_dirty();

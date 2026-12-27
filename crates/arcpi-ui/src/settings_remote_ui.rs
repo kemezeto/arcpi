@@ -1,11 +1,13 @@
 //! 设置页「远程控制 · 远程访问（手机网页 / Android）」卡片渲染（ADR-019）。
 
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
+use gpui_component::alert::Alert;
+use gpui_component::switch::Switch;
+use gpui_component::tag::Tag;
+use gpui_component::{Disableable as _, Sizable as _};
 use qrcode::{Color, QrCode};
 
-use crate::components::{
-    badge, button, switch, switch_disabled, BadgeTone, ButtonSize, ButtonVariant,
-};
+use crate::components::{button, ButtonSize, ButtonVariant};
 use crate::fm_state::{FmState, ToastNotice};
 use crate::icons::LucideIcon;
 use crate::settings_page::{setting_row_dyn, settings_group_card};
@@ -32,17 +34,12 @@ pub(crate) fn render_remote_settings(
         "服务未运行".to_owned()
     };
 
-    let lan_control = if fm.settings.remote_enabled {
-        switch(
-            "st-remote-lan",
-            "允许局域网访问",
-            fm.settings.remote_allow_lan,
-            palette,
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_lan(cx)))
-    } else {
-        switch_disabled("st-remote-lan", "允许局域网访问", false, palette)
-    };
+    let lan_control = Switch::new("st-remote-lan")
+        .small()
+        .checked(fm.settings.remote_allow_lan)
+        .disabled(!fm.settings.remote_enabled)
+        .accessibility_label("允许局域网访问")
+        .on_click(cx.listener(|this, _checked: &bool, _, cx| this.toggle_remote_lan(cx)));
 
     let web_url = remote
         .pairing_link
@@ -57,6 +54,89 @@ pub(crate) fn render_remote_settings(
         "启用远程访问后可生成一次性配对二维码与链接".to_owned()
     };
 
+    let cur_port = fm.settings.remote_port;
+    let dec_port = cur_port.saturating_sub(1);
+    let inc_port = cur_port.saturating_add(1);
+    let port_presets: &[(u16, &str)] = &[
+        (4567, "4567 默认"),
+        (8443, "8443"),
+        (9567, "9567"),
+        (14567, "14567"),
+    ];
+    let port_controls = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(S_6))
+        .children(port_presets.iter().map(|&(port, label)| {
+            let active = cur_port == port;
+            let wash = palette.wash();
+            let text_hi = palette.text();
+            div()
+                .id(SharedString::from(format!("st-remote-port-{port}")))
+                .h(px(24.0))
+                .px(px(S_8))
+                .rounded(px(R_8))
+                .border_1()
+                .border_color(if active {
+                    palette.here_line()
+                } else {
+                    palette.line()
+                })
+                .bg(if active {
+                    palette.here_fill()
+                } else {
+                    palette.card()
+                })
+                .flex()
+                .items_center()
+                .ui_font()
+                .text_size(px(FS_11))
+                .text_color(if active {
+                    palette.text()
+                } else {
+                    palette.text_muted()
+                })
+                .cursor_pointer()
+                .when(!active, |el| {
+                    el.hover(move |s| s.bg(wash).text_color(text_hi))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_remote_port(port, cx);
+                }))
+                .child(label)
+        }))
+        .child(
+            button(
+                "st-remote-port-dec",
+                "-1",
+                None,
+                ButtonVariant::Standard,
+                ButtonSize::Small,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if dec_port >= 1024 {
+                    this.set_remote_port(dec_port, cx);
+                }
+            })),
+        )
+        .child(
+            button(
+                "st-remote-port-inc",
+                "+1",
+                None,
+                ButtonVariant::Standard,
+                ButtonSize::Small,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if inc_port >= 1024 && cur_port < u16::MAX {
+                    this.set_remote_port(inc_port, cx);
+                }
+            })),
+        );
+
     let mut rows = vec![
         setting_row_dyn(
             LucideIcon::Radio,
@@ -64,13 +144,13 @@ pub(crate) fn render_remote_settings(
             Some(status_desc.into()),
             fm.settings.remote_enabled,
             palette,
-            switch(
-                "st-remote-enabled",
-                "启用远程访问（手机网页 / Android）",
-                fm.settings.remote_enabled,
-                palette,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_remote_access(cx))),
+            Switch::new("st-remote-enabled")
+                .small()
+                .checked(fm.settings.remote_enabled)
+                .accessibility_label("启用远程访问（手机网页 / Android）")
+                .on_click(
+                    cx.listener(|this, _checked: &bool, _, cx| this.toggle_remote_access(cx)),
+                ),
         ),
         setting_row_dyn(
             LucideIcon::Globe,
@@ -79,6 +159,16 @@ pub(crate) fn render_remote_settings(
             fm.settings.remote_allow_lan,
             palette,
             lan_control,
+        ),
+        setting_row_dyn(
+            LucideIcon::Settings,
+            "监听端口".into(),
+            Some(SharedString::from(format!(
+                "当前端口：{cur_port}（冲突时可切换常用端口或 ±1 微调）"
+            ))),
+            cur_port != 4567,
+            palette,
+            port_controls,
         ),
     ];
 
@@ -221,7 +311,7 @@ pub(crate) fn render_remote_settings(
                                 .text_color(palette.text())
                                 .child(format!("短码：{code}")),
                         )
-                        .child(badge(countdown_text, BadgeTone::Warning, palette)),
+                        .child(Tag::warning().small().rounded_full().child(countdown_text)),
                 )
                 .child(
                     div()
@@ -315,9 +405,7 @@ pub(crate) fn render_remote_settings(
                 .py(px(10.0))
                 .border_t_1()
                 .border_color(palette.line())
-                .text_size(px(FS_12))
-                .text_color(palette.danger)
-                .child(error)
+                .child(Alert::error("st-remote-error", error).xsmall())
                 .into_any_element(),
         );
     }
@@ -416,7 +504,7 @@ pub(crate) fn render_remote_settings(
                     Some(t) => format!("在线 · {t}"),
                     None => "在线".to_owned(),
                 };
-                el.child(badge(label, BadgeTone::Success, palette))
+                el.child(Tag::success().small().rounded_full().child(label))
             })
             .child(
                 button(
@@ -478,6 +566,34 @@ pub(crate) fn render_remote_settings(
                         ),
                 )
                 .child(right_controls)
+                .into_any_element(),
+        );
+    }
+    let online_count = remote.devices.iter().filter(|d| d.online).count();
+    if !remote.devices.is_empty() {
+        device_rows.insert(
+            0,
+            div()
+                .w_full()
+                .px(px(S_16))
+                .py(px(8.0))
+                .flex()
+                .items_center()
+                .gap(px(S_6))
+                .child(
+                    Tag::secondary()
+                        .small()
+                        .rounded_full()
+                        .child(format!("共 {} 台", remote.devices.len())),
+                )
+                .when(online_count > 0, |el| {
+                    el.child(
+                        Tag::success()
+                            .small()
+                            .rounded_full()
+                            .child(format!("{online_count} 台在线")),
+                    )
+                })
                 .into_any_element(),
         );
     }
@@ -548,10 +664,10 @@ pub(crate) fn render_remote_settings(
         palette,
     ));
 
-    let (relay_badge_text, relay_badge_tone) = match (&remote.relay_url, remote.relay_connected) {
-        (Some(_), true) => ("已连接中继", BadgeTone::Success),
-        (Some(_), false) => ("重连中", BadgeTone::Warning),
-        (None, _) => ("未配置", BadgeTone::Neutral),
+    let relay_badge = match (&remote.relay_url, remote.relay_connected) {
+        (Some(_), true) => Tag::success().small().rounded_full().child("已连接中继"),
+        (Some(_), false) => Tag::warning().small().rounded_full().child("重连中"),
+        (None, _) => Tag::secondary().small().rounded_full().child("未配置"),
     };
     let relay_desc = match (&remote.relay_url, &remote.relay_error) {
         (Some(url), Some(err)) if !remote.relay_connected => {
@@ -567,7 +683,7 @@ pub(crate) fn render_remote_settings(
         .flex_wrap()
         .items_center()
         .gap(px(S_6))
-        .child(badge(relay_badge_text, relay_badge_tone, palette))
+        .child(relay_badge)
         .child(
             button(
                 "st-remote-relay-paste",

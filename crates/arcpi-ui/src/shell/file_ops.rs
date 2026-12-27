@@ -33,9 +33,12 @@ impl ArcPiShell {
             if let Some(tab) = self.fm.right_panel.tabs.iter_mut().find(|tab| tab.id == id) {
                 tab.term_cwd = Some(target.clone());
                 tab.term_exit_code = None;
+                tab.term_start_error = None;
+                tab.term_auto_started = false;
                 tab.term_output
                     .push_str(&format!("[工作目录已切换到 {target}]\n"));
             }
+            self.ensure_right_terminal_started(id, cx);
         }
         self.fm.right_terminal_focused = true;
         self.fm.toast = Some(ToastNotice {

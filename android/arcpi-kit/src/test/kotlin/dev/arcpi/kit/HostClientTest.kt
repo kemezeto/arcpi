@@ -150,4 +150,30 @@ class HostClientTest {
         assertEquals(payload.hostName, parsed.hostName)
         assertEquals(payload.hostPublicKey, parsed.hostPublicKey)
     }
+
+    @Test
+    fun prioritizeAddressesOrdersLanBeforeTailscaleAndLoopback() {
+        val raw = listOf(
+            "127.0.0.1:4567",
+            "100.88.12.34:4567",
+            "203.0.113.10:4567",
+            "192.168.1.25:4567",
+            "100.88.12.34:4567",
+            "10.0.0.8:4567",
+        )
+        val sorted = HostClient.prioritizeAddresses(raw)
+        assertEquals(
+            listOf(
+                "192.168.1.25:4567",
+                "10.0.0.8:4567",
+                "100.88.12.34:4567",
+                "203.0.113.10:4567",
+                "127.0.0.1:4567",
+            ),
+            sorted,
+        )
+        assertEquals("局域网", HostClient.classifyAddressTransport("192.168.1.25:4567"))
+        assertEquals("Tailscale", HostClient.classifyAddressTransport("100.88.12.34:4567"))
+        assertEquals("本机", HostClient.classifyAddressTransport("127.0.0.1:4567"))
+    }
 }

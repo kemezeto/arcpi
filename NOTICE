@@ -1,0 +1,32 @@
+ArcPi third-party notices
+=========================
+
+Winc (https://github.com/DEEIX-AI/Winc)
+--------------------------------------
+Portions of ArcPi are derived from Winc 0.3.1030, including:
+
+- `crates/arcpi-pty` (ported from `winc-pty` and `winc-emoji`)
+- terminal block-element / Powerline drawing in
+  `crates/arcpi-ui/src/right_panel/terminal_canvas.rs` (adapted from
+  `winc-app/src/view/terminal/{grid.rs,powerline.rs}`)
+
+Winc is Copyright 2026 Chenyme and DEEIX AI and is licensed under the
+GNU General Public License, version 3 or (at your option) any later
+version. The full license text is included at
+`LICENSES/GPL-3.0-or-later.txt`.
+
+Winc NOTICE:
+
+    winc
+    Copyright 2026 Chenyme and DEEIX AI
+
+    This product is licensed under the GNU General Public License, version 3 or (at
+    your option) any later version. See the LICENSE file for the full license text.
+    Versions before 0.2.0 were released under the Apache License, Version 2.0.
+
+    Website: https://winc.si
+    Source: https://github.com/DEEIX-AI/Winc
+
+Winc-derived files retain their GPL-3.0-or-later terms; ArcPi as a whole is
+distributed under AGPL-3.0-only. GPLv3 and AGPLv3 are compatible as described
+by GPLv3 section 13.

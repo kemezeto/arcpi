@@ -33,3 +33,11 @@
 
 - **来源**：thesvg 品牌图标集合 — https://thesvg.org（取自 `microsoft/default.svg` 与 `linux/default.svg`）
 - **说明**：仅用于标识「此电脑 / 本机（Windows）」与「WSL（Linux）」主机环境，保留原始品牌配色并通过 GPUI `img()` 渲染多色与渐变；对应原占位图标 `laptop.svg` 已按需移除。商标归各自权利人所有。
+
+## 4. Agent 品牌图标（`assets/icons/agents/`，3 个）
+
+- **来源**：thesvg 品牌图标集合 — https://thesvg.org
+  - `claude.svg` ← `claude-code/color.svg`（原版珊瑚色 `#D97757`，渲染时通过 `agent_brand_color` 动态注入）
+  - `codex.svg` ← `openai-chatgpt/default.svg`（ChatGPT 经典花瓣徽标，翡翠绿 `#10A37F`）
+  - `pi.svg` ← `pi/default.svg`（彩色紫罗兰：浅色 `#7C3AED` / 暗色 `#A78BFA`）
+- **说明**：保留 `fill="currentColor"` 以确保高 DPI 矢量渲染与亮/暗主题对比度清晰，商标归各自权利人所有。

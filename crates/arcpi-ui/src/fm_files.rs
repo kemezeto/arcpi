@@ -154,6 +154,25 @@ pub struct LocalDirEntry {
     pub modified_secs: Option<u64>,
 }
 
+/// 终端全量查找命中（绝对行号 + 行内字节范围）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalSearchMatch {
+    pub line: u64,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// F8 在失败命令输出里定位到的一处报错文件位置（绝对行号 + 行内列范围）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalErrorSpot {
+    pub line: u64,
+    pub start_col: usize,
+    pub end_col: usize,
+    pub path: String,
+    pub file_line: usize,
+    pub file_col: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct RightPanelTab {
     pub id: u64,
@@ -169,6 +188,10 @@ pub struct RightPanelTab {
     pub term_output: String,
     pub term_started: bool,
     pub term_running: bool,
+    /// 是否已由界面自动拉起过终端；进程退出后不再自动重启，避免 `exit` 后循环重生。
+    pub term_auto_started: bool,
+    /// 最近一次启动失败原因（瞬态）；有值时显示错误卡片与重试按钮。
+    pub term_start_error: Option<String>,
     pub term_history: Vec<String>,
     pub term_history_idx: Option<usize>,
     pub term_exit_code: Option<i32>,
@@ -185,6 +208,38 @@ pub struct RightPanelTab {
     pub term_snapshot: Option<arcpi_contract::TerminalScreenSnapshot>,
     /// 上次同步给 PTY 的 `(cols, rows)` 尺寸。
     pub term_viewport_cells: (u16, u16),
+    /// PTY 画布文本选区 `((start_row, start_col), (end_row, end_col))`（瞬态）。
+    pub term_selection: Option<((usize, usize), (usize, usize))>,
+    pub term_selecting: bool,
+    /// PTY 聚焦时的 IME 预编辑串（瞬态）。
+    pub term_ime_preedit: String,
+    /// 实测等宽字符单元像素尺寸 `(cell_w, cell_h)`（瞬态）。
+    pub term_cell_size: (f32, f32),
+    /// PTY 画布左上角窗口像素坐标 `(origin_x, origin_y)`（瞬态）。
+    pub term_canvas_origin: (f32, f32),
+    /// PTY 画布搜索高亮当前命中的序号（瞬态）。
+    pub term_search_match_idx: usize,
+    /// 终端全量查找：回滚缓冲 + 屏幕文本与匹配缓存（瞬态）。
+    pub term_search_history: Option<arcpi_contract::TerminalHistoryText>,
+    pub term_history_key: String,
+    pub term_search_matches: Vec<TerminalSearchMatch>,
+    pub term_search_case_sensitive: bool,
+    pub term_search_whole_word: bool,
+    pub term_search_regex: bool,
+    /// 已折叠输出的 OSC 133 命令块编号。
+    pub term_folded_blocks: std::collections::HashSet<u32>,
+    /// 上次退出时保存的最近输出（待下次启动时回放）。
+    pub term_restore_output: Option<String>,
+    /// 本次运行最近一次捕获的最近输出（供 UI 持久化）。
+    pub term_recent_output: Option<String>,
+    /// F8 报错位置导航：当前失败块、已识别位置与当前序号（瞬态）。
+    pub term_error_spots: Vec<TerminalErrorSpot>,
+    pub term_error_block: Option<u32>,
+    pub term_error_idx: Option<usize>,
+    /// Kitty 内联图片缓存与放置状态（瞬态）。
+    pub term_images: crate::right_panel::terminal_images::TerminalImages,
+    /// 用户自定义标签标题（空/None 时回退默认标题）。
+    pub title_override: Option<String>,
     /// 右侧文件面板排序/隐藏文件/截断/选中与路径编辑状态。
     pub file_sort: FileSortField,
     pub file_sort_desc: bool,
@@ -232,6 +287,8 @@ impl RightPanelTab {
             term_output: String::new(),
             term_started: false,
             term_running: false,
+            term_auto_started: false,
+            term_start_error: None,
             term_history: Vec::new(),
             term_history_idx: None,
             term_exit_code: None,
@@ -243,6 +300,26 @@ impl RightPanelTab {
             term_follow: true,
             term_snapshot: None,
             term_viewport_cells: (0, 0),
+            term_selection: None,
+            term_selecting: false,
+            term_ime_preedit: String::new(),
+            term_cell_size: (7.8, 19.0),
+            term_canvas_origin: (0.0, 0.0),
+            term_search_match_idx: 0,
+            term_search_history: None,
+            term_history_key: String::new(),
+            term_search_matches: Vec::new(),
+            term_search_case_sensitive: false,
+            term_search_whole_word: false,
+            term_search_regex: false,
+            term_folded_blocks: std::collections::HashSet::new(),
+            term_restore_output: None,
+            term_recent_output: None,
+            term_error_spots: Vec::new(),
+            term_error_block: None,
+            term_error_idx: None,
+            term_images: crate::right_panel::terminal_images::TerminalImages::default(),
+            title_override: None,
             file_sort: FileSortField::default(),
             file_sort_desc: false,
             show_hidden: false,
@@ -275,6 +352,14 @@ impl RightPanelTab {
 
     /// 标签短标题；`Files` 动态显示当前目录名，`Terminal` 追加当前工作目录名。
     pub fn title(&self) -> String {
+        if let Some(title) = self
+            .title_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        {
+            return title.to_owned();
+        }
         if self.mode == RightPanelMode::Terminal {
             if let Some(ref cwd) = self.term_cwd {
                 if let Some(name) = std::path::Path::new(cwd)

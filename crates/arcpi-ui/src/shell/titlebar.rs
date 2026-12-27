@@ -95,20 +95,7 @@ impl ArcPiShell {
                             )
                             .into_any_element()
                         } else if let Some(agent) = tab.agent.as_deref() {
-                            let lower = agent.to_lowercase();
-                            let agent_color = if lower.contains("claude") {
-                                rgb(0xd97757)
-                            } else if lower.contains("pi") {
-                                rgb(0xa78bfa)
-                            } else {
-                                palette.text_muted()
-                            };
-                            svg()
-                                .path(agent_icon_path(agent))
-                                .size(px(13.0))
-                                .flex_none()
-                                .text_color(agent_color)
-                                .into_any_element()
+                            crate::components::agent_icon(agent, 13.0, &palette).into_any_element()
                         } else {
                             icon(
                                 LucideIcon::HardDrive,
@@ -328,17 +315,8 @@ impl ArcPiShell {
             for sess in pinned_sessions {
                 let active = !in_settings && active_chat_key == sess.chat_key;
                 let tip = format!("{} · {} · {}", sess.title, sess.project_name, sess.agent);
-                let tint = if active {
-                    signal
-                } else {
-                    crate::pinned_favorites::agent_tint(&sess.agent)
-                };
-                let glyph = svg()
-                    .path(agent_icon_path(&sess.agent))
-                    .size(px(16.0))
-                    .flex_none()
-                    .text_color(tint)
-                    .into_any_element();
+                let glyph =
+                    crate::components::agent_icon(&sess.agent, 16.0, &palette).into_any_element();
                 let chat_key_click = sess.chat_key.clone();
                 let chat_key_menu = sess.chat_key.clone();
                 let project_name = sess.project_name.clone();

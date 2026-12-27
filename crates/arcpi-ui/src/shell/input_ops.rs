@@ -757,6 +757,32 @@ impl ArcPiShell {
             }
         }
 
+        if matches!(
+            self.fm.overlay,
+            Some(FmOverlay::RenameRightPanelTabModal { .. })
+        ) {
+            if let Some(FmOverlay::RenameRightPanelTabModal { idx, mut input }) =
+                self.fm.overlay.take()
+            {
+                if key == "escape" {
+                    cx.notify();
+                    return;
+                }
+                if key == "enter" {
+                    if let Some(tab) = self.fm.right_panel.tabs.get_mut(idx) {
+                        let title = input.value.trim();
+                        tab.title_override = (!title.is_empty()).then(|| title.to_owned());
+                    }
+                    cx.notify();
+                    return;
+                }
+                Self::handle_text_key(&mut input, key, shift, ctrl, alt, window, cx);
+                self.fm.overlay = Some(FmOverlay::RenameRightPanelTabModal { idx, input });
+                cx.notify();
+                return;
+            }
+        }
+
         if matches!(self.fm.overlay, Some(FmOverlay::ProfileEditorModal(_))) {
             if let Some(FmOverlay::ProfileEditorModal(mut state)) = self.fm.overlay.take() {
                 if key == "escape" {
@@ -1568,13 +1594,16 @@ impl ArcPiShell {
                     tab.term_search_focused = false;
                     tab.term_search_open = false;
                     tab.term_search.clear();
+                    tab.term_search_match_idx = 0;
                 }
+                self.fm.right_terminal_focused = true;
             } else if key == "enter" {
-                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
-                    tab.term_search_focused = false;
+                if let Some(tab_id) = self.fm.right_panel.active_tab().map(|t| t.id) {
+                    self.step_right_terminal_search(tab_id, if shift { -1 } else { 1 }, cx);
                 }
             } else if let Some(tab) = self.fm.right_panel.active_tab_mut() {
                 Self::handle_text_key(&mut tab.term_search, key, shift, ctrl, alt, window, cx);
+                tab.term_search_match_idx = 0;
             }
             cx.notify();
             return;
@@ -1594,13 +1623,31 @@ impl ArcPiShell {
                     self.copy_active_right_terminal_output(cx);
                     return;
                 }
+                if ctrl && !shift && !alt && key == "c" {
+                    if let Some(tab_id) = self.fm.right_panel.active_tab().map(|t| t.id) {
+                        if self.copy_right_terminal_selection(tab_id, cx) {
+                            return;
+                        }
+                    }
+                }
+                if key == "escape" && !shift && !ctrl && !alt {
+                    let had_sel = self
+                        .fm
+                        .right_panel
+                        .active_tab_mut()
+                        .is_some_and(|tab| tab.term_selection.take().is_some());
+                    if had_sel {
+                        cx.notify();
+                        return;
+                    }
+                }
                 if ctrl && !alt && key == "v" {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                         self.paste_into_right_terminal(&text, cx);
                     }
                     return;
                 }
-                if ctrl && shift && !alt && key == "f" {
+                if ctrl && !alt && key == "f" {
                     if let Some(tab) = self.fm.right_panel.active_tab_mut() {
                         tab.term_search_open = true;
                         tab.term_search_focused = true;
@@ -1609,6 +1656,33 @@ impl ArcPiShell {
                     self.fm.right_terminal_focused = false;
                     cx.notify();
                     return;
+                }
+                if ctrl && shift && !alt && matches!(key, "up" | "down") {
+                    self.jump_right_terminal_block(if key == "down" { 1 } else { -1 }, cx);
+                    return;
+                }
+                if key == "f8" && !ctrl && !alt {
+                    self.jump_right_terminal_failed_block(if shift { -1 } else { 1 }, cx);
+                    return;
+                }
+                if ctrl && !alt && matches!(key, "=" | "+" | "plus") {
+                    self.adjust_terminal_font_size(1.0, cx);
+                    return;
+                }
+                if ctrl && !alt && matches!(key, "-" | "minus") {
+                    self.adjust_terminal_font_size(-1.0, cx);
+                    return;
+                }
+                if ctrl && !alt && key == "0" {
+                    self.adjust_terminal_font_size(0.0, cx);
+                    return;
+                }
+                if key == "enter" && !ctrl && !alt {
+                    if self.open_right_terminal_error_location(cx) {
+                        return;
+                    }
+                } else {
+                    self.clear_right_terminal_error_nav();
                 }
                 let (modes_bits, keyboard_flags) = self
                     .fm

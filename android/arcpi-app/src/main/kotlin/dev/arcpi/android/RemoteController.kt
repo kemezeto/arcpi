@@ -52,6 +52,7 @@ class RemoteController(context: Context) {
     private var stateJob: Job? = null
     private var eventJob: Job? = null
     private var reconnectJob: Job? = null
+    private var reconnectAttempt: Int = 0
 
     private val _uiState = MutableStateFlow(RemoteUiState(pairedHost = store.loadPairedHost()))
     val uiState: StateFlow<RemoteUiState> = _uiState.asStateFlow()
@@ -103,14 +104,21 @@ class RemoteController(context: Context) {
         attachClient(c)
         scope.launch {
             try {
-                c.connectPaired(
+                val welcome = c.connectPaired(
                     addresses = record.addresses,
                     hostPublicKeyB64 = record.hostPublicKey,
                     hostNameHint = record.hostName,
                     sinceSeq = store.loadLastSeq().takeIf { it > 0 },
                 )
+                reconnectAttempt = 0
+                val merged = (welcome.directAddresses + record.addresses).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                if (merged != record.addresses && merged.isNotEmpty()) {
+                    val updated = record.copy(addresses = merged)
+                    store.savePairedHost(updated)
+                    _uiState.update { it.copy(pairedHost = updated) }
+                }
                 refreshAll()
-            } catch (err: Exception) {
+            } catch (_: Exception) {
                 scheduleReconnect()
             }
         }
@@ -119,8 +127,10 @@ class RemoteController(context: Context) {
     private fun scheduleReconnect() {
         if (_uiState.value.pairedHost == null) return
         reconnectJob?.cancel()
+        val delayMs = minOf(20_000L, (1_500L * (1L shl minOf(reconnectAttempt, 4))))
+        reconnectAttempt++
         reconnectJob = scope.launch {
-            delay(3_000)
+            delay(delayMs)
             _uiState.value.pairedHost?.let { connectPaired(it) }
         }
     }

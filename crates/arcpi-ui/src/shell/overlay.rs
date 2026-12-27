@@ -958,6 +958,64 @@ impl ArcPiShell {
                         ),
                 )
                 .into_any_element(),
+            FmOverlay::RenameRightPanelTabModal { input, .. } => dialog_surface(380.0, &palette)
+                .p(px(S_20))
+                .gap(px(S_16))
+                .child(
+                    div()
+                        .text_size(px(FS_15))
+                        .font_weight(FW_STRONG)
+                        .text_color(palette.text())
+                        .child("重命名标签"),
+                )
+                .child(input.render_box("标签名称输入框", &palette, true, window, cx))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(S_8))
+                        .child(
+                            button(
+                                "rpt-cancel",
+                                "取消",
+                                None,
+                                ButtonVariant::Standard,
+                                ButtonSize::Regular,
+                                &palette,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.fm.overlay = None;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            button(
+                                "rpt-ok",
+                                "保存",
+                                None,
+                                ButtonVariant::Primary,
+                                ButtonSize::Regular,
+                                &palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(FmOverlay::RenameRightPanelTabModal {
+                                        idx,
+                                        input,
+                                    }) = this.fm.overlay.take()
+                                    {
+                                        if let Some(tab) = this.fm.right_panel.tabs.get_mut(idx) {
+                                            let title = input.value.trim();
+                                            tab.title_override =
+                                                (!title.is_empty()).then(|| title.to_owned());
+                                        }
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        ),
+                )
+                .into_any_element(),
             FmOverlay::AddProjectModal { host, input } => {
                 if *host == HostKind::Wsl {
                     crate::wsl_browser_ui::render_wsl_folder_dialog(
@@ -1582,8 +1640,11 @@ impl ArcPiShell {
             FmOverlay::RightPanelTabListMenu => Some((236.0, 240.0)),
             FmOverlay::RightPanelFileMenu { .. } => Some((224.0, 184.0)),
             FmOverlay::RightPanelFilesMenu { .. } => Some((232.0, 326.0)),
-            FmOverlay::RightPanelTerminalShellMenu { .. } => Some((236.0, 132.0)),
-            FmOverlay::RightPanelTerminalMenu { .. } => Some((220.0, 164.0)),
+            FmOverlay::RightPanelTerminalShellMenu { .. } => {
+                let wsl_rows = self.fm.wsl_distros.len().min(6) as f32;
+                Some((236.0, 140.0 + wsl_rows * 28.0))
+            }
+            FmOverlay::RightPanelTerminalMenu { .. } => Some((220.0, 196.0)),
             FmOverlay::ChatContextMenu => {
                 let key = self.fm.active_tab().chat_key().to_owned();
                 let detail_open = self

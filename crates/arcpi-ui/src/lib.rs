@@ -1,5 +1,5 @@
 pub use arcpi_kit::{
-    components, file_icons, glide_fill, icons, input, motion, outline_rail, theme,
+    components, file_icons, glide_fill, icons, input, motion, outline_rail, reorder, theme,
 };
 
 pub mod active_chat_page;

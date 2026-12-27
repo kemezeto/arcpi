@@ -67,6 +67,10 @@ pub enum FmOverlay {
         session_id: u64,
         input: TextFieldState,
     },
+    RenameRightPanelTabModal {
+        idx: usize,
+        input: TextFieldState,
+    },
     AddProjectModal {
         host: HostKind,
         input: TextFieldState,

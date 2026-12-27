@@ -1,0 +1,419 @@
+//! 终端内联图片（Kitty 图形协议）的解码、缓存与放置状态。
+//!
+//! 对齐 Winc `app/terminal/images.rs` 的主要行为：直接/压缩传输、RGB/RGBA/PNG 解码、
+//! 16 MiB 位图上限与 LRU 淘汰、按 `z` 排序的放置列表以及各类删除操作。
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::sync::Arc;
+
+use arcpi_contract::{
+    TerminalGraphicsEvent, TerminalImageDelete, TerminalImageFormat, TerminalImagePlacement,
+};
+use gpui::RenderImage;
+
+/// 单个终端标签最多保留的解码后位图字节数（16 MiB）。
+const MAX_TAB_IMAGE_BYTES: usize = 16 << 20;
+/// 单个终端标签最多保留的放置条目数。
+const MAX_PLACEMENTS: usize = 2048;
+/// 单张图片解压后的最大原始字节数（64 MiB）。
+const MAX_INFLATED_BYTES: u64 = 64 << 20;
+/// 解码后保留的最大边长（像素）。
+const MAX_EDGE: u32 = 1600;
+
+/// 解码后缓存的终端图片。
+#[derive(Clone)]
+pub(crate) struct TermImage {
+    pub render: Arc<RenderImage>,
+    /// 原始图片像素宽高（解码时可能已按 [`MAX_EDGE`] 等比缩小）。
+    pub original: (u32, u32),
+    used: u64,
+}
+
+impl std::fmt::Debug for TermImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TermImage")
+            .field("original", &self.original)
+            .field("bytes", &self.byte_len())
+            .finish()
+    }
+}
+
+impl TermImage {
+    fn byte_len(&self) -> usize {
+        let size = self.render.size(0);
+        (size.width.0.max(0) as usize)
+            .saturating_mul(size.height.0.max(0) as usize)
+            .saturating_mul(4)
+    }
+}
+
+/// 一个终端标签的图片与放置状态。
+#[derive(Clone, Default, Debug)]
+pub struct TerminalImages {
+    images: HashMap<u32, TermImage>,
+    placements: Vec<TerminalImagePlacement>,
+    bytes: usize,
+    clock: u64,
+}
+
+impl TerminalImages {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.placements.is_empty()
+    }
+
+    /// 处理一条 Kitty 图形协议事件。
+    pub(crate) fn apply(&mut self, event: TerminalGraphicsEvent) {
+        match event {
+            TerminalGraphicsEvent::Transmit {
+                id,
+                format,
+                compressed,
+                width,
+                height,
+                data,
+                placement,
+            } => {
+                if let Some((render, original)) =
+                    decode_image(format, compressed, width, height, &data)
+                {
+                    self.insert_image(id, render, original);
+                    if let Some(placement) = placement {
+                        self.insert_placement(placement);
+                    }
+                }
+            }
+            TerminalGraphicsEvent::Place(placement) => {
+                if self.images.contains_key(&placement.image_id) {
+                    self.insert_placement(placement);
+                }
+            }
+            TerminalGraphicsEvent::Delete(delete) => self.delete(delete),
+        }
+    }
+
+    /// 按 `z` 升序遍历当前屏幕（`alt`）且匹配层级的有效放置。
+    pub(crate) fn iter_visible(
+        &self,
+        alt: bool,
+        below_text: bool,
+    ) -> impl Iterator<Item = (&TerminalImagePlacement, &TermImage)> {
+        self.placements
+            .iter()
+            .filter(move |p| p.alt == alt && (p.z < 0) == below_text)
+            .filter_map(|p| self.images.get(&p.image_id).map(|img| (p, img)))
+    }
+
+    fn tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn insert_image(&mut self, id: u32, render: Arc<RenderImage>, original: (u32, u32)) {
+        let used = self.tick();
+        let image = TermImage {
+            render,
+            original,
+            used,
+        };
+        let added = image.byte_len();
+        if let Some(old) = self.images.insert(id, image) {
+            self.bytes = self.bytes.saturating_sub(old.byte_len());
+        }
+        self.bytes = self.bytes.saturating_add(added);
+        self.evict_lru(id);
+    }
+
+    fn insert_placement(&mut self, placement: TerminalImagePlacement) {
+        if placement.placement_id != 0 {
+            self.placements.retain(|p| {
+                !(p.image_id == placement.image_id && p.placement_id == placement.placement_id)
+            });
+        }
+        let used = self.tick();
+        if let Some(img) = self.images.get_mut(&placement.image_id) {
+            img.used = used;
+        }
+        let pos = self.placements.partition_point(|p| p.z <= placement.z);
+        self.placements.insert(pos, placement);
+        if self.placements.len() > MAX_PLACEMENTS {
+            let overflow = self.placements.len() - MAX_PLACEMENTS;
+            self.placements.drain(..overflow);
+            self.prune_unreferenced();
+        }
+    }
+
+    fn delete(&mut self, delete: TerminalImageDelete) {
+        let mut affected = Vec::new();
+        let mut retain = |keep: &mut dyn FnMut(&TerminalImagePlacement) -> bool| {
+            self.placements.retain(|p| {
+                let ok = keep(p);
+                if !ok {
+                    affected.push(p.image_id);
+                }
+                ok
+            });
+        };
+        match delete {
+            TerminalImageDelete::All { alt, free } => {
+                retain(&mut |p| p.alt != alt);
+                if free {
+                    self.prune_unreferenced();
+                }
+            }
+            TerminalImageDelete::ById {
+                id,
+                placement_id,
+                free,
+            } => {
+                retain(&mut |p| {
+                    !(p.image_id == id && (placement_id == 0 || p.placement_id == placement_id))
+                });
+                if free {
+                    affected.push(id);
+                    self.prune_ids(&affected);
+                }
+            }
+            TerminalImageDelete::AtCursor {
+                alt,
+                line,
+                col,
+                free,
+            } => {
+                retain(&mut |p| !covers_cell(p, alt, line, col));
+                if free {
+                    self.prune_ids(&affected);
+                }
+            }
+            TerminalImageDelete::AtCell {
+                alt,
+                line,
+                col,
+                z,
+                free,
+            } => {
+                retain(&mut |p| {
+                    !(covers_cell(p, alt, line, col) && z.is_none_or(|target| p.z == target))
+                });
+                if free {
+                    self.prune_ids(&affected);
+                }
+            }
+            TerminalImageDelete::ByCol { alt, col, free } => {
+                retain(&mut |p| !covers_col(p, alt, col));
+                if free {
+                    self.prune_ids(&affected);
+                }
+            }
+            TerminalImageDelete::ByRow { alt, line, free } => {
+                retain(&mut |p| !covers_row(p, alt, line));
+                if free {
+                    self.prune_ids(&affected);
+                }
+            }
+            TerminalImageDelete::ByZ { alt, z, free } => {
+                retain(&mut |p| !(p.alt == alt && p.z == z));
+                if free {
+                    self.prune_ids(&affected);
+                }
+            }
+            TerminalImageDelete::ClearScreen { alt } => {
+                retain(&mut |p| p.alt != alt);
+                self.prune_ids(&affected);
+            }
+        }
+    }
+
+    fn prune_ids(&mut self, ids: &[u32]) {
+        for &id in ids {
+            if !self.placements.iter().any(|p| p.image_id == id) {
+                if let Some(removed) = self.images.remove(&id) {
+                    self.bytes = self.bytes.saturating_sub(removed.byte_len());
+                }
+            }
+        }
+    }
+
+    fn evict_lru(&mut self, keep: u32) {
+        while self.bytes > MAX_TAB_IMAGE_BYTES && self.images.len() > 1 {
+            let Some((&oldest_id, _)) = self
+                .images
+                .iter()
+                .filter(|&(&id, _)| id != keep)
+                .min_by_key(|(_, img)| img.used)
+            else {
+                break;
+            };
+            if let Some(removed) = self.images.remove(&oldest_id) {
+                self.bytes = self.bytes.saturating_sub(removed.byte_len());
+                self.placements.retain(|p| p.image_id != oldest_id);
+            }
+        }
+    }
+
+    fn prune_unreferenced(&mut self) {
+        let mut live = std::collections::HashSet::with_capacity(self.placements.len());
+        for p in &self.placements {
+            live.insert(p.image_id);
+        }
+        self.images.retain(|id, img| {
+            let keep = live.contains(id);
+            if !keep {
+                self.bytes = self.bytes.saturating_sub(img.byte_len());
+            }
+            keep
+        });
+    }
+}
+
+fn covers_row(p: &TerminalImagePlacement, alt: bool, line: u64) -> bool {
+    p.alt == alt && line >= p.line && line < p.line.saturating_add(u64::from(p.rows.max(1)))
+}
+
+fn covers_col(p: &TerminalImagePlacement, alt: bool, col: u16) -> bool {
+    p.alt == alt && col >= p.col && col < p.col.saturating_add(p.cols.max(1))
+}
+
+fn covers_cell(p: &TerminalImagePlacement, alt: bool, line: u64, col: u16) -> bool {
+    covers_row(p, alt, line) && covers_col(p, alt, col)
+}
+
+fn decode_image(
+    format: TerminalImageFormat,
+    compressed: bool,
+    width: u32,
+    height: u32,
+    data: &[u8],
+) -> Option<(Arc<RenderImage>, (u32, u32))> {
+    let inflated;
+    let raw = if compressed {
+        let mut decoder = flate2::read::ZlibDecoder::new(data);
+        let mut out = Vec::new();
+        decoder
+            .by_ref()
+            .take(MAX_INFLATED_BYTES + 1)
+            .read_to_end(&mut out)
+            .ok()?;
+        if out.len() as u64 > MAX_INFLATED_BYTES {
+            return None;
+        }
+        inflated = out;
+        &inflated[..]
+    } else {
+        data
+    };
+    let rgba = match format {
+        TerminalImageFormat::Png => {
+            image::load_from_memory_with_format(raw, image::ImageFormat::Png)
+                .ok()?
+                .to_rgba8()
+        }
+        TerminalImageFormat::Rgba => {
+            let want = checked_image_len(width, height, 4)?;
+            if raw.len() < want {
+                return None;
+            }
+            image::RgbaImage::from_raw(width, height, raw[..want].to_vec())?
+        }
+        TerminalImageFormat::Rgb => {
+            let want = checked_image_len(width, height, 3)?;
+            if raw.len() < want {
+                return None;
+            }
+            let mut out = Vec::with_capacity(want / 3 * 4);
+            for px in raw[..want].as_chunks::<3>().0 {
+                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+            image::RgbaImage::from_raw(width, height, out)?
+        }
+    };
+    let original = rgba.dimensions();
+    let rgba = shrink_if_needed(rgba);
+    let (w, h) = rgba.dimensions();
+    let mut bytes = rgba.into_raw();
+    // GPUI 的 RenderImage 按 BGRA 存放纹理数据。
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let buffer = image::RgbaImage::from_raw(w, h, bytes)?;
+    Some((
+        Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])),
+        original,
+    ))
+}
+
+fn checked_image_len(width: u32, height: u32, channels: usize) -> Option<usize> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    usize::try_from(u64::from(width) * u64::from(height) * channels as u64).ok()
+}
+
+fn shrink_if_needed(rgba: image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = rgba.dimensions();
+    if w <= MAX_EDGE && h <= MAX_EDGE {
+        return rgba;
+    }
+    let scale = MAX_EDGE as f32 / w.max(h) as f32;
+    let nw = ((w as f32 * scale).round() as u32).max(1);
+    let nh = ((h as f32 * scale).round() as u32).max(1);
+    image::imageops::resize(&rgba, nw, nh, image::imageops::FilterType::Triangle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placements_cover_cells_and_delete_by_row() {
+        let placement = TerminalImagePlacement {
+            image_id: 1,
+            line: 4,
+            col: 3,
+            cols: 2,
+            rows: 2,
+            z: -1,
+            ..Default::default()
+        };
+        assert!(covers_row(&placement, false, 5));
+        assert!(!covers_row(&placement, false, 6));
+        assert!(covers_col(&placement, false, 4));
+        assert!(covers_cell(&placement, false, 4, 3));
+        assert!(!covers_cell(&placement, true, 4, 3));
+
+        let mut images = TerminalImages::default();
+        images.placements.push(placement);
+        images.delete(TerminalImageDelete::ByRow {
+            alt: false,
+            line: 4,
+            free: true,
+        });
+        assert!(images.placements.is_empty());
+        assert!(images.images.is_empty());
+    }
+
+    #[test]
+    fn transmit_raw_rgba_creates_visible_placement() {
+        let mut images = TerminalImages::default();
+        images.apply(TerminalGraphicsEvent::Transmit {
+            id: 7,
+            format: TerminalImageFormat::Rgba,
+            compressed: false,
+            width: 1,
+            height: 1,
+            data: vec![10, 20, 30, 255],
+            placement: Some(TerminalImagePlacement {
+                image_id: 7,
+                line: 2,
+                cols: 1,
+                rows: 1,
+                ..Default::default()
+            }),
+        });
+        assert!(!images.is_empty());
+        let visible: Vec<_> = images.iter_visible(false, false).collect();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].0.image_id, 7);
+        assert_eq!(visible[0].1.original, (1, 1));
+    }
+}

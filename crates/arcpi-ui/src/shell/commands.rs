@@ -949,6 +949,17 @@ impl ArcPiShell {
                                 continue;
                             }
                             let is_visible = Some(tab.id) == active_rp_tab_id;
+                            if is_visible {
+                                let blink_on = (now
+                                    .duration_since(shell.terminal_blink_epoch)
+                                    .as_millis()
+                                    / 530)
+                                    .is_multiple_of(2);
+                                if shell.terminal_blink_on != blink_on {
+                                    shell.terminal_blink_on = blink_on;
+                                    terminal_updated = true;
+                                }
+                            }
                             let term_id = format!("right-term-{}", tab.id);
                             if is_visible && can_resize_term {
                                 let vp = shell
@@ -958,9 +969,18 @@ impl ArcPiShell {
                                     .map(|c| c.get())
                                     .unwrap_or((0.0, 0.0));
                                 if vp.0 > 32.0 && vp.1 > 32.0 {
+                                    let (cell_w, cell_h) = shell
+                                        .right_terminal_cells
+                                        .borrow()
+                                        .get(&tab.id)
+                                        .map(|c| c.get())
+                                        .unwrap_or((
+                                            crate::right_panel::terminal_pty::CELL_W,
+                                            crate::right_panel::terminal_pty::CELL_H,
+                                        ));
                                     let (cols, rows) =
-                                        crate::right_panel::terminal_pty::compute_terminal_grid_size(
-                                            vp.0, vp.1,
+                                        crate::right_panel::terminal_pty::compute_terminal_grid_size_with_cell(
+                                            vp.0, vp.1, cell_w, cell_h,
                                         );
                                     if (cols, rows) != tab.term_viewport_cells
                                         && shell
@@ -974,7 +994,13 @@ impl ArcPiShell {
                             }
                             if is_visible {
                                 if let Some(snap) = shell.runtime.terminal_snapshot(&term_id) {
-                                    if tab.term_snapshot.as_ref() != Some(&snap) {
+                                    let changed = tab.term_snapshot.as_ref().is_none_or(|prev| {
+                                        prev.revision != snap.revision
+                                            || prev.scroll_offset != snap.scroll_offset
+                                            || prev.cols != snap.cols
+                                            || prev.rows != snap.rows
+                                    });
+                                    if changed {
                                         tab.term_snapshot = Some(snap);
                                         terminal_updated = true;
                                     }
@@ -994,7 +1020,101 @@ impl ArcPiShell {
                                 }
                                 terminal_updated = true;
                             }
+                            for event in shell.runtime.terminal_take_events(&term_id) {
+                                match event {
+                                    arcpi_contract::TerminalRuntimeEvent::Cwd(path) => {
+                                        if tab.term_cwd.as_deref() != Some(path.as_str()) {
+                                            tab.term_cwd = Some(path);
+                                            terminal_updated = true;
+                                        }
+                                    }
+                                    arcpi_contract::TerminalRuntimeEvent::Bell => {
+                                        shell.fm.toast = Some(ToastNotice {
+                                            message: "终端响铃".to_owned(),
+                                            can_undo: false,
+                                        });
+                                    }
+                                    arcpi_contract::TerminalRuntimeEvent::Notify {
+                                        title,
+                                        body,
+                                    } => {
+                                        let message = if title.is_empty() {
+                                            body
+                                        } else if body.is_empty() {
+                                            title
+                                        } else {
+                                            format!("{title}：{body}")
+                                        };
+                                        if !message.is_empty() {
+                                            shell.fm.toast = Some(ToastNotice {
+                                                message,
+                                                can_undo: false,
+                                            });
+                                        }
+                                    }
+                                    arcpi_contract::TerminalRuntimeEvent::Clipboard(text) => {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                    }
+                                    arcpi_contract::TerminalRuntimeEvent::Link { .. } => {}
+                                    arcpi_contract::TerminalRuntimeEvent::Graphics(graphics) => {
+                                        tab.term_images.apply(graphics);
+                                        terminal_updated = true;
+                                    }
+                                }
+                            }
+                            let query = tab.term_search.value.trim().to_owned();
+                            let history_key = format!(
+                                "{query}\u{1}{}\u{1}{}\u{1}{}",
+                                tab.term_search_case_sensitive,
+                                tab.term_search_whole_word,
+                                tab.term_search_regex
+                            );
+                            if query.is_empty() {
+                                if tab.term_search_history.is_some()
+                                    || !tab.term_search_matches.is_empty()
+                                    || !tab.term_history_key.is_empty()
+                                {
+                                    tab.term_search_history = None;
+                                    tab.term_search_matches.clear();
+                                    tab.term_history_key.clear();
+                                    tab.term_search_match_idx = 0;
+                                    terminal_updated = true;
+                                }
+                            } else if tab.term_history_key != history_key
+                                || tab.term_search_history.is_none()
+                            {
+                                tab.term_search_history = shell
+                                    .runtime
+                                    .terminal_history_text(&term_id, 5000);
+                                tab.term_search_matches = tab
+                                    .term_search_history
+                                    .as_ref()
+                                    .map(|history| {
+                                        crate::right_panel::terminal_pty::find_history_matches(
+                                            history,
+                                            &query,
+                                            tab.term_search_case_sensitive,
+                                            tab.term_search_whole_word,
+                                            tab.term_search_regex,
+                                        )
+                                    })
+                                    .unwrap_or_default();
+                                tab.term_history_key = history_key;
+                                tab.term_search_match_idx = 0;
+                                terminal_updated = true;
+                            }
                             let running = shell.runtime.terminal_is_running(&term_id);
+                            if tab.term_running && !running {
+                                if let Some(bytes) =
+                                    shell.runtime.terminal_recent_output(&term_id)
+                                {
+                                    if !bytes.is_empty() {
+                                        tab.term_recent_output = Some(
+                                            String::from_utf8_lossy(&bytes).into_owned(),
+                                        );
+                                    }
+                                }
+                            }
                             if tab.term_running != running {
                                 tab.term_running = running;
                                 terminal_updated = true;

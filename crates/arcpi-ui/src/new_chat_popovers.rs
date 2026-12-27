@@ -1,35 +1,26 @@
-use gpui::{canvas, div, prelude::*, px, rgb, AnyElement, Context, SharedString, Window};
+use gpui::{canvas, div, prelude::*, px, AnyElement, Context, Hsla, SharedString, Window};
+use gpui_component::kbd::Kbd;
+use gpui_component::separator::Separator;
+use gpui_component::switch::Switch;
+use gpui_component::tab::{Tab, TabBar};
+use gpui_component::tag::Tag;
+use gpui_component::Sizable as _;
 
 use crate::components::blinking_caret;
 use crate::components::{
-    icon, menu_row, menu_surface, model_switcher_card, model_switcher_notice_footer,
-    model_switcher_rail_tab, model_switcher_row, model_switcher_settings_button, switch, ModelChip,
-    ModelSwitcherHeader, ModelSwitcherLayout, ModelSwitcherModel,
+    agent_brand_color, agent_icon, icon, menu_row, menu_surface, model_switcher_row, ModelChip,
+    ModelSwitcherModel,
 };
 use crate::fm_state::{
     ApprovalMode, EffortLevel, FmState, HostKind, SettingsCategory, ToastNotice, AGENT_TABS,
 };
 use crate::fm_views::render_folder_icon;
-use crate::icons::{agent_icon_path, LucideIcon};
+use crate::icons::LucideIcon;
 use crate::input::render_field_text_content;
 use crate::shell::ArcPiShell;
 use crate::theme::{
-    FmPalette, FS_11, FS_12, FS_13, FW_STRONG, R_8, R_FULL, SEGMENT_RADIUS, S_12, S_2, S_4, S_6,
-    S_8,
+    FmPalette, FS_11, FS_12, FS_13, FW_STRONG, R_12, R_8, R_FULL, S_12, S_2, S_4, S_6, S_8,
 };
-
-fn agent_brand_color(agent: &str, palette: &FmPalette) -> gpui::Rgba {
-    let lower = agent.to_lowercase();
-    if lower.contains("claude") {
-        rgb(0xd97757)
-    } else if lower.contains("pi") {
-        rgb(0xa78bfa)
-    } else if lower.contains("codex") {
-        rgb(0x60a5fa)
-    } else {
-        palette.text_muted()
-    }
-}
 
 fn close_overlay(this: &mut ArcPiShell) {
     this.fm.overlay = None;
@@ -600,21 +591,23 @@ pub(crate) fn clamp_effort_to_info(
         .unwrap_or(current)
 }
 
-/// 模型弹窗随可用窗口尺寸自适应：固定部分约 240px（头部/参数/底栏），其余高度留给模型列表滚动。
+/// 模型弹窗随可用窗口尺寸自适应并整体缩小 20%：固定部分约 172px（头部/参数/底栏），其余高度留给模型列表弹性滚动。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ModelMenuMetrics {
     pub width: f32,
+    #[cfg(test)]
     pub max_list_height: f32,
     pub height: f32,
 }
 
 pub(crate) fn model_menu_metrics(viewport_width: f32, available_height: f32) -> ModelMenuMetrics {
-    const FIXED_CHROME: f32 = 216.0;
-    let width = 460.0_f32.min((viewport_width - 20.0).max(320.0));
-    let usable_height = available_height.max(200.0);
-    let max_list_height = (usable_height - FIXED_CHROME).clamp(72.0, 260.0);
+    const FIXED_CHROME: f32 = 172.0;
+    let width = 368.0_f32.min((viewport_width - 20.0).max(296.0));
+    let usable_height = available_height.max(180.0);
+    let max_list_height = (usable_height - FIXED_CHROME).clamp(64.0, 208.0);
     ModelMenuMetrics {
         width,
+        #[cfg(test)]
         max_list_height,
         height: FIXED_CHROME + max_list_height,
     }
@@ -891,16 +884,44 @@ pub(crate) fn render_model_menu(
             } else {
                 agent_title.to_owned()
             };
-            let tab = model_switcher_rail_tab(
-                format!("nc-agent-tab-{agent_key}"),
-                agent_icon_path(agent_key),
-                color,
-                is_active,
-                palette,
-            )
-            .tooltip(move |_window, cx| {
-                crate::components::tooltip_view(cx, tip_label.clone(), tip_palette)
-            });
+            let tab = div()
+                .id(SharedString::from(format!("nc-agent-tab-{agent_key}")))
+                .relative()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .when(is_active, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(5.0))
+                            .w(px(2.5))
+                            .h(px(20.0))
+                            .rounded(px(R_FULL))
+                            .bg(color),
+                    )
+                })
+                .child(
+                    div()
+                        .size(px(30.0))
+                        .rounded(px(R_8))
+                        .bg(if is_active {
+                            palette.wash_strong()
+                        } else {
+                            palette.clear().into()
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(!is_active, |el| el.hover(|s| s.bg(palette.wash())))
+                        .child(agent_icon(agent_key, 14.0, palette)),
+                )
+                .tooltip(move |_window, cx| {
+                    crate::components::tooltip_view(cx, tip_label.clone(), tip_palette)
+                });
             let tab = if in_active_chat && is_active {
                 tab
             } else {
@@ -925,7 +946,16 @@ pub(crate) fn render_model_menu(
         .collect();
 
     let settings_palette = *palette;
-    let settings_btn = model_switcher_settings_button(palette)
+    let settings_btn = div()
+        .id("nc-agent-settings")
+        .size(px(28.0))
+        .rounded(px(R_8))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|s| s.bg(palette.wash()))
+        .child(icon(LucideIcon::Settings, 14.0, palette.text_subtle()))
         .tooltip(move |_window, cx| {
             crate::components::tooltip_view(cx, "Agent 设置", settings_palette)
         })
@@ -1003,82 +1033,60 @@ pub(crate) fn render_model_menu(
     let effort_switch_key = active_tab_key.clone();
     let mut controls: Vec<AnyElement> = Vec::new();
     if !effort_levels.is_empty() {
+        let selected_effort_idx = effort_levels
+            .iter()
+            .position(|lvl| *lvl == active_effort)
+            .unwrap_or(0);
+        let levels_for_click = effort_levels.clone();
         controls.push(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(S_6))
+                .gap(px(S_4))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(S_6))
-                        .child(icon(LucideIcon::Brain, 13.0, palette.text_subtle()))
+                        .gap(px(S_4))
+                        .child(icon(LucideIcon::Brain, 12.0, palette.text_subtle()))
                         .child(
                             div()
-                                .text_size(px(FS_12))
+                                .text_size(px(FS_11))
                                 .font_weight(FW_STRONG)
                                 .text_color(palette.text_muted())
                                 .child("推理强度"),
                         ),
                 )
                 .child(
-                    div()
+                    TabBar::new("nc-effort-tabs")
+                        .segmented()
                         .w_full()
-                        .p(px(S_2))
-                        .rounded(px(R_8))
-                        .bg(palette.segment_track())
-                        .flex()
-                        .items_center()
-                        .gap(px(S_2))
+                        .selected_index(selected_effort_idx)
                         .children(effort_levels.into_iter().map(|lvl| {
-                            let on = lvl == active_effort;
-                            let key_for_click = effort_switch_key.clone();
-                            let mut item = div()
-                                .id(SharedString::from(format!("nc-effort-{}", lvl.label())))
-                                .flex_1()
-                                .h(px(24.0))
-                                .rounded(px(SEGMENT_RADIUS))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(FS_12))
-                                .font_weight(if on {
-                                    FW_STRONG
-                                } else {
-                                    gpui::FontWeight::NORMAL
-                                })
-                                .text_color(if on {
-                                    palette.text()
-                                } else {
-                                    palette.text_muted()
-                                })
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let is_chat = this.fm.active_tab().kind
-                                        == crate::fm_state::TabKind::Workspace
-                                        && this.fm.active_tab().agent.is_some();
-                                    if is_chat {
-                                        this.switch_active_effort(
-                                            &key_for_click,
-                                            Some(lvl.cli_value().to_owned()),
-                                            cx,
-                                        );
-                                    } else {
-                                        this.fm.new_chat.effort = lvl;
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(lvl.label());
-                            if on {
-                                item = item
-                                    .bg(palette.segment_thumb())
-                                    .shadow(palette.elev_thumb());
+                            Tab::new().aria_label(lvl.label()).flex_1().child(
+                                div()
+                                    .text_size(px(FS_11))
+                                    .line_height(px(13.0))
+                                    .child(lvl.label()),
+                            )
+                        }))
+                        .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                            let Some(lvl) = levels_for_click.get(*ix).copied() else {
+                                return;
+                            };
+                            let is_chat = this.fm.active_tab().kind
+                                == crate::fm_state::TabKind::Workspace
+                                && this.fm.active_tab().agent.is_some();
+                            if is_chat {
+                                this.switch_active_effort(
+                                    &effort_switch_key,
+                                    Some(lvl.cli_value().to_owned()),
+                                    cx,
+                                );
                             } else {
-                                item =
-                                    item.hover(|s| s.bg(palette.wash()).text_color(palette.text()));
+                                this.fm.new_chat.effort = lvl;
+                                cx.notify();
                             }
-                            item
                         })),
                 )
                 .into_any_element(),
@@ -1092,40 +1100,42 @@ pub(crate) fn render_model_menu(
         toggles.push(
             div()
                 .flex_1()
-                .px(px(10.0))
-                .py(px(6.0))
+                .px(px(8.0))
+                .py(px(4.0))
                 .rounded(px(R_8))
                 .bg(palette.wash())
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(S_8))
+                .gap(px(S_6))
                 .child(
                     div()
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(S_6))
-                        .text_size(px(FS_12))
+                        .gap(px(S_4))
+                        .text_size(px(FS_11))
                         .font_weight(FW_STRONG)
                         .text_color(palette.text())
-                        .child(icon(LucideIcon::Cpu, 13.0, palette.text_subtle()))
+                        .child(icon(LucideIcon::Cpu, 12.0, palette.text_subtle()))
                         .child(div().truncate().child("极速模式")),
                 )
                 .child(
-                    switch("nc-fast-mode", "极速模式", fast_value, palette).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    Switch::new("nc-fast-mode")
+                        .small()
+                        .checked(fast_value)
+                        .accessibility_label("极速模式")
+                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                             let is_chat = this.fm.active_tab().kind
                                 == crate::fm_state::TabKind::Workspace
                                 && this.fm.active_tab().agent.is_some();
                             if is_chat {
-                                this.switch_active_fast_mode(&fast_key, !fast_value, cx);
+                                this.switch_active_fast_mode(&fast_key, *checked, cx);
                             } else {
-                                this.fm.new_chat.fast_mode = !this.fm.new_chat.fast_mode;
+                                this.fm.new_chat.fast_mode = *checked;
                                 cx.notify();
                             }
-                        },
-                    )),
+                        })),
                 )
                 .into_any_element(),
         );
@@ -1134,40 +1144,42 @@ pub(crate) fn render_model_menu(
         toggles.push(
             div()
                 .flex_1()
-                .px(px(10.0))
-                .py(px(6.0))
+                .px(px(8.0))
+                .py(px(4.0))
                 .rounded(px(R_8))
                 .bg(palette.wash())
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(S_8))
+                .gap(px(S_6))
                 .child(
                     div()
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(S_6))
-                        .text_size(px(FS_12))
+                        .gap(px(S_4))
+                        .text_size(px(FS_11))
                         .font_weight(FW_STRONG)
                         .text_color(palette.text())
-                        .child(icon(LucideIcon::Radio, 13.0, palette.text_subtle()))
+                        .child(icon(LucideIcon::Radio, 12.0, palette.text_subtle()))
                         .child(div().truncate().child("超强推理")),
                 )
                 .child(
-                    switch("nc-ultracode", "超强推理", ultracode_value, palette).on_click(
-                        cx.listener(move |this, _, _, cx| {
+                    Switch::new("nc-ultracode")
+                        .small()
+                        .checked(ultracode_value)
+                        .accessibility_label("超强推理")
+                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                             let is_chat = this.fm.active_tab().kind
                                 == crate::fm_state::TabKind::Workspace
                                 && this.fm.active_tab().agent.is_some();
                             if is_chat {
-                                this.switch_active_ultracode(&ultra_key, !ultracode_value, cx);
+                                this.switch_active_ultracode(&ultra_key, *checked, cx);
                             } else {
-                                this.fm.new_chat.ultracode = !this.fm.new_chat.ultracode;
+                                this.fm.new_chat.ultracode = *checked;
                                 cx.notify();
                             }
-                        }),
-                    ),
+                        })),
                 )
                 .into_any_element(),
         );
@@ -1198,16 +1210,16 @@ pub(crate) fn render_model_menu(
     } else {
         None
     };
-    let footer = model_switcher_notice_footer(notice, detail, true, palette);
 
-    let mode_badge = Some((
-        SharedString::from(if in_active_chat {
-            "实时配置"
-        } else {
-            "新会话默认"
-        }),
-        active_accent,
-    ));
+    let mode_label = if in_active_chat {
+        "实时配置"
+    } else {
+        "新会话默认"
+    };
+    let accent_hsla: Hsla = active_accent.into();
+    let line_hsla: Hsla = palette.line().into();
+    let has_rows = !rows.is_empty();
+    let filter = show_filter.then(|| SharedString::from(fm.model_menu_query.clone()));
 
     let filter_clear_btn = (!fm.model_menu_query.trim().is_empty()).then(|| {
         div()
@@ -1230,28 +1242,222 @@ pub(crate) fn render_model_menu(
             .into_any_element()
     });
 
-    model_switcher_card(
-        ModelSwitcherLayout {
-            width: metrics.width,
-            header: ModelSwitcherHeader {
-                title: SharedString::from(active_agent_title),
-                accent: active_accent,
-                badge: mode_badge,
-                subtitle: None,
-                meta: Some(SharedString::from(header_meta)),
-            },
-            filter: show_filter.then(|| SharedString::from(fm.model_menu_query.clone())),
-            filter_clear_btn,
-            rail_tabs,
-            settings_btn,
-            rows,
-            empty: Some(div().child("没有匹配的模型").into_any_element()),
-            controls,
-            footer,
-            max_list_height: metrics.max_list_height,
-        },
-        palette,
-    )
+    div()
+        .w(px(metrics.width))
+        .h(px(metrics.height))
+        .rounded(px(R_12))
+        .bg(palette.overlay())
+        .border_1()
+        .border_color(palette.line())
+        .shadow(palette.elev_menu())
+        .flex()
+        .overflow_hidden()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        // 左侧 Agent 图标轨道
+        .child(
+            div()
+                .w(px(40.0))
+                .h_full()
+                .flex_none()
+                .py(px(S_6))
+                .bg(palette.surface())
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(S_4))
+                        .children(rail_tabs),
+                )
+                .child(settings_btn),
+        )
+        .child(Separator::vertical().color(line_hsla))
+        // 右侧主区域
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                // 头部
+                .child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(S_8))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_6))
+                                .child(
+                                    div()
+                                        .size(px(5.0))
+                                        .rounded(px(R_FULL))
+                                        .bg(active_accent)
+                                        .flex_none(),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(FS_13))
+                                        .font_weight(FW_STRONG)
+                                        .text_color(palette.text())
+                                        .child(active_agent_title),
+                                )
+                                .child(
+                                    Tag::custom(
+                                        accent_hsla.opacity(0.14),
+                                        accent_hsla,
+                                        accent_hsla.opacity(0.28),
+                                    )
+                                    .xsmall()
+                                    .rounded_full()
+                                    .flex_none()
+                                    .child(mode_label),
+                                ),
+                        )
+                        .child(
+                            Tag::secondary()
+                                .xsmall()
+                                .rounded_full()
+                                .flex_none()
+                                .child(header_meta),
+                        ),
+                )
+                .child(Separator::horizontal().color(line_hsla))
+                .when_some(filter, |el, query| {
+                    let is_empty = query.trim().is_empty();
+                    el.child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(S_4))
+                            .flex()
+                            .items_center()
+                            .gap(px(S_6))
+                            .child(icon(LucideIcon::Search, 12.0, palette.text_subtle()))
+                            .when(is_empty, |el| {
+                                el.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text_subtle())
+                                        .child("输入名称筛选模型…"),
+                                )
+                            })
+                            .when(!is_empty, |el| {
+                                el.child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .truncate()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text())
+                                        .child(query.clone()),
+                                )
+                                .child(
+                                    filter_clear_btn.unwrap_or_else(|| {
+                                        Kbd::label("Backspace").into_any_element()
+                                    }),
+                                )
+                            }),
+                    )
+                    .child(Separator::horizontal().color(line_hsla))
+                })
+                // 模型列表（弹性撑满剩余高度，切换不同 Agent 弹窗总高度不变）
+                .child(
+                    div()
+                        .px(px(S_4))
+                        .py(px(S_4))
+                        .flex_1()
+                        .min_h_0()
+                        .id("nc-model-list")
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(S_2))
+                        .when(!has_rows, |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(FS_12))
+                                    .text_color(palette.text_subtle())
+                                    .child("没有匹配的模型"),
+                            )
+                        })
+                        .when(has_rows, |el| el.children(rows)),
+                )
+                // 参数区
+                .when(!controls.is_empty(), |el| {
+                    el.child(Separator::horizontal().color(line_hsla)).child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(S_6))
+                            .flex()
+                            .flex_col()
+                            .gap(px(S_6))
+                            .children(controls),
+                    )
+                })
+                .child(Separator::horizontal().color(line_hsla))
+                // 底部状态栏
+                .child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(S_4))
+                        .bg(palette.surface())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(S_6))
+                        .text_size(px(FS_11))
+                        .text_color(palette.text_subtle())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_4))
+                                .min_w_0()
+                                .child(icon(LucideIcon::Info, 11.0, palette.text_subtle()))
+                                .child(div().truncate().child(notice)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(S_4))
+                                .when_some(detail, |el, d| {
+                                    el.child(
+                                        div()
+                                            .max_w(px(110.0))
+                                            .truncate()
+                                            .text_color(palette.text_muted())
+                                            .child(d),
+                                    )
+                                })
+                                .child(Kbd::label("↑↓"))
+                                .child(Kbd::label("↵")),
+                        ),
+                ),
+        )
+        .into_any_element()
 }
 
 /// 图 4：左下角「本机 / WSL」运行环境切换弹窗（展示真实环境信息）。
@@ -1634,13 +1840,13 @@ mod tests {
     #[test]
     fn model_menu_metrics_stay_compact_and_clamped() {
         let normal = model_menu_metrics(1280.0, 640.0);
-        assert_eq!(normal.width, 460.0);
-        assert_eq!(normal.max_list_height, 260.0);
-        assert_eq!(normal.height, 476.0);
+        assert_eq!(normal.width, 368.0);
+        assert_eq!(normal.max_list_height, 208.0);
+        assert_eq!(normal.height, 380.0);
 
-        let narrow = model_menu_metrics(380.0, 250.0);
-        assert_eq!(narrow.width, 360.0);
-        assert_eq!(narrow.max_list_height, 72.0);
+        let narrow = model_menu_metrics(340.0, 220.0);
+        assert_eq!(narrow.width, 320.0);
+        assert_eq!(narrow.max_list_height, 64.0);
     }
 
     #[test]

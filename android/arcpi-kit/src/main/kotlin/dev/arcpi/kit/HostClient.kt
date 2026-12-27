@@ -333,15 +333,16 @@ class HostClient(
     }
 
     private fun dialFirstReachable(addresses: List<String>, timeoutMs: Int): Pair<Socket, String>? {
-        for (raw in addresses) {
-            val trimmed = raw.trim()
+        val ordered = prioritizeAddresses(addresses)
+        for ((index, trimmed) in ordered.withIndex()) {
             val sep = trimmed.lastIndexOf(':')
             if (sep <= 0 || sep == trimmed.lastIndex) continue
             val host = trimmed.substring(0, sep).trim('[', ']')
             val port = trimmed.substring(sep + 1).toIntOrNull() ?: continue
+            val perAttemptTimeout = if (index + 1 < ordered.size) minOf(timeoutMs, 2_500) else timeoutMs
             val sock = Socket()
             try {
-                sock.connect(InetSocketAddress(host, port), timeoutMs)
+                sock.connect(InetSocketAddress(host, port), perAttemptTimeout)
                 return sock to trimmed
             } catch (_: Exception) {
                 try {
@@ -351,6 +352,46 @@ class HostClient(
             }
         }
         return null
+    }
+
+    companion object {
+        /** 按 局域网 → Tailscale → 其他直连 → 本机回环 优先级排序并去重候选地址。 */
+        fun prioritizeAddresses(addresses: List<String>): List<String> {
+            return addresses
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .sortedBy { addressPriority(it) }
+        }
+
+        /** 返回候选地址对应的可读链路标签。 */
+        fun classifyAddressTransport(address: String): String = when (addressPriority(address)) {
+            0 -> "局域网"
+            1 -> "Tailscale"
+            3 -> "本机"
+            else -> "直连"
+        }
+
+        private fun addressPriority(address: String): Int {
+            val trimmed = address.trim()
+            val sep = trimmed.lastIndexOf(':')
+            val host = (if (sep > 0) trimmed.substring(0, sep) else trimmed).trim('[', ']')
+            if (host.equals("localhost", ignoreCase = true) || host == "::1") return 3
+            val parts = host.split('.')
+            if (parts.size == 4) {
+                val a = parts[0].toIntOrNull() ?: return 2
+                val b = parts[1].toIntOrNull() ?: return 2
+                return when {
+                    a == 192 && b == 168 -> 0
+                    a == 10 -> 0
+                    a == 172 && b in 16..31 -> 0
+                    a == 100 && b in 64..127 -> 1
+                    a == 127 -> 3
+                    else -> 2
+                }
+            }
+            return 2
+        }
     }
 
     override fun close() {

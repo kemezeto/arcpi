@@ -105,12 +105,78 @@ impl PlatformBridge {
         }
         platform_open_url(trimmed)
     }
+
+    /// 在外部终端打开目录：优先 `wt.exe`，失败时回退 PowerShell（WSL 路径回退 `wsl.exe`）。
+    pub fn open_terminal(&mut self, cwd: &str) -> AppResult<()> {
+        let cwd = cwd.trim();
+        if cwd.is_empty() {
+            return Err(AppError::new(AppErrorCode::InputEmpty, "工作目录不能为空"));
+        }
+        if arcpi_contract::wsl_target_for_path(cwd).is_none() && !Path::new(cwd).is_dir() {
+            return Err(AppError::new(
+                AppErrorCode::SessionCwdNotFound,
+                "目标路径不是有效本地目录",
+            ));
+        }
+        let mut last_error = None;
+        for (program, args) in external_terminal_invocations(cwd) {
+            match Command::new(&program).args(&args).spawn() {
+                Ok(_) => return Ok(()),
+                Err(err) => {
+                    last_error = Some(format!("{program}: {err}"));
+                }
+            }
+        }
+        Err(AppError::new(
+            AppErrorCode::AdapterSpawnFailed,
+            format!(
+                "无法启动外部终端：{}",
+                last_error.unwrap_or_else(|| "未找到可用终端".to_owned())
+            ),
+        ))
+    }
 }
 
 impl Drop for PlatformBridge {
     fn drop(&mut self) {
         set_tray_visible(false);
     }
+}
+
+/// 构造外部终端启动候选（按顺序尝试）：优先 Windows Terminal `wt.exe`，
+/// 本机路径回退 PowerShell，WSL 路径回退 `wsl.exe`。抽离为纯函数以便单测。
+pub fn external_terminal_invocations(cwd: &str) -> Vec<(String, Vec<String>)> {
+    if let Some((distro, posix_cwd)) = arcpi_contract::wsl_target_for_path(cwd) {
+        return vec![
+            (
+                "wt.exe".to_owned(),
+                vec![
+                    "wsl.exe".to_owned(),
+                    "-d".to_owned(),
+                    distro.clone(),
+                    "--cd".to_owned(),
+                    posix_cwd.clone(),
+                ],
+            ),
+            (
+                "wsl.exe".to_owned(),
+                vec!["-d".to_owned(), distro, "--cd".to_owned(), posix_cwd],
+            ),
+        ];
+    }
+    vec![
+        ("wt.exe".to_owned(), vec!["-d".to_owned(), cwd.to_owned()]),
+        (
+            "powershell.exe".to_owned(),
+            vec![
+                "-NoExit".to_owned(),
+                "-Command".to_owned(),
+                "Set-Location".to_owned(),
+                "-LiteralPath".to_owned(),
+                cwd.to_owned(),
+            ],
+        ),
+    ]
 }
 
 /// 只允许 http/https 外部链接，防止 `file:`、`javascript:` 等危险协议。
@@ -171,6 +237,23 @@ pub fn apply_launch_on_startup(enable: bool) -> AppResult<()> {
     apply_startup_for_exe(&exe, enable)
 }
 
+/// 将系统控制台子进程输出（如 Windows 中文 `reg.exe` 的 OEM/GBK 字节）安全解码为字符串。
+fn decode_console_output(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
+        return utf8.to_owned();
+    }
+    #[cfg(windows)]
+    {
+        if let Some(decoded) = win::decode_multibyte(bytes) {
+            return decoded;
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 fn apply_startup_for_exe(exe: &Path, enable: bool) -> AppResult<()> {
     let args = startup_registry_args(exe, enable);
     let mut cmd = Command::new("reg.exe");
@@ -190,14 +273,18 @@ fn apply_startup_for_exe(exe: &Path, enable: bool) -> AppResult<()> {
     if output.status.success() {
         return Ok(());
     }
+    let stderr = decode_console_output(&output.stderr);
+    let stderr = stderr.trim().to_owned();
     if !enable {
         // 删除不存在的启动项不视为错误。
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("unable to find") || stderr.contains("找不到") {
+        let lower = stderr.to_ascii_lowercase();
+        if lower.contains("unable to find")
+            || lower.contains("cannot find")
+            || stderr.contains("找不到")
+        {
             return Ok(());
         }
     }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     Err(AppError::new(
         AppErrorCode::AdapterProtocolError,
         if stderr.is_empty() {
@@ -318,6 +405,41 @@ mod win {
         dw_info_flags: u32,
         guid_item: [u8; 16],
         h_balloon_icon: Hicon,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MultiByteToWideChar(
+            code_page: u32,
+            flags: u32,
+            multi_byte_str: *const u8,
+            multi_byte_len: i32,
+            wide_char_str: *mut u16,
+            wide_char_len: i32,
+        ) -> i32;
+    }
+
+    pub(super) fn decode_multibyte(bytes: &[u8]) -> Option<String> {
+        const CP_ACP: u32 = 0;
+        const CP_OEMCP: u32 = 1;
+        let len = i32::try_from(bytes.len()).ok()?;
+        for cp in [CP_OEMCP, CP_ACP] {
+            // SAFETY: 只读传入有效字节切片，先查询所需 UTF-16 长度再写入对应容量缓冲区。
+            let needed =
+                unsafe { MultiByteToWideChar(cp, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0) };
+            if needed <= 0 {
+                continue;
+            }
+            let mut wide = vec![0u16; needed as usize];
+            let written = unsafe {
+                MultiByteToWideChar(cp, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), needed)
+            };
+            if written > 0 {
+                wide.truncate(written as usize);
+                return Some(String::from_utf16_lossy(&wide));
+            }
+        }
+        None
     }
 
     #[link(name = "shell32")]
@@ -747,6 +869,37 @@ mod tests {
         let remove = startup_registry_args(exe, false);
         assert_eq!(remove[0], "delete");
         assert!(!remove.iter().any(|a| a == "/d"));
+    }
+
+    #[test]
+    fn decode_console_output_handles_utf8_and_windows_oem() {
+        assert_eq!(decode_console_output(b""), "");
+        assert_eq!(
+            decode_console_output("错误：找不到".as_bytes()),
+            "错误：找不到"
+        );
+        #[cfg(windows)]
+        {
+            // GBK/CP936 字节序列："错误"
+            let gbk_bytes = b"\xb4\xed\xce\xf3";
+            assert_eq!(decode_console_output(gbk_bytes), "错误");
+        }
+    }
+
+    #[test]
+    fn external_terminal_invocations_prefer_wt_and_fallback() {
+        let local = external_terminal_invocations(r"C:\work dir");
+        assert_eq!(local[0].0, "wt.exe");
+        assert_eq!(local[0].1, vec!["-d".to_owned(), r"C:\work dir".to_owned()]);
+        assert_eq!(local[1].0, "powershell.exe");
+        assert!(local[1].1.iter().any(|arg| arg == r"C:\work dir"));
+
+        let wsl = external_terminal_invocations(r"\\wsl.localhost\Ubuntu\home\dev");
+        assert_eq!(wsl[0].0, "wt.exe");
+        assert!(wsl[0].1.contains(&"Ubuntu".to_owned()));
+        assert!(wsl[0].1.contains(&"/home/dev".to_owned()));
+        assert_eq!(wsl[1].0, "wsl.exe");
+        assert!(wsl[1].1.contains(&"Ubuntu".to_owned()));
     }
 
     #[test]

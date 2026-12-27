@@ -5,8 +5,8 @@ use gpui::{div, prelude::*, px, AnyElement, Div, Rgba, SharedString, Stateful};
 use crate::components::{badge_tinted, check_mark, icon, keycap};
 use crate::icons::LucideIcon;
 use crate::theme::{
-    FmPalette, UiFont as _, FS_11, FS_12, FS_13, FS_14, FW_STRONG, R_12, R_4, R_8, R_FULL, S_12,
-    S_2, S_4, S_6, S_8,
+    FmPalette, UiFont as _, FS_11, FS_12, FS_14, FW_STRONG, R_12, R_4, R_8, R_FULL, S_12, S_2, S_4,
+    S_6, S_8,
 };
 
 /// 5 段紧凑评级条（速度 / 质量 / 成本）。
@@ -151,8 +151,8 @@ pub fn model_switcher_row(spec: ModelSwitcherModel, palette: &FmPalette) -> Stat
     div()
         .id(id)
         .relative()
-        .px(px(10.0))
-        .py(px(7.0))
+        .px(px(8.0))
+        .py(px(5.0))
         .rounded(px(R_8))
         .bg(if selected {
             selected_bg
@@ -171,7 +171,7 @@ pub fn model_switcher_row(spec: ModelSwitcherModel, palette: &FmPalette) -> Stat
         })
         .flex()
         .items_center()
-        .gap(px(S_8))
+        .gap(px(S_6))
         .cursor_pointer()
         .when(!selected, |el| {
             el.hover(|s| s.bg(palette.wash()).border_color(palette.line()))
@@ -181,9 +181,9 @@ pub fn model_switcher_row(spec: ModelSwitcherModel, palette: &FmPalette) -> Stat
                 div()
                     .absolute()
                     .left(px(2.5))
-                    .top(px(9.0))
+                    .top(px(6.0))
                     .w(px(2.5))
-                    .h(px(22.0))
+                    .h(px(18.0))
                     .rounded(px(R_FULL))
                     .bg(accent),
             )
@@ -207,12 +207,12 @@ pub fn model_switcher_row(spec: ModelSwitcherModel, palette: &FmPalette) -> Stat
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(px(1.0))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(FS_13))
+                        .text_size(px(FS_12))
                         .font_weight(FW_STRONG)
                         .text_color(palette.text())
                         .child(name),

@@ -130,6 +130,37 @@ pub trait SessionRuntime: Send {
         None
     }
 
+    /// 取出终端运行时事件（Cwd / Bell / Notify / Clipboard / Link）。
+    fn terminal_take_events(
+        &mut self,
+        terminal_id: &str,
+    ) -> Vec<arcpi_contract::TerminalRuntimeEvent> {
+        let _ = terminal_id;
+        Vec::new()
+    }
+
+    /// 读取终端回滚缓冲 + 当前屏幕文本（供全量查找）。
+    fn terminal_history_text(
+        &mut self,
+        terminal_id: &str,
+        max_lines: usize,
+    ) -> Option<arcpi_contract::TerminalHistoryText> {
+        let _ = (terminal_id, max_lines);
+        None
+    }
+
+    /// 读取终端最近输出（用于恢复上次画面）。
+    fn terminal_recent_output(&mut self, terminal_id: &str) -> Option<Vec<u8>> {
+        let _ = terminal_id;
+        None
+    }
+
+    /// 启动终端后预写入上次保存的最近输出。
+    fn terminal_feed_history(&mut self, terminal_id: &str, bytes: &[u8]) -> AppResult<()> {
+        let _ = (terminal_id, bytes);
+        Ok(())
+    }
+
     /// 把设置页中的平台相关偏好同步到宿主（启动项/托盘/后台常驻）。
     fn sync_platform_settings(&mut self, settings: &PlatformSettings) {
         let _ = settings;
@@ -160,6 +191,15 @@ pub trait SessionRuntime: Send {
         Err(arcpi_contract::AppError::new(
             arcpi_contract::AppErrorCode::AdapterProtocolError,
             "当前运行时不支持打开本地目录",
+        ))
+    }
+
+    /// 在系统外部终端（优先 Windows Terminal）中打开指定目录。
+    fn open_external_terminal(&mut self, cwd: &str) -> AppResult<()> {
+        let _ = cwd;
+        Err(arcpi_contract::AppError::new(
+            arcpi_contract::AppErrorCode::AdapterProtocolError,
+            "当前运行时不支持打开外部终端",
         ))
     }
 

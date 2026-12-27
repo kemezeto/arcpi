@@ -1,17 +1,23 @@
-use gpui::{canvas, div, prelude::*, px, rgb, AnyElement, Context, SharedString, Window};
-
-use crate::components::{
-    blinking_caret, context_popover_card, icon, menu_row, menu_surface, speed_popover_card,
-    ContextPopoverProps, ContextSegment, SpeedPopoverProps,
+use gpui::{
+    canvas, div, point, prelude::*, px, rgb, AnyElement, Context, Hsla, PathBuilder, SharedString,
+    Window,
 };
+use gpui_component::alert::Alert;
+use gpui_component::chart::BarChart;
+use gpui_component::progress::{Progress, ProgressCircle};
+use gpui_component::separator::Separator;
+use gpui_component::tag::Tag;
+use gpui_component::Sizable as _;
+
+use crate::components::{agent_icon, blinking_caret, icon, menu_row, menu_surface, ContextSegment};
 use crate::fm_state::{FmOverlay, FmState, SettingsCategory, ToastNotice};
-use crate::icons::{agent_icon_path, LucideIcon};
+use crate::icons::LucideIcon;
 use crate::input::render_field_text_content;
 use crate::motion::{fade_in_slide, FAST};
 use crate::shell::ArcPiShell;
 use crate::theme::{
-    FmPalette, UiFont as _, FS_12, FS_13, FS_14, FW_STRONG, R_12, R_4, R_8, R_FULL, S_12, S_2, S_4,
-    S_6, S_8,
+    FmPalette, UiFont as _, FS_11, FS_12, FS_13, FS_14, FS_24, FW_STRONG, R_12, R_4, R_8, R_FULL,
+    S_12, S_2, S_4, S_6, S_8,
 };
 
 /// 计算柱状速度图均值参考线的归一化高度比例（委托给 `arcpi-kit`）。
@@ -348,7 +354,15 @@ pub(crate) fn render_git_menu(
         .into_any_element()
 }
 
-/// 对话右下角「输出速度」统计弹窗（委托给 `arcpi-kit` 的 `speed_popover_card`）。
+#[derive(Clone)]
+struct SpeedBarPoint {
+    slot: SharedString,
+    value: f64,
+    is_last: bool,
+    is_empty: bool,
+}
+
+/// 对话右下角「输出速度」统计弹窗（基于 `gpui-component` 的 `BarChart` / `Progress` / `Tag` / `Separator`）。
 pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement {
     let tab_key = fm.active_tab().chat_key().to_owned();
     let thread = fm.ensure_chat_thread(&tab_key);
@@ -395,22 +409,426 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
         thread.speed_bars.clone()
     };
 
-    speed_popover_card(
-        SpeedPopoverProps {
-            tok_per_sec: thread.tok_per_sec,
-            bars,
-            turn_basis: SharedString::from(turn_basis),
-            last_req_label: SharedString::from(last_req_label),
-            wait_label: SharedString::from(wait_label),
-            gen_label: SharedString::from(gen_label),
-            gen_ratio,
-            session_avg_label: SharedString::from(session_avg_label),
-        },
-        palette,
-    )
+    let bar_soft: Hsla = if palette.is_dark {
+        rgb(0x3f546b)
+    } else {
+        rgb(0xc6d4e3)
+    }
+    .into();
+    let bar_strong: Hsla = if palette.is_dark {
+        rgb(0x60a5fa)
+    } else {
+        rgb(0x2f6090)
+    }
+    .into();
+    let bar_empty: Hsla = palette.line_strong().into();
+    let amber = if palette.is_dark {
+        rgb(0xd49a4a)
+    } else {
+        rgb(0xb88435)
+    };
+    let line_hsla: Hsla = palette.line().into();
+    let ref_line_color = palette.text_subtle();
+
+    let slot_count = 12usize;
+    let raw_values: Vec<f64> = if !tel.speed_readings.is_empty() {
+        tel.speed_readings
+            .iter()
+            .map(|(tok, ms)| (*tok as f64 * 1000.0) / (*ms).max(1) as f64)
+            .collect()
+    } else {
+        bars.iter().map(|v| *v as f64).collect()
+    };
+    let sample_slice = &raw_values[raw_values.len().saturating_sub(slot_count)..];
+    let bar_count = sample_slice.len();
+    let empty_slots = slot_count.saturating_sub(bar_count);
+    let mut points: Vec<SpeedBarPoint> = (0..empty_slots)
+        .map(|i| SpeedBarPoint {
+            slot: SharedString::from(format!("#{i}")),
+            value: 0.0,
+            is_last: false,
+            is_empty: true,
+        })
+        .collect();
+    for (i, val) in sample_slice.iter().enumerate() {
+        points.push(SpeedBarPoint {
+            slot: SharedString::from(format!("采样 {}", i + 1)),
+            value: *val,
+            is_last: i + 1 == bar_count,
+            is_empty: false,
+        });
+    }
+    let show_avg_line = bar_count >= 2;
+    let avg_ratio = if show_avg_line {
+        let max_v = sample_slice
+            .iter()
+            .copied()
+            .fold(0.0_f64, f64::max)
+            .max(1.0);
+        let avg_v = sample_slice.iter().sum::<f64>() / bar_count as f64;
+        (avg_v / max_v).clamp(0.06, 0.94) as f32
+    } else {
+        0.0
+    };
+    let has_real_readings = !tel.speed_readings.is_empty();
+    let gen_pct = gen_ratio.map(|r| r * 100.0).unwrap_or(0.0);
+
+    div()
+        .w(px(316.0))
+        .rounded(px(R_12))
+        .bg(palette.overlay())
+        .border_1()
+        .border_color(palette.line())
+        .shadow(palette.elev_menu())
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(S_12))
+        // 标题行 + 统计口径标签
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(FS_14))
+                        .font_weight(FW_STRONG)
+                        .text_color(palette.text())
+                        .child("输出速度"),
+                )
+                .child(Tag::secondary().small().rounded_full().child("含首字等待")),
+        )
+        // 主指标与采样依据
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(S_2))
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(S_6))
+                        .child(
+                            div()
+                                .ui_font()
+                                .text_size(px(FS_24))
+                                .font_weight(FW_STRONG)
+                                .text_color(palette.text())
+                                .child(format!("{}", thread.tok_per_sec)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FS_13))
+                                .text_color(palette.text_subtle())
+                                .child("tok/s"),
+                        ),
+                )
+                .child(
+                    div()
+                        .ui_font()
+                        .text_size(px(FS_12))
+                        .text_color(palette.text_muted())
+                        .child(turn_basis),
+                ),
+        )
+        // 12 槽柱状图（gpui-component BarChart + 均值虚线参考线）
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(S_6))
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(84.0))
+                        .px(px(S_8))
+                        .py(px(S_6))
+                        .rounded(px(R_8))
+                        .bg(palette.surface())
+                        .border_1()
+                        .border_color(palette.line())
+                        .child(
+                            BarChart::new(points)
+                                .id("chat-speed-bar-chart")
+                                .name("输出速度")
+                                .band(|p| p.slot.clone())
+                                .value(|p| p.value)
+                                .label_axis(false)
+                                .value_axis(false)
+                                .grid(false)
+                                .padding_inner(0.28)
+                                .padding_outer(0.1)
+                                .min_length(2.5)
+                                .corner_radii(gpui::Corners {
+                                    top_left: px(3.0),
+                                    top_right: px(3.0),
+                                    bottom_left: px(1.0),
+                                    bottom_right: px(1.0),
+                                })
+                                .fill(move |p, _, _, _| {
+                                    if p.is_empty {
+                                        bar_empty
+                                    } else if p.is_last {
+                                        bar_strong
+                                    } else {
+                                        bar_soft
+                                    }
+                                })
+                                .tooltip_title(|p| {
+                                    if p.is_empty {
+                                        SharedString::from("空槽位")
+                                    } else {
+                                        p.slot.clone()
+                                    }
+                                })
+                                .tooltip_value(move |p, v| {
+                                    if p.is_empty {
+                                        SharedString::from("暂无采样")
+                                    } else if has_real_readings {
+                                        SharedString::from(format!("{v:.0} tok/s"))
+                                    } else {
+                                        SharedString::from(format!("相对热度 {v:.0}"))
+                                    }
+                                }),
+                        )
+                        .when(show_avg_line, |el| {
+                            el.child(
+                                canvas(
+                                    move |_b, _w, _cx| avg_ratio,
+                                    move |bounds, ratio, window, _cx| {
+                                        let y = f32::from(bounds.origin.y)
+                                            + 6.0
+                                            + (f32::from(bounds.size.height) - 12.0)
+                                                * (1.0 - ratio);
+                                        let mut line = PathBuilder::stroke(px(1.0))
+                                            .dash_array(&[px(3.0), px(3.0)]);
+                                        line.move_to(point(bounds.origin.x + px(6.0), px(y)));
+                                        line.line_to(point(
+                                            bounds.origin.x + bounds.size.width - px(6.0),
+                                            px(y),
+                                        ));
+                                        if let Ok(path) = line.build() {
+                                            window.paint_path(path, ref_line_color);
+                                        }
+                                    },
+                                )
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(FS_11))
+                        .text_color(palette.text_subtle())
+                        .child(format!("最近 {bar_count}/{slot_count} 次有效采样"))
+                        .when(show_avg_line, |el| el.child("虚线：本轮均速")),
+                ),
+        )
+        .child(Separator::horizontal().color(line_hsla))
+        // 最近一次请求（TTFT vs 生成占比 Progress）
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(S_8))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(FS_12))
+                        .child(
+                            div()
+                                .font_weight(FW_STRONG)
+                                .text_color(palette.text())
+                                .child("最近一次请求"),
+                        )
+                        .child(
+                            div()
+                                .ui_font()
+                                .text_color(palette.text_subtle())
+                                .child(last_req_label),
+                        ),
+                )
+                .child(
+                    Progress::new("chat-speed-gen-progress")
+                        .small()
+                        .value(gen_pct)
+                        .color(bar_strong)
+                        .accessibility_label("生成时长占比"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(S_8))
+                        .child(
+                            div()
+                                .flex_1()
+                                .px(px(10.0))
+                                .py(px(S_6))
+                                .rounded(px(R_8))
+                                .bg(palette.surface())
+                                .border_1()
+                                .border_color(palette.line())
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(FS_12))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(S_4))
+                                        .child(div().size(px(6.0)).rounded(px(R_FULL)).bg(amber))
+                                        .child(
+                                            div().text_color(palette.text_muted()).child("首字"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .ui_font()
+                                        .font_weight(FW_STRONG)
+                                        .text_color(palette.text())
+                                        .child(wait_label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .px(px(10.0))
+                                .py(px(S_6))
+                                .rounded(px(R_8))
+                                .bg(palette.surface())
+                                .border_1()
+                                .border_color(palette.line())
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(FS_12))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(S_4))
+                                        .child(
+                                            div().size(px(6.0)).rounded(px(R_FULL)).bg(bar_strong),
+                                        )
+                                        .child(
+                                            div().text_color(palette.text_muted()).child("生成"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .ui_font()
+                                        .font_weight(FW_STRONG)
+                                        .text_color(palette.text())
+                                        .child(gen_label),
+                                ),
+                        ),
+                ),
+        )
+        .child(Separator::horizontal().color(line_hsla))
+        // 本会话均速与计算口径
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(S_4))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(FS_13))
+                        .child(div().text_color(palette.text_muted()).child("本会话均速"))
+                        .child(
+                            div()
+                                .ui_font()
+                                .font_weight(FW_STRONG)
+                                .text_color(palette.text())
+                                .child(session_avg_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(FS_11))
+                        .text_color(palette.text_subtle())
+                        .child("口径：输出 token ÷ 总耗时（≥50 tok · ≥0.5s）"),
+                ),
+        )
+        .into_any_element()
 }
 
-/// 对话右下角「上下文占用」统计弹窗（委托给 `arcpi-kit` 的 `context_popover_card`）。
+fn context_summary_box(
+    title: &'static str,
+    head: SharedString,
+    col_in: SharedString,
+    col_out: SharedString,
+    col_cache: SharedString,
+    palette: &FmPalette,
+) -> AnyElement {
+    div()
+        .w_full()
+        .p(px(10.0))
+        .rounded(px(R_8))
+        .bg(palette.surface())
+        .border_1()
+        .border_color(palette.line())
+        .flex()
+        .flex_col()
+        .gap(px(S_6))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(FS_13))
+                .child(
+                    div()
+                        .font_weight(FW_STRONG)
+                        .text_color(palette.text())
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .ui_font()
+                        .text_size(px(FS_12))
+                        .text_color(palette.text_muted())
+                        .child(head),
+                ),
+        )
+        .child(
+            div()
+                .ui_font()
+                .flex()
+                .items_center()
+                .text_size(px(FS_12))
+                .text_color(palette.text_subtle())
+                .child(div().flex_1().child(col_in))
+                .child(div().flex_1().flex().justify_center().child(col_out))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .justify_end()
+                        .child(Tag::secondary().xsmall().rounded_full().child(col_cache)),
+                ),
+        )
+        .into_any_element()
+}
+
+/// 对话右下角「上下文占用」统计弹窗（基于 `gpui-component` 的 `Progress` / `ProgressCircle` / `Alert` / `Tag` / `Separator`）。
 pub(crate) fn render_context_menu(
     fm: &FmState,
     palette: &FmPalette,
@@ -430,7 +848,6 @@ pub(crate) fn render_context_menu(
         .or_else(|| thread.launch_model.clone())
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| fm.new_chat.model_button_label());
-    let agent_color = palette.agent_color(agent);
     let last_ctx_input = tel
         .last_input_tokens
         .saturating_add(tel.last_cache_read)
@@ -450,7 +867,7 @@ pub(crate) fn render_context_menu(
         }
     };
     let fmt_tok = crate::fm_state::format_compact_tokens;
-    let segments = vec![
+    let segments = [
         ContextSegment {
             label: "新增输入",
             color: rgb(0x6c96be),
@@ -494,6 +911,15 @@ pub(crate) fn render_context_menu(
     };
     let key_detail = tab_key.clone();
     let detail_open = thread.context_detail_open;
+    let line_hsla: Hsla = palette.line().into();
+    let ring_color: Hsla = if thread.context_pct >= 90 {
+        palette.danger
+    } else if thread.context_pct >= 70 {
+        palette.warning
+    } else {
+        palette.signal()
+    }
+    .into();
 
     let detail_toggle = div()
         .id("ctx-detail-toggle")
@@ -535,40 +961,56 @@ pub(crate) fn render_context_menu(
                 .border_color(palette.line())
                 .flex()
                 .flex_col()
-                .gap(px(S_4))
-                .children(segments.iter().map(|seg| {
+                .gap(px(S_6))
+                .children(segments.iter().enumerate().map(|(i, seg)| {
                     div()
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_size(px(FS_12))
+                        .flex_col()
+                        .gap(px(3.0))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(S_6))
-                                .child(div().size(px(7.0)).rounded(px(R_FULL)).bg(seg.color))
-                                .child(div().text_color(palette.text_muted()).child(seg.label)),
-                        )
-                        .child(
-                            div()
-                                .ui_font()
-                                .flex()
-                                .items_center()
-                                .gap(px(S_8))
+                                .justify_between()
+                                .text_size(px(FS_12))
                                 .child(
                                     div()
-                                        .text_color(palette.text_subtle())
-                                        .child(format!("{:.1}%", seg.share_pct)),
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(S_6))
+                                        .child(
+                                            div().size(px(7.0)).rounded(px(R_FULL)).bg(seg.color),
+                                        )
+                                        .child(
+                                            div().text_color(palette.text_muted()).child(seg.label),
+                                        ),
                                 )
                                 .child(
                                     div()
-                                        .w(px(48.0))
+                                        .ui_font()
                                         .flex()
-                                        .justify_end()
-                                        .text_color(palette.text())
-                                        .child(seg.value_label.clone()),
+                                        .items_center()
+                                        .gap(px(S_8))
+                                        .child(
+                                            div()
+                                                .text_color(palette.text_subtle())
+                                                .child(format!("{:.1}%", seg.share_pct)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(48.0))
+                                                .flex()
+                                                .justify_end()
+                                                .text_color(palette.text())
+                                                .child(seg.value_label.clone()),
+                                        ),
                                 ),
+                        )
+                        .child(
+                            Progress::new(SharedString::from(format!("ctx-seg-progress-{i}")))
+                                .xsmall()
+                                .value(seg.share_pct)
+                                .color(seg.color),
                         )
                 })),
             "ctx-detail-drawer",
@@ -701,13 +1143,12 @@ pub(crate) fn render_context_menu(
                 )),
         )
         .when_some(req_list, |el, list| el.child(list))
+        .child(Separator::horizontal().color(line_hsla))
         .child(
             div()
                 .id("ctx-open-usage-row")
                 .h(px(34.0))
                 .px(px(14.0))
-                .border_t_1()
-                .border_color(palette.line())
                 .flex()
                 .items_center()
                 .justify_between()
@@ -733,28 +1174,138 @@ pub(crate) fn render_context_menu(
         )
         .into_any_element();
 
-    context_popover_card(
-        ContextPopoverProps {
-            pct: thread.context_pct,
-            used_label: SharedString::from(thread.context_used_label.clone()),
-            model_badge_icon: agent_icon_path(agent),
-            model_badge_color: agent_color,
-            model_badge_label: SharedString::from(model_badge_label),
-            segments,
-            detail_toggle,
-            detail_drawer,
-            sess_head: SharedString::from(sess_head),
-            sess_in: SharedString::from(format!("输入 {}", fmt_tok(sess_ctx_input))),
-            sess_out: SharedString::from(format!("输出 {}", fmt_tok(tel.total_output_tokens))),
-            sess_cache: SharedString::from(sess_cache_hit),
-            last_head: SharedString::from(format!("{} tokens", fmt_tok(last_total))),
-            last_in: SharedString::from(format!("输入 {}", fmt_tok(last_ctx_input))),
-            last_out: SharedString::from(format!("输出 {}", fmt_tok(tel.last_output_tokens))),
-            last_cache: SharedString::from(last_cache_hit),
-            footer_row,
-        },
-        palette,
-    )
+    div()
+        .w(px(356.0))
+        .rounded(px(R_12))
+        .bg(palette.overlay())
+        .border_1()
+        .border_color(palette.line())
+        .shadow(palette.elev_menu())
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(
+            div()
+                .p(px(14.0))
+                .flex()
+                .flex_col()
+                .gap(px(S_12))
+                // 标题 + 当前模型 Tag
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(S_8))
+                        .child(
+                            div()
+                                .text_size(px(FS_14))
+                                .font_weight(FW_STRONG)
+                                .text_color(palette.text())
+                                .child("上下文"),
+                        )
+                        .child(
+                            Tag::secondary()
+                                .small()
+                                .rounded_full()
+                                .gap(px(S_6))
+                                .child(agent_icon(agent, 12.0, palette))
+                                .child(
+                                    div()
+                                        .max_w(px(196.0))
+                                        .truncate()
+                                        .child(SharedString::from(model_badge_label)),
+                                ),
+                        ),
+                )
+                // 线性占用进度条（gpui-component Progress）
+                .child(
+                    Progress::new("chat-ctx-progress")
+                        .small()
+                        .value(thread.context_pct as f32)
+                        .color(ring_color)
+                        .accessibility_label("上下文占用比例"),
+                )
+                // 进度环（gpui-component ProgressCircle） + 占比 + 详情折叠开关
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(FS_13))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_8))
+                                .child(
+                                    ProgressCircle::new("chat-ctx-ring")
+                                        .with_size(px(22.0))
+                                        .value(thread.context_pct as f32)
+                                        .color(ring_color)
+                                        .accessibility_label("上下文占比"),
+                                )
+                                .child(
+                                    div()
+                                        .ui_font()
+                                        .font_weight(FW_STRONG)
+                                        .text_color(palette.text())
+                                        .child(format!("{}%", thread.context_pct)),
+                                )
+                                .child(
+                                    div()
+                                        .ui_font()
+                                        .text_size(px(FS_12))
+                                        .text_color(palette.text_subtle())
+                                        .child(format!("· {}", thread.context_used_label)),
+                                ),
+                        )
+                        .child(detail_toggle),
+                )
+                // 可展开细分抽屉
+                .when_some(detail_drawer, |el, drawer| el.child(drawer))
+                // 高占用预警提示（gpui-component Alert）
+                .when(thread.context_pct >= 70, |el| {
+                    el.child(if thread.context_pct >= 90 {
+                        Alert::error(
+                            "chat-ctx-alert",
+                            "上下文接近上限，建议立即执行 /compact 压缩",
+                        )
+                        .xsmall()
+                    } else {
+                        Alert::warning("chat-ctx-alert", "上下文占用较高，可考虑适时执行 /compact")
+                            .xsmall()
+                    })
+                }),
+        )
+        .child(Separator::horizontal().color(line_hsla))
+        // 本会话 / 上次请求汇总卡
+        .child(
+            div()
+                .p(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(S_8))
+                .child(context_summary_box(
+                    "本会话",
+                    SharedString::from(sess_head),
+                    SharedString::from(format!("输入 {}", fmt_tok(sess_ctx_input))),
+                    SharedString::from(format!("输出 {}", fmt_tok(tel.total_output_tokens))),
+                    SharedString::from(sess_cache_hit),
+                    palette,
+                ))
+                .child(context_summary_box(
+                    "上次请求",
+                    SharedString::from(format!("{} tokens", fmt_tok(last_total))),
+                    SharedString::from(format!("输入 {}", fmt_tok(last_ctx_input))),
+                    SharedString::from(format!("输出 {}", fmt_tok(tel.last_output_tokens))),
+                    SharedString::from(last_cache_hit),
+                    palette,
+                )),
+        )
+        .child(Separator::horizontal().color(line_hsla))
+        .child(footer_row)
+        .into_any_element()
 }
 
 /// 对话输入托盘「更多」菜单：导出 Markdown、输出速度与上下文用量。

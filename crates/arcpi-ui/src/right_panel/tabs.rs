@@ -204,7 +204,30 @@ impl ArcPiShell {
                 let tab_id = tab.id;
                 let tab_mode = tab.mode;
                 let title = tab.title();
-                let running = tab.mode == RightPanelMode::Terminal && tab.term_running;
+                let status_urgent = tab
+                    .term_snapshot
+                    .as_ref()
+                    .and_then(|snap| snap.program_status.as_ref())
+                    .is_some_and(|status| {
+                        matches!(
+                            status.state,
+                            arcpi_contract::TerminalStatusState::Blocked
+                                | arcpi_contract::TerminalStatusState::Error
+                        )
+                    });
+                let term_dot = if tab.mode != RightPanelMode::Terminal {
+                    None
+                } else if status_urgent {
+                    Some(palette.danger)
+                } else if tab.term_running {
+                    Some(palette.signal())
+                } else {
+                    match tab.term_exit_code {
+                        Some(0) => Some(palette.success),
+                        Some(_) => Some(palette.danger),
+                        None => None,
+                    }
+                };
                 let is_active = idx == active_idx;
                 let grp: SharedString = format!("rp-tab-grp-{tab_id}").into();
                 let icon_color = if is_active {
@@ -293,14 +316,8 @@ impl ArcPiShell {
                         }),
                     )
                     .child(icon(tab_mode_icon(tab_mode), 13.0, icon_color))
-                    .when(running, |el| {
-                        el.child(
-                            div()
-                                .size(px(6.0))
-                                .rounded_full()
-                                .flex_none()
-                                .bg(palette.signal()),
-                        )
+                    .when_some(term_dot, |el, color| {
+                        el.child(div().size(px(6.0)).rounded_full().flex_none().bg(color))
                     })
                     .child(div().min_w_0().truncate().child(title))
                     .child(
@@ -494,6 +511,11 @@ impl ArcPiShell {
                                 })
                                 .count();
                             this.stop_all_right_terminals();
+                            for tab in &mut this.fm.right_panel.tabs {
+                                if tab.mode == RightPanelMode::Terminal {
+                                    tab.term_auto_started = false;
+                                }
+                            }
                             this.right_terminal_scrolls.borrow_mut().clear();
                             this.fm.right_terminal_focused = false;
                             this.fm.close_right_panel();
@@ -607,6 +629,30 @@ pub fn render_right_panel_tab_menu(
                 cx.notify();
             }),
         ))
+        .child(
+            menu_row(
+                "rp-tab-menu-rename",
+                "重命名标签",
+                Some(LucideIcon::Pencil),
+                false,
+                None,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let current = this
+                    .fm
+                    .right_panel
+                    .tabs
+                    .get(idx)
+                    .map(|tab| tab.title())
+                    .unwrap_or_default();
+                let mut input = crate::input::TextFieldState::new("标签名称…");
+                input.set_value(&current);
+                this.fm.overlay = Some(FmOverlay::RenameRightPanelTabModal { idx, input });
+                this.fm.menu_anchor = None;
+                cx.notify();
+            })),
+        )
         .into_any_element()
 }
 

@@ -438,6 +438,7 @@ impl Render for ArcPiShell {
                                 | FmOverlay::AddProjectModal { .. }
                                 | FmOverlay::RenameProjectModal { .. }
                                 | FmOverlay::RenameSessionModal { .. }
+                                | FmOverlay::RenameRightPanelTabModal { .. }
                                 | FmOverlay::NewFolderModal { .. }
                                 | FmOverlay::ConfirmSessionAction { .. }
                                 | FmOverlay::ConfirmGitAction { .. }

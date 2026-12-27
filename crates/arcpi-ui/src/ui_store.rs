@@ -20,6 +20,9 @@ pub const UI_STATE_KEY: &str = "ui_state";
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PersistedSettings {
+    /// 设置结构版本；缺失表示旧版本（用于一次性迁移终端默认 Shell）。
+    #[serde(default)]
+    pub settings_version: Option<u32>,
     pub tab_strip_place: String,
     pub launch_on_startup: bool,
     pub show_tray_icon: bool,
@@ -32,6 +35,7 @@ pub struct PersistedSettings {
     pub remote_wsl_auto_detect: bool,
     pub remote_enabled: bool,
     pub remote_allow_lan: bool,
+    pub remote_port: u16,
     pub remote_bind_ip: Option<String>,
     pub remote_relay_url: Option<String>,
     pub remote_relay_key: Option<String>,
@@ -39,6 +43,7 @@ pub struct PersistedSettings {
     pub auto_check_updates: bool,
     pub reduce_motion: bool,
     pub terminal_shell: String,
+    pub terminal_font_size: f32,
     pub ext: crate::settings_extras::ExtendedSettings,
 }
 
@@ -84,6 +89,7 @@ fn parse_session_sort(raw: &str) -> Option<SessionSortMode> {
 
 pub fn snapshot_settings(settings: &SettingsState) -> PersistedSettings {
     PersistedSettings {
+        settings_version: Some(2),
         tab_strip_place: tab_strip_place_str(settings.tab_strip_place).to_owned(),
         launch_on_startup: settings.launch_on_startup,
         show_tray_icon: settings.show_tray_icon,
@@ -96,6 +102,7 @@ pub fn snapshot_settings(settings: &SettingsState) -> PersistedSettings {
         remote_wsl_auto_detect: settings.remote_wsl_auto_detect,
         remote_enabled: settings.remote_enabled,
         remote_allow_lan: settings.remote_allow_lan,
+        remote_port: settings.remote_port,
         remote_bind_ip: settings.remote_bind_ip.clone(),
         remote_relay_url: settings.remote_relay_url.clone(),
         remote_relay_key: settings.remote_relay_key.clone(),
@@ -103,6 +110,7 @@ pub fn snapshot_settings(settings: &SettingsState) -> PersistedSettings {
         auto_check_updates: settings.auto_check_updates,
         reduce_motion: settings.reduce_motion,
         terminal_shell: settings.terminal_shell.clone(),
+        terminal_font_size: settings.terminal_font_size,
         ext: settings.ext.clone(),
     }
 }
@@ -142,6 +150,11 @@ pub fn apply_settings(settings: &mut SettingsState, persisted: &PersistedSetting
     settings.remote_wsl_auto_detect = persisted.remote_wsl_auto_detect;
     settings.remote_enabled = persisted.remote_enabled;
     settings.remote_allow_lan = persisted.remote_allow_lan && persisted.remote_enabled;
+    settings.remote_port = if persisted.remote_port >= 1024 {
+        persisted.remote_port
+    } else {
+        4567
+    };
     settings.remote_bind_ip = persisted
         .remote_bind_ip
         .as_deref()
@@ -163,11 +176,18 @@ pub fn apply_settings(settings: &mut SettingsState, persisted: &PersistedSetting
     settings.remember_memory_across_sessions = persisted.remember_memory_across_sessions;
     settings.auto_check_updates = persisted.auto_check_updates;
     settings.reduce_motion = persisted.reduce_motion;
-    settings.terminal_shell = if persisted.terminal_shell == "powershell" {
+    let settings_version = persisted.settings_version.unwrap_or(1);
+    let normalized_shell = crate::right_panel::terminal_pty::normalize_terminal_shell_setting(
+        &persisted.terminal_shell,
+    );
+    settings.terminal_shell = if settings_version < 2 && persisted.terminal_shell == "cmd" {
+        // 旧版本默认是 cmd；升级后一次性把未显式改过的默认值迁移到 PowerShell。
         "powershell".to_owned()
     } else {
-        "cmd".to_owned()
+        normalized_shell
     };
+    settings.terminal_font_size =
+        crate::right_panel::terminal_pty::clamp_terminal_font_size(persisted.terminal_font_size);
     settings.ext = persisted.ext.clone();
 }
 
@@ -204,6 +224,8 @@ pub struct PersistedRightPanelTab {
     pub worktrees_collapsed: bool,
     pub web_history: Vec<String>,
     pub term_shell: Option<String>,
+    pub term_recent_output: Option<String>,
+    pub title_override: Option<String>,
 }
 
 impl Default for PersistedRightPanelTab {
@@ -217,6 +239,8 @@ impl Default for PersistedRightPanelTab {
             worktrees_collapsed: false,
             web_history: Vec::new(),
             term_shell: None,
+            term_recent_output: None,
+            title_override: None,
         }
     }
 }
@@ -473,6 +497,11 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
                 worktrees_collapsed: tab.worktrees_collapsed,
                 web_history: tab.web_history.clone(),
                 term_shell: tab.term_shell.clone(),
+                term_recent_output: tab
+                    .term_recent_output
+                    .clone()
+                    .or_else(|| tab.term_restore_output.clone()),
+                title_override: tab.title_override.clone(),
             })
             .collect(),
         right_panel_active_tab: fm.right_panel.active_tab_idx,
@@ -816,7 +845,19 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
             tab.show_hidden = persisted.show_hidden;
             tab.worktrees_collapsed = persisted.worktrees_collapsed;
             tab.web_history = persisted.web_history.clone();
-            tab.term_shell = persisted.term_shell.clone();
+            let legacy_terminal_default = loaded.ui.settings.settings_version.unwrap_or(1) < 2;
+            tab.term_shell =
+                if legacy_terminal_default && persisted.term_shell.as_deref() == Some("cmd") {
+                    None
+                } else {
+                    persisted
+                        .term_shell
+                        .as_deref()
+                        .map(crate::right_panel::terminal_pty::normalize_terminal_shell_setting)
+                };
+            tab.term_restore_output = persisted.term_recent_output.clone();
+            tab.term_recent_output = persisted.term_recent_output.clone();
+            tab.title_override = persisted.title_override.clone();
             tabs.push(tab);
         }
         if !tabs.is_empty() {
@@ -1560,19 +1601,54 @@ mod tests {
     #[test]
     fn terminal_shell_setting_roundtrips_and_normalizes_unknown_values() {
         let mut settings = SettingsState::default();
+        assert_eq!(settings.terminal_shell, "powershell");
+        assert_eq!(settings.terminal_font_size, 13.0);
         let persisted = PersistedSettings {
             terminal_shell: "powershell".to_owned(),
+            terminal_font_size: 16.0,
             ..Default::default()
         };
         apply_settings(&mut settings, &persisted);
         assert_eq!(settings.terminal_shell, "powershell");
+        assert_eq!(settings.terminal_font_size, 16.0);
         assert_eq!(snapshot_settings(&settings).terminal_shell, "powershell");
+        assert_eq!(snapshot_settings(&settings).terminal_font_size, 16.0);
 
         let bad = PersistedSettings {
             terminal_shell: "cmd.exe & calc".to_owned(),
+            terminal_font_size: 99.0,
             ..Default::default()
         };
         apply_settings(&mut settings, &bad);
+        assert_eq!(settings.terminal_shell, "powershell");
+        assert_eq!(settings.terminal_font_size, 22.0);
+
+        let wsl = PersistedSettings {
+            terminal_shell: "wsl:Ubuntu".to_owned(),
+            terminal_font_size: 1.0,
+            ..Default::default()
+        };
+        apply_settings(&mut settings, &wsl);
+        assert_eq!(settings.terminal_shell, "wsl:Ubuntu");
+        assert_eq!(settings.terminal_font_size, 10.0);
+    }
+
+    #[test]
+    fn legacy_settings_migrate_cmd_default_to_powershell_once() {
+        let persisted: PersistedSettings = serde_json::from_str(r#"{"terminal_shell":"cmd"}"#)
+            .expect("deserialize legacy settings");
+        assert_eq!(persisted.settings_version, None);
+        let mut settings = SettingsState::default();
+        apply_settings(&mut settings, &persisted);
+        assert_eq!(settings.terminal_shell, "powershell");
+        assert_eq!(settings.terminal_font_size, 13.0);
+
+        let explicit = PersistedSettings {
+            settings_version: Some(2),
+            terminal_shell: "cmd".to_owned(),
+            ..Default::default()
+        };
+        apply_settings(&mut settings, &explicit);
         assert_eq!(settings.terminal_shell, "cmd");
     }
 
@@ -1773,28 +1849,36 @@ mod tests {
         let mut settings = SettingsState::default();
         assert!(!settings.remote_enabled);
         assert!(!settings.remote_allow_lan);
+        assert_eq!(settings.remote_port, 4567);
         settings.remote_enabled = true;
         settings.remote_allow_lan = true;
+        settings.remote_port = 9567;
         let json = export_settings_json(&settings).expect("export settings");
         let mut restored = SettingsState::default();
         import_settings_json(&json, &mut restored).expect("import settings");
         assert!(restored.remote_enabled);
         assert!(restored.remote_allow_lan);
+        assert_eq!(restored.remote_port, 9567);
 
         let mut legacy: PersistedSettings = serde_json::from_str("{}").expect("legacy defaults");
         assert!(!legacy.remote_enabled);
         assert!(!legacy.remote_allow_lan);
+        assert_eq!(legacy.remote_port, 4567);
         legacy.remote_enabled = false;
         legacy.remote_allow_lan = true;
+        legacy.remote_port = 80;
         apply_settings(&mut restored, &legacy);
         assert!(!restored.remote_enabled);
         assert!(!restored.remote_allow_lan);
+        assert_eq!(restored.remote_port, 4567);
 
         restored.remote_enabled = true;
         restored.remote_allow_lan = true;
+        restored.remote_port = 14567;
         restored.reset_all();
         assert!(!restored.remote_enabled);
         assert!(!restored.remote_allow_lan);
+        assert_eq!(restored.remote_port, 4567);
     }
 
     #[test]

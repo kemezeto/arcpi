@@ -54,6 +54,33 @@ impl TerminalSlot {
         }
     }
 
+    fn take_events(&mut self) -> Vec<arcpi_contract::TerminalRuntimeEvent> {
+        match self {
+            Self::Pty(s) => s.take_events(),
+            Self::Pipe(_) => Vec::new(),
+        }
+    }
+
+    fn history_text(&self, max_lines: usize) -> Option<arcpi_contract::TerminalHistoryText> {
+        match self {
+            Self::Pty(s) => Some(s.history_text(max_lines)),
+            Self::Pipe(_) => None,
+        }
+    }
+
+    fn recent_output(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::Pty(s) => Some(s.recent_output()),
+            Self::Pipe(_) => None,
+        }
+    }
+
+    fn feed_history(&mut self, bytes: &[u8]) {
+        if let Self::Pty(s) = self {
+            s.feed_history(bytes);
+        }
+    }
+
     fn drain_output(&mut self) -> String {
         match self {
             Self::Pty(s) => s.drain_output(),
@@ -314,6 +341,39 @@ impl SessionRuntime for ProcessRuntimeBridge {
             .and_then(TerminalSlot::snapshot)
     }
 
+    fn terminal_take_events(
+        &mut self,
+        terminal_id: &str,
+    ) -> Vec<arcpi_contract::TerminalRuntimeEvent> {
+        self.terminals
+            .get_mut(terminal_id)
+            .map(TerminalSlot::take_events)
+            .unwrap_or_default()
+    }
+
+    fn terminal_history_text(
+        &mut self,
+        terminal_id: &str,
+        max_lines: usize,
+    ) -> Option<arcpi_contract::TerminalHistoryText> {
+        self.terminals
+            .get(terminal_id)
+            .and_then(|slot| slot.history_text(max_lines))
+    }
+
+    fn terminal_recent_output(&mut self, terminal_id: &str) -> Option<Vec<u8>> {
+        self.terminals
+            .get(terminal_id)
+            .and_then(|slot| slot.recent_output())
+    }
+
+    fn terminal_feed_history(&mut self, terminal_id: &str, bytes: &[u8]) -> AppResult<()> {
+        if let Some(slot) = self.terminals.get_mut(terminal_id) {
+            slot.feed_history(bytes);
+        }
+        Ok(())
+    }
+
     fn terminal_drain(&mut self, terminal_id: &str) -> String {
         self.terminals
             .get_mut(terminal_id)
@@ -357,6 +417,10 @@ impl SessionRuntime for ProcessRuntimeBridge {
 
     fn open_local_folder(&mut self, path: &str) -> AppResult<()> {
         self.platform.open_folder(path)
+    }
+
+    fn open_external_terminal(&mut self, cwd: &str) -> AppResult<()> {
+        self.platform.open_terminal(cwd)
     }
 
     fn load_transcript_telemetry(

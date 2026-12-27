@@ -1321,28 +1321,53 @@ fn render_category_body(
             .flex()
             .flex_col()
             .gap(px(S_20))
-            .child(info_module_card(
-                "已支持的编码 Agent",
-                vec![
-                    (
-                        LucideIcon::Cpu,
-                        "Claude Code",
-                        "stream-json 结构化协议 · 默认 Manual 审批",
-                        keycap("CLI", palette).into_any_element(),
-                    ),
-                    (
-                        LucideIcon::Cpu,
-                        "Codex",
-                        "app-server --stdio JSON-RPC 2.0",
-                        keycap("CLI", palette).into_any_element(),
-                    ),
-                    (
-                        LucideIcon::Cpu,
-                        "Pi",
-                        "--mode rpc JSONL 协议",
-                        keycap("CLI", palette).into_any_element(),
-                    ),
-                ],
+            .child(settings_group_card(
+                Some("已支持的编码 Agent"),
+                [
+                    ("Claude Code", "stream-json 结构化协议 · 默认 Manual 审批"),
+                    ("Codex", "app-server --stdio JSON-RPC 2.0"),
+                    ("Pi", "--mode rpc JSONL 协议"),
+                ]
+                .into_iter()
+                .map(|(name, desc)| {
+                    div()
+                        .w_full()
+                        .min_h(px(64.0))
+                        .px(px(S_16))
+                        .py(px(S_12))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(S_16))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_12))
+                                .child(crate::components::agent_icon(name, 18.0, palette))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(S_2))
+                                        .child(
+                                            div()
+                                                .text_size(px(FS_14))
+                                                .text_color(palette.text())
+                                                .child(name),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(FS_12))
+                                                .text_color(palette.text_subtle())
+                                                .child(desc),
+                                        ),
+                                ),
+                        )
+                        .child(keycap("CLI", palette))
+                        .into_any_element()
+                })
+                .collect(),
                 palette,
             ))
             .child(profiles_card(fm, palette, cx))
@@ -1395,26 +1420,27 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::Terminal,
                         "右侧终端 Shell",
-                        Some("逐行命令模式（不启用 ConPTY）；切换后对下一次启动的终端生效"),
-                        fm.settings.terminal_shell != "cmd",
+                        Some("默认 PowerShell（优先 pwsh）；Ctrl+= / Ctrl+- / Ctrl+0 调整字号"),
+                        fm.settings.terminal_shell != "powershell",
                         palette,
                         segmented_track(palette).children(
-                            [("cmd", "cmd"), ("powershell", "PowerShell")].map(|(value, label)| {
-                                let selected = fm.settings.terminal_shell == value;
-                                segment_item(
-                                    format!("st-term-shell-{value}"),
-                                    None,
-                                    Some(label),
-                                    selected,
-                                    palette,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.fm.settings.terminal_shell = value.to_owned();
-                                        cx.notify();
-                                    },
-                                ))
-                            }),
+                            [("cmd", "cmd"), ("powershell", "PowerShell"), ("pwsh", "pwsh 7")]
+                                .map(|(value, label)| {
+                                    let selected = fm.settings.terminal_shell == value;
+                                    segment_item(
+                                        format!("st-term-shell-{value}"),
+                                        None,
+                                        Some(label),
+                                        selected,
+                                        palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.fm.settings.terminal_shell = value.to_owned();
+                                            cx.notify();
+                                        },
+                                    ))
+                                }),
                         ),
                     ),
                     setting_row(
@@ -1616,7 +1642,11 @@ fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>
                         .flex()
                         .items_center()
                         .gap(px(S_12))
-                        .child(icon(LucideIcon::Cpu, 16.0, palette.text_subtle()))
+                        .child(crate::components::agent_icon(
+                            profile.kind.display_label(),
+                            18.0,
+                            palette,
+                        ))
                         .child(
                             div()
                                 .flex()

@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use arcpi_contract::{
-    AppResult, TerminalColor, TerminalRowSnapshot, TerminalRun, TerminalScreenSnapshot,
-    TerminalStyle,
+    AppResult, TerminalColor, TerminalCursorShape, TerminalRowSnapshot, TerminalRun,
+    TerminalScreenSnapshot, TerminalStyle, TerminalUnderlineStyle,
 };
-use arcpi_pty::protocol::{Attrs, Color, Event, Line, Modes, Style};
+use arcpi_pty::protocol::{Attrs, Color, CursorShape, Event, Line, Modes, Style, Underline};
 use arcpi_pty::{width, Terminal};
 
 use self::conpty::{spawn_conpty, ConPty};
@@ -21,10 +21,16 @@ const SCROLLBACK_LINES: usize = 5000;
 struct TerminalState {
     term: Terminal,
     cursor_visible: bool,
+    cursor_shape: CursorShape,
     keyboard_flags: u8,
     history_range: (u64, u64),
     scroll_offset: usize,
+    revision: u64,
     title: Option<String>,
+    links: std::collections::HashMap<u16, String>,
+    events: Vec<arcpi_contract::TerminalRuntimeEvent>,
+    blocks: Vec<arcpi_contract::TerminalBlock>,
+    program_status: Option<arcpi_contract::TerminalProgramStatus>,
 }
 
 impl TerminalState {
@@ -32,10 +38,16 @@ impl TerminalState {
         Self {
             term: Terminal::new(cols.max(2) as usize, rows.max(1) as usize, SCROLLBACK_LINES),
             cursor_visible: true,
+            cursor_shape: CursorShape::Block,
             keyboard_flags: 0,
             history_range: (0, 0),
             scroll_offset: 0,
+            revision: 0,
             title: None,
+            links: std::collections::HashMap::new(),
+            events: Vec::new(),
+            blocks: Vec::new(),
+            program_status: None,
         }
     }
 
@@ -43,17 +55,58 @@ impl TerminalState {
         self.term.feed(bytes);
         if let Some(frame) = self.term.take_frame() {
             self.cursor_visible = frame.cursor.visible;
+            if let Some(shape) = frame.cursor.shape {
+                self.cursor_shape = shape;
+            }
             self.keyboard_flags = frame.keyboard;
             self.history_range = frame.history;
             let max_off = self.history_range.1.saturating_sub(self.history_range.0) as usize;
             if self.scroll_offset > max_off {
                 self.scroll_offset = max_off;
             }
+            self.revision = self.revision.wrapping_add(1);
         }
         for event in self.term.take_events() {
-            if let Event::Title(title) = event {
-                self.title = Some(title);
+            match event {
+                Event::Title(title) => {
+                    self.title = Some(title);
+                    self.revision = self.revision.wrapping_add(1);
+                }
+                Event::Cwd(path) => {
+                    self.events.push(arcpi_contract::TerminalRuntimeEvent::Cwd(
+                        String::from_utf8_lossy(&path).into_owned(),
+                    ));
+                }
+                Event::Bell => {
+                    self.events.push(arcpi_contract::TerminalRuntimeEvent::Bell);
+                }
+                Event::Notify { title, body } => {
+                    self.events
+                        .push(arcpi_contract::TerminalRuntimeEvent::Notify { title, body });
+                }
+                Event::Clipboard(text) => {
+                    self.events
+                        .push(arcpi_contract::TerminalRuntimeEvent::Clipboard(text));
+                }
+                Event::Link(id, url) => {
+                    self.links.insert(id, url.clone());
+                    self.events
+                        .push(arcpi_contract::TerminalRuntimeEvent::Link { id, url });
+                }
+                Event::Status(status) => {
+                    self.program_status = status.map(convert_program_status);
+                }
+                Event::Graphics(graphics) => {
+                    self.events
+                        .push(arcpi_contract::TerminalRuntimeEvent::Graphics(
+                            convert_graphics(graphics),
+                        ));
+                }
+                _ => {}
             }
+        }
+        if let Some(blocks) = self.term.take_blocks() {
+            self.blocks = blocks.into_iter().map(convert_block).collect();
         }
         self.term.take_responses()
     }
@@ -67,6 +120,9 @@ impl TerminalState {
         });
         if let Some(frame) = self.term.take_frame() {
             self.cursor_visible = frame.cursor.visible;
+            if let Some(shape) = frame.cursor.shape {
+                self.cursor_shape = shape;
+            }
             self.keyboard_flags = frame.keyboard;
             self.history_range = frame.history;
             let max_off = self.history_range.1.saturating_sub(self.history_range.0) as usize;
@@ -74,6 +130,7 @@ impl TerminalState {
                 self.scroll_offset = max_off;
             }
         }
+        self.revision = self.revision.wrapping_add(1);
     }
 
     fn scroll_lines(&mut self, delta: isize) {
@@ -82,6 +139,7 @@ impl TerminalState {
             return;
         }
         let max_off = self.history_range.1.saturating_sub(self.history_range.0) as usize;
+        let prev = self.scroll_offset;
         if delta > 0 {
             self.scroll_offset = self
                 .scroll_offset
@@ -90,10 +148,42 @@ impl TerminalState {
         } else if delta < 0 {
             self.scroll_offset = self.scroll_offset.saturating_sub(delta.unsigned_abs());
         }
+        if self.scroll_offset != prev {
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     fn reset_scroll(&mut self) {
-        self.scroll_offset = 0;
+        if self.scroll_offset != 0 {
+            self.scroll_offset = 0;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    fn history_text(&self, max_lines: usize) -> arcpi_contract::TerminalHistoryText {
+        let (hist_start, hist_end) = self.history_range;
+        let total = hist_end.saturating_sub(hist_start);
+        let take = (max_lines.max(1) as u64).min(total);
+        let start = hist_end.saturating_sub(take);
+        let (_, history) = self.term.history(start, hist_end);
+        let mut lines: Vec<arcpi_contract::TerminalHistoryLine> = history
+            .into_iter()
+            .map(|line| arcpi_contract::TerminalHistoryLine {
+                text: line.text,
+                wrapped: line.wrapped,
+            })
+            .collect();
+        for row in 0..self.term.rows() {
+            let line = self.term.line(row);
+            lines.push(arcpi_contract::TerminalHistoryLine {
+                text: line.text,
+                wrapped: line.wrapped,
+            });
+        }
+        arcpi_contract::TerminalHistoryText {
+            start_line: start,
+            lines,
+        }
     }
 
     fn snapshot(&self) -> TerminalScreenSnapshot {
@@ -125,12 +215,25 @@ impl TerminalState {
             out
         };
 
+        let cursor_shape = match self.cursor_shape {
+            CursorShape::Block => TerminalCursorShape::Block,
+            CursorShape::Underline => TerminalCursorShape::Underline,
+            CursorShape::Bar => TerminalCursorShape::Bar,
+        };
+        let first_line = if alt_screen || eff_offset == 0 {
+            self.history_range.1
+        } else {
+            self.history_range.1.saturating_sub(eff_offset as u64)
+        };
+
         TerminalScreenSnapshot {
             cols,
             rows: rows as u16,
             cursor_col: cursor_col.min(cols.saturating_sub(1) as usize) as u16,
             cursor_row: cursor_row.min(rows.saturating_sub(1)) as u16,
             cursor_visible: self.cursor_visible && eff_offset == 0,
+            cursor_shape,
+            revision: self.revision,
             alt_screen,
             bracketed_paste: modes.has(Modes::BRACKETED_PASTE),
             title: self.title.clone(),
@@ -139,6 +242,17 @@ impl TerminalState {
             modes_bits: modes.0,
             keyboard_flags: self.keyboard_flags,
             lines,
+            links: self
+                .links
+                .iter()
+                .map(|(&id, url)| arcpi_contract::TerminalLinkEntry {
+                    id,
+                    url: url.clone(),
+                })
+                .collect(),
+            first_line,
+            blocks: self.blocks.clone(),
+            program_status: self.program_status.clone(),
         }
     }
 }
@@ -151,15 +265,171 @@ fn convert_color(color: Color) -> TerminalColor {
     }
 }
 
+fn convert_underline(underline: Underline) -> TerminalUnderlineStyle {
+    match underline {
+        Underline::None => TerminalUnderlineStyle::None,
+        Underline::Single => TerminalUnderlineStyle::Single,
+        Underline::Double => TerminalUnderlineStyle::Double,
+        Underline::Curly => TerminalUnderlineStyle::Curly,
+        Underline::Dotted => TerminalUnderlineStyle::Dotted,
+        Underline::Dashed => TerminalUnderlineStyle::Dashed,
+    }
+}
+
 fn convert_style(style: Style) -> TerminalStyle {
+    let underline = style.attrs.underline();
     TerminalStyle {
         fg: convert_color(style.fg),
         bg: convert_color(style.bg),
         bold: style.attrs.has(Attrs::BOLD),
         dim: style.attrs.has(Attrs::DIM),
         italic: style.attrs.has(Attrs::ITALIC),
-        underline: style.attrs.underline() != arcpi_pty::Underline::None,
+        underline: underline != Underline::None,
         inverse: style.attrs.has(Attrs::INVERSE),
+        underline_style: convert_underline(underline),
+        underline_color: convert_color(style.underline_color),
+        strike: style.attrs.has(Attrs::STRIKE),
+        hidden: style.attrs.has(Attrs::HIDDEN),
+        blink: style.attrs.has(Attrs::BLINK),
+        link: style.link,
+    }
+}
+
+fn convert_program_status(
+    status: arcpi_pty::protocol::ProgramStatus,
+) -> arcpi_contract::TerminalProgramStatus {
+    use arcpi_contract::{TerminalStatusKind, TerminalStatusState};
+    use arcpi_pty::protocol::{StatusKind, StatusState};
+
+    let state = match status.state {
+        StatusState::Idle => TerminalStatusState::Idle,
+        StatusState::Working => TerminalStatusState::Working,
+        StatusState::Done => TerminalStatusState::Done,
+        StatusState::Blocked => TerminalStatusState::Blocked,
+        StatusState::Error => TerminalStatusState::Error,
+    };
+    let kind = status.kind.map(|kind| match kind {
+        StatusKind::Permission => TerminalStatusKind::Permission,
+        StatusKind::Question => TerminalStatusKind::Question,
+        StatusKind::Auth => TerminalStatusKind::Auth,
+    });
+    arcpi_contract::TerminalProgramStatus {
+        state,
+        kind,
+        progress: status.progress,
+        app: status.app,
+        title: status.title,
+        msg: status.msg,
+    }
+}
+
+fn convert_graphics(
+    graphics: arcpi_pty::protocol::GraphicsEvent,
+) -> arcpi_contract::TerminalGraphicsEvent {
+    use arcpi_contract::{
+        TerminalGraphicsEvent, TerminalImageDelete, TerminalImageFormat, TerminalImagePlacement,
+    };
+    use arcpi_pty::protocol::{GraphicsEvent, ImageDelete, ImageFormat, ImagePlacement};
+
+    fn placement(p: ImagePlacement) -> TerminalImagePlacement {
+        TerminalImagePlacement {
+            image_id: p.image_id,
+            placement_id: p.placement_id,
+            alt: p.alt,
+            line: p.line,
+            col: p.col,
+            cols: p.cols,
+            rows: p.rows,
+            fit_cells: p.fit_cells,
+            src_x: p.src_x,
+            src_y: p.src_y,
+            src_w: p.src_w,
+            src_h: p.src_h,
+            cell_x: p.cell_x,
+            cell_y: p.cell_y,
+            z: p.z,
+        }
+    }
+
+    match graphics {
+        GraphicsEvent::Transmit {
+            id,
+            format,
+            compressed,
+            width,
+            height,
+            data,
+            placement: at,
+        } => TerminalGraphicsEvent::Transmit {
+            id,
+            format: match format {
+                ImageFormat::Rgb => TerminalImageFormat::Rgb,
+                ImageFormat::Rgba => TerminalImageFormat::Rgba,
+                ImageFormat::Png => TerminalImageFormat::Png,
+            },
+            compressed,
+            width,
+            height,
+            data,
+            placement: at.map(placement),
+        },
+        GraphicsEvent::Place(p) => TerminalGraphicsEvent::Place(placement(p)),
+        GraphicsEvent::Delete(delete) => TerminalGraphicsEvent::Delete(match delete {
+            ImageDelete::All { alt, free } => TerminalImageDelete::All { alt, free },
+            ImageDelete::ById {
+                id,
+                placement_id,
+                free,
+            } => TerminalImageDelete::ById {
+                id,
+                placement_id,
+                free,
+            },
+            ImageDelete::AtCursor {
+                alt,
+                line,
+                col,
+                free,
+            } => TerminalImageDelete::AtCursor {
+                alt,
+                line,
+                col,
+                free,
+            },
+            ImageDelete::AtCell {
+                alt,
+                line,
+                col,
+                z,
+                free,
+            } => TerminalImageDelete::AtCell {
+                alt,
+                line,
+                col,
+                z,
+                free,
+            },
+            ImageDelete::ByCol { alt, col, free } => TerminalImageDelete::ByCol { alt, col, free },
+            ImageDelete::ByRow { alt, line, free } => {
+                TerminalImageDelete::ByRow { alt, line, free }
+            }
+            ImageDelete::ByZ { alt, z, free } => TerminalImageDelete::ByZ { alt, z, free },
+            ImageDelete::ClearScreen { alt } => TerminalImageDelete::ClearScreen { alt },
+        }),
+    }
+}
+
+fn convert_block(block: arcpi_pty::protocol::Block) -> arcpi_contract::TerminalBlock {
+    arcpi_contract::TerminalBlock {
+        id: block.id,
+        prompt: block.prompt,
+        command: block.command,
+        output: block.output,
+        end: block.end,
+        exit: block.exit,
+        duration_ms: block.duration,
+        text: block.text,
+        cwd: String::from_utf8_lossy(&block.cwd).into_owned(),
     }
 }
 
@@ -224,7 +494,9 @@ impl PtyTerminalSession {
     pub fn spawn(cwd: Option<&str>, shell: &str, cols: u16, rows: u16) -> AppResult<Self> {
         let cols = cols.max(2);
         let rows = rows.max(1);
-        let is_wsl = cfg!(windows) && cwd.and_then(arcpi_contract::wsl_target_for_path).is_some();
+        let is_wsl = cfg!(windows)
+            && (cwd.and_then(arcpi_contract::wsl_target_for_path).is_some()
+                || arcpi_contract::TerminalShell::parse(shell).is_wsl());
         let state = Arc::new(Mutex::new(TerminalState::new(cols, rows)));
         let closed = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -412,6 +684,37 @@ impl PtyTerminalSession {
             .unwrap_or_default()
     }
 
+    /// 取出自上次调用以来的终端运行时事件（Cwd / Bell / Notify / Clipboard / Link）。
+    pub fn take_events(&mut self) -> Vec<arcpi_contract::TerminalRuntimeEvent> {
+        self.state
+            .lock()
+            .map(|mut guard| std::mem::take(&mut guard.events))
+            .unwrap_or_default()
+    }
+
+    /// 回滚缓冲末尾 `max_lines` 行 + 当前屏幕文本。
+    pub fn history_text(&self, max_lines: usize) -> arcpi_contract::TerminalHistoryText {
+        self.state
+            .lock()
+            .map(|guard| guard.history_text(max_lines))
+            .unwrap_or_default()
+    }
+
+    /// 最近输出（主屏 + 回滚末尾，最多 1000 行/1 MiB），用于重开终端时恢复画面。
+    pub fn recent_output(&self) -> Vec<u8> {
+        self.state
+            .lock()
+            .map(|guard| guard.term.recent_output())
+            .unwrap_or_default()
+    }
+
+    /// 向终端仿真器预写入历史输出（在 shell 画面之前）。
+    pub fn feed_history(&mut self, bytes: &[u8]) {
+        if let Ok(mut guard) = self.state.lock() {
+            let _ = guard.feed(bytes);
+        }
+    }
+
     /// 兼容旧版管道模式的原始文本流拉取。
     pub fn drain_output(&mut self) -> String {
         let mut out = String::new();
@@ -473,6 +776,49 @@ mod tests {
     use arcpi_contract::TerminalColor;
     use arcpi_pty::Modes;
 
+    #[test]
+    fn convert_block_and_program_status_preserve_fields() {
+        let block = arcpi_pty::protocol::Block {
+            id: 3,
+            prompt: 10,
+            command: 11,
+            output: Some(12),
+            end: Some(20),
+            exit: Some(0),
+            duration: Some(123),
+            text: "ls".to_owned(),
+            cwd: b"/tmp".to_vec(),
+        };
+        let converted = super::convert_block(block);
+        assert_eq!(converted.id, 3);
+        assert_eq!(converted.prompt, 10);
+        assert_eq!(converted.output, Some(12));
+        assert_eq!(converted.duration_ms, Some(123));
+        assert_eq!(converted.text, "ls");
+        assert_eq!(converted.cwd, "/tmp");
+        assert!(!converted.running());
+
+        let status = arcpi_pty::protocol::ProgramStatus {
+            state: arcpi_pty::protocol::StatusState::Blocked,
+            kind: Some(arcpi_pty::protocol::StatusKind::Permission),
+            progress: Some(40),
+            app: Some("claude".to_owned()),
+            title: Some("Approve".to_owned()),
+            msg: None,
+        };
+        let converted = super::convert_program_status(status);
+        assert_eq!(
+            converted.state,
+            arcpi_contract::TerminalStatusState::Blocked
+        );
+        assert_eq!(
+            converted.kind,
+            Some(arcpi_contract::TerminalStatusKind::Permission)
+        );
+        assert_eq!(converted.progress, Some(40));
+        assert_eq!(converted.app.as_deref(), Some("claude"));
+    }
+
     fn row_text(snap: &arcpi_contract::TerminalScreenSnapshot, row: usize) -> String {
         snap.lines[row]
             .runs
@@ -482,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn build_pty_command_supports_cmd_powershell_and_wsl() {
+    fn build_pty_command_supports_cmd_powershell_pwsh_and_wsl() {
         let (cmd, _, is_wsl) = build_pty_command(None, "cmd");
         assert!(!is_wsl);
         assert!(cmd.contains("cmd.exe"));
@@ -490,9 +836,13 @@ mod tests {
 
         let (ps, _, is_wsl) = build_pty_command(None, "powershell");
         assert!(!is_wsl);
-        assert!(ps.contains("powershell.exe"));
+        assert!(ps.contains("pwsh.exe") || ps.contains("powershell.exe"));
         assert!(ps.contains("65001"));
         assert!(ps.contains("UTF8Encoding"));
+
+        let (pwsh, _, _) = build_pty_command(None, "pwsh");
+        assert!(pwsh.contains("pwsh.exe"));
+        assert!(pwsh.contains("UTF8Encoding"));
 
         if cfg!(windows) {
             let (wsl, cwd, is_wsl) =
@@ -501,6 +851,12 @@ mod tests {
             assert!(cwd.is_none());
             assert!(wsl.contains("Ubuntu"));
             assert!(wsl.contains("/home/dev"));
+
+            let (explicit, cwd, is_wsl) = build_pty_command(None, "wsl:Ubuntu-22.04");
+            assert!(is_wsl);
+            assert!(cwd.is_none());
+            assert!(explicit.contains("Ubuntu-22.04"));
+            assert!(explicit.contains("--cd"));
         }
     }
 

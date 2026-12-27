@@ -4,11 +4,10 @@ use arcpi_contract::{
 };
 use arcpi_core::{AppCore, ThemeMode};
 use gpui::{
-    actions, canvas, div, img, point, prelude::*, px, rgb, size, svg, AnyElement, Bounds,
-    ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle, Focusable,
-    KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions,
-    Pixels, Point, Rgba, ScrollEvent, ScrollHandle, SharedString, UTF16Selection, Window,
-    WindowControlArea,
+    actions, canvas, div, img, point, prelude::*, px, rgb, size, AnyElement, Bounds, ClipboardItem,
+    Context, ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, KeyBinding,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point,
+    Rgba, ScrollEvent, ScrollHandle, SharedString, UTF16Selection, Window, WindowControlArea,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -35,7 +34,7 @@ use crate::fm_views::{
     render_alt_view, render_details_view, render_folder_icon, render_folder_open_icon,
     render_preview_panel,
 };
-use crate::icons::{agent_icon_path, LucideIcon};
+use crate::icons::LucideIcon;
 use crate::input::{render_field_text_content, utf8_to_utf16_offset, TextFieldState};
 use crate::live_session::ClaudeLiveStore;
 use crate::motion::{fade_in, SpringSpec, SpringValue, MENU};
@@ -304,6 +303,7 @@ pub struct ArcPiShell {
     pub(crate) settings_glide: crate::glide_fill::GlideFillState,
     pub(crate) sidebar_glide: crate::glide_fill::GlideFillState,
     pub(crate) fav_tile_glide: crate::glide_fill::FocusGlide,
+    pub(crate) fav_tile_reorder: crate::reorder::Reorder<String>,
     pub(crate) sidebar_root_probe: Rc<Cell<Option<[f32; 4]>>>,
     pub(crate) sidebar_row_probes: RefCell<HashMap<String, SidebarRectProbe>>,
     pub(crate) right_panel_glide: crate::glide_fill::GlideFillState,
@@ -312,6 +312,12 @@ pub struct ArcPiShell {
     pub(crate) right_panel_row_probes: RefCell<HashMap<String, SidebarRectProbe>>,
     pub(crate) right_terminal_scrolls: RefCell<HashMap<u64, RightTerminalScrollState>>,
     pub(crate) right_terminal_viewports: RefCell<HashMap<u64, TerminalViewportProbe>>,
+    pub(crate) right_terminal_origins: RefCell<HashMap<u64, TerminalViewportProbe>>,
+    pub(crate) right_terminal_cells: RefCell<HashMap<u64, TerminalViewportProbe>>,
+    pub(crate) right_terminal_row_caches:
+        RefCell<HashMap<u64, Rc<RefCell<crate::right_panel::terminal_canvas::TerminalRowCache>>>>,
+    pub(crate) terminal_blink_epoch: std::time::Instant,
+    pub(crate) terminal_blink_on: bool,
     pub(crate) workspace_primary_scroll: ScrollHandle,
     pub(crate) workspace_secondary_scroll: ScrollHandle,
     pub(crate) workspace_scroll_paths: RefCell<(String, String)>,
@@ -424,6 +430,7 @@ impl ArcPiShell {
             settings_glide: crate::glide_fill::GlideFillState::new(),
             sidebar_glide: crate::glide_fill::GlideFillState::new(),
             fav_tile_glide: crate::glide_fill::FocusGlide::new(),
+            fav_tile_reorder: crate::reorder::Reorder::default(),
             sidebar_root_probe: Rc::new(Cell::new(None)),
             sidebar_row_probes: RefCell::new(HashMap::new()),
             right_panel_glide: crate::glide_fill::GlideFillState::new(),
@@ -432,6 +439,11 @@ impl ArcPiShell {
             right_panel_row_probes: RefCell::new(HashMap::new()),
             right_terminal_scrolls: RefCell::new(HashMap::new()),
             right_terminal_viewports: RefCell::new(HashMap::new()),
+            right_terminal_origins: RefCell::new(HashMap::new()),
+            right_terminal_cells: RefCell::new(HashMap::new()),
+            right_terminal_row_caches: RefCell::new(HashMap::new()),
+            terminal_blink_epoch: std::time::Instant::now(),
+            terminal_blink_on: true,
             workspace_primary_scroll: ScrollHandle::new(),
             workspace_secondary_scroll: ScrollHandle::new(),
             workspace_scroll_paths: RefCell::new((String::new(), String::new())),
@@ -1446,6 +1458,7 @@ impl ArcPiShell {
             | Some(FmOverlay::AddProjectModal { input, .. })
             | Some(FmOverlay::RenameProjectModal { input, .. })
             | Some(FmOverlay::RenameSessionModal { input, .. })
+            | Some(FmOverlay::RenameRightPanelTabModal { input, .. })
             | Some(FmOverlay::NewFolderModal { input }) => return Some(input),
             Some(FmOverlay::ApprovalTextInput { input, .. }) => return Some(input),
             Some(FmOverlay::ProfileEditorModal(state)) => {
@@ -1547,6 +1560,7 @@ impl ArcPiShell {
                     | FmOverlay::AddProjectModal { .. }
                     | FmOverlay::RenameProjectModal { .. }
                     | FmOverlay::RenameSessionModal { .. }
+                    | FmOverlay::RenameRightPanelTabModal { .. }
                     | FmOverlay::NewFolderModal { .. }
                     | FmOverlay::ProfileEditorModal(_)
                     | FmOverlay::ApprovalTextInput { .. }
@@ -1558,6 +1572,7 @@ impl ArcPiShell {
                 | Some(FmOverlay::AddProjectModal { input, .. })
                 | Some(FmOverlay::RenameProjectModal { input, .. })
                 | Some(FmOverlay::RenameSessionModal { input, .. })
+                | Some(FmOverlay::RenameRightPanelTabModal { input, .. })
                 | Some(FmOverlay::NewFolderModal { input }) => Some(input),
                 Some(FmOverlay::ApprovalTextInput { input, .. }) => Some(input),
                 Some(FmOverlay::ProfileEditorModal(state)) => Some(match state.focus {

@@ -27,6 +27,11 @@ Thumbs.db
 arke/
 Arke-main/
 Kettu-main/
+Winc-dev/
+thesvg-main/
+
+# Local test notes
+测试文档.txt
 
 # Installer build artifacts
 /dist/

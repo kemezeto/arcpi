@@ -2,17 +2,106 @@
 
 use arcpi_contract::SessionId;
 use gpui::{
-    div, prelude::*, px, rgb, svg, AnyElement, Context, MouseButton, Render, Rgba, SharedString,
-    Window,
+    div, prelude::*, px, rgb, svg, AnyElement, Context, DragMoveEvent, MouseButton, Pixels, Point,
+    Render, Rgba, SharedString, Window,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::components::icon;
-use crate::fm_state::FmOverlay;
+use crate::fm_state::{FmOverlay, FmState};
 use crate::glide_fill::{FocusGlide, GlideLook};
 use crate::icons::{agent_icon_path, LucideIcon};
+use crate::reorder::{draggable, Reorder};
 use crate::shell::ArcPiShell;
 use crate::theme::{FmPalette, FS_12, R_8, S_2, S_4, S_8};
+
+/// 常用瓷砖拖拽抬起时的缩放比例（参考 Arke 浮空卡片微放大效果）。
+pub(crate) const FAV_DRAG_SCALE: f32 = 1.04;
+
+/// 常用会话瓷砖在网格内拖拽重排的载荷。
+#[derive(Clone, Debug)]
+pub(crate) struct DragFavSession {
+    pub chat_key: String,
+    pub title: String,
+    pub agent: String,
+    pub tile_w: f32,
+    pub tile_h: f32,
+    pub icon_size: f32,
+    pub inner_gap: f32,
+    pub palette: FmPalette,
+}
+
+/// 跟随指针的浮空常用瓷砖预览（参考 Arke `CardPreview`）。
+pub(crate) struct DragFavSessionPreview {
+    drag: DragFavSession,
+    grab: Point<Pixels>,
+}
+
+impl Render for DragFavSessionPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let d = &self.drag;
+        let palette = &d.palette;
+        let w = d.tile_w * FAV_DRAG_SCALE;
+        let h = d.tile_h * FAV_DRAG_SCALE;
+        div()
+            .ml(px(-f32::from(self.grab.x) * (FAV_DRAG_SCALE - 1.0)))
+            .mt(px(-f32::from(self.grab.y) * (FAV_DRAG_SCALE - 1.0)))
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(R_8))
+            .px(px(S_4))
+            .bg(palette.card())
+            .border_1()
+            .border_color(palette.line_strong())
+            .shadow(palette.elev_float())
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(d.inner_gap))
+            .child(crate::components::agent_icon(
+                &d.agent,
+                d.icon_size,
+                palette,
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_center()
+                    .truncate()
+                    .text_size(px(FS_12))
+                    .text_color(palette.text())
+                    .child(d.title.clone()),
+            )
+    }
+}
+
+impl FmState {
+    /// 将 `dragged_key` 对应的常用会话移动到 `target_key` 所在槽位。
+    pub fn reorder_pinned_favorite_session(&mut self, dragged_key: &str, target_key: &str) -> bool {
+        if dragged_key == target_key {
+            return false;
+        }
+        let Some(from) = self
+            .pinned_favorite_sessions
+            .iter()
+            .position(|s| s.chat_key == dragged_key)
+        else {
+            return false;
+        };
+        let Some(to) = self
+            .pinned_favorite_sessions
+            .iter()
+            .position(|s| s.chat_key == target_key)
+        else {
+            return false;
+        };
+        let moving = self.pinned_favorite_sessions.remove(from);
+        self.pinned_favorite_sessions.insert(to, moving);
+        true
+    }
+}
 
 /// 单个常用瓷砖名称的最小可用宽度（px，1:1 对齐 Arke `TILE_NAME_MIN`）。
 const TILE_NAME_MIN: f32 = 56.0;
@@ -167,6 +256,8 @@ pub(crate) fn agent_tint(agent: &str) -> Rgba {
     let lower = agent.to_lowercase();
     if lower.contains("claude") {
         rgb(0xd97757)
+    } else if lower.contains("codex") || lower.contains("openai") {
+        rgb(0x10a37f)
     } else if lower.contains("pi") {
         rgb(0xa78bfa)
     } else {
@@ -292,35 +383,45 @@ pub(crate) fn render_fav_project_tile(
         .into_any_element()
 }
 
-/// 渲染 Arke 风格响应式「常用」会话瓷砖（静止轻量卡片 + 激活态 2D 焦点滑行）。
+/// 渲染 Arke 风格响应式「常用」会话瓷砖（静止轻量卡片 + 激活态 2D 焦点滑行 + FLIP 拖拽重排）。
 pub(crate) fn render_fav_session_tile(
     item: &PinnedFavoriteSession,
+    (slot_idx, tile_w): (usize, f32),
     is_active: bool,
     layout: FavTileLayout,
-    glide: &FocusGlide,
+    (glide, reorder): (&FocusGlide, &Reorder<String>),
     palette: FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
     let tip = format!("{} · {} · {}", item.title, item.project_name, item.agent);
-    let icon_color = if is_active {
-        palette.signal()
-    } else {
-        agent_tint(&item.agent)
-    };
     let wash_strong = palette.wash_strong();
     let text_hi = palette.text();
     let chat_key_click = item.chat_key.clone();
     let chat_key_menu = item.chat_key.clone();
+    let chat_key_move = item.chat_key.clone();
+    let chat_key_lift = item.chat_key.clone();
     let project_name = item.project_name.clone();
     let title_click = item.title.clone();
     let agent_click = item.agent.clone();
     let db_sid = item.db_session_id.clone();
+    let is_lifted = reorder.is_lifted(&item.chat_key) && cx.has_active_drag();
+    let drag_payload = DragFavSession {
+        chat_key: item.chat_key.clone(),
+        title: item.title.clone(),
+        agent: item.agent.clone(),
+        tile_w,
+        tile_h: layout.tile_height(),
+        icon_size: layout.icon_size(),
+        inner_gap: layout.inner_gap(),
+        palette,
+    };
+    let shell_weak = cx.entity().downgrade();
 
-    div()
+    let card = div()
         .id(SharedString::from(format!("fav-sess-{}", item.chat_key)))
         .relative()
         .tooltip(move |_window, cx| crate::components::tooltip_view(cx, tip.clone(), palette))
-        .flex_1()
+        .w_full()
         .min_w_0()
         .overflow_hidden()
         .h(px(layout.tile_height()))
@@ -331,13 +432,12 @@ pub(crate) fn render_fav_session_tile(
         .items_center()
         .justify_center()
         .gap(px(layout.inner_gap()))
-        .cursor_pointer()
-        .when(is_active, |el| {
+        .when(is_active && !is_lifted, |el| {
             el.when(!glide.moving(), |d| d.child(fav_here_layer(palette)))
                 .child(glide.mark(fav_here_look(palette)))
                 .text_color(palette.text())
         })
-        .when(!is_active, |el| {
+        .when(!is_active || is_lifted, |el| {
             el.bg(palette.card())
                 .border_1()
                 .border_color(palette.line())
@@ -371,13 +471,11 @@ pub(crate) fn render_fav_session_tile(
                 cx.notify();
             }),
         )
-        .child(
-            svg()
-                .path(agent_icon_path(&item.agent))
-                .size(px(layout.icon_size()))
-                .flex_none()
-                .text_color(icon_color),
-        )
+        .child(crate::components::agent_icon(
+            &item.agent,
+            layout.icon_size(),
+            &palette,
+        ))
         .child(
             div()
                 .w_full()
@@ -386,7 +484,56 @@ pub(crate) fn render_fav_session_tile(
                 .truncate()
                 .text_size(px(FS_12))
                 .child(item.title.clone()),
-        )
+        );
+    let card = draggable(card, is_lifted);
+
+    // 外层固定槽位不随 FLIP 位移，保证 on_drag_move 命中区间绝对稳定（对齐 Arke home.rs::quick_cell）。
+    div()
+        .id(("fav-sess-cell", slot_idx))
+        .flex_1()
+        .min_w_0()
+        .h(px(layout.tile_height()))
+        .child(reorder.item(item.chat_key.clone(), card.into_any_element()))
+        .on_drag(drag_payload, move |drag, grab, _, cx| {
+            let key = chat_key_lift.clone();
+            let _ = shell_weak.update(cx, |this, cx| {
+                this.fav_tile_glide.rest(None);
+                this.fav_tile_reorder.lift(key, grab);
+                cx.notify();
+            });
+            cx.new(|_| DragFavSessionPreview {
+                drag: drag.clone(),
+                grab,
+            })
+        })
+        .on_drag_move(cx.listener(
+            move |this, ev: &DragMoveEvent<DragFavSession>, _: &mut Window, cx| {
+                if !ev.bounds.contains(&ev.event.position) {
+                    return;
+                }
+                let dragged = ev.drag(cx).chat_key.clone();
+                if dragged == chat_key_move {
+                    return;
+                }
+                this.fav_tile_reorder.moving();
+                if this
+                    .fm
+                    .reorder_pinned_favorite_session(&dragged, &chat_key_move)
+                {
+                    cx.notify();
+                }
+            },
+        ))
+        .on_drop(cx.listener(|this, drag: &DragFavSession, window, cx| {
+            this.fav_tile_reorder.settle(
+                drag.chat_key.clone(),
+                window.mouse_position(),
+                FAV_DRAG_SCALE,
+            );
+            this.fav_tile_reorder.end();
+            this.persist_ui_state_if_dirty();
+            cx.notify();
+        }))
         .into_any_element()
 }
 
@@ -411,5 +558,31 @@ mod tests {
         // 拉窄侧栏：回落 2 列
         assert_eq!(per_row(170.0, 8), 2);
         assert!(split_fav_tiles(170.0, 8).large());
+    }
+
+    #[test]
+    fn reorder_pinned_favorite_session_moves_item_and_ignores_invalid() {
+        let mut fm = FmState::default();
+        fm.pinned_favorite_sessions = vec!["a", "b", "c"]
+            .into_iter()
+            .map(|k| PinnedFavoriteSession {
+                chat_key: k.to_owned(),
+                project_name: "p".to_owned(),
+                title: k.to_owned(),
+                agent: "Claude Code".to_owned(),
+                db_session_id: None,
+            })
+            .collect();
+
+        assert!(fm.reorder_pinned_favorite_session("a", "c"));
+        let keys: Vec<&str> = fm
+            .pinned_favorite_sessions
+            .iter()
+            .map(|s| s.chat_key.as_str())
+            .collect();
+        assert_eq!(keys, vec!["b", "c", "a"]);
+
+        assert!(!fm.reorder_pinned_favorite_session("b", "b"));
+        assert!(!fm.reorder_pinned_favorite_session("missing", "a"));
     }
 }
