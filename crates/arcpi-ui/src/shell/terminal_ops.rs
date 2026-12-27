@@ -1118,6 +1118,10 @@ impl ArcPiShell {
             tab.term_selection = None;
             tab.term_selecting = false;
             tab.term_ime_preedit.clear();
+            tab.term_images = Default::default();
+            tab.term_error_spots.clear();
+            tab.term_error_block = None;
+            tab.term_error_idx = None;
             tab.term_output.push_str("\n[终端正在重启]\n");
         }
         self.ensure_right_terminal_started(tab_id, cx);
@@ -1187,6 +1191,10 @@ impl ArcPiShell {
             tab.term_selection = None;
             tab.term_selecting = false;
             tab.term_ime_preedit.clear();
+            tab.term_images = Default::default();
+            tab.term_error_spots.clear();
+            tab.term_error_block = None;
+            tab.term_error_idx = None;
         }
         self.right_terminal_row_caches.borrow_mut().remove(&tab_id);
     }

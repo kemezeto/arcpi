@@ -204,8 +204,21 @@ impl ArcPiShell {
                 let tab_id = tab.id;
                 let tab_mode = tab.mode;
                 let title = tab.title();
+                let status_urgent = tab
+                    .term_snapshot
+                    .as_ref()
+                    .and_then(|snap| snap.program_status.as_ref())
+                    .is_some_and(|status| {
+                        matches!(
+                            status.state,
+                            arcpi_contract::TerminalStatusState::Blocked
+                                | arcpi_contract::TerminalStatusState::Error
+                        )
+                    });
                 let term_dot = if tab.mode != RightPanelMode::Terminal {
                     None
+                } else if status_urgent {
+                    Some(palette.danger)
                 } else if tab.term_running {
                     Some(palette.signal())
                 } else {
