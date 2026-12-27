@@ -1568,13 +1568,16 @@ impl ArcPiShell {
                     tab.term_search_focused = false;
                     tab.term_search_open = false;
                     tab.term_search.clear();
+                    tab.term_search_match_idx = 0;
                 }
+                self.fm.right_terminal_focused = true;
             } else if key == "enter" {
-                if let Some(tab) = self.fm.right_panel.active_tab_mut() {
-                    tab.term_search_focused = false;
+                if let Some(tab_id) = self.fm.right_panel.active_tab().map(|t| t.id) {
+                    self.step_right_terminal_search(tab_id, if shift { -1 } else { 1 }, cx);
                 }
             } else if let Some(tab) = self.fm.right_panel.active_tab_mut() {
                 Self::handle_text_key(&mut tab.term_search, key, shift, ctrl, alt, window, cx);
+                tab.term_search_match_idx = 0;
             }
             cx.notify();
             return;
@@ -1594,13 +1597,31 @@ impl ArcPiShell {
                     self.copy_active_right_terminal_output(cx);
                     return;
                 }
+                if ctrl && !shift && !alt && key == "c" {
+                    if let Some(tab_id) = self.fm.right_panel.active_tab().map(|t| t.id) {
+                        if self.copy_right_terminal_selection(tab_id, cx) {
+                            return;
+                        }
+                    }
+                }
+                if key == "escape" && !shift && !ctrl && !alt {
+                    let had_sel = self
+                        .fm
+                        .right_panel
+                        .active_tab_mut()
+                        .is_some_and(|tab| tab.term_selection.take().is_some());
+                    if had_sel {
+                        cx.notify();
+                        return;
+                    }
+                }
                 if ctrl && !alt && key == "v" {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                         self.paste_into_right_terminal(&text, cx);
                     }
                     return;
                 }
-                if ctrl && shift && !alt && key == "f" {
+                if ctrl && !alt && key == "f" {
                     if let Some(tab) = self.fm.right_panel.active_tab_mut() {
                         tab.term_search_open = true;
                         tab.term_search_focused = true;

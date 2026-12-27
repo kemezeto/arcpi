@@ -958,9 +958,18 @@ impl ArcPiShell {
                                     .map(|c| c.get())
                                     .unwrap_or((0.0, 0.0));
                                 if vp.0 > 32.0 && vp.1 > 32.0 {
+                                    let (cell_w, cell_h) = shell
+                                        .right_terminal_cells
+                                        .borrow()
+                                        .get(&tab.id)
+                                        .map(|c| c.get())
+                                        .unwrap_or((
+                                            crate::right_panel::terminal_pty::CELL_W,
+                                            crate::right_panel::terminal_pty::CELL_H,
+                                        ));
                                     let (cols, rows) =
-                                        crate::right_panel::terminal_pty::compute_terminal_grid_size(
-                                            vp.0, vp.1,
+                                        crate::right_panel::terminal_pty::compute_terminal_grid_size_with_cell(
+                                            vp.0, vp.1, cell_w, cell_h,
                                         );
                                     if (cols, rows) != tab.term_viewport_cells
                                         && shell
@@ -974,7 +983,13 @@ impl ArcPiShell {
                             }
                             if is_visible {
                                 if let Some(snap) = shell.runtime.terminal_snapshot(&term_id) {
-                                    if tab.term_snapshot.as_ref() != Some(&snap) {
+                                    let changed = tab.term_snapshot.as_ref().is_none_or(|prev| {
+                                        prev.revision != snap.revision
+                                            || prev.scroll_offset != snap.scroll_offset
+                                            || prev.cols != snap.cols
+                                            || prev.rows != snap.rows
+                                    });
+                                    if changed {
                                         tab.term_snapshot = Some(snap);
                                         terminal_updated = true;
                                     }

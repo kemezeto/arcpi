@@ -321,6 +321,131 @@ impl ArcPiShell {
         }
     }
 
+    /// 将指定 PTY 终端回滚偏移直接跳转到目标值（供滚动条点击使用）。
+    pub(crate) fn set_right_terminal_scroll_offset(
+        &mut self,
+        tab_id: u64,
+        target_offset: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .and_then(|t| t.term_snapshot.as_ref())
+            .map(|s| s.scroll_offset)
+            .unwrap_or(0);
+        let delta = target_offset as isize - current as isize;
+        if delta != 0 {
+            self.scroll_right_terminal(tab_id, delta, cx);
+        }
+    }
+
+    /// 复制 PTY 终端当前划词选区；若无有效选区返回 `false`。
+    pub(crate) fn copy_right_terminal_selection(
+        &mut self,
+        tab_id: u64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let text = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .and_then(|t| {
+                let sel = t.term_selection?;
+                let snap = t.term_snapshot.as_ref()?;
+                let s = crate::right_panel::terminal_pty::extract_selected_text(snap, sel);
+                (!s.is_empty()).then_some(s)
+            });
+        let Some(selected) = text else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(selected));
+        if let Some(t) = self.fm.right_panel.tabs.iter_mut().find(|t| t.id == tab_id) {
+            t.term_selection = None;
+            t.term_selecting = false;
+        }
+        self.fm.toast = Some(ToastNotice {
+            message: "已复制终端选区".to_owned(),
+            can_undo: false,
+        });
+        cx.notify();
+        true
+    }
+
+    /// 切换 PTY 终端内搜索命中的当前序号。
+    pub(crate) fn step_right_terminal_search(
+        &mut self,
+        tab_id: u64,
+        delta: isize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.fm.right_panel.tabs.iter_mut().find(|t| t.id == tab_id) {
+            let count = tab
+                .term_snapshot
+                .as_ref()
+                .map(|snap| {
+                    crate::right_panel::terminal_pty::find_search_matches(
+                        snap,
+                        &tab.term_search.value,
+                    )
+                    .len()
+                })
+                .unwrap_or(0);
+            if count > 0 {
+                let cur = (tab.term_search_match_idx % count) as isize;
+                tab.term_search_match_idx = (cur + delta).rem_euclid(count as isize) as usize;
+            } else {
+                tab.term_search_match_idx = 0;
+            }
+            cx.notify();
+        }
+    }
+
+    /// 打开终端中 `Ctrl+点击` 命中的 URL 或本地文件。
+    pub(crate) fn open_terminal_link(
+        &mut self,
+        tab_id: u64,
+        link: crate::right_panel::terminal_pty::TerminalLink,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::right_panel::terminal_pty::TerminalLink;
+        match link {
+            TerminalLink::Url(url) => self.open_external_url(&url, cx),
+            TerminalLink::FilePath { path, line: _ } => {
+                let cwd = self
+                    .fm
+                    .right_panel
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .and_then(|t| t.term_cwd.clone())
+                    .or_else(|| self.fm.active_project_path());
+                let p = std::path::Path::new(&path);
+                let resolved = if p.is_absolute() {
+                    p.to_path_buf()
+                } else if let Some(base) = cwd {
+                    std::path::Path::new(&base).join(p)
+                } else {
+                    p.to_path_buf()
+                };
+                if resolved.is_file() {
+                    self.open_right_panel_file_preview(resolved.to_string_lossy().into_owned(), cx);
+                } else {
+                    self.fm.toast = Some(ToastNotice {
+                        message: format!("未找到文件：{}", resolved.display()),
+                        can_undo: false,
+                    });
+                    cx.notify();
+                }
+            }
+        }
+    }
+
     pub(crate) fn copy_active_right_terminal_output(&mut self, cx: &mut Context<Self>) {
         let output = self
             .fm
@@ -491,11 +616,16 @@ impl ArcPiShell {
         let term_id = format!("right-term-{tab_id}");
         self.runtime.terminal_stop(&term_id);
         self.right_terminal_viewports.borrow_mut().remove(&tab_id);
+        self.right_terminal_origins.borrow_mut().remove(&tab_id);
+        self.right_terminal_cells.borrow_mut().remove(&tab_id);
         if let Some(tab) = self.fm.right_panel.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.term_running = false;
             tab.term_started = false;
             tab.term_snapshot = None;
             tab.term_viewport_cells = (0, 0);
+            tab.term_selection = None;
+            tab.term_selecting = false;
+            tab.term_ime_preedit.clear();
         }
     }
 

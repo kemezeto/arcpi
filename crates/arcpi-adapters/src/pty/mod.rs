@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use arcpi_contract::{
-    AppResult, TerminalColor, TerminalRowSnapshot, TerminalRun, TerminalScreenSnapshot,
-    TerminalStyle,
+    AppResult, TerminalColor, TerminalCursorShape, TerminalRowSnapshot, TerminalRun,
+    TerminalScreenSnapshot, TerminalStyle,
 };
-use arcpi_pty::protocol::{Attrs, Color, Event, Line, Modes, Style};
+use arcpi_pty::protocol::{Attrs, Color, CursorShape, Event, Line, Modes, Style};
 use arcpi_pty::{width, Terminal};
 
 use self::conpty::{spawn_conpty, ConPty};
@@ -21,9 +21,11 @@ const SCROLLBACK_LINES: usize = 5000;
 struct TerminalState {
     term: Terminal,
     cursor_visible: bool,
+    cursor_shape: CursorShape,
     keyboard_flags: u8,
     history_range: (u64, u64),
     scroll_offset: usize,
+    revision: u64,
     title: Option<String>,
 }
 
@@ -32,9 +34,11 @@ impl TerminalState {
         Self {
             term: Terminal::new(cols.max(2) as usize, rows.max(1) as usize, SCROLLBACK_LINES),
             cursor_visible: true,
+            cursor_shape: CursorShape::Block,
             keyboard_flags: 0,
             history_range: (0, 0),
             scroll_offset: 0,
+            revision: 0,
             title: None,
         }
     }
@@ -43,16 +47,21 @@ impl TerminalState {
         self.term.feed(bytes);
         if let Some(frame) = self.term.take_frame() {
             self.cursor_visible = frame.cursor.visible;
+            if let Some(shape) = frame.cursor.shape {
+                self.cursor_shape = shape;
+            }
             self.keyboard_flags = frame.keyboard;
             self.history_range = frame.history;
             let max_off = self.history_range.1.saturating_sub(self.history_range.0) as usize;
             if self.scroll_offset > max_off {
                 self.scroll_offset = max_off;
             }
+            self.revision = self.revision.wrapping_add(1);
         }
         for event in self.term.take_events() {
             if let Event::Title(title) = event {
                 self.title = Some(title);
+                self.revision = self.revision.wrapping_add(1);
             }
         }
         self.term.take_responses()
@@ -67,6 +76,9 @@ impl TerminalState {
         });
         if let Some(frame) = self.term.take_frame() {
             self.cursor_visible = frame.cursor.visible;
+            if let Some(shape) = frame.cursor.shape {
+                self.cursor_shape = shape;
+            }
             self.keyboard_flags = frame.keyboard;
             self.history_range = frame.history;
             let max_off = self.history_range.1.saturating_sub(self.history_range.0) as usize;
@@ -74,6 +86,7 @@ impl TerminalState {
                 self.scroll_offset = max_off;
             }
         }
+        self.revision = self.revision.wrapping_add(1);
     }
 
     fn scroll_lines(&mut self, delta: isize) {
@@ -82,6 +95,7 @@ impl TerminalState {
             return;
         }
         let max_off = self.history_range.1.saturating_sub(self.history_range.0) as usize;
+        let prev = self.scroll_offset;
         if delta > 0 {
             self.scroll_offset = self
                 .scroll_offset
@@ -90,10 +104,16 @@ impl TerminalState {
         } else if delta < 0 {
             self.scroll_offset = self.scroll_offset.saturating_sub(delta.unsigned_abs());
         }
+        if self.scroll_offset != prev {
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     fn reset_scroll(&mut self) {
-        self.scroll_offset = 0;
+        if self.scroll_offset != 0 {
+            self.scroll_offset = 0;
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     fn snapshot(&self) -> TerminalScreenSnapshot {
@@ -125,12 +145,20 @@ impl TerminalState {
             out
         };
 
+        let cursor_shape = match self.cursor_shape {
+            CursorShape::Block => TerminalCursorShape::Block,
+            CursorShape::Underline => TerminalCursorShape::Underline,
+            CursorShape::Bar => TerminalCursorShape::Bar,
+        };
+
         TerminalScreenSnapshot {
             cols,
             rows: rows as u16,
             cursor_col: cursor_col.min(cols.saturating_sub(1) as usize) as u16,
             cursor_row: cursor_row.min(rows.saturating_sub(1)) as u16,
             cursor_visible: self.cursor_visible && eff_offset == 0,
+            cursor_shape,
+            revision: self.revision,
             alt_screen,
             bracketed_paste: modes.has(Modes::BRACKETED_PASTE),
             title: self.title.clone(),

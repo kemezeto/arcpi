@@ -99,19 +99,42 @@ impl ArcPiShell {
                 .unwrap_or_else(|| output.clone());
             filter_terminal_output(&raw, &search_query)
         };
+        let (display_output, hidden_lines) = terminal_display_window(&display_source, 1200);
+        let pty_snapshot = tab.term_snapshot.clone();
+        let pty_mode = pty_snapshot.is_some();
+        let pty_matches = pty_snapshot
+            .as_ref()
+            .map(|snap| {
+                crate::right_panel::terminal_pty::find_search_matches(snap, &search_query).len()
+            })
+            .unwrap_or(0);
         let match_lines = if search_query.trim().is_empty() {
             0
+        } else if pty_mode {
+            pty_matches
         } else {
             display_source.lines().count()
         };
-        let (display_output, hidden_lines) = terminal_display_window(&display_source, 1200);
-        let pty_snapshot = tab.term_snapshot.clone();
-        let pty_mode = pty_snapshot.is_some() && !show_search;
+        let search_match_idx = tab.term_search_match_idx;
+        let term_selection = tab.term_selection;
+        let term_ime_preedit = tab.term_ime_preedit.clone();
         let viewport_probe = self
             .right_terminal_viewports
             .borrow_mut()
             .entry(tab_id)
             .or_insert_with(|| std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0))))
+            .clone();
+        let origin_probe = self
+            .right_terminal_origins
+            .borrow_mut()
+            .entry(tab_id)
+            .or_insert_with(|| std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0))))
+            .clone();
+        let cell_probe = self
+            .right_terminal_cells
+            .borrow_mut()
+            .entry(tab_id)
+            .or_insert_with(|| std::rc::Rc::new(std::cell::Cell::new((7.8, 19.0))))
             .clone();
 
         let scroll_handle = {
@@ -245,13 +268,76 @@ impl ArcPiShell {
                                 )
                                 .child(div().flex_1().min_w_0().child(search_inner))
                                 .when(!search_empty, |el| {
+                                    let count_label = if pty_mode {
+                                        if match_lines == 0 {
+                                            "0/0".to_owned()
+                                        } else {
+                                            format!(
+                                                "{}/{}",
+                                                (search_match_idx % match_lines) + 1,
+                                                match_lines
+                                            )
+                                        }
+                                    } else {
+                                        format!("{match_lines} 行")
+                                    };
                                     el.child(
                                         div()
                                             .flex_none()
                                             .text_size(px(FS_11))
                                             .text_color(palette.text_subtle())
-                                            .child(format!("{match_lines} 行")),
+                                            .child(count_label),
                                     )
+                                    .when(pty_mode && match_lines > 0, |el| {
+                                        el.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "rp-term-search-prev-{tab_id}"
+                                                )))
+                                                .size(px(18.0))
+                                                .rounded(px(R_4))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(palette.wash_strong()))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.step_right_terminal_search(
+                                                        tab_id, -1, cx,
+                                                    );
+                                                }))
+                                                .child(icon(
+                                                    LucideIcon::ChevronUp,
+                                                    11.0,
+                                                    palette.text_subtle(),
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "rp-term-search-next-{tab_id}"
+                                                )))
+                                                .size(px(18.0))
+                                                .rounded(px(R_4))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(palette.wash_strong()))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.step_right_terminal_search(
+                                                        tab_id, 1, cx,
+                                                    );
+                                                }))
+                                                .child(icon(
+                                                    LucideIcon::ChevronDown,
+                                                    11.0,
+                                                    palette.text_subtle(),
+                                                )),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .id(SharedString::from(format!(
@@ -354,13 +440,22 @@ impl ArcPiShell {
                         ),
                 )
             })
-            .when_some(pty_snapshot.as_ref().filter(|_| !show_search), |el, snap| {
+            .when_some(pty_snapshot.as_ref(), |el, snap| {
                 el.child(crate::right_panel::terminal_pty::render_pty_terminal_canvas(
-                    tab_id,
-                    snap,
-                    input_focused,
-                    viewport_probe.clone(),
-                    palette,
+                    crate::right_panel::terminal_pty::PtyCanvasProps {
+                        tab_id,
+                        snap,
+                        focused: input_focused,
+                        selection: term_selection,
+                        search_query: &search_query,
+                        search_match_idx,
+                        ime_preedit: &term_ime_preedit,
+                        viewport_probe: viewport_probe.clone(),
+                        origin_probe: origin_probe.clone(),
+                        cell_probe: cell_probe.clone(),
+                        palette,
+                    },
+                    window,
                     cx,
                 ))
             })

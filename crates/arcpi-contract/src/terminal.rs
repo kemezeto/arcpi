@@ -39,6 +39,15 @@ pub struct TerminalRowSnapshot {
     pub wrapped: bool,
 }
 
+/// 终端光标形状（DECSCUSR）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TerminalCursorShape {
+    #[default]
+    Block,
+    Underline,
+    Bar,
+}
+
 /// 终端可见屏幕完整快照（主屏 / 备用屏 / 回滚视图统一表示）。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TerminalScreenSnapshot {
@@ -47,6 +56,10 @@ pub struct TerminalScreenSnapshot {
     pub cursor_col: u16,
     pub cursor_row: u16,
     pub cursor_visible: bool,
+    #[serde(default)]
+    pub cursor_shape: TerminalCursorShape,
+    #[serde(default)]
+    pub revision: u64,
     pub alt_screen: bool,
     pub bracketed_paste: bool,
     pub title: Option<String>,

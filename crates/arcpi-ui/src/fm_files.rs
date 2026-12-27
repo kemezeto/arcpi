@@ -185,6 +185,17 @@ pub struct RightPanelTab {
     pub term_snapshot: Option<arcpi_contract::TerminalScreenSnapshot>,
     /// 上次同步给 PTY 的 `(cols, rows)` 尺寸。
     pub term_viewport_cells: (u16, u16),
+    /// PTY 画布文本选区 `((start_row, start_col), (end_row, end_col))`（瞬态）。
+    pub term_selection: Option<((usize, usize), (usize, usize))>,
+    pub term_selecting: bool,
+    /// PTY 聚焦时的 IME 预编辑串（瞬态）。
+    pub term_ime_preedit: String,
+    /// 实测等宽字符单元像素尺寸 `(cell_w, cell_h)`（瞬态）。
+    pub term_cell_size: (f32, f32),
+    /// PTY 画布左上角窗口像素坐标 `(origin_x, origin_y)`（瞬态）。
+    pub term_canvas_origin: (f32, f32),
+    /// PTY 画布搜索高亮当前命中的序号（瞬态）。
+    pub term_search_match_idx: usize,
     /// 右侧文件面板排序/隐藏文件/截断/选中与路径编辑状态。
     pub file_sort: FileSortField,
     pub file_sort_desc: bool,
@@ -243,6 +254,12 @@ impl RightPanelTab {
             term_follow: true,
             term_snapshot: None,
             term_viewport_cells: (0, 0),
+            term_selection: None,
+            term_selecting: false,
+            term_ime_preedit: String::new(),
+            term_cell_size: (7.8, 19.0),
+            term_canvas_origin: (0.0, 0.0),
+            term_search_match_idx: 0,
             file_sort: FileSortField::default(),
             file_sort_desc: false,
             show_hidden: false,

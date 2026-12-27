@@ -54,6 +54,18 @@ impl EntityInputHandler for ArcPiShell {
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.fm.right_terminal_focused
+            && self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Terminal
+        {
+            if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                if !tab.term_ime_preedit.is_empty() {
+                    tab.term_ime_preedit.clear();
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         if let Some(field) = self.active_text_field_mut() {
             field.unmark_text();
             cx.notify();
@@ -76,8 +88,13 @@ impl EntityInputHandler for ArcPiShell {
                 .active_tab()
                 .is_some_and(|tab| tab.term_snapshot.is_some());
         if pty_focused {
+            if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                tab.term_ime_preedit.clear();
+            }
             if !text.is_empty() {
                 self.send_right_terminal_bytes(text.as_bytes(), cx);
+            } else {
+                cx.notify();
             }
             return;
         }
@@ -95,6 +112,21 @@ impl EntityInputHandler for ArcPiShell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let pty_focused = self.fm.right_terminal_focused
+            && self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Terminal
+            && self
+                .fm
+                .right_panel
+                .active_tab()
+                .is_some_and(|tab| tab.term_snapshot.is_some());
+        if pty_focused {
+            if let Some(tab) = self.fm.right_panel.active_tab_mut() {
+                tab.term_ime_preedit = new_text.to_owned();
+            }
+            cx.notify();
+            return;
+        }
         if let Some(field) = self.active_text_field_mut() {
             field.replace_and_mark_text_in_range(range, new_text, new_selected_range);
             cx.notify();
@@ -108,6 +140,35 @@ impl EntityInputHandler for ArcPiShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if self.fm.right_terminal_focused
+            && self.fm.right_panel.open
+            && self.fm.right_panel.active_mode() == RightPanelMode::Terminal
+        {
+            if let Some(tab) = self.fm.right_panel.active_tab() {
+                if let Some(snap) = tab.term_snapshot.as_ref() {
+                    let (ox, oy) = self
+                        .right_terminal_origins
+                        .borrow()
+                        .get(&tab.id)
+                        .map(|c| c.get())
+                        .unwrap_or(tab.term_canvas_origin);
+                    let (cw, ch) = self
+                        .right_terminal_cells
+                        .borrow()
+                        .get(&tab.id)
+                        .map(|c| c.get())
+                        .unwrap_or(tab.term_cell_size);
+                    let cx_px =
+                        ox + crate::right_panel::terminal_pty::PAD_X + snap.cursor_col as f32 * cw;
+                    let cy_px =
+                        oy + crate::right_panel::terminal_pty::PAD_Y + snap.cursor_row as f32 * ch;
+                    return Some(Bounds::new(
+                        point(px(cx_px), px(cy_px)),
+                        size(px(cw.max(1.0)), px(ch.max(16.0))),
+                    ));
+                }
+            }
+        }
         if let Some([x, y, w, h]) = self.active_text_field().and_then(|f| f.ime_bounds()) {
             return Some(Bounds::new(
                 point(px(x), px(y)),
