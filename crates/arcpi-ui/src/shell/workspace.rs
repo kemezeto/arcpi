@@ -491,6 +491,7 @@ impl ArcPiShell {
             });
         let show_active_ring = self.fm.dual_pane_enabled && focused;
         let is_usage_page = path == "用量";
+        let hide_toolbar = is_usage_page || path == "主页";
 
         div()
             .flex_1()
@@ -507,7 +508,7 @@ impl ArcPiShell {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .when(!is_usage_page, |el| {
+            .when(!hide_toolbar, |el| {
                 el.child(self.render_toolbar(path, &prefs, palette, window, is_secondary, cx))
             })
             .child(self.render_pane_canvas(
