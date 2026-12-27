@@ -13,7 +13,7 @@
 
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
@@ -77,6 +77,101 @@ pub(crate) fn is_powerline_char(ch: char) -> bool {
 /// Nerd Font 等私有区图标：不参与对比度偏移，避免破坏图标原始观感。
 pub(crate) fn is_private_use(ch: char) -> bool {
     matches!(ch as u32, 0xe000..=0xf8ff | 0xf0000..=0xffffd | 0x100000..=0x10fffd)
+}
+
+/// 命令块输出可折叠范围 `[output, end)`（至少两行，对齐 Winc `has_foldable_output`）。
+pub(crate) fn block_fold_range(block: &arcpi_contract::TerminalBlock) -> Option<(u64, u64)> {
+    let output = block.output?;
+    let end = block.end?;
+    (end > output.saturating_add(1)).then_some((output, end))
+}
+
+/// 终端显示行：普通快照行或折起的命令块输出。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TerminalViewRow {
+    Line {
+        snapshot_row: usize,
+        abs_line: u64,
+    },
+    Fold {
+        block_id: u32,
+        hidden: usize,
+        abs_line: u64,
+    },
+}
+
+/// 按当前折起集合把可见快照映射为显示行。
+pub(crate) fn build_terminal_view(
+    snap: &TerminalScreenSnapshot,
+    folded: &HashSet<u32>,
+) -> Vec<TerminalViewRow> {
+    let rows = snap.rows.max(1) as usize;
+    if snap.alt_screen || folded.is_empty() || snap.blocks.is_empty() {
+        return snap
+            .lines
+            .iter()
+            .take(rows)
+            .enumerate()
+            .map(|(snapshot_row, _)| TerminalViewRow::Line {
+                snapshot_row,
+                abs_line: snap.first_line.saturating_add(snapshot_row as u64),
+            })
+            .collect();
+    }
+    let mut folds: Vec<(u64, u64, u32)> = snap
+        .blocks
+        .iter()
+        .filter(|block| folded.contains(&block.id))
+        .filter_map(|block| block_fold_range(block).map(|(start, end)| (start, end, block.id)))
+        .collect();
+    folds.sort_by_key(|fold| fold.0);
+
+    let start = snap.first_line;
+    let end_abs = start.saturating_add(rows as u64);
+    let mut out = Vec::with_capacity(rows);
+    let mut abs = start;
+    while out.len() < rows && abs < end_abs {
+        if let Some(&(fold_start, fold_end, block_id)) = folds
+            .iter()
+            .find(|&&(fold_start, fold_end, _)| fold_start <= abs && abs < fold_end)
+        {
+            if abs == fold_start {
+                out.push(TerminalViewRow::Fold {
+                    block_id,
+                    hidden: (fold_end - fold_start).saturating_sub(1) as usize,
+                    abs_line: abs,
+                });
+            }
+            abs = fold_end;
+            continue;
+        }
+        let snapshot_row = (abs - start) as usize;
+        if snapshot_row >= snap.lines.len() {
+            break;
+        }
+        out.push(TerminalViewRow::Line {
+            snapshot_row,
+            abs_line: abs,
+        });
+        abs += 1;
+    }
+    out
+}
+
+pub(crate) fn view_snapshot_row(view: &[TerminalViewRow], display_row: usize) -> Option<usize> {
+    match view.get(display_row)? {
+        TerminalViewRow::Line { snapshot_row, .. } => Some(*snapshot_row),
+        TerminalViewRow::Fold { .. } => None,
+    }
+}
+
+pub(crate) fn view_display_row_of_snapshot(
+    view: &[TerminalViewRow],
+    snapshot_row: usize,
+) -> Option<usize> {
+    view.iter().position(|row| {
+        matches!(row, TerminalViewRow::Line { snapshot_row: row, .. } if *row == snapshot_row)
+    })
 }
 
 fn color_key(color: TerminalColor) -> u32 {
@@ -786,6 +881,7 @@ pub(crate) struct TerminalCanvasPaint<'a> {
     pub cell_w: f32,
     pub cell_h: f32,
     pub cursor_blink_on: bool,
+    pub folded_blocks: &'a HashSet<u32>,
     pub palette: &'a FmPalette,
     pub cache: &'a Rc<RefCell<TerminalRowCache>>,
     pub bounds: Bounds<Pixels>,
@@ -808,14 +904,14 @@ fn paint_block_bands(
     snap: &TerminalScreenSnapshot,
     origin: gpui::Point<Pixels>,
     y: f32,
-    row_idx: usize,
+    abs_line: u64,
     cell_h: f32,
     palette: &FmPalette,
 ) {
     if snap.alt_screen || snap.blocks.is_empty() {
         return;
     }
-    let line = snap.first_line.saturating_add(row_idx as u64);
+    let line = abs_line;
     for block in &snap.blocks {
         let end = block.end.unwrap_or(u64::MAX);
         if line < block.prompt || line > end {
@@ -847,13 +943,14 @@ fn paint_block_outcome(
     cx: &mut App,
     snap: &TerminalScreenSnapshot,
     row_idx: usize,
+    abs_line: u64,
     metrics: &RowMetrics,
     palette: &FmPalette,
 ) {
     if snap.alt_screen || snap.blocks.is_empty() {
         return;
     }
-    let line_no = snap.first_line.saturating_add(row_idx as u64);
+    let line_no = abs_line;
     let Some(block) = snap.blocks.iter().find(|block| block.command == line_no) else {
         return;
     };
@@ -918,6 +1015,98 @@ fn paint_block_outcome(
     );
 }
 
+fn paint_fold_row(
+    window: &mut Window,
+    cx: &mut App,
+    block: Option<&arcpi_contract::TerminalBlock>,
+    hidden: usize,
+    metrics: &RowMetrics,
+    palette: &FmPalette,
+) {
+    let width = metrics.cols as f32 * metrics.cell_w;
+    window.paint_quad(fill(
+        cell_bounds(metrics.origin, PAD_X, metrics.y, width, metrics.cell_h),
+        palette.wash(),
+    ));
+    if let Some(block) = block {
+        if let Some(color) = block_band_color(block, palette) {
+            window.paint_quad(fill(
+                cell_bounds(metrics.origin, 2.0, metrics.y, 2.0, metrics.cell_h),
+                color,
+            ));
+        }
+    }
+    let label = format!("⋯ {hidden} 行（点击展开）");
+    let run = TextRun {
+        len: label.len(),
+        font: font(crate::theme::WINDOWS_MONO_FONT),
+        color: palette.text_subtle().into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = shape_line(window, &label, metrics.font_size, &run);
+    let _ = line.paint(
+        point(
+            metrics.origin.x + px(PAD_X + metrics.cell_w),
+            metrics.origin.y + px(metrics.y),
+        ),
+        px(metrics.cell_h),
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+}
+
+/// 当屏幕第一行落在命令输出中时，在第一行叠加显示该命令（Winc sticky command）。
+fn paint_sticky_command(
+    window: &mut Window,
+    cx: &mut App,
+    block: &arcpi_contract::TerminalBlock,
+    metrics: &RowMetrics,
+    palette: &FmPalette,
+) {
+    if block.text.trim().is_empty() {
+        return;
+    }
+    let width = metrics.cols as f32 * metrics.cell_w;
+    window.paint_quad(fill(
+        cell_bounds(metrics.origin, PAD_X, metrics.y, width, metrics.cell_h),
+        palette.overlay(),
+    ));
+    window.paint_quad(fill(
+        cell_bounds(
+            metrics.origin,
+            PAD_X,
+            metrics.y + metrics.cell_h - 1.0,
+            width,
+            1.0,
+        ),
+        palette.line(),
+    ));
+    let run = TextRun {
+        len: block.text.len(),
+        font: font(crate::theme::WINDOWS_MONO_FONT),
+        color: palette.text().into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = shape_line(window, &block.text, metrics.font_size, &run);
+    let _ = line.paint(
+        point(
+            metrics.origin.x + px(PAD_X + metrics.cell_w),
+            metrics.origin.y + px(metrics.y),
+        ),
+        px(metrics.cell_h),
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+}
+
 /// 把整屏快照绘制到单 Canvas。
 pub(crate) fn paint_terminal_grid(
     props: TerminalCanvasPaint<'_>,
@@ -935,12 +1124,12 @@ pub(crate) fn paint_terminal_grid(
         cell_w,
         cell_h,
         cursor_blink_on,
+        folded_blocks,
         palette,
         cache,
         bounds,
     } = props;
     let cols = snap.cols.max(1) as usize;
-    let rows = snap.rows.max(1) as usize;
     let origin = bounds.origin;
     let reverse = (snap.modes_bits & arcpi_pty::protocol::Modes::REVERSE) != 0;
     let base_bg = resolve_bg(TerminalColor::Default, palette, reverse);
@@ -956,9 +1145,37 @@ pub(crate) fn paint_terminal_grid(
     let mut cache = cache.borrow_mut();
     cache.sync(font_size, palette, reverse);
 
-    for (row_idx, row) in snap.lines.iter().take(rows).enumerate() {
-        let y = PAD_Y + row_idx as f32 * cell_h;
-        paint_block_bands(window, snap, origin, y, row_idx, cell_h, palette);
+    let view = build_terminal_view(snap, folded_blocks);
+    for (display_row, view_row) in view.iter().enumerate() {
+        let y = PAD_Y + display_row as f32 * cell_h;
+        let metrics = RowMetrics {
+            origin,
+            y,
+            cols,
+            cell_w,
+            cell_h,
+            font_size,
+        };
+        let (row_idx, abs_line) = match *view_row {
+            TerminalViewRow::Fold {
+                block_id,
+                hidden,
+                abs_line,
+            } => {
+                let block = snap.blocks.iter().find(|block| block.id == block_id);
+                paint_fold_row(window, cx, block, hidden, &metrics, palette);
+                let _ = abs_line;
+                continue;
+            }
+            TerminalViewRow::Line {
+                snapshot_row,
+                abs_line,
+            } => (snapshot_row, abs_line),
+        };
+        let Some(row) = snap.lines.get(row_idx) else {
+            continue;
+        };
+        paint_block_bands(window, snap, origin, y, abs_line, cell_h, palette);
         let cached = cache.row(
             row_idx,
             row,
@@ -1071,98 +1288,111 @@ pub(crate) fn paint_terminal_grid(
                 cell_h,
             );
         }
-        paint_block_outcome(
-            window,
-            cx,
-            snap,
-            row_idx,
-            &RowMetrics {
+        paint_block_outcome(window, cx, snap, row_idx, abs_line, &metrics, palette);
+    }
+
+    if let Some(first) = view.first() {
+        let top_abs = match *first {
+            TerminalViewRow::Line { abs_line, .. } | TerminalViewRow::Fold { abs_line, .. } => {
+                abs_line
+            }
+        };
+        if let Some(block) = snap.blocks.iter().find(|block| {
+            block.output.is_some_and(|output| top_abs > output)
+                && block.end.is_some_and(|end| top_abs < end)
+        }) {
+            let metrics = RowMetrics {
                 origin,
-                y,
+                y: PAD_Y,
                 cols,
                 cell_w,
                 cell_h,
                 font_size,
-            },
-            palette,
-        );
+            };
+            paint_sticky_command(window, cx, block, &metrics, palette);
+        }
     }
 
+    let cursor_display_row = view_display_row_of_snapshot(&view, snap.cursor_row as usize);
     if snap.cursor_visible && (!focused || cursor_blink_on) {
-        let x = PAD_X + snap.cursor_col as f32 * cell_w;
-        let y = PAD_Y + snap.cursor_row as f32 * cell_h;
-        let signal = palette.signal();
-        match (focused, snap.cursor_shape) {
-            (true, TerminalCursorShape::Block) => {
-                window.paint_quad(fill(
-                    cell_bounds(origin, x, y, cell_w, cell_h),
-                    signal.alpha(0.42),
-                ));
-            }
-            (false, _) => {
-                window.paint_quad(outline(
-                    cell_bounds(origin, x, y, cell_w, cell_h),
-                    signal.alpha(0.55),
-                    gpui::BorderStyle::default(),
-                ));
-            }
-            (true, TerminalCursorShape::Underline) => {
-                window.paint_quad(fill(
-                    cell_bounds(origin, x, y + cell_h - 2.5, cell_w, 2.5),
-                    signal,
-                ));
-            }
-            (true, TerminalCursorShape::Bar) => {
-                window.paint_quad(fill(
-                    cell_bounds(origin, x, y + 1.0, 2.0, cell_h - 2.0),
-                    signal,
-                ));
+        if let Some(cursor_display_row) = cursor_display_row {
+            let x = PAD_X + snap.cursor_col as f32 * cell_w;
+            let y = PAD_Y + cursor_display_row as f32 * cell_h;
+            let signal = palette.signal();
+            match (focused, snap.cursor_shape) {
+                (true, TerminalCursorShape::Block) => {
+                    window.paint_quad(fill(
+                        cell_bounds(origin, x, y, cell_w, cell_h),
+                        signal.alpha(0.42),
+                    ));
+                }
+                (false, _) => {
+                    window.paint_quad(outline(
+                        cell_bounds(origin, x, y, cell_w, cell_h),
+                        signal.alpha(0.55),
+                        gpui::BorderStyle::default(),
+                    ));
+                }
+                (true, TerminalCursorShape::Underline) => {
+                    window.paint_quad(fill(
+                        cell_bounds(origin, x, y + cell_h - 2.5, cell_w, 2.5),
+                        signal,
+                    ));
+                }
+                (true, TerminalCursorShape::Bar) => {
+                    window.paint_quad(fill(
+                        cell_bounds(origin, x, y + 1.0, 2.0, cell_h - 2.0),
+                        signal,
+                    ));
+                }
             }
         }
     }
 
     if focused && !ime_preedit.is_empty() {
-        let width_cells = ime_preedit
-            .chars()
-            .map(|ch| char_display_width(ch).max(1))
-            .sum::<usize>()
-            .max(1);
-        let width = (width_cells as f32 * cell_w).max(cell_w);
-        let max_x = f32::from(bounds.size.width) - PAD_X - width;
-        let x = (PAD_X + snap.cursor_col as f32 * cell_w)
-            .min(max_x)
-            .max(0.0);
-        let y = PAD_Y + snap.cursor_row as f32 * cell_h;
-        window.paint_quad(fill(
-            cell_bounds(origin, x, y, width, cell_h),
-            palette.overlay(),
-        ));
-        window.paint_quad(fill(
-            cell_bounds(origin, x, y + cell_h - 1.0, width, 1.0),
-            palette.signal(),
-        ));
-        let run = TextRun {
-            len: ime_preedit.len(),
-            font: font(crate::theme::WINDOWS_MONO_FONT),
-            color: terminal_fg(palette).into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let line = shape_line(window, ime_preedit, font_size, &run);
-        let _ = line.paint(
-            point(origin.x + px(x), origin.y + px(y)),
-            px(cell_h),
-            TextAlign::Left,
-            None,
-            window,
-            cx,
-        );
-        // 输入法组字光标：紧贴组字串末尾。
-        window.paint_quad(fill(
-            cell_bounds(origin, x + width, y + 1.0, 2.0, cell_h - 2.0),
-            palette.signal(),
-        ));
+        if let Some(cursor_display_row) = cursor_display_row {
+            let width_cells = ime_preedit
+                .chars()
+                .map(|ch| char_display_width(ch).max(1))
+                .sum::<usize>()
+                .max(1);
+            let width = (width_cells as f32 * cell_w).max(cell_w);
+            let max_x = f32::from(bounds.size.width) - PAD_X - width;
+            let x = (PAD_X + snap.cursor_col as f32 * cell_w)
+                .min(max_x)
+                .max(0.0);
+            let y = PAD_Y + cursor_display_row as f32 * cell_h;
+            window.paint_quad(fill(
+                cell_bounds(origin, x, y, width, cell_h),
+                palette.overlay(),
+            ));
+            window.paint_quad(fill(
+                cell_bounds(origin, x, y + cell_h - 1.0, width, 1.0),
+                palette.signal(),
+            ));
+            let run = TextRun {
+                len: ime_preedit.len(),
+                font: font(crate::theme::WINDOWS_MONO_FONT),
+                color: terminal_fg(palette).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = shape_line(window, ime_preedit, font_size, &run);
+            let _ = line.paint(
+                point(origin.x + px(x), origin.y + px(y)),
+                px(cell_h),
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+            // 输入法组字光标：紧贴组字串末尾。
+            window.paint_quad(fill(
+                cell_bounds(origin, x + width, y + 1.0, 2.0, cell_h - 2.0),
+                palette.signal(),
+            ));
+        }
     }
 }
 
@@ -1248,6 +1478,41 @@ mod tests {
         assert!(powerline_outline('\u{e0b0}').is_none());
         assert!(is_powerline_char('\u{e0b0}'));
         assert!(!is_powerline_char('█'));
+    }
+
+    #[test]
+    fn terminal_view_folds_block_output_and_maps_rows() {
+        let snap = TerminalScreenSnapshot {
+            cols: 80,
+            rows: 6,
+            first_line: 10,
+            lines: (0..6).map(|_| TerminalRowSnapshot::default()).collect(),
+            blocks: vec![arcpi_contract::TerminalBlock {
+                id: 1,
+                prompt: 10,
+                command: 11,
+                output: Some(12),
+                end: Some(15),
+                exit: Some(0),
+                duration_ms: None,
+                text: "ls".to_owned(),
+                cwd: String::new(),
+            }],
+            ..Default::default()
+        };
+        let folded: HashSet<u32> = [1].into_iter().collect();
+        let view = build_terminal_view(&snap, &folded);
+        assert_eq!(view.len(), 4);
+        assert!(matches!(
+            view[2],
+            TerminalViewRow::Fold {
+                block_id: 1,
+                hidden: 2,
+                ..
+            }
+        ));
+        assert_eq!(view_snapshot_row(&view, 3), Some(5));
+        assert_eq!(view_display_row_of_snapshot(&view, 5), Some(3));
     }
 
     #[test]

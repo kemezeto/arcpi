@@ -214,6 +214,8 @@ pub struct RightPanelTab {
     pub term_search_matches: Vec<TerminalSearchMatch>,
     pub term_search_case_sensitive: bool,
     pub term_search_whole_word: bool,
+    /// 已折叠输出的 OSC 133 命令块编号。
+    pub term_folded_blocks: std::collections::HashSet<u32>,
     /// 右侧文件面板排序/隐藏文件/截断/选中与路径编辑状态。
     pub file_sort: FileSortField,
     pub file_sort_desc: bool,
@@ -285,6 +287,7 @@ impl RightPanelTab {
             term_search_matches: Vec::new(),
             term_search_case_sensitive: false,
             term_search_whole_word: false,
+            term_folded_blocks: std::collections::HashSet::new(),
             file_sort: FileSortField::default(),
             file_sort_desc: false,
             show_hidden: false,

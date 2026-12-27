@@ -508,6 +508,72 @@ impl ArcPiShell {
         }
     }
 
+    /// F8/Shift+F8：在失败命令块（非零退出码）之间跳转。
+    pub(crate) fn jump_right_terminal_failed_block(
+        &mut self,
+        delta: isize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_id) = self
+            .fm
+            .right_panel
+            .active_tab()
+            .filter(|tab| tab.mode == RightPanelMode::Terminal)
+            .map(|tab| tab.id)
+        else {
+            return;
+        };
+        let Some((target_line, snap_offset, scrollback_len, first_line)) = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| tab.term_snapshot.as_ref())
+            .and_then(|snap| {
+                let current = snap.first_line;
+                let mut targets: Vec<u64> = snap
+                    .blocks
+                    .iter()
+                    .filter(|block| block.exit.is_some_and(|exit| exit != 0))
+                    .map(|block| block.command)
+                    .collect();
+                targets.sort_unstable();
+                targets.dedup();
+                let target = if delta >= 0 {
+                    targets
+                        .iter()
+                        .copied()
+                        .find(|&line| line > current)
+                        .or_else(|| targets.first().copied())
+                } else {
+                    targets
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|&line| line < current)
+                        .or_else(|| targets.last().copied())
+                }?;
+                Some((
+                    target,
+                    snap.scroll_offset,
+                    snap.scrollback_len,
+                    snap.first_line,
+                ))
+            })
+        else {
+            return;
+        };
+        let history_end = first_line.saturating_add(snap_offset as u64);
+        let target_offset = history_end
+            .saturating_sub(target_line)
+            .min(scrollback_len as u64) as usize;
+        let delta = target_offset as isize - snap_offset as isize;
+        if delta != 0 {
+            self.scroll_right_terminal(tab_id, delta, cx);
+        }
+    }
+
     /// 打开终端中 `Ctrl+点击` 命中的 URL 或本地文件。
     pub(crate) fn open_terminal_link(
         &mut self,

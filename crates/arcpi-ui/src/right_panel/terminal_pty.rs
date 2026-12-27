@@ -545,6 +545,7 @@ pub(crate) struct PtyCanvasProps<'a> {
     pub ime_preedit: &'a str,
     pub font_size: f32,
     pub cursor_blink_on: bool,
+    pub folded_blocks: &'a std::collections::HashSet<u32>,
     pub viewport_probe: Rc<Cell<(f32, f32)>>,
     pub origin_probe: Rc<Cell<(f32, f32)>>,
     pub cell_probe: Rc<Cell<(f32, f32)>>,
@@ -577,6 +578,7 @@ pub(crate) fn render_pty_terminal_canvas(
     let palette_copy = *palette;
     let focused_copy = focused;
     let cursor_blink_on = props.cursor_blink_on;
+    let folded_owned = props.folded_blocks.clone();
 
     let scroll_offset = snap.scroll_offset;
     let scrollback_len = snap.scrollback_len;
@@ -663,12 +665,79 @@ pub(crate) fn render_pty_terminal_canvas(
                 this.fm.overlay = None;
                 this.text_menu = None;
                 let (ox, oy) = origin_for_down.get();
-                let (row, col) = pixel_to_cell(
+                let (display_row, col) = pixel_to_cell(
                     (f32::from(ev.position.x), f32::from(ev.position.y)),
                     (ox, oy),
                     (cell_w, cell_h),
                     (cols_count, rows_count),
                 );
+                let view = this
+                    .fm
+                    .right_panel
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .and_then(|tab| {
+                        let snap = tab.term_snapshot.as_ref()?;
+                        Some(super::terminal_canvas::build_terminal_view(
+                            snap,
+                            &tab.term_folded_blocks,
+                        ))
+                    });
+                let Some(view) = view else {
+                    return;
+                };
+                let rel_x = f32::from(ev.position.x) - ox;
+                let band_click = rel_x <= 8.0;
+                if let Some(view_row) = view.get(display_row).copied() {
+                    let fold_target = match view_row {
+                        super::terminal_canvas::TerminalViewRow::Fold { block_id, .. } => {
+                            Some(block_id)
+                        }
+                        super::terminal_canvas::TerminalViewRow::Line { abs_line, .. }
+                            if band_click =>
+                        {
+                            this.fm
+                                .right_panel
+                                .tabs
+                                .iter()
+                                .find(|t| t.id == tab_id)
+                                .and_then(|tab| {
+                                    let snap = tab.term_snapshot.as_ref()?;
+                                    let block = snap.blocks.iter().find(|block| {
+                                        block.prompt <= abs_line
+                                            && block.end.is_none_or(|end| abs_line <= end)
+                                            && block.output.is_some()
+                                    })?;
+                                    (tab.term_folded_blocks.contains(&block.id)
+                                        || super::terminal_canvas::block_fold_range(block)
+                                            .is_some())
+                                    .then_some(block.id)
+                                })
+                        }
+                        _ => None,
+                    };
+                    if let Some(block_id) = fold_target {
+                        if let Some(tab) =
+                            this.fm.right_panel.tabs.iter_mut().find(|t| t.id == tab_id)
+                        {
+                            if !tab.term_folded_blocks.remove(&block_id) {
+                                tab.term_folded_blocks.insert(block_id);
+                            }
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    if band_click {
+                        return;
+                    }
+                }
+                let row = match view.get(display_row) {
+                    Some(super::terminal_canvas::TerminalViewRow::Line {
+                        snapshot_row, ..
+                    }) => *snapshot_row,
+                    _ => return,
+                };
                 if ev.modifiers.control {
                     let clicked_link = this
                         .fm
@@ -741,12 +810,27 @@ pub(crate) fn render_pty_terminal_canvas(
                 return;
             }
             let (ox, oy) = origin_for_move.get();
-            let (row, col) = pixel_to_cell(
+            let (display_row, col) = pixel_to_cell(
                 (f32::from(ev.position.x), f32::from(ev.position.y)),
                 (ox, oy),
                 (cell_w, cell_h),
                 (cols_count, rows_count),
             );
+            let row = this
+                .fm
+                .right_panel
+                .tabs
+                .iter()
+                .find(|t| t.id == tab_id)
+                .and_then(|tab| {
+                    let snap = tab.term_snapshot.as_ref()?;
+                    let view =
+                        super::terminal_canvas::build_terminal_view(snap, &tab.term_folded_blocks);
+                    super::terminal_canvas::view_snapshot_row(&view, display_row)
+                });
+            let Some(row) = row else {
+                return;
+            };
             if let Some(tab) = this
                 .fm
                 .right_panel
@@ -764,12 +848,29 @@ pub(crate) fn render_pty_terminal_canvas(
             MouseButton::Left,
             cx.listener(move |this, ev: &gpui::MouseUpEvent, _, cx| {
                 let (ox, oy) = origin_for_up.get();
-                let (row, col) = pixel_to_cell(
+                let (display_row, col) = pixel_to_cell(
                     (f32::from(ev.position.x), f32::from(ev.position.y)),
                     (ox, oy),
                     (cell_w, cell_h),
                     (cols_count, rows_count),
                 );
+                let row = this
+                    .fm
+                    .right_panel
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .and_then(|tab| {
+                        let snap = tab.term_snapshot.as_ref()?;
+                        let view = super::terminal_canvas::build_terminal_view(
+                            snap,
+                            &tab.term_folded_blocks,
+                        );
+                        super::terminal_canvas::view_snapshot_row(&view, display_row)
+                    });
+                let Some(row) = row else {
+                    return;
+                };
                 if mouse_sgr && !ev.modifiers.shift {
                     let bytes = encode_sgr_mouse(0, col, row, false);
                     this.send_right_terminal_bytes(&bytes, cx);
@@ -860,6 +961,7 @@ pub(crate) fn render_pty_terminal_canvas(
                             cell_w,
                             cell_h,
                             cursor_blink_on,
+                            folded_blocks: &folded_owned,
                             palette: &palette_copy,
                             cache: &row_cache,
                             bounds,

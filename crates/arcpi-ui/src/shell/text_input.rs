@@ -160,8 +160,18 @@ impl EntityInputHandler for ArcPiShell {
                         .unwrap_or(tab.term_cell_size);
                     let cx_px =
                         ox + crate::right_panel::terminal_pty::PAD_X + snap.cursor_col as f32 * cw;
+                    let view = crate::right_panel::terminal_canvas::build_terminal_view(
+                        snap,
+                        &tab.term_folded_blocks,
+                    );
+                    let display_row =
+                        crate::right_panel::terminal_canvas::view_display_row_of_snapshot(
+                            &view,
+                            snap.cursor_row as usize,
+                        )
+                        .unwrap_or(snap.cursor_row as usize);
                     let cy_px =
-                        oy + crate::right_panel::terminal_pty::PAD_Y + snap.cursor_row as f32 * ch;
+                        oy + crate::right_panel::terminal_pty::PAD_Y + display_row as f32 * ch;
                     return Some(Bounds::new(
                         point(px(cx_px), px(cy_px)),
                         size(px(cw.max(1.0)), px(ch.max(16.0))),

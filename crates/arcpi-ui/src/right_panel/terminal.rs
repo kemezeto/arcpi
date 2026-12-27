@@ -584,6 +584,7 @@ impl ArcPiShell {
                         ime_preedit: &term_ime_preedit,
                         font_size,
                         cursor_blink_on: self.terminal_blink_on,
+                        folded_blocks: &tab.term_folded_blocks,
                         viewport_probe: viewport_probe.clone(),
                         origin_probe: origin_probe.clone(),
                         cell_probe: cell_probe.clone(),

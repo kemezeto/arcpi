@@ -1635,6 +1635,10 @@ impl ArcPiShell {
                     self.jump_right_terminal_block(if key == "down" { 1 } else { -1 }, cx);
                     return;
                 }
+                if key == "f8" && !ctrl && !alt {
+                    self.jump_right_terminal_failed_block(if shift { -1 } else { 1 }, cx);
+                    return;
+                }
                 if ctrl && !alt && matches!(key, "=" | "+" | "plus") {
                     self.adjust_terminal_font_size(1.0, cx);
                     return;
