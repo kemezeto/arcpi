@@ -352,6 +352,7 @@ impl SettingsState {
         self.remote_wsl_auto_detect = def.remote_wsl_auto_detect;
         self.remote_enabled = def.remote_enabled;
         self.remote_allow_lan = def.remote_allow_lan;
+        self.remote_port = def.remote_port;
         self.remember_memory_across_sessions = def.remember_memory_across_sessions;
         self.auto_check_updates = def.auto_check_updates;
         self.reduce_motion = def.reduce_motion;

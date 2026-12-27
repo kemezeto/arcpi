@@ -1760,6 +1760,8 @@ pub struct SettingsState {
     pub remote_enabled: bool,
     /// 是否允许远程服务监听局域网/虚拟网卡地址（默认仅 127.0.0.1）。
     pub remote_allow_lan: bool,
+    /// 远程服务监听端口（默认 `4567`，范围 `1024..=65535`）。
+    pub remote_port: u16,
     /// 局域网模式下绑定的指定 IPv4（`None` 表示全部网卡 `0.0.0.0`）。
     pub remote_bind_ip: Option<String>,
     /// 自托管加密中继地址（`http://host:4568`）。
@@ -1806,6 +1808,7 @@ impl Default for SettingsState {
             remote_wsl_auto_detect: true,
             remote_enabled: false,
             remote_allow_lan: false,
+            remote_port: 4567,
             remote_bind_ip: None,
             remote_relay_url: None,
             remote_relay_key: None,

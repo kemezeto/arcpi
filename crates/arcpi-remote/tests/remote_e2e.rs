@@ -744,6 +744,13 @@ fn http_serves_embedded_web_client_and_ws_pairs_then_reconnects() {
     assert!(body.starts_with("HTTP/1.1 200 OK"), "{body}");
     assert!(body.contains("ArcPi Remote"));
     assert!(body.contains("Noise_IKpsk1_25519_AESGCM_SHA256"));
+    assert!(body.contains("manifest+json"));
+    assert!(body.contains("renderMarkdown"));
+    assert!(body.contains("sessions.set_model"));
+    assert!(body.contains("sessions.set_permission_mode"));
+    assert!(body.contains("visibilitychange"));
+    assert!(body.contains("buildCandidateRoutes"));
+    assert!(body.contains("directAddresses"));
 
     // 2. /ws 配对（Noise_IKpsk1）→ Hello/Welcome → host.ping
     let payload = pairing_payload(&server, now_ms());

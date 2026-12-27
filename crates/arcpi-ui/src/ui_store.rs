@@ -32,6 +32,7 @@ pub struct PersistedSettings {
     pub remote_wsl_auto_detect: bool,
     pub remote_enabled: bool,
     pub remote_allow_lan: bool,
+    pub remote_port: u16,
     pub remote_bind_ip: Option<String>,
     pub remote_relay_url: Option<String>,
     pub remote_relay_key: Option<String>,
@@ -96,6 +97,7 @@ pub fn snapshot_settings(settings: &SettingsState) -> PersistedSettings {
         remote_wsl_auto_detect: settings.remote_wsl_auto_detect,
         remote_enabled: settings.remote_enabled,
         remote_allow_lan: settings.remote_allow_lan,
+        remote_port: settings.remote_port,
         remote_bind_ip: settings.remote_bind_ip.clone(),
         remote_relay_url: settings.remote_relay_url.clone(),
         remote_relay_key: settings.remote_relay_key.clone(),
@@ -142,6 +144,11 @@ pub fn apply_settings(settings: &mut SettingsState, persisted: &PersistedSetting
     settings.remote_wsl_auto_detect = persisted.remote_wsl_auto_detect;
     settings.remote_enabled = persisted.remote_enabled;
     settings.remote_allow_lan = persisted.remote_allow_lan && persisted.remote_enabled;
+    settings.remote_port = if persisted.remote_port >= 1024 {
+        persisted.remote_port
+    } else {
+        4567
+    };
     settings.remote_bind_ip = persisted
         .remote_bind_ip
         .as_deref()
@@ -1773,28 +1780,36 @@ mod tests {
         let mut settings = SettingsState::default();
         assert!(!settings.remote_enabled);
         assert!(!settings.remote_allow_lan);
+        assert_eq!(settings.remote_port, 4567);
         settings.remote_enabled = true;
         settings.remote_allow_lan = true;
+        settings.remote_port = 9567;
         let json = export_settings_json(&settings).expect("export settings");
         let mut restored = SettingsState::default();
         import_settings_json(&json, &mut restored).expect("import settings");
         assert!(restored.remote_enabled);
         assert!(restored.remote_allow_lan);
+        assert_eq!(restored.remote_port, 9567);
 
         let mut legacy: PersistedSettings = serde_json::from_str("{}").expect("legacy defaults");
         assert!(!legacy.remote_enabled);
         assert!(!legacy.remote_allow_lan);
+        assert_eq!(legacy.remote_port, 4567);
         legacy.remote_enabled = false;
         legacy.remote_allow_lan = true;
+        legacy.remote_port = 80;
         apply_settings(&mut restored, &legacy);
         assert!(!restored.remote_enabled);
         assert!(!restored.remote_allow_lan);
+        assert_eq!(restored.remote_port, 4567);
 
         restored.remote_enabled = true;
         restored.remote_allow_lan = true;
+        restored.remote_port = 14567;
         restored.reset_all();
         assert!(!restored.remote_enabled);
         assert!(!restored.remote_allow_lan);
+        assert_eq!(restored.remote_port, 4567);
     }
 
     #[test]
