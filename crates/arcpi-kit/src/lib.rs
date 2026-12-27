@@ -10,6 +10,7 @@ pub mod icons;
 pub mod input;
 pub mod motion;
 pub mod outline_rail;
+pub mod reorder;
 pub mod theme;
 
 pub use icons::{

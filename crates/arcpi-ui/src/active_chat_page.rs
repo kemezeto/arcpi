@@ -1,5 +1,5 @@
 use gpui::{
-    canvas, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, svg, Animation,
+    canvas, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, Animation,
     AnimationExt as _, ClipboardItem, Context, ScrollHandle, SharedString, Window,
 };
 use std::time::Duration;
@@ -14,7 +14,7 @@ use crate::file_changes_view::{render_file_changes_card, ChangeAnimState};
 use crate::fm_state::{
     format_elapsed, ComposerProbes, FmOverlay, FmState, HostKind, LivePhase, ToastNotice,
 };
-use crate::icons::{agent_icon_path, LucideIcon};
+use crate::icons::LucideIcon;
 use crate::input::render_field_text_content;
 use crate::markdown_view::render_assistant_plain;
 use crate::motion::{fade_in, MENU};
@@ -99,7 +99,6 @@ pub fn render_active_chat_page(
     } else {
         thread.agent_label.as_str()
     };
-    let agent_color = palette.agent_color(active_agent_label);
     let reply_placeholder = crate::slash_commands::resolve_reply_placeholder(
         thread,
         active_agent_label,
@@ -1425,15 +1424,11 @@ pub fn render_active_chat_page(
                                                                 cx.notify();
                                                             },
                                                         ))
-                                                        .child(
-                                                            svg()
-                                                                .path(agent_icon_path(
-                                                                    active_agent_label,
-                                                                ))
-                                                                .size(px(14.0))
-                                                                .flex_none()
-                                                                .text_color(agent_color),
-                                                        )
+                                                        .child(crate::components::agent_icon(
+                                                            active_agent_label,
+                                                            14.0,
+                                                            &palette,
+                                                        ))
                                                         .child(active_model_label)
                                                         .child(icon(
                                                             LucideIcon::ChevronDown,

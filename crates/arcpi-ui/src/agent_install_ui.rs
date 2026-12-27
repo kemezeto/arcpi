@@ -1,13 +1,13 @@
 //! 新用户 Agent 检测与引导安装界面（新建对话页空态引导卡、透明确认弹窗与缺失 CLI 提示条）。
 
 use arcpi_contract::{agent_install_guide, AgentInstallEnv, AgentKind, InstallDepKind, ProfileId};
-use gpui::{div, prelude::*, px, svg, AnyElement, ClipboardItem, Context, SharedString};
+use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, SharedString};
 
 use crate::components::{button, card, dialog_surface, icon, ButtonSize, ButtonVariant};
 use crate::fm_state::{
     AgentInstallModalState, FmOverlay, FmState, InstallDepStatus, MissingCliContext, ToastNotice,
 };
-use crate::icons::{agent_icon_path, LucideIcon};
+use crate::icons::LucideIcon;
 use crate::shell::ArcPiShell;
 use crate::theme::{
     FmPalette, FS_12, FS_13, FS_14, FS_15, FW_STRONG, R_8, S_12, S_16, S_2, S_20, S_4, S_6, S_8,
@@ -57,7 +57,6 @@ pub fn render_new_chat_install_guide_card(
                 Some(ver) => format!("已检测到 {ver}"),
                 None => "未检测到".to_owned(),
             };
-            let icon_color = palette.agent_color(kind.display_label());
             let key = kind.as_str();
             div()
                 .w_full()
@@ -76,13 +75,11 @@ pub fn render_new_chat_install_guide_card(
                         .flex()
                         .items_center()
                         .gap(px(S_12))
-                        .child(
-                            svg()
-                                .path(agent_icon_path(kind.display_label()))
-                                .size(px(18.0))
-                                .text_color(icon_color)
-                                .flex_none(),
-                        )
+                        .child(crate::components::agent_icon(
+                            kind.display_label(),
+                            18.0,
+                            palette,
+                        ))
                         .child(
                             div()
                                 .flex_1()
@@ -399,13 +396,11 @@ pub fn render_agent_install_modal(
                         .flex()
                         .items_center()
                         .gap(px(S_8))
-                        .child(
-                            svg()
-                                .path(agent_icon_path(state.kind.display_label()))
-                                .size(px(20.0))
-                                .text_color(palette.agent_color(state.kind.display_label()))
-                                .flex_none(),
-                        )
+                        .child(crate::components::agent_icon(
+                            state.kind.display_label(),
+                            20.0,
+                            palette,
+                        ))
                         .child(
                             div()
                                 .text_size(px(FS_15))

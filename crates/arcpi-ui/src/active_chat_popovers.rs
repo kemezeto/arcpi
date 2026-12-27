@@ -430,7 +430,7 @@ pub(crate) fn render_context_menu(
         .or_else(|| thread.launch_model.clone())
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| fm.new_chat.model_button_label());
-    let agent_color = palette.agent_color(agent);
+    let agent_color = crate::components::agent_brand_color(agent, palette);
     let last_ctx_input = tel
         .last_input_tokens
         .saturating_add(tel.last_cache_read)

@@ -656,11 +656,15 @@ impl ArcPiShell {
                                 _ => None,
                             });
                         self.fav_tile_glide.target(active_fav_key.as_deref());
+                        self.fav_tile_reorder.frame(cx.has_active_drag());
                         let layout = crate::pinned_favorites::split_fav_tiles(list_w, tiles.len());
                         let per_row = layout.per_row();
-                        let rows: Vec<Vec<FavTileItem>> = {
+                        let tile_w =
+                            ((list_w - S_4 * (per_row.saturating_sub(1) as f32)) / per_row as f32)
+                                .max(56.0);
+                        let rows: Vec<Vec<(usize, FavTileItem)>> = {
                             let mut out = Vec::new();
-                            let mut iter = tiles.into_iter();
+                            let mut iter = tiles.into_iter().enumerate();
                             loop {
                                 let mut chunk = Vec::with_capacity(per_row);
                                 for _ in 0..per_row {
@@ -684,13 +688,25 @@ impl ArcPiShell {
                                 .flex()
                                 .flex_col()
                                 .gap(px(S_4))
+                                .on_drop(cx.listener(
+                                    |this, drag: &crate::pinned_favorites::DragFavSession, window, cx| {
+                                        this.fav_tile_reorder.settle(
+                                            drag.chat_key.clone(),
+                                            window.mouse_position(),
+                                            crate::pinned_favorites::FAV_DRAG_SCALE,
+                                        );
+                                        this.fav_tile_reorder.end();
+                                        this.persist_ui_state_if_dirty();
+                                        cx.notify();
+                                    },
+                                ))
                                 .child(self.fav_tile_glide.layer())
                                 .children(rows.into_iter().map(|row| {
                                     let pad = per_row.saturating_sub(row.len());
                                     div()
                                         .flex()
                                         .gap(px(S_4))
-                                        .children(row.into_iter().map(|item| match item {
+                                        .children(row.into_iter().map(|(slot_idx, item)| match item {
                                             FavTileItem::Project(id, label, target_path, color) => {
                                                 let active =
                                                     cur_path == target_path || cur_path == label;
@@ -712,9 +728,10 @@ impl ArcPiShell {
                                                 let active = active_chat_key == sess.chat_key;
                                                 crate::pinned_favorites::render_fav_session_tile(
                                                     &sess,
+                                                    (slot_idx, tile_w),
                                                     active,
                                                     layout,
-                                                    &self.fav_tile_glide,
+                                                    (&self.fav_tile_glide, &self.fav_tile_reorder),
                                                     palette,
                                                     cx,
                                                 )
@@ -1374,14 +1391,6 @@ impl ArcPiShell {
                                 );
                                 let sess_group: SharedString =
                                     format!("sess-row-{proj_id}-{sess_id}").into();
-                                let lower = sess.agent.to_lowercase();
-                                let agent_color = if lower.contains("claude") {
-                                    rgb(0xd97757)
-                                } else if lower.contains("pi") {
-                                    rgb(0xa78bfa)
-                                } else {
-                                    palette.text_muted()
-                                };
                                 let drag_session = DraggedSession {
                                     project_name: proj_name_tab.clone(),
                                     title: sess_title_tab.clone(),
@@ -1539,13 +1548,11 @@ impl ArcPiShell {
                                                         .bg(palette.danger),
                                                 )
                                             })
-                                            .child(
-                                                svg()
-                                                    .path(agent_icon_path(&sess.agent))
-                                                    .size(px(13.0))
-                                                    .flex_none()
-                                                    .text_color(agent_color),
-                                            )
+                                            .child(crate::components::agent_icon(
+                                                &sess.agent,
+                                                13.0,
+                                                &palette,
+                                            ))
                                             .child(div().truncate().child(sess.title.clone())),
                                     )
                                     .child(

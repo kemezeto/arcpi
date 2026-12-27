@@ -17,6 +17,33 @@ pub fn os_icon(brand: crate::icons::OsBrandIcon, size_px: f32) -> impl IntoEleme
     gpui::img(brand.asset_path()).size(px(size_px)).flex_none()
 }
 
+/// 返回 Agent 对应的 theSVG 彩色品牌色（浅/暗主题均保持清晰辨识度）。
+pub fn agent_brand_color(agent: &str, palette: &FmPalette) -> Rgba {
+    let lower = agent.to_ascii_lowercase();
+    if lower.contains("claude") {
+        gpui::rgb(0xD97757)
+    } else if lower.contains("codex") || lower.contains("openai") {
+        gpui::rgb(0x10A37F)
+    } else if lower.contains("pi") {
+        if palette.is_dark {
+            gpui::rgb(0xA78BFA)
+        } else {
+            gpui::rgb(0x7C3AED)
+        }
+    } else {
+        palette.text_muted()
+    }
+}
+
+/// 渲染 Agent 原版品牌矢量图标（取自 theSVG 品牌集合，着色遵循 `agent_brand_color`）。
+pub fn agent_icon(agent: &str, size_px: f32, palette: &FmPalette) -> impl IntoElement {
+    gpui::svg()
+        .path(crate::icons::agent_icon_path(agent))
+        .size(px(size_px))
+        .flex_none()
+        .text_color(agent_brand_color(agent, palette))
+}
+
 /// Arke 按钮变体（对齐 `arke-ui-src/components/button.rs`）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonVariant {

@@ -30,8 +30,8 @@ mod usage_widgets;
 
 pub use badge::{badge, badge_colors, badge_tinted, badge_with_icon, BadgeTone};
 pub use button::{
-    button, icon, icon_aria_label, icon_button, icon_button_labeled, os_icon, tinted_icon,
-    ButtonSize, ButtonVariant, IconButtonSize,
+    agent_brand_color, agent_icon, button, icon, icon_aria_label, icon_button, icon_button_labeled,
+    os_icon, tinted_icon, ButtonSize, ButtonVariant, IconButtonSize,
 };
 pub use control::{checkbox, keycap, segment_item, segmented_track, switch, switch_disabled};
 pub use empty_state::empty_state;

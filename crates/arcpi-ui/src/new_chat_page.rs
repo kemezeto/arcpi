@@ -1,9 +1,9 @@
-use gpui::{canvas, div, prelude::*, px, rgb, svg, Context, SharedString, Window};
+use gpui::{canvas, div, prelude::*, px, Context, SharedString, Window};
 
 use crate::components::{blinking_caret, icon, icon_button, IconButtonSize};
 use crate::fm_state::{ComposerProbes, FmOverlay, FmState, HostKind, ToastNotice};
 use crate::fm_views::render_folder_icon;
-use crate::icons::{agent_icon_path, LucideIcon};
+use crate::icons::LucideIcon;
 use crate::input::render_field_text_content;
 use crate::right_panel::render_chat_corner_actions;
 use crate::shell::ArcPiShell;
@@ -28,15 +28,6 @@ pub fn render_new_chat_page(
     let send_lit = has_project && (has_text || has_attachments);
     fm.new_chat.input.prepare_layout(14.0);
     let input_layout_paint = fm.new_chat.input.layout_cell();
-
-    let lower_agent = draft.agent.to_lowercase();
-    let agent_color = if lower_agent.contains("claude") {
-        rgb(0xd97757)
-    } else if lower_agent.contains("pi") {
-        rgb(0xa78bfa)
-    } else {
-        palette.text_muted()
-    };
 
     let selected_project = draft.project_id.and_then(|pid| fm.host_project_by_id(pid));
     let project_label = selected_project
@@ -524,15 +515,11 @@ pub fn render_new_chat_page(
                                                                         cx.notify();
                                                                     },
                                                                 ))
-                                                                .child(
-                                                                    svg()
-                                                                        .path(agent_icon_path(
-                                                                            &draft.agent,
-                                                                        ))
-                                                                        .size(px(14.0))
-                                                                        .flex_none()
-                                                                        .text_color(agent_color),
-                                                                )
+                                                                .child(crate::components::agent_icon(
+                                                                    &draft.agent,
+                                                                    14.0,
+                                                                    &palette,
+                                                                ))
                                                                 .child(draft.model_button_label())
                                                                 .child(icon(
                                                                     LucideIcon::ChevronDown,

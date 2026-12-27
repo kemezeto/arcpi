@@ -1345,28 +1345,53 @@ fn render_category_body(
             .flex()
             .flex_col()
             .gap(px(S_20))
-            .child(info_module_card(
-                "已支持的编码 Agent",
-                vec![
-                    (
-                        LucideIcon::Cpu,
-                        "Claude Code",
-                        "stream-json 结构化协议 · 默认 Manual 审批",
-                        keycap("CLI", palette).into_any_element(),
-                    ),
-                    (
-                        LucideIcon::Cpu,
-                        "Codex",
-                        "app-server --stdio JSON-RPC 2.0",
-                        keycap("CLI", palette).into_any_element(),
-                    ),
-                    (
-                        LucideIcon::Cpu,
-                        "Pi",
-                        "--mode rpc JSONL 协议",
-                        keycap("CLI", palette).into_any_element(),
-                    ),
-                ],
+            .child(settings_group_card(
+                Some("已支持的编码 Agent"),
+                [
+                    ("Claude Code", "stream-json 结构化协议 · 默认 Manual 审批"),
+                    ("Codex", "app-server --stdio JSON-RPC 2.0"),
+                    ("Pi", "--mode rpc JSONL 协议"),
+                ]
+                .into_iter()
+                .map(|(name, desc)| {
+                    div()
+                        .w_full()
+                        .min_h(px(64.0))
+                        .px(px(S_16))
+                        .py(px(S_12))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(S_16))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(S_12))
+                                .child(crate::components::agent_icon(name, 18.0, palette))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(S_2))
+                                        .child(
+                                            div()
+                                                .text_size(px(FS_14))
+                                                .text_color(palette.text())
+                                                .child(name),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(FS_12))
+                                                .text_color(palette.text_subtle())
+                                                .child(desc),
+                                        ),
+                                ),
+                        )
+                        .child(keycap("CLI", palette))
+                        .into_any_element()
+                })
+                .collect(),
                 palette,
             ))
             .child(profiles_card(fm, palette, cx))
@@ -1640,7 +1665,11 @@ fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>
                         .flex()
                         .items_center()
                         .gap(px(S_12))
-                        .child(icon(LucideIcon::Cpu, 16.0, palette.text_subtle()))
+                        .child(crate::components::agent_icon(
+                            profile.kind.display_label(),
+                            18.0,
+                            palette,
+                        ))
                         .child(
                             div()
                                 .flex()

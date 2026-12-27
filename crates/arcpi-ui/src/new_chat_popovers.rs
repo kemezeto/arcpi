@@ -1,4 +1,4 @@
-use gpui::{canvas, div, prelude::*, px, rgb, AnyElement, Context, SharedString, Window};
+use gpui::{canvas, div, prelude::*, px, AnyElement, Context, SharedString, Window};
 
 use crate::components::blinking_caret;
 use crate::components::{
@@ -18,18 +18,7 @@ use crate::theme::{
     S_8,
 };
 
-fn agent_brand_color(agent: &str, palette: &FmPalette) -> gpui::Rgba {
-    let lower = agent.to_lowercase();
-    if lower.contains("claude") {
-        rgb(0xd97757)
-    } else if lower.contains("pi") {
-        rgb(0xa78bfa)
-    } else if lower.contains("codex") {
-        rgb(0x60a5fa)
-    } else {
-        palette.text_muted()
-    }
-}
+use crate::components::agent_brand_color;
 
 fn close_overlay(this: &mut ArcPiShell) {
     this.fm.overlay = None;
