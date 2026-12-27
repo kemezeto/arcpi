@@ -762,6 +762,58 @@ pub(crate) fn render_pty_terminal_canvas(
                     this.send_right_terminal_bytes(&bytes, cx);
                     return;
                 }
+                if ev.modifiers.alt && !ev.modifiers.control {
+                    let bytes = this
+                        .fm
+                        .right_panel
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == tab_id)
+                        .and_then(|tab| tab.term_snapshot.as_ref())
+                        .and_then(|snap| {
+                            if snap.alt_screen || snap.cursor_row as usize != row {
+                                return None;
+                            }
+                            let at_prompt = snap
+                                .blocks
+                                .last()
+                                .is_some_and(|block| block.output.is_none());
+                            if !at_prompt {
+                                return None;
+                            }
+                            let text = row_plain_text(snap, row);
+                            let (key, count) = arcpi_pty::input::cursor_steps(
+                                &text,
+                                snap.cursor_col as usize,
+                                col,
+                            );
+                            if count == 0 {
+                                return Some(Vec::new());
+                            }
+                            let key_name = match key {
+                                arcpi_pty::input::Key::Left => "left",
+                                _ => "right",
+                            };
+                            let encoded = encode_terminal_key(
+                                key_name,
+                                None,
+                                false,
+                                false,
+                                false,
+                                snap.modes_bits,
+                                snap.keyboard_flags,
+                            )?;
+                            Some(encoded.repeat(count))
+                        });
+                    if let Some(bytes) = bytes {
+                        this.reset_terminal_blink();
+                        if !bytes.is_empty() {
+                            this.send_right_terminal_bytes(&bytes, cx);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                }
                 if let Some(tab) = this
                     .fm
                     .right_panel
