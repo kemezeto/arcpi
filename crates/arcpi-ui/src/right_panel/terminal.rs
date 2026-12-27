@@ -36,6 +36,7 @@ impl ArcPiShell {
         let search_query = tab.term_search.value.clone();
         let search_case_sensitive = tab.term_search_case_sensitive;
         let search_whole_word = tab.term_search_whole_word;
+        let search_regex = tab.term_search_regex;
 
         tab.term_input.prepare_layout(13.0);
         let layout_paint = tab.term_input.layout_cell();
@@ -116,6 +117,7 @@ impl ArcPiShell {
                     &search_query,
                     search_case_sensitive,
                     search_whole_word,
+                    search_regex,
                 )
             })
             .unwrap_or_default();
@@ -405,6 +407,50 @@ impl ArcPiShell {
                                                 cx.notify();
                                             })),
                                     )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "rp-term-search-regex-{tab_id}"
+                                            )))
+                                            .flex_none()
+                                            .h(px(18.0))
+                                            .px(px(S_4))
+                                            .rounded(px(R_4))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(FS_11))
+                                            .text_color(if search_regex {
+                                                palette.text()
+                                            } else {
+                                                palette.text_subtle()
+                                            })
+                                            .bg(if search_regex {
+                                                palette.wash_strong()
+                                            } else {
+                                                palette.clear().into()
+                                            })
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(palette.wash_strong()))
+                                            .child(".*")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(tab) = this
+                                                    .fm
+                                                    .right_panel
+                                                    .tabs
+                                                    .iter_mut()
+                                                    .find(|tab| tab.id == tab_id)
+                                                {
+                                                    tab.term_search_regex = !search_regex;
+                                                    tab.term_history_key.clear();
+                                                    tab.term_search_history = None;
+                                                    tab.term_search_matches.clear();
+                                                    tab.term_search_match_idx = 0;
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
                                 })
                                 .when(!search_empty, |el| {
                                     let count_label = if pty_mode {
@@ -589,6 +635,7 @@ impl ArcPiShell {
                         search_query: &search_query,
                         search_case_sensitive,
                         search_whole_word,
+                        search_regex,
                         search_active,
                         ime_preedit: &term_ime_preedit,
                         font_size,

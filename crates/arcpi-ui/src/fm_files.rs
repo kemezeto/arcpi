@@ -225,6 +225,7 @@ pub struct RightPanelTab {
     pub term_search_matches: Vec<TerminalSearchMatch>,
     pub term_search_case_sensitive: bool,
     pub term_search_whole_word: bool,
+    pub term_search_regex: bool,
     /// 已折叠输出的 OSC 133 命令块编号。
     pub term_folded_blocks: std::collections::HashSet<u32>,
     /// 上次退出时保存的最近输出（待下次启动时回放）。
@@ -308,6 +309,7 @@ impl RightPanelTab {
             term_search_matches: Vec::new(),
             term_search_case_sensitive: false,
             term_search_whole_word: false,
+            term_search_regex: false,
             term_folded_blocks: std::collections::HashSet::new(),
             term_restore_output: None,
             term_recent_output: None,

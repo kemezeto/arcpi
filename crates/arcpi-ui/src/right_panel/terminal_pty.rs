@@ -326,15 +326,76 @@ pub(crate) fn encode_sgr_mouse(button: u8, col: usize, row: usize, pressed: bool
     format!("\x1b[<{};{};{}{}", button, col + 1, row + 1, suffix).into_bytes()
 }
 
-/// 在屏幕快照中搜索所有命中 `(row_idx, byte_range)`，支持大小写敏感与全字匹配。
+fn word_boundary_ok(text: &str, start: usize, end: usize) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let before = text[..start].chars().next_back();
+    let after = text[end..].chars().next();
+    !before.is_some_and(is_word) && !after.is_some_and(is_word)
+}
+
+fn compile_search_regex(query: &str, case_sensitive: bool) -> Option<regex::Regex> {
+    regex::RegexBuilder::new(query)
+        .case_insensitive(!case_sensitive)
+        .build()
+        .ok()
+}
+
+fn regex_line_ranges(re: &regex::Regex, line: &str, whole_word: bool) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for found in re.find_iter(line) {
+        if found.start() == found.end() {
+            continue;
+        }
+        if !whole_word || word_boundary_ok(line, found.start(), found.end()) {
+            out.push((found.start(), found.end()));
+        }
+    }
+    out
+}
+
+fn plain_line_ranges(
+    line: &str,
+    needle: &str,
+    needle_lower: Option<&str>,
+    whole_word: bool,
+) -> Vec<(usize, usize)> {
+    let (hay, needle) = match needle_lower {
+        Some(lower) => (line.to_lowercase(), lower),
+        None => (line.to_owned(), needle),
+    };
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    while let Some(pos) = hay[offset..].find(needle) {
+        let start = offset + pos;
+        let end = start + needle.len();
+        let boundary_ok = !whole_word || word_boundary_ok(&hay, start, end);
+        if boundary_ok && start <= line.len() && end <= line.len() {
+            out.push((start, end));
+        }
+        offset = end.max(offset + 1);
+        if offset >= hay.len() {
+            break;
+        }
+    }
+    out
+}
+
+/// 在屏幕快照中搜索所有命中 `(row_idx, byte_range)`，支持大小写敏感、全字与正则。
 pub(crate) fn find_search_matches(
     snap: &TerminalScreenSnapshot,
     query: &str,
     case_sensitive: bool,
     whole_word: bool,
+    regex: bool,
 ) -> Vec<(usize, Range<usize>)> {
     let raw = query.trim();
     if raw.is_empty() {
+        return Vec::new();
+    }
+    let compiled = regex
+        .then(|| compile_search_regex(raw, case_sensitive))
+        .flatten();
+    if regex && compiled.is_none() {
         return Vec::new();
     }
     let needle = if case_sensitive {
@@ -342,48 +403,40 @@ pub(crate) fn find_search_matches(
     } else {
         raw.to_lowercase()
     };
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let lower = (!case_sensitive).then_some(needle.as_str());
     let mut matches = Vec::new();
     for (row_idx, row) in snap.lines.iter().enumerate() {
         let mut line = String::new();
         for run in &row.runs {
             line.push_str(&run.text);
         }
-        let hay = if case_sensitive {
-            line.clone()
-        } else {
-            line.to_lowercase()
+        let ranges = match &compiled {
+            Some(re) => regex_line_ranges(re, &line, whole_word),
+            None => plain_line_ranges(&line, &needle, lower, whole_word),
         };
-        let mut offset = 0usize;
-        while let Some(pos) = hay[offset..].find(&needle) {
-            let start = offset + pos;
-            let end = start + needle.len();
-            let boundary_ok = !whole_word || {
-                let before = hay[..start].chars().next_back();
-                let after = hay[end..].chars().next();
-                !before.is_some_and(is_word) && !after.is_some_and(is_word)
-            };
-            if boundary_ok && start <= line.len() && end <= line.len() {
-                matches.push((row_idx, start..end));
-            }
-            offset = end.max(offset + 1);
-            if offset >= hay.len() {
-                break;
-            }
+        for (start, end) in ranges {
+            matches.push((row_idx, start..end));
         }
     }
     matches
 }
 
-/// 全量查找：回滚缓冲 + 当前屏幕，支持大小写敏感与全字匹配。
+/// 全量查找：回滚缓冲 + 当前屏幕，支持大小写敏感、全字与正则。
 pub(crate) fn find_history_matches(
     history: &TerminalHistoryText,
     query: &str,
     case_sensitive: bool,
     whole_word: bool,
+    regex: bool,
 ) -> Vec<TerminalSearchMatch> {
     let raw = query.trim();
     if raw.is_empty() {
+        return Vec::new();
+    }
+    let compiled = regex
+        .then(|| compile_search_regex(raw, case_sensitive))
+        .flatten();
+    if regex && compiled.is_none() {
         return Vec::new();
     }
     let needle = if case_sensitive {
@@ -391,34 +444,19 @@ pub(crate) fn find_history_matches(
     } else {
         raw.to_lowercase()
     };
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let lower = (!case_sensitive).then_some(needle.as_str());
     let mut matches = Vec::new();
     for (idx, line) in history.lines.iter().enumerate() {
-        let hay = if case_sensitive {
-            line.text.clone()
-        } else {
-            line.text.to_lowercase()
+        let ranges = match &compiled {
+            Some(re) => regex_line_ranges(re, &line.text, whole_word),
+            None => plain_line_ranges(&line.text, &needle, lower, whole_word),
         };
-        let mut offset = 0usize;
-        while let Some(pos) = hay[offset..].find(&needle) {
-            let start = offset + pos;
-            let end = start + needle.len();
-            let boundary_ok = !whole_word || {
-                let before = hay[..start].chars().next_back();
-                let after = hay[end..].chars().next();
-                !before.is_some_and(is_word) && !after.is_some_and(is_word)
-            };
-            if boundary_ok {
-                matches.push(TerminalSearchMatch {
-                    line: history.start_line.saturating_add(idx as u64),
-                    start,
-                    end,
-                });
-            }
-            offset = end.max(offset + 1);
-            if offset >= hay.len() {
-                break;
-            }
+        for (start, end) in ranges {
+            matches.push(TerminalSearchMatch {
+                line: history.start_line.saturating_add(idx as u64),
+                start,
+                end,
+            });
         }
     }
     matches
@@ -560,6 +598,7 @@ pub(crate) struct PtyCanvasProps<'a> {
     pub search_query: &'a str,
     pub search_case_sensitive: bool,
     pub search_whole_word: bool,
+    pub search_regex: bool,
     pub search_active: Option<usize>,
     pub ime_preedit: &'a str,
     pub font_size: f32,
@@ -593,6 +632,7 @@ pub(crate) fn render_pty_terminal_canvas(
     let search_query = props.search_query.to_owned();
     let search_case_sensitive = props.search_case_sensitive;
     let search_whole_word = props.search_whole_word;
+    let search_regex = props.search_regex;
     let search_active = props.search_active;
     let ime_preedit = props.ime_preedit.to_owned();
     let row_cache = props.row_cache.clone();
@@ -1030,6 +1070,7 @@ pub(crate) fn render_pty_terminal_canvas(
                             search_query: &search_query,
                             search_case_sensitive,
                             search_whole_word,
+                            search_regex,
                             search_active,
                             ime_preedit: &ime_preedit,
                             font_size,
@@ -1139,13 +1180,17 @@ mod tests {
             })
         );
         let snap = sample_snap(&["Alpha beta", "BETA gamma"]);
-        let m = find_search_matches(&snap, "beta", false, false);
+        let m = find_search_matches(&snap, "beta", false, false, false);
         assert_eq!(m, vec![(0, 6..10), (1, 0..4)]);
         assert_eq!(
-            find_search_matches(&snap, "beta", true, false),
+            find_search_matches(&snap, "beta", true, false, false),
             vec![(0, 6..10)]
         );
-        assert!(find_search_matches(&snap, "bet", false, true).is_empty());
+        assert!(find_search_matches(&snap, "bet", false, true, false).is_empty());
+        assert_eq!(
+            find_search_matches(&snap, "b[a-z]+", false, false, true),
+            vec![(0, 6..10), (1, 0..4)]
+        );
         assert_eq!(encode_sgr_mouse(0, 4, 2, true), b"\x1b[<0;5;3M");
         assert_eq!(encode_sgr_mouse(64, 0, 0, true), b"\x1b[<64;1;1M");
     }
@@ -1182,15 +1227,17 @@ mod tests {
                 },
             ],
         };
-        let insensitive = find_history_matches(&history, "hello", false, false);
+        let insensitive = find_history_matches(&history, "hello", false, false, false);
         assert_eq!(insensitive.len(), 3);
         assert_eq!(insensitive[0].line, 10);
         assert_eq!(insensitive[1].line, 11);
         assert_eq!(insensitive[2].line, 11);
-        let sensitive = find_history_matches(&history, "Hello", true, false);
+        let sensitive = find_history_matches(&history, "Hello", true, false, false);
         assert_eq!(sensitive.len(), 1);
         assert_eq!(sensitive[0].line, 11);
-        let whole = find_history_matches(&history, "hello", false, true);
+        let whole = find_history_matches(&history, "hello", false, true, false);
+        let regex = find_history_matches(&history, "h[e]+llo", false, false, true);
+        assert_eq!(regex.len(), 3);
         assert_eq!(whole.len(), 3);
         assert!(whole.iter().any(|m| m.line == 11 && m.start == 0));
         assert!(whole.iter().any(|m| m.line == 11 && m.start == 12));

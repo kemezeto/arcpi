@@ -466,6 +466,7 @@ impl ArcPiShell {
                             &tab.term_search.value,
                             tab.term_search_case_sensitive,
                             tab.term_search_whole_word,
+                            tab.term_search_regex,
                         )
                         .len()
                     })

@@ -295,6 +295,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "qrcode",
+ "regex",
  "serde",
  "serde_json",
  "tracing",

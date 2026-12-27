@@ -43,6 +43,8 @@ getrandom = "=0.3.4"
 qrcode = { version = "=0.14.1", default-features = false }
 vte = { version = "=0.15.0", default-features = false, features = ["std"] }
 unicode-width = "0.2"
+# 终端查找的正则模式（已随 gpui 锁定在 Cargo.lock；显式锁定版本，用于 Winc 对齐的查找选项）。
+regex = { version = "=1.13.2", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 
 # 调试信息仅保留行号，依赖不开调试信息并开启 opt-level = 2，兼顾编译速度与开发期交互流畅度。
 [profile.dev]

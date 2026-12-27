@@ -1060,8 +1060,10 @@ impl ArcPiShell {
                             }
                             let query = tab.term_search.value.trim().to_owned();
                             let history_key = format!(
-                                "{query}\u{1}{}\u{1}{}",
-                                tab.term_search_case_sensitive, tab.term_search_whole_word
+                                "{query}\u{1}{}\u{1}{}\u{1}{}",
+                                tab.term_search_case_sensitive,
+                                tab.term_search_whole_word,
+                                tab.term_search_regex
                             );
                             if query.is_empty() {
                                 if tab.term_search_history.is_some()
@@ -1089,6 +1091,7 @@ impl ArcPiShell {
                                             &query,
                                             tab.term_search_case_sensitive,
                                             tab.term_search_whole_word,
+                                            tab.term_search_regex,
                                         )
                                     })
                                     .unwrap_or_default();
