@@ -494,6 +494,7 @@ pub(crate) struct PtyCanvasProps<'a> {
     pub search_match_idx: usize,
     pub ime_preedit: &'a str,
     pub font_size: f32,
+    pub cursor_blink_on: bool,
     pub viewport_probe: Rc<Cell<(f32, f32)>>,
     pub origin_probe: Rc<Cell<(f32, f32)>>,
     pub cell_probe: Rc<Cell<(f32, f32)>>,
@@ -525,6 +526,7 @@ pub(crate) fn render_pty_terminal_canvas(
     let row_cache = props.row_cache.clone();
     let palette_copy = *palette;
     let focused_copy = focused;
+    let cursor_blink_on = props.cursor_blink_on;
 
     let scroll_offset = snap.scroll_offset;
     let scrollback_len = snap.scrollback_len;
@@ -602,6 +604,7 @@ pub(crate) fn render_pty_terminal_canvas(
             cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 this.fm.right_terminal_focused = true;
+                this.reset_terminal_blink();
                 this.fm.chat_reply_focused = false;
                 this.fm.new_chat.focused = false;
                 this.fm.search_focused = false;
@@ -806,6 +809,7 @@ pub(crate) fn render_pty_terminal_canvas(
                             font_size,
                             cell_w,
                             cell_h,
+                            cursor_blink_on,
                             palette: &palette_copy,
                             cache: &row_cache,
                             bounds,

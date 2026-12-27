@@ -949,6 +949,17 @@ impl ArcPiShell {
                                 continue;
                             }
                             let is_visible = Some(tab.id) == active_rp_tab_id;
+                            if is_visible {
+                                let blink_on = (now
+                                    .duration_since(shell.terminal_blink_epoch)
+                                    .as_millis()
+                                    / 530)
+                                    .is_multiple_of(2);
+                                if shell.terminal_blink_on != blink_on {
+                                    shell.terminal_blink_on = blink_on;
+                                    terminal_updated = true;
+                                }
+                            }
                             let term_id = format!("right-term-{}", tab.id);
                             if is_visible && can_resize_term {
                                 let vp = shell

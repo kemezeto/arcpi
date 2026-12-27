@@ -179,6 +179,7 @@ impl ArcPiShell {
             return;
         };
         let term_id = format!("right-term-{tab_id}");
+        self.reset_terminal_blink();
         if !started {
             match self
                 .runtime
@@ -259,7 +260,14 @@ impl ArcPiShell {
     }
 
     /// 向当前交互式 PTY 终端写入原始按键或文本字节流。
+    /// 重置终端光标闪烁计时（用户输入/聚焦时让光标立即可见）。
+    pub(crate) fn reset_terminal_blink(&mut self) {
+        self.terminal_blink_epoch = std::time::Instant::now();
+        self.terminal_blink_on = true;
+    }
+
     pub(crate) fn send_right_terminal_bytes(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.reset_terminal_blink();
         let Some(tab_id) = self
             .fm
             .right_panel

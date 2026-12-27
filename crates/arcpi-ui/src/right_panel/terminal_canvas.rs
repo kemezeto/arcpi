@@ -776,6 +776,7 @@ pub(crate) struct TerminalCanvasPaint<'a> {
     pub font_size: f32,
     pub cell_w: f32,
     pub cell_h: f32,
+    pub cursor_blink_on: bool,
     pub palette: &'a FmPalette,
     pub cache: &'a Rc<RefCell<TerminalRowCache>>,
     pub bounds: Bounds<Pixels>,
@@ -797,6 +798,7 @@ pub(crate) fn paint_terminal_grid(
         font_size,
         cell_w,
         cell_h,
+        cursor_blink_on,
         palette,
         cache,
         bounds,
@@ -938,7 +940,7 @@ pub(crate) fn paint_terminal_grid(
         }
     }
 
-    if snap.cursor_visible {
+    if snap.cursor_visible && (!focused || cursor_blink_on) {
         let x = PAD_X + snap.cursor_col as f32 * cell_w;
         let y = PAD_Y + snap.cursor_row as f32 * cell_h;
         let signal = palette.signal();
