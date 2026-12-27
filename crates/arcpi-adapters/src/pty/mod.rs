@@ -252,7 +252,9 @@ impl PtyTerminalSession {
     pub fn spawn(cwd: Option<&str>, shell: &str, cols: u16, rows: u16) -> AppResult<Self> {
         let cols = cols.max(2);
         let rows = rows.max(1);
-        let is_wsl = cfg!(windows) && cwd.and_then(arcpi_contract::wsl_target_for_path).is_some();
+        let is_wsl = cfg!(windows)
+            && (cwd.and_then(arcpi_contract::wsl_target_for_path).is_some()
+                || arcpi_contract::TerminalShell::parse(shell).is_wsl());
         let state = Arc::new(Mutex::new(TerminalState::new(cols, rows)));
         let closed = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -510,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn build_pty_command_supports_cmd_powershell_and_wsl() {
+    fn build_pty_command_supports_cmd_powershell_pwsh_and_wsl() {
         let (cmd, _, is_wsl) = build_pty_command(None, "cmd");
         assert!(!is_wsl);
         assert!(cmd.contains("cmd.exe"));
@@ -518,9 +520,13 @@ mod tests {
 
         let (ps, _, is_wsl) = build_pty_command(None, "powershell");
         assert!(!is_wsl);
-        assert!(ps.contains("powershell.exe"));
+        assert!(ps.contains("pwsh.exe") || ps.contains("powershell.exe"));
         assert!(ps.contains("65001"));
         assert!(ps.contains("UTF8Encoding"));
+
+        let (pwsh, _, _) = build_pty_command(None, "pwsh");
+        assert!(pwsh.contains("pwsh.exe"));
+        assert!(pwsh.contains("UTF8Encoding"));
 
         if cfg!(windows) {
             let (wsl, cwd, is_wsl) =
@@ -529,6 +535,12 @@ mod tests {
             assert!(cwd.is_none());
             assert!(wsl.contains("Ubuntu"));
             assert!(wsl.contains("/home/dev"));
+
+            let (explicit, cwd, is_wsl) = build_pty_command(None, "wsl:Ubuntu-22.04");
+            assert!(is_wsl);
+            assert!(cwd.is_none());
+            assert!(explicit.contains("Ubuntu-22.04"));
+            assert!(explicit.contains("--cd"));
         }
     }
 

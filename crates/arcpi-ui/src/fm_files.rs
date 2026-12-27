@@ -169,6 +169,10 @@ pub struct RightPanelTab {
     pub term_output: String,
     pub term_started: bool,
     pub term_running: bool,
+    /// 是否已由界面自动拉起过终端；进程退出后不再自动重启，避免 `exit` 后循环重生。
+    pub term_auto_started: bool,
+    /// 最近一次启动失败原因（瞬态）；有值时显示错误卡片与重试按钮。
+    pub term_start_error: Option<String>,
     pub term_history: Vec<String>,
     pub term_history_idx: Option<usize>,
     pub term_exit_code: Option<i32>,
@@ -243,6 +247,8 @@ impl RightPanelTab {
             term_output: String::new(),
             term_started: false,
             term_running: false,
+            term_auto_started: false,
+            term_start_error: None,
             term_history: Vec::new(),
             term_history_idx: None,
             term_exit_code: None,

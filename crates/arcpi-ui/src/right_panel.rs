@@ -5,6 +5,7 @@ mod launcher;
 mod requests;
 mod tabs;
 mod terminal;
+pub(crate) mod terminal_canvas;
 pub(crate) mod terminal_pty;
 mod web;
 
@@ -288,7 +289,12 @@ impl ArcPiShell {
                 self.spawn_git_probe_if_needed(cx);
             }
             RightPanelMode::Terminal => {
-                if let Some(tab_id) = self.fm.right_panel.active_tab().map(|tab| tab.id) {
+                let pending = self
+                    .fm
+                    .right_panel
+                    .active_tab()
+                    .map(|tab| (tab.id, tab.term_auto_started));
+                if let Some((tab_id, false)) = pending {
                     self.ensure_right_terminal_started(tab_id, cx);
                 }
             }

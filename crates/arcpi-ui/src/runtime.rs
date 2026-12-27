@@ -163,6 +163,15 @@ pub trait SessionRuntime: Send {
         ))
     }
 
+    /// 在系统外部终端（优先 Windows Terminal）中打开指定目录。
+    fn open_external_terminal(&mut self, cwd: &str) -> AppResult<()> {
+        let _ = cwd;
+        Err(arcpi_contract::AppError::new(
+            arcpi_contract::AppErrorCode::AdapterProtocolError,
+            "当前运行时不支持打开外部终端",
+        ))
+    }
+
     /// 读取本地 Agent 会话日志（如 Claude `.jsonl`）恢复历史真实计量与最近请求明细。
     fn load_transcript_telemetry(
         &self,

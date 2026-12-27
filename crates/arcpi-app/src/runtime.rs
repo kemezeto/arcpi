@@ -359,6 +359,10 @@ impl SessionRuntime for ProcessRuntimeBridge {
         self.platform.open_folder(path)
     }
 
+    fn open_external_terminal(&mut self, cwd: &str) -> AppResult<()> {
+        self.platform.open_terminal(cwd)
+    }
+
     fn load_transcript_telemetry(
         &self,
         cwd: &str,

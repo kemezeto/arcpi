@@ -4,29 +4,61 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use arcpi_contract::{TerminalColor, TerminalCursorShape, TerminalScreenSnapshot};
+use arcpi_contract::{TerminalColor, TerminalScreenSnapshot, TerminalShell};
 use gpui::{
-    canvas, div, prelude::*, px, rgb, AnyElement, Context, FontStyle, FontWeight, HighlightStyle,
-    MouseButton, Rgba, SharedString, StyledText, Window,
+    canvas, div, prelude::*, px, rgb, AnyElement, Context, MouseButton, Rgba, SharedString, Window,
 };
 
 use crate::shell::ArcPiShell;
-use crate::theme::{FmPalette, UiFont as _, FS_11, R_FULL, S_6, S_8};
+use crate::theme::{FmPalette, FS_11, R_FULL, S_6, S_8};
 
 pub(crate) const CELL_W: f32 = 7.8;
 pub(crate) const CELL_H: f32 = 19.0;
 pub(crate) const PAD_X: f32 = 8.0;
 pub(crate) const PAD_Y: f32 = 6.0;
+pub(crate) const TERMINAL_FONT_SIZE_DEFAULT: f32 = 13.0;
+pub(crate) const TERMINAL_FONT_SIZE_MIN: f32 = 10.0;
+pub(crate) const TERMINAL_FONT_SIZE_MAX: f32 = 22.0;
 
-/// 实测当前等宽字体在 13px 下的真实单元像素宽高 `(cell_w, cell_h)`。
-pub(crate) fn measure_terminal_cell_size(window: &Window) -> (f32, f32) {
-    let lines = arcpi_kit::input::shape_mono_text(window, "M", 13.0, None);
+/// 钳制终端字号；非法值回退默认 13px。
+pub(crate) fn clamp_terminal_font_size(size: f32) -> f32 {
+    if size.is_finite() {
+        size.clamp(TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_MAX)
+    } else {
+        TERMINAL_FONT_SIZE_DEFAULT
+    }
+}
+
+/// 规范化终端 Shell 设置值（非法值回退 PowerShell）。
+pub(crate) fn normalize_terminal_shell_setting(raw: &str) -> String {
+    TerminalShell::parse(raw).as_setting()
+}
+
+/// 终端 Shell 展示标签。
+pub(crate) fn terminal_shell_label(raw: &str) -> String {
+    match TerminalShell::parse(raw) {
+        TerminalShell::Cmd => "cmd".to_owned(),
+        TerminalShell::PowerShell => "PowerShell".to_owned(),
+        TerminalShell::Pwsh => "pwsh 7".to_owned(),
+        TerminalShell::Wsl(distro) => format!("WSL · {distro}"),
+    }
+}
+
+/// 按字号的估算单元格高度（与实测字宽配合使用）。
+pub(crate) fn terminal_cell_height(font_size: f32) -> f32 {
+    (clamp_terminal_font_size(font_size) * 1.46).max(12.0)
+}
+
+/// 实测当前等宽字体在指定字号下的真实单元像素宽高 `(cell_w, cell_h)`。
+pub(crate) fn measure_terminal_cell_size(window: &Window, font_size: f32) -> (f32, f32) {
+    let font_size = clamp_terminal_font_size(font_size);
+    let lines = arcpi_kit::input::shape_mono_text(window, "M", font_size, None);
     let measured_w = lines
         .first()
         .map(|l| f32::from(l.width()))
         .filter(|w| w.is_finite() && *w > 0.0)
-        .unwrap_or(CELL_W);
-    (measured_w.clamp(6.0, 12.0), CELL_H)
+        .unwrap_or(font_size * 0.6);
+    (measured_w.clamp(5.0, 20.0), terminal_cell_height(font_size))
 }
 
 /// 根据给定单元像素宽高计算 PTY 行列数。
@@ -76,7 +108,7 @@ pub(crate) fn normalize_selection(
     }
 }
 
-fn char_display_width(ch: char) -> usize {
+pub(crate) fn char_display_width(ch: char) -> usize {
     arcpi_pty::width::char_width(ch).max(usize::from(!ch.is_control()))
 }
 
@@ -303,72 +335,6 @@ pub(crate) fn find_search_matches(
     matches
 }
 
-/// 将 ANSI 样式与选区/搜索高亮合并为有序且互不重叠的 `HighlightStyle` 区间。
-fn merge_highlights(
-    base: Vec<(Range<usize>, HighlightStyle)>,
-    overlays: Vec<(Range<usize>, HighlightStyle)>,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    if overlays.is_empty() {
-        return base;
-    }
-    let mut cuts: Vec<usize> = Vec::with_capacity((base.len() + overlays.len()) * 2);
-    for (r, _) in base.iter().chain(overlays.iter()) {
-        if r.start < r.end {
-            cuts.push(r.start);
-            cuts.push(r.end);
-        }
-    }
-    cuts.sort_unstable();
-    cuts.dedup();
-    if cuts.len() < 2 {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for pair in cuts.windows(2) {
-        let (s, e) = (pair[0], pair[1]);
-        let mut style = HighlightStyle::default();
-        let mut active = false;
-        for (r, hs) in &base {
-            if r.start <= s && e <= r.end {
-                active = true;
-                if hs.color.is_some() {
-                    style.color = hs.color;
-                }
-                if hs.background_color.is_some() {
-                    style.background_color = hs.background_color;
-                }
-                if hs.font_weight.is_some() {
-                    style.font_weight = hs.font_weight;
-                }
-                if hs.font_style.is_some() {
-                    style.font_style = hs.font_style;
-                }
-                if hs.underline.is_some() {
-                    style.underline = hs.underline;
-                }
-            }
-        }
-        for (r, hs) in &overlays {
-            if r.start <= s && e <= r.end {
-                active = true;
-                if hs.color.is_some() {
-                    style.color = hs.color;
-                }
-                if hs.background_color.is_some() {
-                    style.background_color = hs.background_color;
-                }
-                if hs.underline.is_some() {
-                    style.underline = hs.underline;
-                }
-            }
-        }
-        if active {
-            out.push((s..e, style));
-        }
-    }
-    out
-}
-
 /// 将 GPUI 按键事件委托给 `arcpi_pty::input::encode`（源自 Winc `winc-pty`），
 /// 完整支持 `APP_CURSOR`（`\x1bOA`）、Kitty 键盘协议与 `modifyOtherKeys`。
 pub(crate) fn encode_terminal_key(
@@ -505,9 +471,11 @@ pub(crate) struct PtyCanvasProps<'a> {
     pub search_query: &'a str,
     pub search_match_idx: usize,
     pub ime_preedit: &'a str,
+    pub font_size: f32,
     pub viewport_probe: Rc<Cell<(f32, f32)>>,
     pub origin_probe: Rc<Cell<(f32, f32)>>,
     pub cell_probe: Rc<Cell<(f32, f32)>>,
+    pub row_cache: Rc<std::cell::RefCell<super::terminal_canvas::TerminalRowCache>>,
     pub palette: &'a FmPalette,
 }
 
@@ -523,143 +491,19 @@ pub(crate) fn render_pty_terminal_canvas(
     let snap = props.snap;
     let focused = props.focused;
     let palette = props.palette;
-    let (cell_w, cell_h) = measure_terminal_cell_size(window);
+    let font_size = props.font_size;
+    let (cell_w, cell_h) = measure_terminal_cell_size(window, font_size);
     props.cell_probe.set((cell_w, cell_h));
 
-    let norm_sel = props
-        .selection
-        .map(normalize_selection)
-        .filter(|(a, b)| a != b);
-    let matches = find_search_matches(snap, props.search_query);
-    let active_match_idx = if matches.is_empty() {
-        0
-    } else {
-        props.search_match_idx % matches.len()
-    };
-    let search_bg = rgb(0xf59e0b).alpha(0.32);
-    let search_active_bg = palette.signal().alpha(0.55);
-    let sel_bg = palette.selection();
-
-    let mut row_elements: Vec<AnyElement> = Vec::with_capacity(snap.lines.len());
-    for (row_idx, row) in snap.lines.iter().enumerate() {
-        let mut text = String::new();
-        let mut base_highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-        for run in &row.runs {
-            let start = text.len();
-            text.push_str(&run.text);
-            let end = text.len();
-            if end == start {
-                continue;
-            }
-            let st = &run.style;
-            let (fg_raw, bg_raw) = if st.inverse {
-                (st.bg, st.fg)
-            } else {
-                (st.fg, st.bg)
-            };
-            let has_fg = fg_raw != TerminalColor::Default || st.inverse;
-            let has_bg = bg_raw != TerminalColor::Default || st.inverse;
-            if !has_fg && !has_bg && !st.bold && !st.dim && !st.italic && !st.underline {
-                continue;
-            }
-            let mut hs = HighlightStyle::default();
-            if has_fg {
-                let mut fg = resolve_terminal_color(fg_raw, !st.inverse, palette);
-                if st.dim {
-                    fg = fg.alpha(0.65);
-                }
-                hs.color = Some(fg.into());
-            }
-            if has_bg {
-                hs.background_color =
-                    Some(resolve_terminal_color(bg_raw, st.inverse, palette).into());
-            }
-            if st.bold {
-                hs.font_weight = Some(FontWeight::BOLD);
-            }
-            if st.italic {
-                hs.font_style = Some(FontStyle::Italic);
-            }
-            if st.underline {
-                hs.underline = Some(gpui::UnderlineStyle {
-                    thickness: px(1.0),
-                    ..Default::default()
-                });
-            }
-            base_highlights.push((start..end, hs));
-        }
-
-        let mut overlays: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-        for (m_idx, (m_row, range)) in matches.iter().enumerate() {
-            if *m_row == row_idx && range.start < range.end && range.end <= text.len() {
-                overlays.push((
-                    range.clone(),
-                    HighlightStyle {
-                        background_color: Some(
-                            if m_idx == active_match_idx {
-                                search_active_bg
-                            } else {
-                                search_bg
-                            }
-                            .into(),
-                        ),
-                        ..Default::default()
-                    },
-                ));
-            }
-        }
-        if let Some((start, end)) = norm_sel {
-            if row_idx >= start.0 && row_idx <= end.0 && !text.is_empty() {
-                let bs = if row_idx == start.0 {
-                    display_col_to_byte_idx(&text, start.1)
-                } else {
-                    0
-                };
-                let be = if row_idx == end.0 {
-                    display_col_to_byte_idx(&text, end.1)
-                } else {
-                    text.len()
-                };
-                if bs < be && be <= text.len() {
-                    overlays.push((
-                        bs..be,
-                        HighlightStyle {
-                            background_color: Some(sel_bg.into()),
-                            ..Default::default()
-                        },
-                    ));
-                }
-            }
-        }
-
-        let merged = merge_highlights(base_highlights, overlays);
-        let line_el: AnyElement = if text.is_empty() {
-            div().h(px(cell_h)).w_full().into_any_element()
-        } else if merged.is_empty() {
-            div()
-                .h(px(cell_h))
-                .w_full()
-                .whitespace_nowrap()
-                .text_color(palette.text())
-                .child(text)
-                .into_any_element()
-        } else {
-            div()
-                .h(px(cell_h))
-                .w_full()
-                .whitespace_nowrap()
-                .text_color(palette.text())
-                .child(StyledText::new(text).with_highlights(merged))
-                .into_any_element()
-        };
-        row_elements.push(line_el);
-    }
-
-    let cursor_left = PAD_X + snap.cursor_col as f32 * cell_w;
-    let cursor_top = PAD_Y + snap.cursor_row as f32 * cell_h;
-    let cursor_shape = snap.cursor_shape;
-    let show_cursor = snap.cursor_visible;
+    let snap_owned = snap.clone();
+    let selection = props.selection;
+    let search_query = props.search_query.to_owned();
+    let search_match_idx = props.search_match_idx;
     let ime_preedit = props.ime_preedit.to_owned();
+    let row_cache = props.row_cache.clone();
+    let palette_copy = *palette;
+    let focused_copy = focused;
+
     let scroll_offset = snap.scroll_offset;
     let scrollback_len = snap.scrollback_len;
     let modes_bits = snap.modes_bits;
@@ -723,18 +567,13 @@ pub(crate) fn render_pty_terminal_canvas(
         .min_h_0()
         .w_full()
         .overflow_hidden()
-        .bg(palette.surface())
+        .bg(super::terminal_canvas::terminal_bg(palette))
         .border_1()
         .border_color(if focused {
             palette.signal_line()
         } else {
             palette.clear().into()
         })
-        .px(px(PAD_X))
-        .py(px(PAD_Y))
-        .mono_font()
-        .text_size(px(13.0))
-        .line_height(px(cell_h))
         .cursor_text()
         .on_mouse_down(
             MouseButton::Left,
@@ -919,71 +758,32 @@ pub(crate) fn render_pty_terminal_canvas(
                         .set((f32::from(bounds.size.width), f32::from(bounds.size.height)));
                     origin_for_paint.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
                 },
-                |_bounds, (), _w, _cx| {},
+                move |bounds, (), window, cx| {
+                    super::terminal_canvas::paint_terminal_grid(
+                        super::terminal_canvas::TerminalCanvasPaint {
+                            snap: &snap_owned,
+                            focused: focused_copy,
+                            selection,
+                            search_query: &search_query,
+                            search_match_idx,
+                            ime_preedit: &ime_preedit,
+                            font_size,
+                            cell_w,
+                            cell_h,
+                            palette: &palette_copy,
+                            cache: &row_cache,
+                            bounds,
+                        },
+                        window,
+                        cx,
+                    );
+                },
             )
             .absolute()
             .top_0()
             .left_0()
             .size_full(),
         )
-        .child(
-            div()
-                .w_full()
-                .h_full()
-                .flex()
-                .flex_col()
-                .children(row_elements),
-        )
-        .when(show_cursor, |el| {
-            let cursor_el = match (focused, cursor_shape) {
-                (true, TerminalCursorShape::Block) => div()
-                    .absolute()
-                    .left(px(cursor_left))
-                    .top(px(cursor_top))
-                    .w(px(cell_w))
-                    .h(px(cell_h))
-                    .bg(palette.signal().alpha(0.42)),
-                (false, _) => div()
-                    .absolute()
-                    .left(px(cursor_left))
-                    .top(px(cursor_top))
-                    .w(px(cell_w))
-                    .h(px(cell_h))
-                    .border_1()
-                    .border_color(palette.signal().alpha(0.55)),
-                (true, TerminalCursorShape::Underline) => div()
-                    .absolute()
-                    .left(px(cursor_left))
-                    .top(px(cursor_top + cell_h - 2.5))
-                    .w(px(cell_w))
-                    .h(px(2.5))
-                    .bg(palette.signal()),
-                (true, TerminalCursorShape::Bar) => div()
-                    .absolute()
-                    .left(px(cursor_left))
-                    .top(px(cursor_top + 1.0))
-                    .w(px(2.0))
-                    .h(px(cell_h - 2.0))
-                    .bg(palette.signal()),
-            };
-            el.child(cursor_el)
-        })
-        .when(focused && !ime_preedit.is_empty(), |el| {
-            el.child(
-                div()
-                    .absolute()
-                    .left(px(cursor_left))
-                    .top(px(cursor_top))
-                    .h(px(cell_h))
-                    .px(px(2.0))
-                    .bg(palette.overlay())
-                    .border_b_1()
-                    .border_color(palette.signal())
-                    .text_color(palette.text())
-                    .whitespace_nowrap()
-                    .child(ime_preedit),
-            )
-        })
         .when_some(scrollbar_el, |el, sb| el.child(sb))
         .when(scroll_offset > 0, |el| {
             el.child(

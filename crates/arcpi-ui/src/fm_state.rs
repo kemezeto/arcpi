@@ -1773,8 +1773,10 @@ pub struct SettingsState {
     pub remember_memory_across_sessions: bool,
     pub auto_check_updates: bool,
     pub reduce_motion: bool,
-    /// 右侧终端使用的 shell：`cmd` 或 `powershell`。
+    /// 右侧终端使用的 shell：`cmd` / `powershell` / `pwsh` / `wsl:<distro>`。
     pub terminal_shell: String,
+    /// 右侧终端字号（px，10.0..=22.0；Ctrl+= / Ctrl+- / Ctrl+0 调整）。
+    pub terminal_font_size: f32,
     /// P0/P1 扩展设置项。
     pub ext: crate::settings_extras::ExtendedSettings,
     /// 最近一次本地存储空间扫描缓存（瞬态，不持久化）。
@@ -1816,7 +1818,8 @@ impl Default for SettingsState {
             remember_memory_across_sessions: true,
             auto_check_updates: true,
             reduce_motion: false,
-            terminal_shell: "cmd".to_owned(),
+            terminal_shell: "powershell".to_owned(),
+            terminal_font_size: 13.0,
             ext: crate::settings_extras::ExtendedSettings::default(),
             storage_scan: None,
             git_cli_status: None,

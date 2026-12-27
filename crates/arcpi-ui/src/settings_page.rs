@@ -1444,26 +1444,27 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::Terminal,
                         "右侧终端 Shell",
-                        Some("逐行命令模式（不启用 ConPTY）；切换后对下一次启动的终端生效"),
-                        fm.settings.terminal_shell != "cmd",
+                        Some("默认 PowerShell（优先 pwsh）；Ctrl+= / Ctrl+- / Ctrl+0 调整字号"),
+                        fm.settings.terminal_shell != "powershell",
                         palette,
                         segmented_track(palette).children(
-                            [("cmd", "cmd"), ("powershell", "PowerShell")].map(|(value, label)| {
-                                let selected = fm.settings.terminal_shell == value;
-                                segment_item(
-                                    format!("st-term-shell-{value}"),
-                                    None,
-                                    Some(label),
-                                    selected,
-                                    palette,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.fm.settings.terminal_shell = value.to_owned();
-                                        cx.notify();
-                                    },
-                                ))
-                            }),
+                            [("cmd", "cmd"), ("powershell", "PowerShell"), ("pwsh", "pwsh 7")]
+                                .map(|(value, label)| {
+                                    let selected = fm.settings.terminal_shell == value;
+                                    segment_item(
+                                        format!("st-term-shell-{value}"),
+                                        None,
+                                        Some(label),
+                                        selected,
+                                        palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.fm.settings.terminal_shell = value.to_owned();
+                                            cx.notify();
+                                        },
+                                    ))
+                                }),
                         ),
                     ),
                     setting_row(

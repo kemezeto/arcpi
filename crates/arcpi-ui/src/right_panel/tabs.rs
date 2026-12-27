@@ -494,6 +494,11 @@ impl ArcPiShell {
                                 })
                                 .count();
                             this.stop_all_right_terminals();
+                            for tab in &mut this.fm.right_panel.tabs {
+                                if tab.mode == RightPanelMode::Terminal {
+                                    tab.term_auto_started = false;
+                                }
+                            }
                             this.right_terminal_scrolls.borrow_mut().clear();
                             this.fm.right_terminal_focused = false;
                             this.fm.close_right_panel();

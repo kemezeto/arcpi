@@ -1631,6 +1631,18 @@ impl ArcPiShell {
                     cx.notify();
                     return;
                 }
+                if ctrl && !alt && matches!(key, "=" | "+" | "plus") {
+                    self.adjust_terminal_font_size(1.0, cx);
+                    return;
+                }
+                if ctrl && !alt && matches!(key, "-" | "minus") {
+                    self.adjust_terminal_font_size(-1.0, cx);
+                    return;
+                }
+                if ctrl && !alt && key == "0" {
+                    self.adjust_terminal_font_size(0.0, cx);
+                    return;
+                }
                 let (modes_bits, keyboard_flags) = self
                     .fm
                     .right_panel

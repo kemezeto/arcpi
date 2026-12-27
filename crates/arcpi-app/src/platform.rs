@@ -105,12 +105,78 @@ impl PlatformBridge {
         }
         platform_open_url(trimmed)
     }
+
+    /// 在外部终端打开目录：优先 `wt.exe`，失败时回退 PowerShell（WSL 路径回退 `wsl.exe`）。
+    pub fn open_terminal(&mut self, cwd: &str) -> AppResult<()> {
+        let cwd = cwd.trim();
+        if cwd.is_empty() {
+            return Err(AppError::new(AppErrorCode::InputEmpty, "工作目录不能为空"));
+        }
+        if arcpi_contract::wsl_target_for_path(cwd).is_none() && !Path::new(cwd).is_dir() {
+            return Err(AppError::new(
+                AppErrorCode::SessionCwdNotFound,
+                "目标路径不是有效本地目录",
+            ));
+        }
+        let mut last_error = None;
+        for (program, args) in external_terminal_invocations(cwd) {
+            match Command::new(&program).args(&args).spawn() {
+                Ok(_) => return Ok(()),
+                Err(err) => {
+                    last_error = Some(format!("{program}: {err}"));
+                }
+            }
+        }
+        Err(AppError::new(
+            AppErrorCode::AdapterSpawnFailed,
+            format!(
+                "无法启动外部终端：{}",
+                last_error.unwrap_or_else(|| "未找到可用终端".to_owned())
+            ),
+        ))
+    }
 }
 
 impl Drop for PlatformBridge {
     fn drop(&mut self) {
         set_tray_visible(false);
     }
+}
+
+/// 构造外部终端启动候选（按顺序尝试）：优先 Windows Terminal `wt.exe`，
+/// 本机路径回退 PowerShell，WSL 路径回退 `wsl.exe`。抽离为纯函数以便单测。
+pub fn external_terminal_invocations(cwd: &str) -> Vec<(String, Vec<String>)> {
+    if let Some((distro, posix_cwd)) = arcpi_contract::wsl_target_for_path(cwd) {
+        return vec![
+            (
+                "wt.exe".to_owned(),
+                vec![
+                    "wsl.exe".to_owned(),
+                    "-d".to_owned(),
+                    distro.clone(),
+                    "--cd".to_owned(),
+                    posix_cwd.clone(),
+                ],
+            ),
+            (
+                "wsl.exe".to_owned(),
+                vec!["-d".to_owned(), distro, "--cd".to_owned(), posix_cwd],
+            ),
+        ];
+    }
+    vec![
+        ("wt.exe".to_owned(), vec!["-d".to_owned(), cwd.to_owned()]),
+        (
+            "powershell.exe".to_owned(),
+            vec![
+                "-NoExit".to_owned(),
+                "-Command".to_owned(),
+                "Set-Location".to_owned(),
+                "-LiteralPath".to_owned(),
+                cwd.to_owned(),
+            ],
+        ),
+    ]
 }
 
 /// 只允许 http/https 外部链接，防止 `file:`、`javascript:` 等危险协议。
@@ -818,6 +884,22 @@ mod tests {
             let gbk_bytes = b"\xb4\xed\xce\xf3";
             assert_eq!(decode_console_output(gbk_bytes), "错误");
         }
+    }
+
+    #[test]
+    fn external_terminal_invocations_prefer_wt_and_fallback() {
+        let local = external_terminal_invocations(r"C:\work dir");
+        assert_eq!(local[0].0, "wt.exe");
+        assert_eq!(local[0].1, vec!["-d".to_owned(), r"C:\work dir".to_owned()]);
+        assert_eq!(local[1].0, "powershell.exe");
+        assert!(local[1].1.iter().any(|arg| arg == r"C:\work dir"));
+
+        let wsl = external_terminal_invocations(r"\\wsl.localhost\Ubuntu\home\dev");
+        assert_eq!(wsl[0].0, "wt.exe");
+        assert!(wsl[0].1.contains(&"Ubuntu".to_owned()));
+        assert!(wsl[0].1.contains(&"/home/dev".to_owned()));
+        assert_eq!(wsl[1].0, "wsl.exe");
+        assert!(wsl[1].1.contains(&"Ubuntu".to_owned()));
     }
 
     #[test]

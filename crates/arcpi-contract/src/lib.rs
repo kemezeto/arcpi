@@ -22,7 +22,7 @@ pub use ids::{AgentKind, ApprovalId, MessageId, ProfileId, SessionId, SpaceId, T
 pub use status::{ApprovalDecision, PinState, SessionStatus, ToolCallStatus};
 pub use terminal::{
     TerminalColor, TerminalCursorShape, TerminalRowSnapshot, TerminalRun, TerminalScreenSnapshot,
-    TerminalStyle,
+    TerminalShell, TerminalStyle,
 };
 pub use wsl::{
     is_safe_wsl_distro_name, map_windows_path_to_wsl, map_wsl_path_to_canonical_unc,

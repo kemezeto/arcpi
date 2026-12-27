@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::thread;
 
-use arcpi_contract::{AppError, AppErrorCode, AppResult};
+use arcpi_contract::{AppError, AppErrorCode, AppResult, TerminalShell};
 
 /// 进程级终端会话（右侧拓展栏「终端」使用）：持久 shell 子进程 + 异步输出通道。
 pub struct TerminalSession {
@@ -19,30 +19,44 @@ pub struct TerminalSession {
     is_wsl: bool,
 }
 
-/// 规范化终端 shell 名称；未知值回退到 cmd，避免任意可执行文件注入。
+/// 在 Windows `PATH` 中查找 `pwsh.exe`；未找到返回 `None`。
+pub fn resolve_pwsh_program() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let path = std::env::var_os("PATH")?;
+        for dir in std::env::split_paths(&path) {
+            let candidate = dir.join("pwsh.exe");
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
+/// 规范化终端 shell 名称；未知值回退到 PowerShell，避免任意可执行文件注入。
 pub fn normalize_shell_name(raw: &str) -> &'static str {
-    let lower = raw.trim().to_ascii_lowercase();
-    if lower == "powershell" || lower == "pwsh" || lower == "powershell.exe" {
-        "powershell"
-    } else {
-        "cmd"
+    match TerminalShell::parse(raw) {
+        TerminalShell::Cmd => "cmd",
+        TerminalShell::PowerShell | TerminalShell::Pwsh | TerminalShell::Wsl(_) => "powershell",
     }
 }
 
 impl TerminalSession {
     pub fn spawn(cwd: Option<&str>) -> AppResult<Self> {
-        Self::spawn_with_shell(cwd, "cmd")
+        Self::spawn_with_shell(cwd, "powershell")
     }
 
-    /// 按配置启动持久 shell：`cmd`（默认）或 `powershell`；若 `cwd` 指向本机 WSL UNC 路径则自动进入对应发行版 `sh`。
+    /// 按配置启动持久 shell：`cmd` / `powershell` / `pwsh` / `wsl:<distro>`；
+    /// 若 `cwd` 指向本机 WSL UNC 路径则自动进入对应发行版 `sh`。
     pub fn spawn_with_shell(cwd: Option<&str>, shell: &str) -> AppResult<Self> {
+        let shell_spec = TerminalShell::parse(shell);
         let wsl_target = if cfg!(windows) {
             cwd.and_then(arcpi_contract::wsl_target_for_path)
         } else {
             None
         };
-        let is_wsl = wsl_target.is_some();
-        let shell_kind = normalize_shell_name(shell);
+        let is_wsl = wsl_target.is_some() || shell_spec.is_wsl();
         #[cfg(windows)]
         let mut command = if let Some((distro, posix_cwd)) = wsl_target {
             use std::os::windows::process::CommandExt as _;
@@ -56,29 +70,43 @@ impl TerminalSession {
             cmd.args(wsl_args).env("WSL_UTF8", "1");
             cmd.creation_flags(0x0800_0000);
             cmd
+        } else if let TerminalShell::Wsl(distro) = &shell_spec {
+            use std::os::windows::process::CommandExt as _;
+            let wsl_exe = crate::wsl::resolve_wsl_executable();
+            let wsl_args =
+                crate::wsl::wsl_exec_args(distro, None, &["sh".to_owned(), "-s".to_owned()]);
+            let mut cmd = Command::new(wsl_exe);
+            cmd.args(wsl_args).env("WSL_UTF8", "1");
+            cmd.creation_flags(0x0800_0000);
+            cmd
+        } else if matches!(&shell_spec, TerminalShell::PowerShell | TerminalShell::Pwsh) {
+            use std::os::windows::process::CommandExt as _;
+            let program = match &shell_spec {
+                TerminalShell::Pwsh => {
+                    resolve_pwsh_program().unwrap_or_else(|| "pwsh.exe".to_owned())
+                }
+                _ => resolve_pwsh_program().unwrap_or_else(|| "powershell.exe".to_owned()),
+            };
+            let mut cmd = Command::new(program);
+            cmd.args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NoExit",
+                "-Command",
+                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; while ($null -ne ($line = [Console]::In.ReadLine())) { try { Invoke-Expression $line } catch { Write-Output $_.Exception.Message } }",
+            ]);
+            cmd.creation_flags(0x0800_0000);
+            cmd
         } else {
             use std::os::windows::process::CommandExt as _;
-            if shell_kind == "powershell" {
-                let mut cmd = Command::new("powershell.exe");
-                cmd.args([
-                    "-NoLogo",
-                    "-NoProfile",
-                    "-NoExit",
-                    "-Command",
-                    "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; while ($null -ne ($line = [Console]::In.ReadLine())) { try { Invoke-Expression $line } catch { Write-Output $_.Exception.Message } }",
-                ]);
-                cmd.creation_flags(0x0800_0000);
-                cmd
-            } else {
-                let mut cmd = Command::new("cmd.exe");
-                cmd.args(["/Q", "/K", "chcp 65001 >nul"]);
-                cmd.creation_flags(0x0800_0000);
-                cmd
-            }
+            let mut cmd = Command::new("cmd.exe");
+            cmd.args(["/Q", "/K", "chcp 65001 >nul"]);
+            cmd.creation_flags(0x0800_0000);
+            cmd
         };
         #[cfg(not(windows))]
         let mut command = {
-            let _ = shell_kind;
+            let _ = (shell_spec, is_wsl);
             let mut cmd = Command::new("sh");
             cmd.arg("-i");
             cmd
@@ -262,12 +290,12 @@ mod tests {
     }
 
     #[test]
-    fn normalize_shell_name_falls_back_to_cmd() {
+    fn normalize_shell_name_falls_back_to_powershell() {
         assert_eq!(normalize_shell_name("PowerShell"), "powershell");
         assert_eq!(normalize_shell_name("pwsh"), "powershell");
         assert_eq!(normalize_shell_name("cmd"), "cmd");
-        assert_eq!(normalize_shell_name("evil.exe"), "cmd");
-        assert_eq!(normalize_shell_name(""), "cmd");
+        assert_eq!(normalize_shell_name("evil.exe"), "powershell");
+        assert_eq!(normalize_shell_name(""), "powershell");
     }
 
     #[test]

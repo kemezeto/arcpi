@@ -314,6 +314,8 @@ pub struct ArcPiShell {
     pub(crate) right_terminal_viewports: RefCell<HashMap<u64, TerminalViewportProbe>>,
     pub(crate) right_terminal_origins: RefCell<HashMap<u64, TerminalViewportProbe>>,
     pub(crate) right_terminal_cells: RefCell<HashMap<u64, TerminalViewportProbe>>,
+    pub(crate) right_terminal_row_caches:
+        RefCell<HashMap<u64, Rc<RefCell<crate::right_panel::terminal_canvas::TerminalRowCache>>>>,
     pub(crate) workspace_primary_scroll: ScrollHandle,
     pub(crate) workspace_secondary_scroll: ScrollHandle,
     pub(crate) workspace_scroll_paths: RefCell<(String, String)>,
@@ -434,6 +436,7 @@ impl ArcPiShell {
             right_terminal_viewports: RefCell::new(HashMap::new()),
             right_terminal_origins: RefCell::new(HashMap::new()),
             right_terminal_cells: RefCell::new(HashMap::new()),
+            right_terminal_row_caches: RefCell::new(HashMap::new()),
             workspace_primary_scroll: ScrollHandle::new(),
             workspace_secondary_scroll: ScrollHandle::new(),
             workspace_scroll_paths: RefCell::new((String::new(), String::new())),

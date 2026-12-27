@@ -1,36 +1,60 @@
 //! Windows ConPTY 底层驱动（纯 Win32 `kernel32` FFI，零外部 crate 依赖）。
 
-use arcpi_contract::AppResult;
+use arcpi_contract::{AppResult, TerminalShell};
 
 /// 构建交互式 shell 启动命令行与可选工作目录。
 ///
-/// - WSL UNC 路径：`wsl.exe -d <distro> --cd <posix_cwd>`（启动真实交互式发行版 shell）。
-/// - PowerShell：`powershell.exe -NoLogo -NoExit -Command "chcp 65001 > $null; [Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)"`。
-/// - cmd：`cmd.exe /K chcp 65001 >nul`。
+/// - 显式 `wsl:<distro>`：`wsl.exe -d <distro> --cd ~`；若 cwd 本身是 WSL UNC 路径，则优先使用该路径。
+/// - WSL UNC cwd：`wsl.exe -d <distro> --cd <posix_cwd>`（启动真实交互式发行版 shell）。
+/// - `powershell`：优先 PATH 中的 `pwsh.exe`，不存在时回退 `powershell.exe`，统一 UTF-8 输入/输出。
+/// - `pwsh`：只使用 `pwsh.exe`，不可用时由启动失败明确报错。
+/// - `cmd`：`cmd.exe /K chcp 65001 >nul`。
 pub(crate) fn build_pty_command(cwd: Option<&str>, shell: &str) -> (String, Option<String>, bool) {
     if cfg!(windows) {
         if let Some((distro, posix_cwd)) = cwd.and_then(arcpi_contract::wsl_target_for_path) {
-            let wsl_exe = crate::wsl::resolve_wsl_executable();
-            let args = crate::wsl::wsl_exec_args(&distro, Some(&posix_cwd), &[]);
-            let mut cmdline = quote_win_arg(&wsl_exe.to_string_lossy());
-            for arg in args {
-                cmdline.push(' ');
-                cmdline.push_str(&quote_win_arg(&arg));
-            }
-            return (cmdline, None, true);
+            return wsl_command(&distro, Some(&posix_cwd));
         }
     }
-    let kind = crate::terminal::normalize_shell_name(shell);
-    let workdir = cwd
-        .map(str::trim)
+    let shell = TerminalShell::parse(shell);
+    match shell {
+        TerminalShell::Wsl(distro) => wsl_command(&distro, None),
+        TerminalShell::Cmd => ("cmd.exe /K chcp 65001 >nul".to_owned(), workdir(cwd), false),
+        TerminalShell::PowerShell => {
+            let program = crate::terminal::resolve_pwsh_program()
+                .unwrap_or_else(|| "powershell.exe".to_owned());
+            (powershell_command(&program), workdir(cwd), false)
+        }
+        TerminalShell::Pwsh => {
+            let program =
+                crate::terminal::resolve_pwsh_program().unwrap_or_else(|| "pwsh.exe".to_owned());
+            (powershell_command(&program), workdir(cwd), false)
+        }
+    }
+}
+
+fn workdir(cwd: Option<&str>) -> Option<String> {
+    cwd.map(str::trim)
         .filter(|s| !s.is_empty() && std::path::Path::new(s).is_dir())
-        .map(str::to_owned);
-    let cmdline = if kind == "powershell" {
-        "powershell.exe -NoLogo -NoExit -Command \"chcp 65001 > $null; [Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\"".to_owned()
-    } else {
-        "cmd.exe /K chcp 65001 >nul".to_owned()
-    };
-    (cmdline, workdir, false)
+        .map(str::to_owned)
+}
+
+fn powershell_command(program: &str) -> String {
+    format!(
+        "{} -NoLogo -NoExit -Command \"chcp 65001 > $null; [Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\"",
+        quote_win_arg(program)
+    )
+}
+
+fn wsl_command(distro: &str, posix_cwd: Option<&str>) -> (String, Option<String>, bool) {
+    let wsl_exe = crate::wsl::resolve_wsl_executable();
+    let mut cmdline = quote_win_arg(&wsl_exe.to_string_lossy());
+    cmdline.push_str(" -d ");
+    cmdline.push_str(&quote_win_arg(distro));
+    cmdline.push_str(" --cd ");
+    cmdline.push_str(&quote_win_arg(
+        posix_cwd.filter(|s| !s.is_empty()).unwrap_or("~"),
+    ));
+    (cmdline, None, true)
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]

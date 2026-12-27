@@ -1582,8 +1582,11 @@ impl ArcPiShell {
             FmOverlay::RightPanelTabListMenu => Some((236.0, 240.0)),
             FmOverlay::RightPanelFileMenu { .. } => Some((224.0, 184.0)),
             FmOverlay::RightPanelFilesMenu { .. } => Some((232.0, 326.0)),
-            FmOverlay::RightPanelTerminalShellMenu { .. } => Some((236.0, 132.0)),
-            FmOverlay::RightPanelTerminalMenu { .. } => Some((220.0, 164.0)),
+            FmOverlay::RightPanelTerminalShellMenu { .. } => {
+                let wsl_rows = self.fm.wsl_distros.len().min(6) as f32;
+                Some((236.0, 140.0 + wsl_rows * 28.0))
+            }
+            FmOverlay::RightPanelTerminalMenu { .. } => Some((220.0, 196.0)),
             FmOverlay::ChatContextMenu => {
                 let key = self.fm.active_tab().chat_key().to_owned();
                 let detail_open = self

@@ -282,7 +282,9 @@ impl SettingsState {
     }
 
     pub fn devtools_modified_count(&self) -> usize {
-        usize::from(self.terminal_shell != "cmd") + self.ext.devtools_modified_count()
+        usize::from(self.terminal_shell != "powershell")
+            + usize::from((self.terminal_font_size - 13.0).abs() > f32::EPSILON)
+            + self.ext.devtools_modified_count()
     }
 
     pub fn reset_category(&mut self, cat: SettingsCategory) {
@@ -330,6 +332,7 @@ impl SettingsState {
             SettingsCategory::Updates => self.auto_check_updates = def.auto_check_updates,
             SettingsCategory::DevTools => {
                 self.terminal_shell = def.terminal_shell;
+                self.terminal_font_size = def.terminal_font_size;
                 self.ext.new_session_workspace = def.ext.new_session_workspace;
             }
             _ => {}
@@ -357,6 +360,7 @@ impl SettingsState {
         self.auto_check_updates = def.auto_check_updates;
         self.reduce_motion = def.reduce_motion;
         self.terminal_shell = def.terminal_shell;
+        self.terminal_font_size = def.terminal_font_size;
         self.ext = def.ext;
         self.active = active;
     }
@@ -654,7 +658,7 @@ pub const SETTINGS_SEARCH_INDEX: &[(SettingsCategory, &str, &str)] = &[
     (
         SettingsCategory::DevTools,
         "右侧终端 Shell",
-        "terminal shell cmd powershell",
+        "terminal shell cmd powershell pwsh wsl 终端 字号 font size",
     ),
     (
         SettingsCategory::DevTools,

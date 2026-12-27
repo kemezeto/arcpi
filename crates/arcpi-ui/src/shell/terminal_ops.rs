@@ -56,11 +56,8 @@ impl ArcPiShell {
                 .terminal_start_with_shell(&term_id, cwd.as_deref(), &shell_name)
             {
                 Ok(()) => {
-                    let shell_label = if shell_name == "powershell" {
-                        "PowerShell"
-                    } else {
-                        "cmd"
-                    };
+                    let shell_label =
+                        crate::right_panel::terminal_pty::terminal_shell_label(&shell_name);
                     if let Some(tab) = self
                         .fm
                         .right_panel
@@ -70,6 +67,8 @@ impl ArcPiShell {
                     {
                         tab.term_started = true;
                         tab.term_running = true;
+                        tab.term_auto_started = true;
+                        tab.term_start_error = None;
                         tab.term_exit_code = None;
                         tab.term_cwd = cwd.clone();
                         tab.term_output.push_str(&format!(
@@ -88,6 +87,8 @@ impl ArcPiShell {
                     {
                         tab.term_output
                             .push_str(&format!("启动终端失败：{}\n", err.message));
+                        tab.term_start_error = Some(err.message.clone());
+                        tab.term_auto_started = true;
                     }
                     cx.notify();
                     return;
@@ -191,10 +192,21 @@ impl ArcPiShell {
                         .map(|c| c.get())
                         .unwrap_or((0.0, 0.0));
                     let initial_cells = if vp.0 > 32.0 && vp.1 > 32.0 {
-                        let (cols, rows) =
-                            crate::right_panel::terminal_pty::compute_terminal_grid_size(
+                        let measured_cell = self
+                            .right_terminal_cells
+                            .borrow()
+                            .get(&tab_id)
+                            .map(|c| c.get());
+                        let (cols, rows) = match measured_cell {
+                            Some((cell_w, cell_h)) => {
+                                crate::right_panel::terminal_pty::compute_terminal_grid_size_with_cell(
+                                    vp.0, vp.1, cell_w, cell_h,
+                                )
+                            }
+                            None => crate::right_panel::terminal_pty::compute_terminal_grid_size(
                                 vp.0, vp.1,
-                            );
+                            ),
+                        };
                         let _ = self.runtime.terminal_resize(&term_id, cols, rows);
                         (cols, rows)
                     } else {
@@ -210,6 +222,8 @@ impl ArcPiShell {
                     {
                         tab.term_started = true;
                         tab.term_running = true;
+                        tab.term_auto_started = true;
+                        tab.term_start_error = None;
                         tab.term_exit_code = None;
                         tab.term_cwd = cwd;
                         tab.term_snapshot = snap;
@@ -224,6 +238,14 @@ impl ArcPiShell {
                         .iter_mut()
                         .find(|tab| tab.id == tab_id)
                     {
+                        tab.term_started = false;
+                        tab.term_running = false;
+                        tab.term_auto_started = true;
+                        tab.term_start_error = Some(err.message.clone());
+                        tab.term_snapshot = None;
+                        tab.term_selection = None;
+                        tab.term_selecting = false;
+                        tab.term_ime_preedit.clear();
                         tab.term_output
                             .push_str(&format!("启动终端失败：{}\n", err.message));
                     }
@@ -473,25 +495,38 @@ impl ArcPiShell {
         cx.notify();
     }
 
-    /// 切换指定右侧终端标签的 Shell；运行中的终端先安全停止，下一次命令按新 Shell 启动。
+    /// 切换指定右侧终端标签的 Shell；运行中的终端立即停止并按新 Shell 在当前目录重启。
     pub(crate) fn set_right_terminal_shell(
         &mut self,
         tab_id: u64,
         shell: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let normalized = shell.map(|s| {
-            if s == "powershell" {
-                "powershell".to_owned()
-            } else {
-                "cmd".to_owned()
-            }
+        let normalized = shell.map(|shell| {
+            crate::right_panel::terminal_pty::normalize_terminal_shell_setting(&shell)
         });
         let label = match normalized.as_deref() {
-            None => "跟随全局设置".to_owned(),
-            Some("powershell") => "PowerShell".to_owned(),
-            _ => "cmd".to_owned(),
+            Some(shell) => crate::right_panel::terminal_pty::terminal_shell_label(shell),
+            None => format!(
+                "跟随全局设置（{}）",
+                crate::right_panel::terminal_pty::terminal_shell_label(
+                    &self.fm.settings.terminal_shell
+                )
+            ),
         };
+        let unchanged = self
+            .fm
+            .right_panel
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .is_some_and(|tab| tab.term_shell == normalized);
+        if unchanged {
+            self.fm.overlay = None;
+            self.fm.menu_anchor = None;
+            cx.notify();
+            return;
+        }
         self.clear_right_terminal_text_selection(tab_id);
         let started = self
             .fm
@@ -514,14 +549,84 @@ impl ArcPiShell {
             tab.term_shell = normalized;
             tab.term_started = false;
             tab.term_running = false;
+            tab.term_auto_started = false;
+            tab.term_start_error = None;
             tab.term_exit_code = None;
+            tab.term_snapshot = None;
+            tab.term_viewport_cells = (0, 0);
             tab.term_follow = true;
-            tab.term_output.push_str(&format!(
-                "\n[Shell 已切换为 {label}，下一次命令将启动新会话]\n"
-            ));
+            tab.term_output
+                .push_str(&format!("\n[Shell 已切换为 {label}，正在重启终端]\n"));
         }
         self.fm.toast = Some(ToastNotice {
             message: format!("终端 Shell：{label}"),
+            can_undo: false,
+        });
+        self.fm.overlay = None;
+        self.fm.menu_anchor = None;
+        self.ensure_right_terminal_started(tab_id, cx);
+        cx.notify();
+    }
+
+    /// 在系统 Windows Terminal（优先 `wt.exe`，回退 PowerShell / wsl.exe）中打开当前目录。
+    pub(crate) fn open_active_right_terminal_external(&mut self, cx: &mut Context<Self>) {
+        let cwd = self
+            .fm
+            .right_panel
+            .active_tab()
+            .filter(|tab| tab.mode == RightPanelMode::Terminal)
+            .and_then(|tab| tab.term_cwd.clone())
+            .or_else(|| self.fm.active_project_path());
+        let Some(cwd) = cwd.filter(|cwd| !cwd.trim().is_empty()) else {
+            self.fm.toast = Some(ToastNotice {
+                message: "当前终端没有可用工作目录".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        };
+        match self.runtime.open_external_terminal(&cwd) {
+            Ok(()) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("已在外部终端打开：{cwd}"),
+                    can_undo: false,
+                });
+            }
+            Err(err) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("打开外部终端失败：{}", err.message),
+                    can_undo: false,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    /// 调整终端字号并强制重新测量网格（Ctrl+= / Ctrl+- / Ctrl+0）。
+    pub(crate) fn adjust_terminal_font_size(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let current = self.fm.settings.terminal_font_size;
+        let next = if delta == 0.0 {
+            crate::right_panel::terminal_pty::TERMINAL_FONT_SIZE_DEFAULT
+        } else {
+            crate::right_panel::terminal_pty::clamp_terminal_font_size(current + delta)
+        };
+        if (next - current).abs() <= f32::EPSILON {
+            return;
+        }
+        self.fm.settings.terminal_font_size = next;
+        self.right_terminal_cells.borrow_mut().clear();
+        self.right_terminal_row_caches.borrow_mut().clear();
+        for tab in &mut self.fm.right_panel.tabs {
+            if tab.mode == RightPanelMode::Terminal {
+                tab.term_viewport_cells = (0, 0);
+                tab.term_cell_size = (
+                    crate::right_panel::terminal_pty::CELL_W,
+                    crate::right_panel::terminal_pty::terminal_cell_height(next),
+                );
+            }
+        }
+        self.fm.toast = Some(ToastNotice {
+            message: format!("终端字号：{next:.0}px"),
             can_undo: false,
         });
         cx.notify();
@@ -559,21 +664,34 @@ impl ArcPiShell {
         if let Some(id) = self.fm.right_panel.active_tab().map(|tab| tab.id) {
             self.clear_right_terminal_text_selection(id);
         }
+        let Some(tab_id) = self.fm.right_panel.active_tab().map(|tab| tab.id) else {
+            return;
+        };
+        if self
+            .fm
+            .right_panel
+            .active_tab()
+            .is_none_or(|tab| tab.mode != RightPanelMode::Terminal)
+        {
+            return;
+        }
+        let term_id = format!("right-term-{tab_id}");
+        self.runtime.terminal_stop(&term_id);
+        self.right_terminal_scrolls.borrow_mut().remove(&tab_id);
         if let Some(tab) = self.fm.right_panel.active_tab_mut() {
-            if tab.mode != RightPanelMode::Terminal {
-                return;
-            }
-            let term_id = format!("right-term-{}", tab.id);
-            self.runtime.terminal_stop(&term_id);
             tab.term_running = false;
             tab.term_started = false;
+            tab.term_auto_started = false;
+            tab.term_start_error = None;
             tab.term_exit_code = None;
-            tab.term_history_idx = None;
             tab.term_snapshot = None;
             tab.term_viewport_cells = (0, 0);
-            tab.term_output
-                .push_str("\n[终端已重启，下一次命令将启动新会话]\n");
+            tab.term_selection = None;
+            tab.term_selecting = false;
+            tab.term_ime_preedit.clear();
+            tab.term_output.push_str("\n[终端正在重启]\n");
         }
+        self.ensure_right_terminal_started(tab_id, cx);
         cx.notify();
     }
 
@@ -589,6 +707,8 @@ impl ArcPiShell {
             self.runtime.terminal_stop(&term_id);
             tab.term_running = false;
             tab.term_started = false;
+            tab.term_auto_started = true;
+            tab.term_start_error = None;
             tab.term_exit_code = None;
             tab.term_snapshot = None;
             tab.term_viewport_cells = (0, 0);
@@ -621,12 +741,15 @@ impl ArcPiShell {
         if let Some(tab) = self.fm.right_panel.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.term_running = false;
             tab.term_started = false;
+            tab.term_auto_started = true;
+            tab.term_start_error = None;
             tab.term_snapshot = None;
             tab.term_viewport_cells = (0, 0);
             tab.term_selection = None;
             tab.term_selecting = false;
             tab.term_ime_preedit.clear();
         }
+        self.right_terminal_row_caches.borrow_mut().remove(&tab_id);
     }
 
     /// 打开独立的右侧内置终端标签并执行 `arcpi-contract` 中静态白名单安装命令。
