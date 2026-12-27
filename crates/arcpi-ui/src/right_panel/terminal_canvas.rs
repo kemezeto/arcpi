@@ -395,6 +395,29 @@ struct RowStyle<'a> {
     reverse: bool,
 }
 
+/// 查找光标所在列的字符、显示宽度与样式；空白格或越界返回 `None`。
+fn cursor_cell_at(
+    row: &TerminalRowSnapshot,
+    target_col: usize,
+) -> Option<(char, usize, TerminalStyle)> {
+    let mut col = 0usize;
+    for run in &row.runs {
+        for (ch, width) in arcpi_pty::width::cells(&run.text) {
+            if ch == '\n' || ch == '\r' {
+                continue;
+            }
+            if width > 0 && target_col >= col && target_col < col + width {
+                return Some((ch, width, run.style));
+            }
+            col = col.saturating_add(width);
+            if col > target_col {
+                break;
+            }
+        }
+    }
+    None
+}
+
 fn build_segments(row: &TerminalRowSnapshot, cols: usize) -> Vec<PendingSegment> {
     let mut out = Vec::new();
     let mut pending: Option<PendingSegment> = None;
@@ -1321,10 +1344,51 @@ pub(crate) fn paint_terminal_grid(
             let signal = palette.signal();
             match (focused, snap.cursor_shape) {
                 (true, TerminalCursorShape::Block) => {
-                    window.paint_quad(fill(
-                        cell_bounds(origin, x, y, cell_w, cell_h),
-                        signal.alpha(0.42),
-                    ));
+                    let cursor_row = view_snapshot_row(&view, cursor_display_row);
+                    let cell = cursor_row.and_then(|row| {
+                        snap.lines
+                            .get(row)
+                            .and_then(|line| cursor_cell_at(line, snap.cursor_col as usize))
+                    });
+                    let width_cells = cell.map(|(_, width, _)| width).unwrap_or(1);
+                    let cursor_w = cell_w * width_cells as f32;
+                    window.paint_quad(fill(cell_bounds(origin, x, y, cursor_w, cell_h), signal));
+                    if let Some((ch, _, style)) = cell {
+                        if !style.hidden {
+                            let cursor_bounds = cell_bounds(origin, x, y, cursor_w, cell_h);
+                            if is_block_element(ch) {
+                                paint_block_element(window, ch, cursor_bounds, palette.on_accent);
+                            } else if is_powerline_char(ch) {
+                                paint_powerline(window, ch, cursor_bounds, palette.on_accent);
+                            } else {
+                                let mut text_font = font(crate::theme::WINDOWS_MONO_FONT);
+                                if style.bold {
+                                    text_font.weight = FontWeight::BOLD;
+                                }
+                                if style.italic {
+                                    text_font.style = FontStyle::Italic;
+                                }
+                                let text = ch.to_string();
+                                let run = TextRun {
+                                    len: text.len(),
+                                    font: text_font,
+                                    color: palette.on_accent.into(),
+                                    background_color: None,
+                                    underline: None,
+                                    strikethrough: None,
+                                };
+                                let line = shape_line(window, &text, font_size, &run);
+                                let _ = line.paint(
+                                    point(origin.x + px(x), origin.y + px(y)),
+                                    px(cell_h),
+                                    TextAlign::Left,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }
+                    }
                 }
                 (false, _) => {
                     window.paint_quad(outline(
@@ -1443,6 +1507,34 @@ mod tests {
         assert_eq!(segments[1].cells, 2);
         assert_eq!(segments[2].start_col, 3);
         assert_eq!(segments[2].cells, 1);
+    }
+
+    #[test]
+    fn cursor_cell_finds_narrow_and_wide_glyphs() {
+        let row = TerminalRowSnapshot {
+            runs: vec![arcpi_contract::TerminalRun {
+                text: "A中B".to_owned(),
+                style: TerminalStyle::default(),
+            }],
+            wrapped: false,
+        };
+        assert_eq!(
+            cursor_cell_at(&row, 0).map(|(ch, width, _)| (ch, width)),
+            Some(('A', 1))
+        );
+        assert_eq!(
+            cursor_cell_at(&row, 1).map(|(ch, width, _)| (ch, width)),
+            Some(('中', 2))
+        );
+        assert_eq!(
+            cursor_cell_at(&row, 2).map(|(ch, width, _)| (ch, width)),
+            Some(('中', 2))
+        );
+        assert_eq!(
+            cursor_cell_at(&row, 3).map(|(ch, width, _)| (ch, width)),
+            Some(('B', 1))
+        );
+        assert!(cursor_cell_at(&row, 4).is_none());
     }
 
     #[test]
