@@ -1706,7 +1706,7 @@ impl SettingsCategory {
 
     pub fn keywords(self) -> &'static str {
         match self {
-            Self::General => "通用 语言 启动 后台 托盘 重置",
+            Self::General => "通用 语言 启动 后台 托盘 悬浮球 悬浮窗 桌面 重置",
             Self::Appearance => "外观 主题 暗色 浅色 柔灰 字号 侧栏",
             Self::Chat => "对话 流式 markdown 换行",
             Self::Notifications => "通知 审批 声音 提示",
@@ -1740,6 +1740,8 @@ pub struct SettingsState {
     pub launch_on_startup: bool,
     pub show_tray_icon: bool,
     pub keep_running_in_bg: bool,
+    /// 主窗口最小化后在桌面右下角显示项目 Logo 悬浮球。
+    pub show_floating_ball: bool,
     pub stream_markdown: bool,
     pub enter_to_send: bool,
     pub notify_on_approval: bool,
@@ -1794,6 +1796,7 @@ impl Default for SettingsState {
             launch_on_startup: true,
             show_tray_icon: true,
             keep_running_in_bg: true,
+            show_floating_ball: true,
             stream_markdown: true,
             enter_to_send: true,
             notify_on_approval: true,

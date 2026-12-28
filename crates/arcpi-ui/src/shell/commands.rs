@@ -756,6 +756,20 @@ impl ArcPiShell {
                                             },
                                         );
                                         shell.idle_compact.on_turn_completed(&tab_key, plan);
+                                        if crate::floating_ball::should_notify_floating_ball(
+                                            true,
+                                            false,
+                                            shell.floating_ball_visible,
+                                            shell.fm.settings.show_floating_ball,
+                                            shell
+                                                .fm
+                                                .chat_threads
+                                                .get(&tab_key)
+                                                .is_some_and(|thread| thread.is_streaming),
+                                            false,
+                                        ) {
+                                            shell.notify_floating_ball_completed(cx);
+                                        }
                                     }
                                 }
                             }

@@ -27,6 +27,7 @@ pub struct PersistedSettings {
     pub launch_on_startup: bool,
     pub show_tray_icon: bool,
     pub keep_running_in_bg: bool,
+    pub show_floating_ball: bool,
     pub stream_markdown: bool,
     pub enter_to_send: bool,
     pub notify_on_approval: bool,
@@ -95,6 +96,7 @@ pub fn snapshot_settings(settings: &SettingsState) -> PersistedSettings {
         launch_on_startup: settings.launch_on_startup,
         show_tray_icon: settings.show_tray_icon,
         keep_running_in_bg: settings.keep_running_in_bg,
+        show_floating_ball: settings.show_floating_ball,
         stream_markdown: settings.stream_markdown,
         enter_to_send: settings.enter_to_send,
         notify_on_approval: settings.notify_on_approval,
@@ -144,6 +146,7 @@ pub fn apply_settings(settings: &mut SettingsState, persisted: &PersistedSetting
     settings.launch_on_startup = persisted.launch_on_startup;
     settings.show_tray_icon = persisted.show_tray_icon;
     settings.keep_running_in_bg = persisted.keep_running_in_bg;
+    settings.show_floating_ball = persisted.show_floating_ball;
     settings.stream_markdown = persisted.stream_markdown;
     settings.enter_to_send = persisted.enter_to_send;
     settings.notify_on_approval = persisted.notify_on_approval;
@@ -1640,6 +1643,23 @@ mod tests {
         assert_eq!(settings.terminal_shell, "wsl:Ubuntu");
         assert_eq!(settings.terminal_font_size, 10.0);
         assert!(settings.terminal_ligatures);
+    }
+
+    #[test]
+    fn floating_ball_setting_defaults_on_and_roundtrips() {
+        let mut settings = SettingsState::default();
+        assert!(settings.show_floating_ball);
+        let legacy: PersistedSettings =
+            serde_json::from_str("{}").expect("deserialize legacy settings");
+        assert!(legacy.show_floating_ball);
+
+        settings.show_floating_ball = false;
+        let json = export_settings_json(&settings).expect("export settings");
+        let mut restored = SettingsState::default();
+        import_settings_json(&json, &mut restored).expect("import settings");
+        assert!(!restored.show_floating_ball);
+        restored.reset_all();
+        assert!(restored.show_floating_ball);
     }
 
     #[test]

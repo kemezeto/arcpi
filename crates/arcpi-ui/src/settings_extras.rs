@@ -260,6 +260,9 @@ impl SettingsState {
         if !self.keep_running_in_bg {
             n += 1;
         }
+        if !self.show_floating_ball {
+            n += 1;
+        }
         n
     }
 
@@ -295,6 +298,7 @@ impl SettingsState {
                 self.launch_on_startup = false;
                 self.show_tray_icon = def.show_tray_icon;
                 self.keep_running_in_bg = def.keep_running_in_bg;
+                self.show_floating_ball = def.show_floating_ball;
                 self.ext.restore_last_session = def.ext.restore_last_session;
                 self.ext.confirm_quit_while_running = def.ext.confirm_quit_while_running;
             }
@@ -349,6 +353,7 @@ impl SettingsState {
         self.launch_on_startup = false;
         self.show_tray_icon = def.show_tray_icon;
         self.keep_running_in_bg = def.keep_running_in_bg;
+        self.show_floating_ball = def.show_floating_ball;
         self.stream_markdown = def.stream_markdown;
         self.enter_to_send = def.enter_to_send;
         self.notify_on_approval = def.notify_on_approval;

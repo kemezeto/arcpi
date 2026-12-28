@@ -587,6 +587,24 @@ fn render_category_body(
                         ),
                     ),
                     setting_row(
+                        LucideIcon::Star,
+                        "最小化时显示桌面悬浮球",
+                        Some("最小化主窗口后在桌面右下角显示 ArcPi Logo；后台对话完成时播放提示动画"),
+                        !fm.settings.show_floating_ball,
+                        palette,
+                        switch(
+                            "st-floating-ball",
+                            "最小化时显示桌面悬浮球",
+                            fm.settings.show_floating_ball,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.settings.show_floating_ball =
+                                !this.fm.settings.show_floating_ball;
+                            cx.notify();
+                        })),
+                    ),
+                    setting_row(
                         LucideIcon::RefreshCw,
                         "启动时恢复上次会话",
                         Some("重新打开 ArcPi 时自动定位到退出前的对话"),

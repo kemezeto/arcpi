@@ -42,6 +42,24 @@ impl Render for ArcPiShell {
                 }
             });
         }
+        if !self.floating_ball_visibility_hook_registered {
+            self.floating_ball_visibility_hook_registered = true;
+            let weak = cx.weak_entity();
+            self._floating_ball_visibility_subscription = Some(window.observe_window_visibility(
+                move |visibility, window, cx| {
+                    let main_handle = window.window_handle();
+                    let display_bounds = window.display(cx).map(|display| display.visible_bounds());
+                    let _ = weak.update(cx, |shell, cx| {
+                        shell.handle_main_window_visibility(
+                            visibility,
+                            main_handle,
+                            display_bounds,
+                            cx,
+                        );
+                    });
+                },
+            ));
+        }
         self.window_active = window.is_window_active();
         self.sync_platform_settings();
         crate::motion::set_reduce_motion(self.fm.settings.reduce_motion);

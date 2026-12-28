@@ -82,6 +82,7 @@ actions!(
 mod agent_switch_ops;
 mod commands;
 mod file_ops;
+mod floating_ball_ops;
 mod git_ops;
 mod input_ops;
 mod overlay;
@@ -364,6 +365,13 @@ pub struct ArcPiShell {
     /// 文本输入框右键菜单锚点（窗口坐标）。
     pub(crate) text_menu: Option<(f32, f32)>,
     close_hook_registered: bool,
+    floating_ball_state: Rc<RefCell<crate::floating_ball::FloatingBallState>>,
+    floating_ball_window: Option<gpui::WindowHandle<crate::floating_ball::FloatingBallView>>,
+    floating_ball_opening: Option<u64>,
+    floating_ball_generation: u64,
+    floating_ball_visible: bool,
+    floating_ball_visibility_hook_registered: bool,
+    _floating_ball_visibility_subscription: Option<gpui::Subscription>,
     activate_requested: bool,
 }
 fn ui_snapshot_key(fm: &FmState, sidebar_width: f32) -> String {
@@ -496,6 +504,15 @@ impl ArcPiShell {
             silent_probe_ids: HashSet::new(),
             text_menu: None,
             close_hook_registered: false,
+            floating_ball_state: Rc::new(RefCell::new(
+                crate::floating_ball::FloatingBallState::new(ArkeTheme::Dark),
+            )),
+            floating_ball_window: None,
+            floating_ball_opening: None,
+            floating_ball_generation: 0,
+            floating_ball_visible: false,
+            floating_ball_visibility_hook_registered: false,
+            _floating_ball_visibility_subscription: None,
             activate_requested: false,
         };
         shell.sync_platform_settings();
@@ -572,6 +589,7 @@ impl ArcPiShell {
     }
 
     fn quit_application(&mut self, cx: &mut Context<Self>) {
+        self.close_floating_ball_window(cx);
         self.stop_all_right_terminals();
         let active_keys: Vec<String> = self.live_sessions.keys().cloned().collect();
         for key in active_keys {
