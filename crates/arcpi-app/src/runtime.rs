@@ -407,6 +407,14 @@ impl SessionRuntime for ProcessRuntimeBridge {
         self.platform.show_notification(notification);
     }
 
+    fn begin_floating_ball_drag(&mut self, title: &str) {
+        self.platform.begin_floating_ball_drag(title);
+    }
+
+    fn set_floating_ball_region(&mut self, title: &str) {
+        self.platform.set_floating_ball_region(title);
+    }
+
     fn take_platform_events(&mut self) -> Vec<PlatformEvent> {
         self.platform.take_events()
     }

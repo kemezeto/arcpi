@@ -171,6 +171,16 @@ pub trait SessionRuntime: Send {
         let _ = notification;
     }
 
+    /// 进入桌面悬浮球窗口的系统拖动（平台层按窗口标题定位）。
+    fn begin_floating_ball_drag(&mut self, title: &str) {
+        let _ = title;
+    }
+
+    /// 将桌面悬浮球窗口裁剪为圆形命中区域（透明角落不拦截鼠标）。
+    fn set_floating_ball_region(&mut self, title: &str) {
+        let _ = title;
+    }
+
     /// 获取平台事件（托盘菜单、通知点击等），由 UI 轮询消费。
     fn take_platform_events(&mut self) -> Vec<PlatformEvent> {
         Vec::new()

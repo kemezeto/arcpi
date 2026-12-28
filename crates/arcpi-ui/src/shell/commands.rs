@@ -642,6 +642,32 @@ impl ArcPiShell {
                             }
                             if let Some(tab_key) = tab_key {
                                 shell.fm.apply_agent_event(&tab_key, &env.event);
+                                let ball_status_event = matches!(
+                                    &env.event,
+                                    arcpi_contract::AgentEvent::ApprovalRequested { .. }
+                                        | arcpi_contract::AgentEvent::ApprovalCancelled { .. }
+                                        | arcpi_contract::AgentEvent::TurnCompleted { .. }
+                                        | arcpi_contract::AgentEvent::TurnFailed { .. }
+                                        | arcpi_contract::AgentEvent::ProcessExited { .. }
+                                );
+                                if ball_status_event {
+                                    match &env.event {
+                                        arcpi_contract::AgentEvent::TurnFailed { .. } => {
+                                            shell.mark_floating_ball_error(&tab_key, cx);
+                                        }
+                                        arcpi_contract::AgentEvent::ProcessExited {
+                                            exit_code: Some(code),
+                                            ..
+                                        } if *code != 0 => {
+                                            shell.mark_floating_ball_error(&tab_key, cx);
+                                        }
+                                        arcpi_contract::AgentEvent::TurnCompleted { .. } => {
+                                            shell.clear_floating_ball_error(&tab_key, cx);
+                                        }
+                                        _ => {}
+                                    }
+                                    shell.sync_floating_ball_status(cx);
+                                }
                                 if let arcpi_contract::AgentEvent::ProtocolWarning { reason, .. } =
                                     &env.event
                                 {

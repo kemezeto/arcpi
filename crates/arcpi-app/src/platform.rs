@@ -74,6 +74,14 @@ impl PlatformBridge {
         platform_show_notification(notification);
     }
 
+    pub fn begin_floating_ball_drag(&mut self, title: &str) {
+        platform_begin_floating_ball_drag(title);
+    }
+
+    pub fn set_floating_ball_region(&mut self, title: &str) {
+        platform_set_floating_ball_region(title);
+    }
+
     pub fn take_events(&mut self) -> Vec<PlatformEvent> {
         shared()
             .lock()
@@ -311,6 +319,7 @@ mod win {
     type Hmenu = *mut c_void;
     type Hcursor = *mut c_void;
     type Hbrush = *mut c_void;
+    type Hrgn = *mut c_void;
     type Lpcwstr = *const u16;
     type Wparam = usize;
     type Lparam = isize;
@@ -321,6 +330,8 @@ mod win {
     const WM_CLOSE: u32 = 0x0010;
     const WM_COMMAND: u32 = 0x0111;
     const WM_NULL: u32 = 0x0000;
+    const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+    const HTCAPTION: usize = 2;
     const WM_APP: u32 = 0x8000;
     const WM_TRAY: u32 = WM_APP + 1;
     const WM_LBUTTONUP: u32 = 0x0202;
@@ -375,6 +386,14 @@ mod win {
     struct Point {
         x: i32,
         y: i32,
+    }
+
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
     }
 
     #[repr(C)]
@@ -503,11 +522,23 @@ mod win {
             rect: *const c_void,
         ) -> i32;
         fn DestroyMenu(menu: Hmenu) -> i32;
+        fn FindWindowExW(
+            parent: Hwnd,
+            child_after: Hwnd,
+            class_name: Lpcwstr,
+            window_name: Lpcwstr,
+        ) -> Hwnd;
+        fn GetWindowThreadProcessId(hwnd: Hwnd, process_id: *mut u32) -> u32;
+        fn ReleaseCapture() -> i32;
+        fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+        fn CreateEllipticRgn(left: i32, top: i32, right: i32, bottom: i32) -> Hrgn;
+        fn SetWindowRgn(hwnd: Hwnd, region: Hrgn, redraw: i32) -> i32;
     }
 
     #[link(name = "kernel32")]
     extern "system" {
         fn GetModuleHandleW(module_name: Lpcwstr) -> Hinstance;
+        fn GetCurrentProcessId() -> u32;
     }
 
     static TRAY_HWND: OnceLock<isize> = OnceLock::new();
@@ -710,6 +741,78 @@ mod win {
         }
     }
 
+    fn find_own_window_by_title(title: &str) -> Hwnd {
+        let title_wide = wide(title);
+        let current_pid = unsafe { GetCurrentProcessId() };
+        let mut after: Hwnd = std::ptr::null_mut();
+        loop {
+            // SAFETY: 传入有效空终止宽字符串，枚举顶层窗口中标题匹配且属于当前进程的窗口。
+            let hwnd = unsafe {
+                FindWindowExW(
+                    std::ptr::null_mut(),
+                    after,
+                    std::ptr::null(),
+                    title_wide.as_ptr(),
+                )
+            };
+            if hwnd.is_null() {
+                return std::ptr::null_mut();
+            }
+            let mut pid = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut pid);
+            }
+            if pid == current_pid {
+                return hwnd;
+            }
+            after = hwnd;
+        }
+    }
+
+    pub fn begin_floating_ball_drag(title: &str) {
+        let hwnd = find_own_window_by_title(title);
+        if hwnd.is_null() {
+            return;
+        }
+        let mut point = Point { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut point);
+            ReleaseCapture();
+            let lparam = (((point.y as isize) & 0xffff) << 16) | ((point.x as isize) & 0xffff);
+            PostMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, lparam);
+        }
+    }
+
+    pub fn set_floating_ball_region(title: &str) {
+        let hwnd = find_own_window_by_title(title);
+        if hwnd.is_null() {
+            return;
+        }
+        let mut rect = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe {
+            if GetClientRect(hwnd, &mut rect) == 0 {
+                return;
+            }
+            let width = rect.right.saturating_sub(rect.left);
+            let height = rect.bottom.saturating_sub(rect.top);
+            if width <= 0 || height <= 0 {
+                return;
+            }
+            let region = CreateEllipticRgn(0, 0, width, height);
+            if region.is_null() {
+                return;
+            }
+            if SetWindowRgn(hwnd, region, 1) == 0 {
+                tracing::warn!("SetWindowRgn failed for floating ball window");
+            }
+        }
+    }
+
     pub fn ensure_tray_thread() -> isize {
         let _ = super::shared();
         *TRAY_HWND.get_or_init(|| {
@@ -837,6 +940,22 @@ pub fn platform_show_notification(notification: &SystemNotification) {
 
 #[cfg(not(windows))]
 pub fn platform_show_notification(_notification: &SystemNotification) {}
+
+#[cfg(windows)]
+pub fn platform_begin_floating_ball_drag(title: &str) {
+    win::begin_floating_ball_drag(title);
+}
+
+#[cfg(not(windows))]
+pub fn platform_begin_floating_ball_drag(_title: &str) {}
+
+#[cfg(windows)]
+pub fn platform_set_floating_ball_region(title: &str) {
+    win::set_floating_ball_region(title);
+}
+
+#[cfg(not(windows))]
+pub fn platform_set_floating_ball_region(_title: &str) {}
 
 #[cfg(windows)]
 pub fn platform_open_url(url: &str) -> AppResult<()> {
