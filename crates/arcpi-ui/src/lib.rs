@@ -38,6 +38,8 @@ pub mod right_panel;
 pub mod runtime;
 pub mod session_find;
 pub mod settings_extras;
+pub(crate) mod settings_general;
+pub(crate) mod settings_notifications;
 pub mod settings_page;
 pub mod settings_remote_ui;
 pub mod settings_storage_ui;
