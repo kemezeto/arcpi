@@ -54,6 +54,16 @@ impl TerminalSlot {
         }
     }
 
+    fn snapshot_with_extra(
+        &self,
+        extra_lines: usize,
+    ) -> Option<arcpi_contract::TerminalScreenSnapshot> {
+        match self {
+            Self::Pty(s) => Some(s.snapshot_with_extra(extra_lines)),
+            Self::Pipe(_) => None,
+        }
+    }
+
     fn take_events(&mut self) -> Vec<arcpi_contract::TerminalRuntimeEvent> {
         match self {
             Self::Pty(s) => s.take_events(),
@@ -110,6 +120,34 @@ impl TerminalSlot {
     }
 }
 
+type TranscriptTelemetryResult = (String, String, Option<arcpi_contract::TranscriptTelemetry>);
+type TranscriptModelUsage = std::collections::BTreeMap<String, arcpi_contract::ModelUsageSnapshot>;
+type TranscriptUsageCache =
+    std::sync::Arc<std::sync::Mutex<HashMap<(String, String), Option<TranscriptModelUsage>>>>;
+
+fn resolve_inherited_totals(
+    cache: &TranscriptUsageCache,
+    cwd: &str,
+    ext_id: &str,
+    reader: impl FnOnce(&str, &str) -> Option<arcpi_contract::TranscriptTelemetry>,
+) -> Option<TranscriptModelUsage> {
+    let key = (cwd.to_owned(), ext_id.to_owned());
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.get(&key) {
+            return cached.clone();
+        }
+    }
+    // WSL 路径严禁在 UI 主线程同步 spawn `wsl.exe`；若后台尚未回填则直接跳过。
+    if arcpi_contract::wsl_target_for_path(cwd).is_some() {
+        return None;
+    }
+    let totals = reader(cwd, ext_id).map(|tel| tel.model_usage);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, totals.clone());
+    }
+    totals
+}
+
 /// 将 `arcpi-adapters` 桥接给 `arcpi-ui::SessionRuntime`（保持单向依赖）。
 pub struct ProcessRuntimeBridge {
     sessions: HashMap<SessionId, ProcessSession>,
@@ -120,6 +158,9 @@ pub struct ProcessRuntimeBridge {
     wsl_rx: std::sync::mpsc::Receiver<AppResult<Vec<arcpi_contract::WslDistroInfo>>>,
     wsl_dir_tx: std::sync::mpsc::Sender<AppResult<arcpi_contract::WslDirListing>>,
     wsl_dir_rx: std::sync::mpsc::Receiver<AppResult<arcpi_contract::WslDirListing>>,
+    transcript_tx: std::sync::mpsc::Sender<TranscriptTelemetryResult>,
+    transcript_rx: std::sync::mpsc::Receiver<TranscriptTelemetryResult>,
+    transcript_cache: TranscriptUsageCache,
     platform: PlatformBridge,
 }
 
@@ -128,6 +169,7 @@ impl Default for ProcessRuntimeBridge {
         let (probe_tx, probe_rx) = std::sync::mpsc::channel();
         let (wsl_tx, wsl_rx) = std::sync::mpsc::channel();
         let (wsl_dir_tx, wsl_dir_rx) = std::sync::mpsc::channel();
+        let (transcript_tx, transcript_rx) = std::sync::mpsc::channel();
         Self {
             sessions: HashMap::new(),
             terminals: HashMap::new(),
@@ -137,6 +179,9 @@ impl Default for ProcessRuntimeBridge {
             wsl_rx,
             wsl_dir_tx,
             wsl_dir_rx,
+            transcript_tx,
+            transcript_rx,
+            transcript_cache: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
             platform: PlatformBridge::new(),
         }
     }
@@ -199,12 +244,13 @@ impl SessionRuntime for ProcessRuntimeBridge {
                     .filter(|s| !s.trim().is_empty())
                 {
                     let cwd_str = cwd.to_string_lossy();
-                    if let Some(tel) =
-                        arcpi_adapters::claude_transcript::read_claude_transcript_telemetry(
-                            &cwd_str, ext_id,
-                        )
-                    {
-                        adapter = adapter.with_inherited_totals(tel.model_usage);
+                    if let Some(totals) = resolve_inherited_totals(
+                        &self.transcript_cache,
+                        &cwd_str,
+                        ext_id,
+                        arcpi_adapters::claude_transcript::read_claude_transcript_telemetry,
+                    ) {
+                        adapter = adapter.with_inherited_totals(totals);
                     }
                 }
                 Box::new(adapter)
@@ -341,6 +387,16 @@ impl SessionRuntime for ProcessRuntimeBridge {
             .and_then(TerminalSlot::snapshot)
     }
 
+    fn terminal_snapshot_with_extra(
+        &mut self,
+        terminal_id: &str,
+        extra_lines: usize,
+    ) -> Option<arcpi_contract::TerminalScreenSnapshot> {
+        self.terminals
+            .get(terminal_id)
+            .and_then(|slot| slot.snapshot_with_extra(extra_lines))
+    }
+
     fn terminal_take_events(
         &mut self,
         terminal_id: &str,
@@ -440,6 +496,36 @@ impl SessionRuntime for ProcessRuntimeBridge {
             cwd,
             external_session_id,
         )
+    }
+
+    fn load_transcript_telemetry_async(
+        &mut self,
+        tab_key: &str,
+        cwd: &str,
+        external_session_id: &str,
+    ) {
+        let tx = self.transcript_tx.clone();
+        let cache = self.transcript_cache.clone();
+        let tab_key = tab_key.to_owned();
+        let cwd = cwd.to_owned();
+        let ext_id = external_session_id.to_owned();
+        std::thread::spawn(move || {
+            let result =
+                arcpi_adapters::claude_transcript::read_claude_transcript_telemetry(&cwd, &ext_id);
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(
+                    (cwd.clone(), ext_id.clone()),
+                    result.as_ref().map(|t| t.model_usage.clone()),
+                );
+            }
+            let _ = tx.send((tab_key, ext_id, result));
+        });
+    }
+
+    fn take_transcript_telemetry_results(
+        &mut self,
+    ) -> Vec<(String, String, Option<arcpi_contract::TranscriptTelemetry>)> {
+        self.transcript_rx.try_iter().collect()
     }
 
     fn list_wsl_distros_async(&mut self) {
@@ -664,5 +750,53 @@ mod tests {
             .expect_err("dead session must reject commands");
         assert_eq!(err.code, AppErrorCode::AdapterProtocolError);
         assert!(!bridge.sessions.contains_key(&session_id));
+    }
+
+    #[test]
+    fn resolve_inherited_totals_caches_local_and_skips_sync_wsl_miss() {
+        let cache: TranscriptUsageCache =
+            std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let mut calls = 0usize;
+
+        // WSL 路径未命中缓存时不得触发同步 reader
+        let wsl = r"\\wsl.localhost\Ubuntu\home\dev\proj";
+        let res = resolve_inherited_totals(&cache, wsl, "ext-1", |_, _| {
+            calls += 1;
+            None
+        });
+        assert!(res.is_none());
+        assert_eq!(calls, 0);
+
+        // 后台写入缓存后 WSL 可直接命中
+        let mut sample = std::collections::BTreeMap::new();
+        sample.insert(
+            "claude-sonnet".to_owned(),
+            arcpi_contract::ModelUsageSnapshot {
+                input_tokens: 42,
+                ..Default::default()
+            },
+        );
+        cache
+            .lock()
+            .unwrap()
+            .insert((wsl.to_owned(), "ext-1".to_owned()), Some(sample.clone()));
+        let hit = resolve_inherited_totals(&cache, wsl, "ext-1", |_, _| {
+            calls += 1;
+            None
+        });
+        assert_eq!(hit, Some(sample));
+        assert_eq!(calls, 0);
+
+        // 本机路径未命中时读取一次并缓存
+        let local = r"E:\work\proj";
+        let _ = resolve_inherited_totals(&cache, local, "ext-2", |_, _| {
+            calls += 1;
+            None
+        });
+        let _ = resolve_inherited_totals(&cache, local, "ext-2", |_, _| {
+            calls += 1;
+            None
+        });
+        assert_eq!(calls, 1);
     }
 }

@@ -275,14 +275,19 @@ fn update_pane_snapshot(
     runtime: &mut dyn SessionRuntime,
     term_id: &str,
     prev: Option<&arcpi_contract::TerminalScreenSnapshot>,
+    folded: &std::collections::HashSet<u32>,
     images: &mut crate::right_panel::terminal_images::TerminalImages,
 ) -> Option<arcpi_contract::TerminalScreenSnapshot> {
-    let snap = runtime.terminal_snapshot(term_id)?;
+    let extra_lines = prev
+        .map(|snap| crate::right_panel::terminal_canvas::folded_extra_lines_needed(snap, folded))
+        .unwrap_or(0);
+    let snap = runtime.terminal_snapshot_with_extra(term_id, extra_lines)?;
     let changed = prev.is_none_or(|prev| {
         prev.revision != snap.revision
             || prev.scroll_offset != snap.scroll_offset
             || prev.cols != snap.cols
             || prev.rows != snap.rows
+            || prev.lines.len() != snap.lines.len()
     });
     if changed {
         let oldest = snap.first_line.saturating_sub(snap.scrollback_len as u64);
@@ -366,6 +371,7 @@ pub(crate) fn poll_right_terminals(
                 &mut *shell.runtime,
                 &term_id,
                 tab.term_snapshot.as_ref(),
+                &tab.term_folded_blocks,
                 &mut tab.term_images,
             ) {
                 tab.term_snapshot = Some(snap);
@@ -446,6 +452,7 @@ pub(crate) fn poll_right_terminals(
                 &mut *shell.runtime,
                 &term_id,
                 extra.term_snapshot.as_ref(),
+                &extra.term_folded_blocks,
                 &mut extra.term_images,
             ) {
                 extra.term_snapshot = Some(snap);

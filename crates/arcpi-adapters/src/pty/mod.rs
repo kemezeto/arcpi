@@ -187,6 +187,10 @@ impl TerminalState {
     }
 
     fn snapshot(&self) -> TerminalScreenSnapshot {
+        self.snapshot_with_extra(0)
+    }
+
+    fn snapshot_with_extra(&self, extra_lines: usize) -> TerminalScreenSnapshot {
         let modes = self.term.modes();
         let alt_screen = modes.has(Modes::ALT_SCREEN);
         let cols = self.term.cols() as u16;
@@ -207,11 +211,15 @@ impl TerminalState {
                 .map(|r| convert_line(&self.term.line(r)))
                 .collect()
         } else {
+            let extra = extra_lines.min(eff_offset).min(2048);
+            let total_rows = rows.saturating_add(extra);
             let start = self.history_range.1.saturating_sub(eff_offset as u64);
-            let end = start + rows as u64;
+            let end = start.saturating_add(total_rows as u64);
             let (_, raw_lines) = self.term.lines_between(start, end);
             let mut out: Vec<TerminalRowSnapshot> = raw_lines.iter().map(convert_line).collect();
-            out.resize_with(rows, TerminalRowSnapshot::default);
+            if out.len() < rows {
+                out.resize_with(rows, TerminalRowSnapshot::default);
+            }
             out
         };
 
@@ -684,6 +692,13 @@ impl PtyTerminalSession {
             .unwrap_or_default()
     }
 
+    pub fn snapshot_with_extra(&self, extra_lines: usize) -> TerminalScreenSnapshot {
+        self.state
+            .lock()
+            .map(|guard| guard.snapshot_with_extra(extra_lines))
+            .unwrap_or_default()
+    }
+
     /// 取出自上次调用以来的终端运行时事件（Cwd / Bell / Notify / Clipboard / Link）。
     pub fn take_events(&mut self) -> Vec<arcpi_contract::TerminalRuntimeEvent> {
         self.state
@@ -894,5 +909,24 @@ mod tests {
         assert_eq!(row_text(&alt, 1), "  ALT");
         let _ = st.feed(b"\x1b[?1049l");
         assert!(!st.snapshot().alt_screen);
+    }
+
+    #[test]
+    fn snapshot_with_extra_fetches_history_only_when_scrolled_back() {
+        let mut st = TerminalState::new(24, 3);
+        let _ = st.feed(b"L1\r\nL2\r\nL3\r\nL4\r\nL5\r\nL6\r\nL7\r\nL8");
+        assert_eq!(st.snapshot_with_extra(5).lines.len(), 3);
+
+        st.scroll_lines(4);
+        let extra = st.snapshot_with_extra(5);
+        assert_eq!(extra.scroll_offset, 4);
+        assert_eq!(extra.lines.len(), 7);
+        assert_eq!(row_text(&extra, 0), "L2");
+        assert_eq!(row_text(&extra, 6), "L8");
+
+        st.scroll_lines(-2);
+        let clamped = st.snapshot_with_extra(5);
+        assert_eq!(clamped.scroll_offset, 2);
+        assert_eq!(clamped.lines.len(), 5);
     }
 }

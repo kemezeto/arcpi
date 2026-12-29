@@ -92,8 +92,10 @@ mod panels;
 mod persistence_ops;
 mod remote_ops;
 mod render_root;
+mod runtime_poller;
 mod sidebar;
 mod split_ops;
+mod terminal_blocks_ops;
 mod terminal_ops;
 mod terminal_poll;
 mod text_input;
@@ -356,6 +358,7 @@ pub struct ArcPiShell {
     pub(crate) quick_preview_editable: bool,
     pub(crate) git_worktrees: HashMap<String, Vec<arcpi_core::GitWorktreeInfo>>,
     pub(crate) git_commit_files_cache: HashMap<String, Vec<arcpi_core::GitCommitFile>>,
+    pub(super) transcript_hydrate_in_flight: HashSet<(String, String)>,
     pub(crate) git_flat_cache: RefCell<Option<crate::git_panel_tree::GitFlatCache>>,
     pub(crate) git_probe_in_flight: bool,
     pub(crate) git_probe_pending: bool,
@@ -369,6 +372,12 @@ pub struct ArcPiShell {
     close_hook_registered: bool,
     floating_ball_state: Rc<RefCell<crate::floating_ball::FloatingBallState>>,
     floating_ball_window: Option<gpui::WindowHandle<crate::floating_ball::FloatingBallView>>,
+    floating_ball_popup: Option<(
+        crate::floating_ball_menu::FloatingBallPopupKind,
+        gpui::WindowHandle<crate::floating_ball_menu::FloatingBallPopupView>,
+    )>,
+    floating_ball_main_window: Option<gpui::AnyWindowHandle>,
+    floating_ball_dismissed_until_restore: bool,
     floating_ball_opening: Option<u64>,
     floating_ball_generation: u64,
     floating_ball_visible: bool,

@@ -23,7 +23,7 @@ use arcpi_contract::{
     TerminalUnderlineStyle,
 };
 use gpui::{
-    fill, font, outline, point, px, size, App, Bounds, Corners, FontStyle, FontWeight, PathBuilder,
+    fill, font, outline, point, px, size, App, Bounds, ContentMask, Corners, FontStyle, FontWeight,
     Pixels, Rgba, ShapedLine, SharedString, TextAlign, TextRun, Window,
 };
 
@@ -34,7 +34,7 @@ use super::terminal_pty::{
     PAD_Y,
 };
 
-use super::terminal_images::TerminalImages;
+use super::terminal_images::{resolve_image_placement_display, TerminalImages};
 
 /// 终端专用深色底与浅色底（与普通面板形成层级，不跟随 `palette.surface()`）。
 const TERMINAL_BG_DARK: u32 = 0x111318;
@@ -61,25 +61,15 @@ pub(crate) fn terminal_fg(palette: &FmPalette) -> Rgba {
     })
 }
 
-/// 盒绘 / 方块 / Powerline 拼接字符：保持原始字色，不做对比度偏移。
-pub(crate) fn is_shape_char(ch: char) -> bool {
-    matches!(ch as u32, 0x2500..=0x259f | 0xe0b0..=0xe0d7)
-}
-
-/// 方块元素 U+2580–259F：由渲染器拆成矩形绘制（对齐 Winc `grid.rs::draw_block_element`）。
-pub(crate) fn is_block_element(ch: char) -> bool {
-    matches!(ch as u32, 0x2580..=0x259f)
-}
-
-/// Powerline 分隔符 U+E0B0–E0BF：由渲染器自绘，避免字体字形在行高内留下缝隙。
-pub(crate) fn is_powerline_char(ch: char) -> bool {
-    matches!(ch as u32, 0xe0b0..=0xe0bf)
-}
-
-/// Nerd Font 等私有区图标：不参与对比度偏移，避免破坏图标原始观感。
-pub(crate) fn is_private_use(ch: char) -> bool {
-    matches!(ch as u32, 0xe000..=0xf8ff | 0xf0000..=0xffffd | 0x100000..=0x10fffd)
-}
+use super::terminal_blocks::{
+    paint_block_bands, paint_block_outcome, paint_fold_row, paint_sticky_command, RowMetrics,
+};
+#[cfg(test)]
+use super::terminal_glyphs::{block_parts, powerline_filled_span, powerline_outline};
+use super::terminal_glyphs::{draw_rect_px, paint_block_element, paint_powerline};
+pub(crate) use super::terminal_glyphs::{
+    is_block_element, is_powerline_char, is_private_use, is_shape_char,
+};
 
 /// 命令块输出可折叠范围 `[output, end)`（至少两行，对齐 Winc `has_foldable_output`）。
 pub(crate) fn block_fold_range(block: &arcpi_contract::TerminalBlock) -> Option<(u64, u64)> {
@@ -100,6 +90,52 @@ pub(crate) enum TerminalViewRow {
         hidden: usize,
         abs_line: u64,
     },
+}
+
+/// 计算当前折叠块在视口内跳过的行数，供回滚缓冲补齐底部历史行。
+pub(crate) fn folded_extra_lines_needed(
+    snap: &TerminalScreenSnapshot,
+    folded: &HashSet<u32>,
+) -> usize {
+    let rows = snap.rows.max(1) as usize;
+    if snap.alt_screen || snap.scroll_offset == 0 || folded.is_empty() || snap.blocks.is_empty() {
+        return 0;
+    }
+    let mut folds: Vec<(u64, u64)> = snap
+        .blocks
+        .iter()
+        .filter(|block| folded.contains(&block.id))
+        .filter_map(block_fold_range)
+        .collect();
+    if folds.is_empty() {
+        return 0;
+    }
+    folds.sort_by_key(|fold| fold.0);
+
+    let start = snap.first_line;
+    let max_abs = start.saturating_add((rows + snap.scroll_offset) as u64);
+    let mut abs = start;
+    let mut shown = 0usize;
+    let mut skipped = 0usize;
+    while shown < rows && abs < max_abs {
+        if let Some(&(fold_start, fold_end)) = folds
+            .iter()
+            .find(|&&(fold_start, fold_end)| fold_start <= abs && abs < fold_end)
+        {
+            if abs == fold_start {
+                shown += 1;
+                skipped =
+                    skipped.saturating_add((fold_end - fold_start).saturating_sub(1) as usize);
+            } else {
+                skipped = skipped.saturating_add((fold_end - abs) as usize);
+            }
+            abs = fold_end;
+            continue;
+        }
+        shown += 1;
+        abs = abs.saturating_add(1);
+    }
+    skipped.min(snap.scroll_offset).min(2048)
 }
 
 /// 按当前折起集合把可见快照映射为显示行。
@@ -129,7 +165,7 @@ pub(crate) fn build_terminal_view(
     folds.sort_by_key(|fold| fold.0);
 
     let start = snap.first_line;
-    let end_abs = start.saturating_add(rows as u64);
+    let end_abs = start.saturating_add(snap.lines.len() as u64);
     let mut out = Vec::with_capacity(rows);
     let mut abs = start;
     while out.len() < rows && abs < end_abs {
@@ -287,6 +323,7 @@ struct PendingSegment {
     is_icon: bool,
     is_block: bool,
     is_powerline: bool,
+    spare_cell: bool,
 }
 
 struct CachedSegment {
@@ -298,6 +335,8 @@ struct CachedSegment {
     block: Option<char>,
     /// Powerline 分隔符（U+E0B0–E0BF）直接按格子画几何形状。
     powerline: Option<char>,
+    is_icon: bool,
+    spare_cell: bool,
     fg: Rgba,
     underline: TerminalUnderlineStyle,
     underline_color: Option<Rgba>,
@@ -371,6 +410,7 @@ impl TerminalRowCache {
             segment.is_icon.hash(&mut hasher);
             segment.is_block.hash(&mut hasher);
             segment.is_powerline.hash(&mut hasher);
+            segment.spare_cell.hash(&mut hasher);
         }
         let hash = hasher.finish();
         let stale = self
@@ -428,6 +468,68 @@ fn cursor_cell_at(
     None
 }
 
+/// 可打印 ASCII（0x20..=0x7e）每个字节恰好占 1 格且不触发特殊字形逻辑。
+fn is_fast_ascii_run(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| (0x20..=0x7e).contains(&b))
+}
+
+/// 标记允许向右借用 1 个空白格的 PUA 图标（对齐 Winc spare cell 判定）。
+fn mark_icon_spare_cells(segments: &mut [PendingSegment], cols: usize) {
+    for i in 0..segments.len() {
+        if !segments[i].is_icon || segments[i].cells != 1 {
+            continue;
+        }
+        let next_col = segments[i].start_col.saturating_add(1);
+        if next_col >= cols {
+            segments[i].spare_cell = false;
+            continue;
+        }
+        let allow = match segments.get(i + 1) {
+            None => segments[i].style.bg == TerminalColor::Default && !segments[i].style.inverse,
+            Some(next) if next.start_col > next_col => {
+                segments[i].style.bg == TerminalColor::Default && !segments[i].style.inverse
+            }
+            Some(next) => {
+                next.text.starts_with(' ')
+                    && segments[i].style.bg == next.style.bg
+                    && segments[i].style.inverse == next.style.inverse
+            }
+        };
+        segments[i].spare_cell = allow;
+    }
+}
+
+fn cell_in_selection(
+    row: usize,
+    col: usize,
+    selection: Option<((usize, usize), (usize, usize))>,
+) -> bool {
+    let Some((start, end)) = selection else {
+        return false;
+    };
+    if row < start.0 || row > end.0 {
+        return false;
+    }
+    if start.0 == end.0 {
+        col >= start.1 && col < end.1
+    } else if row == start.0 {
+        col >= start.1
+    } else if row == end.0 {
+        col < end.1
+    } else {
+        true
+    }
+}
+
+/// PUA 图标最多绘制格数：只有右侧空闲且两格选区状态一致时才借用右侧 1 格。
+fn icon_allow_cells(spare_cell: bool, icon_selected: bool, next_selected: bool) -> usize {
+    if spare_cell && icon_selected == next_selected {
+        2
+    } else {
+        1
+    }
+}
+
 fn build_segments(row: &TerminalRowSnapshot, cols: usize) -> Vec<PendingSegment> {
     let mut out = Vec::new();
     let mut pending: Option<PendingSegment> = None;
@@ -442,6 +544,43 @@ fn build_segments(row: &TerminalRowSnapshot, cols: usize) -> Vec<PendingSegment>
     };
 
     for run in &row.runs {
+        if col >= cols {
+            break;
+        }
+        if is_fast_ascii_run(&run.text) {
+            let take = run.text.len().min(cols - col);
+            let slice = &run.text[..take];
+            let can_append = pending.as_ref().is_some_and(|segment| {
+                segment.style == run.style
+                    && !segment.is_shape
+                    && !segment.is_icon
+                    && !segment.is_block
+                    && !segment.is_powerline
+                    && segment.last_width == 1
+            });
+            if can_append {
+                if let Some(segment) = pending.as_mut() {
+                    segment.text.push_str(slice);
+                    segment.cells = segment.cells.saturating_add(take);
+                }
+            } else {
+                flush(&mut pending, &mut out);
+                pending = Some(PendingSegment {
+                    start_col: col,
+                    cells: take,
+                    last_width: 1,
+                    text: slice.to_owned(),
+                    style: run.style,
+                    is_shape: false,
+                    is_icon: false,
+                    is_block: false,
+                    is_powerline: false,
+                    spare_cell: false,
+                });
+            }
+            col = col.saturating_add(take);
+            continue;
+        }
         for (ch, width) in arcpi_pty::width::cells(&run.text) {
             if ch == '\n' || ch == '\r' {
                 continue;
@@ -450,15 +589,16 @@ fn build_segments(row: &TerminalRowSnapshot, cols: usize) -> Vec<PendingSegment>
                 break;
             }
             let is_shape = is_shape_char(ch);
-            let is_icon = is_private_use(ch);
-            let is_block = is_block_element(ch);
             let is_powerline = is_powerline_char(ch);
+            let is_block = is_block_element(ch);
+            let is_icon = is_private_use(ch) && !is_powerline;
             let same_run = pending.as_ref().is_some_and(|segment| {
                 segment.style == run.style
                     && segment.is_shape == is_shape
                     && segment.is_icon == is_icon
                     && segment.is_block == is_block
                     && segment.is_powerline == is_powerline
+                    && !is_icon
                     && !is_block
                     && !is_powerline
             });
@@ -480,6 +620,7 @@ fn build_segments(row: &TerminalRowSnapshot, cols: usize) -> Vec<PendingSegment>
                     is_icon,
                     is_block,
                     is_powerline,
+                    spare_cell: false,
                 });
             }
             if let Some(segment) = pending.as_mut() {
@@ -493,6 +634,7 @@ fn build_segments(row: &TerminalRowSnapshot, cols: usize) -> Vec<PendingSegment>
         }
     }
     flush(&mut pending, &mut out);
+    mark_icon_spare_cells(&mut out, cols);
     out
 }
 
@@ -546,6 +688,8 @@ fn shape_segment(segment: PendingSegment, style: RowStyle<'_>, window: &Window) 
         bg,
         block: None,
         powerline: None,
+        is_icon: segment.is_icon,
+        spare_cell: segment.spare_cell,
         fg,
         underline,
         underline_color,
@@ -588,90 +732,16 @@ fn shape_segment(segment: PendingSegment, style: RowStyle<'_>, window: &Window) 
     CachedSegment { line, ..base }
 }
 
-fn shape_line(window: &Window, text: &str, font_size: f32, run: &TextRun) -> ShapedLine {
-    // 终端行内通常没有换行；这里再兜底一次，避免 shape_line 的 debug 断言被异常快照触发。
-    let text = text.replace(['\n', '\r'], " ");
-    window.text_system().shape_line(
-        SharedString::from(text),
-        px(font_size),
-        std::slice::from_ref(run),
-        None,
-    )
-}
-
-/// 把方块元素（U+2580–259F）拆成矩形，依次交给 `part`；其他字符返回假。
-///
-/// 对齐 Winc `grid.rs::block_parts`：每个矩形是占格子的比例（左，上，右，下）和不透明度。
-/// 浅、中、深阴影的不透明度取 Unicode 字符表标注的 25%、50%、75%。
-fn block_parts(c: char, mut part: impl FnMut([f32; 4], f32)) -> bool {
-    const UPPER_LEFT: [f32; 4] = [0.0, 0.0, 0.5, 0.5];
-    const UPPER_RIGHT: [f32; 4] = [0.5, 0.0, 1.0, 0.5];
-    const LOWER_LEFT: [f32; 4] = [0.0, 0.5, 0.5, 1.0];
-    const LOWER_RIGHT: [f32; 4] = [0.5, 0.5, 1.0, 1.0];
-    const FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-    let eighths = |n: u32| n as f32 / 8.0;
-    let code = u32::from(c);
-    let quadrants: &[[f32; 4]] = match c {
-        '\u{2580}' => &[[0.0, 0.0, 1.0, 0.5]],
-        '\u{2581}'..='\u{2588}' => {
-            part([0.0, 1.0 - eighths(code - 0x2580), 1.0, 1.0], 1.0);
-            return true;
-        }
-        '\u{2589}'..='\u{258F}' => {
-            part([0.0, 0.0, eighths(0x2590 - code), 1.0], 1.0);
-            return true;
-        }
-        '\u{2590}' => &[[0.5, 0.0, 1.0, 1.0]],
-        '\u{2591}'..='\u{2593}' => {
-            part(FULL, (code - 0x2590) as f32 * 0.25);
-            return true;
-        }
-        '\u{2594}' => &[[0.0, 0.0, 1.0, 0.125]],
-        '\u{2595}' => &[[0.875, 0.0, 1.0, 1.0]],
-        '\u{2596}' => &[LOWER_LEFT],
-        '\u{2597}' => &[LOWER_RIGHT],
-        '\u{2598}' => &[UPPER_LEFT],
-        '\u{2599}' => &[UPPER_LEFT, LOWER_LEFT, LOWER_RIGHT],
-        '\u{259A}' => &[UPPER_LEFT, LOWER_RIGHT],
-        '\u{259B}' => &[UPPER_LEFT, UPPER_RIGHT, LOWER_LEFT],
-        '\u{259C}' => &[UPPER_LEFT, UPPER_RIGHT, LOWER_RIGHT],
-        '\u{259D}' => &[UPPER_RIGHT],
-        '\u{259E}' => &[UPPER_RIGHT, LOWER_LEFT],
-        '\u{259F}' => &[UPPER_RIGHT, LOWER_LEFT, LOWER_RIGHT],
-        _ => return false,
+pub(super) fn shape_line(window: &Window, text: &str, font_size: f32, run: &TextRun) -> ShapedLine {
+    // 终端行内通常没有换行；仅在检测到换行字节时才做替换，避免热路径额外分配。
+    let shared = if text.bytes().any(|b| b == b'\n' || b == b'\r') {
+        SharedString::from(text.replace(['\n', '\r'], " "))
+    } else {
+        SharedString::from(text.to_owned())
     };
-    for &quadrant in quadrants {
-        part(quadrant, 1.0);
-    }
-    true
-}
-
-/// 在格子 `at` 内绘制方块元素：相邻格/行之间没有缝隙，避免字体字形高度不足露出底色。
-fn paint_block_element(window: &mut Window, c: char, at: Bounds<Pixels>, color: Rgba) {
-    let width = f32::from(at.size.width);
-    let height = f32::from(at.size.height);
-    let origin = at.origin;
-    block_parts(c, |[left, top, right, bottom], opacity| {
-        let rect = Bounds::new(
-            point(origin.x + px(left * width), origin.y + px(top * height)),
-            size(px((right - left) * width), px((bottom - top) * height)),
-        );
-        window.paint_quad(fill(rect, color.alpha(color.a * opacity)));
-    });
-}
-
-fn draw_rect_px(
-    window: &mut Window,
-    x: Pixels,
-    y: Pixels,
-    width: Pixels,
-    height: Pixels,
-    color: Rgba,
-) {
-    if width <= px(0.0) || height <= px(0.0) {
-        return;
-    }
-    window.paint_quad(fill(Bounds::new(point(x, y), size(width, height)), color));
+    window
+        .text_system()
+        .shape_line(shared, px(font_size), std::slice::from_ref(run), None)
 }
 
 /// 绘制下划线 / 删除线（单、双、点、虚、波浪），对齐 Winc `grid.rs::draw_underline`。
@@ -748,95 +818,6 @@ fn draw_text_decorations(
     }
 }
 
-/// Powerline 分隔符：直接按格子画几何形状，对齐 Winc `powerline.rs::draw_powerline`。
-fn paint_powerline(window: &mut Window, c: char, at: Bounds<Pixels>, color: Rgba) {
-    let origin = at.origin;
-    let width = f32::from(at.size.width);
-    let height = f32::from(at.size.height);
-    if let Some(points) = powerline_outline(c) {
-        let mut builder = PathBuilder::stroke(px(1.0));
-        for (index, (x, y)) in points.into_iter().enumerate() {
-            let target = point(origin.x + px(x * width), origin.y + px(y * height));
-            if index == 0 {
-                builder.move_to(target);
-            } else {
-                builder.line_to(target);
-            }
-        }
-        if let Ok(path) = builder.build() {
-            window.paint_path(path, color);
-        }
-        return;
-    }
-    if powerline_filled_span(c, 0.5).is_none() {
-        return;
-    }
-    let steps = 24usize;
-    let mut builder = PathBuilder::fill();
-    for i in 0..=steps {
-        let t = i as f32 / steps as f32;
-        let (left, _) = powerline_filled_span(c, t).unwrap_or((0.0, 0.0));
-        let target = point(origin.x + px(left * width), origin.y + px(t * height));
-        if i == 0 {
-            builder.move_to(target);
-        } else {
-            builder.line_to(target);
-        }
-    }
-    for i in (0..=steps).rev() {
-        let t = i as f32 / steps as f32;
-        let (_, right) = powerline_filled_span(c, t).unwrap_or((0.0, 0.0));
-        builder.line_to(point(
-            origin.x + px(right * width),
-            origin.y + px(t * height),
-        ));
-    }
-    builder.close();
-    if let Ok(path) = builder.build() {
-        window.paint_path(path, color);
-    }
-}
-
-fn powerline_round(t: f32) -> f32 {
-    (1.0 - (2.0 * t - 1.0).powi(2)).max(0.0).sqrt()
-}
-
-fn powerline_filled_span(c: char, t: f32) -> Option<(f32, f32)> {
-    let wedge = 1.0 - (2.0 * t - 1.0).abs();
-    Some(match c {
-        '\u{e0b0}' => (0.0, wedge),
-        '\u{e0b2}' => (1.0 - wedge, 1.0),
-        '\u{e0b4}' => (0.0, powerline_round(t)),
-        '\u{e0b6}' => (1.0 - powerline_round(t), 1.0),
-        '\u{e0b8}' => (0.0, t),
-        '\u{e0ba}' => (1.0 - t, 1.0),
-        '\u{e0bc}' => (0.0, 1.0 - t),
-        '\u{e0be}' => (t, 1.0),
-        _ => return None,
-    })
-}
-
-fn powerline_outline(c: char) -> Option<Vec<(f32, f32)>> {
-    let arc = |x: fn(f32) -> f32| {
-        let steps = 16usize;
-        (0..=steps)
-            .map(|i| {
-                let t = i as f32 / steps as f32;
-                (x(powerline_round(t)), t)
-            })
-            .collect()
-    };
-    Some(match c {
-        '\u{e0b1}' => vec![(0.0, 0.0), (1.0, 0.5), (0.0, 1.0)],
-        '\u{e0b3}' => vec![(1.0, 0.0), (0.0, 0.5), (1.0, 1.0)],
-        '\u{e0b5}' => arc(|w| w),
-        '\u{e0b7}' => arc(|w| 1.0 - w),
-        '\u{e0b9}' | '\u{e0bf}' => vec![(0.0, 0.0), (1.0, 1.0)],
-        '\u{e0bb}' | '\u{e0bd}' => vec![(1.0, 0.0), (0.0, 1.0)],
-        _ => return None,
-    })
-}
-
 fn build_bg_spans(segments: &[CachedSegment]) -> Vec<BgSpan> {
     let mut spans: Vec<BgSpan> = Vec::new();
     for segment in segments {
@@ -889,20 +870,17 @@ fn row_text(row: &TerminalRowSnapshot) -> String {
     text
 }
 
-fn cell_bounds(origin: gpui::Point<Pixels>, x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+pub(super) fn cell_bounds(
+    origin: gpui::Point<Pixels>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+) -> Bounds<Pixels> {
     Bounds::new(
         point(origin.x + px(x), origin.y + px(y)),
         size(px(w), px(h)),
     )
-}
-
-struct RowMetrics {
-    origin: gpui::Point<Pixels>,
-    y: f32,
-    cols: usize,
-    cell_w: f32,
-    cell_h: f32,
-    font_size: f32,
 }
 
 /// 单 Canvas 网格绘制参数（避免超长参数列表）。
@@ -929,226 +907,6 @@ pub(crate) struct TerminalCanvasPaint<'a> {
     pub bounds: Bounds<Pixels>,
 }
 
-fn block_band_color(block: &arcpi_contract::TerminalBlock, palette: &FmPalette) -> Option<Rgba> {
-    block.output?;
-    if block.running() {
-        return Some(palette.text_subtle().alpha(0.6));
-    }
-    match block.exit {
-        Some(0) => Some(palette.success.alpha(0.65)),
-        Some(_) => Some(palette.danger.alpha(0.8)),
-        None => Some(palette.text_subtle().alpha(0.6)),
-    }
-}
-
-fn paint_block_bands(
-    window: &mut Window,
-    snap: &TerminalScreenSnapshot,
-    origin: gpui::Point<Pixels>,
-    y: f32,
-    abs_line: u64,
-    cell_h: f32,
-    palette: &FmPalette,
-) {
-    if snap.alt_screen || snap.blocks.is_empty() {
-        return;
-    }
-    let line = abs_line;
-    for block in &snap.blocks {
-        let end = block.end.unwrap_or(u64::MAX);
-        if line < block.prompt || line > end {
-            continue;
-        }
-        let Some(color) = block_band_color(block, palette) else {
-            continue;
-        };
-        let top = if line == block.prompt { 2.0 } else { 0.0 };
-        let bottom = if block.end == Some(line) { 2.0 } else { 0.0 };
-        let height = (cell_h - top - bottom).max(0.0);
-        window.paint_quad(fill(cell_bounds(origin, 2.0, y + top, 2.0, height), color));
-    }
-}
-
-fn format_duration_ms(ms: u32) -> String {
-    if ms < 1000 {
-        format!("{ms}ms")
-    } else if ms < 60_000 {
-        format!("{:.1}s", ms as f32 / 1000.0)
-    } else {
-        format!("{}m{}s", ms / 60_000, (ms % 60_000) / 1000)
-    }
-}
-
-/// 命令块结束时在命令行右侧显示退出状态与耗时（对齐 Winc `draw_outcome`）。
-fn paint_block_outcome(
-    window: &mut Window,
-    cx: &mut App,
-    snap: &TerminalScreenSnapshot,
-    row_idx: usize,
-    abs_line: u64,
-    metrics: &RowMetrics,
-    palette: &FmPalette,
-) {
-    if snap.alt_screen || snap.blocks.is_empty() {
-        return;
-    }
-    let line_no = abs_line;
-    let Some(block) = snap.blocks.iter().find(|block| block.command == line_no) else {
-        return;
-    };
-    let Some(exit) = block.exit.filter(|_| block.output.is_some()) else {
-        return;
-    };
-    let duration = block
-        .duration_ms
-        .filter(|&ms| exit != 0 || ms >= 1000)
-        .map(format_duration_ms);
-    if exit == 0 && duration.is_none() {
-        return;
-    }
-    let used_cells: usize = snap
-        .lines
-        .get(row_idx)
-        .map(|row| {
-            row.runs
-                .iter()
-                .flat_map(|run| run.text.chars())
-                .map(char_display_width)
-                .sum()
-        })
-        .unwrap_or(0);
-    let mut label = if exit == 0 {
-        "✓".to_owned()
-    } else {
-        format!("✗ {exit}")
-    };
-    if let Some(duration) = duration {
-        label.push(' ');
-        label.push_str(&duration);
-    }
-    let color = if exit == 0 {
-        palette.success
-    } else {
-        palette.danger
-    };
-    let mut text_font = font(crate::theme::WINDOWS_MONO_FONT);
-    text_font.weight = FontWeight::BOLD;
-    let run = TextRun {
-        len: label.len(),
-        font: text_font,
-        color: color.into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let shaped = shape_line(window, &label, metrics.font_size, &run);
-    let width = f32::from(shaped.width());
-    let x = metrics.cols as f32 * metrics.cell_w - width - 2.0 * metrics.cell_w;
-    if x < PAD_X + used_cells as f32 * metrics.cell_w + 2.0 * metrics.cell_w {
-        return;
-    }
-    let _ = shaped.paint(
-        point(metrics.origin.x + px(x), metrics.origin.y + px(metrics.y)),
-        px(metrics.cell_h),
-        TextAlign::Left,
-        None,
-        window,
-        cx,
-    );
-}
-
-fn paint_fold_row(
-    window: &mut Window,
-    cx: &mut App,
-    block: Option<&arcpi_contract::TerminalBlock>,
-    hidden: usize,
-    metrics: &RowMetrics,
-    palette: &FmPalette,
-) {
-    let width = metrics.cols as f32 * metrics.cell_w;
-    window.paint_quad(fill(
-        cell_bounds(metrics.origin, PAD_X, metrics.y, width, metrics.cell_h),
-        palette.wash(),
-    ));
-    if let Some(block) = block {
-        if let Some(color) = block_band_color(block, palette) {
-            window.paint_quad(fill(
-                cell_bounds(metrics.origin, 2.0, metrics.y, 2.0, metrics.cell_h),
-                color,
-            ));
-        }
-    }
-    let label = format!("⋯ {hidden} 行（点击展开）");
-    let run = TextRun {
-        len: label.len(),
-        font: font(crate::theme::WINDOWS_MONO_FONT),
-        color: palette.text_subtle().into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line = shape_line(window, &label, metrics.font_size, &run);
-    let _ = line.paint(
-        point(
-            metrics.origin.x + px(PAD_X + metrics.cell_w),
-            metrics.origin.y + px(metrics.y),
-        ),
-        px(metrics.cell_h),
-        TextAlign::Left,
-        None,
-        window,
-        cx,
-    );
-}
-
-/// 当屏幕第一行落在命令输出中时，在第一行叠加显示该命令（Winc sticky command）。
-fn paint_sticky_command(
-    window: &mut Window,
-    cx: &mut App,
-    block: &arcpi_contract::TerminalBlock,
-    metrics: &RowMetrics,
-    palette: &FmPalette,
-) {
-    if block.text.trim().is_empty() {
-        return;
-    }
-    let width = metrics.cols as f32 * metrics.cell_w;
-    window.paint_quad(fill(
-        cell_bounds(metrics.origin, PAD_X, metrics.y, width, metrics.cell_h),
-        palette.overlay(),
-    ));
-    window.paint_quad(fill(
-        cell_bounds(
-            metrics.origin,
-            PAD_X,
-            metrics.y + metrics.cell_h - 1.0,
-            width,
-            1.0,
-        ),
-        palette.line(),
-    ));
-    let run = TextRun {
-        len: block.text.len(),
-        font: font(crate::theme::WINDOWS_MONO_FONT),
-        color: palette.text().into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line = shape_line(window, &block.text, metrics.font_size, &run);
-    let _ = line.paint(
-        point(
-            metrics.origin.x + px(PAD_X + metrics.cell_w),
-            metrics.origin.y + px(metrics.y),
-        ),
-        px(metrics.cell_h),
-        TextAlign::Left,
-        None,
-        window,
-        cx,
-    );
-}
-
 #[allow(clippy::too_many_arguments)]
 fn draw_terminal_images(
     window: &mut Window,
@@ -1164,22 +922,14 @@ fn draw_terminal_images(
     let alt = snap.alt_screen;
     let scale = window.scale_factor().max(1.0);
     for (placement, img) in images.iter_visible(alt, below_text) {
-        let anchor = if placement.alt {
-            snap.first_line.saturating_add(placement.line)
-        } else {
-            placement.line
-        };
-        let Some(snapshot_row) = anchor
-            .checked_sub(snap.first_line)
-            .and_then(|value| usize::try_from(value).ok())
+        let Some(resolved) = resolve_image_placement_display(placement, snap.first_line, view)
         else {
             continue;
         };
-        let Some(display_row) = view_display_row_of_snapshot(view, snapshot_row) else {
-            continue;
-        };
         let x = PAD_X + f32::from(placement.col) * cell_w + f32::from(placement.cell_x) / scale;
-        let y = PAD_Y + display_row as f32 * cell_h + f32::from(placement.cell_y) / scale;
+        let y = PAD_Y
+            + resolved.start_display_row as f32 * cell_h
+            + f32::from(placement.cell_y) / scale;
         let box_w = f32::from(placement.cols.max(1)) * cell_w;
         let box_h = f32::from(placement.rows.max(1)) * cell_h;
 
@@ -1220,7 +970,17 @@ fn draw_terminal_images(
             }
         };
         let target = cell_bounds(origin, x, y, draw_w, draw_h);
-        let visible = target.intersect(&clip_bounds);
+        let row_clip = cell_bounds(
+            origin,
+            0.0,
+            PAD_Y + resolved.clip_top_row as f32 * cell_h,
+            f32::from(clip_bounds.size.width),
+            resolved
+                .clip_bottom_row
+                .saturating_sub(resolved.clip_top_row) as f32
+                * cell_h,
+        );
+        let visible = target.intersect(&clip_bounds).intersect(&row_clip);
         if f32::from(visible.size.width) <= 0.0 || f32::from(visible.size.height) <= 0.0 {
             continue;
         }
@@ -1441,6 +1201,25 @@ pub(crate) fn paint_terminal_grid(
                         cell_bounds(origin, x, y, width, cell_h),
                         segment.fg,
                     );
+                } else if segment.is_icon {
+                    let allow_cells = icon_allow_cells(
+                        segment.spare_cell,
+                        cell_in_selection(row_idx, segment.start_col, selection),
+                        cell_in_selection(row_idx, segment.start_col.saturating_add(1), selection),
+                    );
+                    let mask = ContentMask {
+                        bounds: cell_bounds(origin, x, y, allow_cells as f32 * cell_w, cell_h),
+                    };
+                    window.with_content_mask(Some(mask), |window| {
+                        let _ = segment.line.paint(
+                            point(origin.x + px(x), origin.y + px(y)),
+                            px(cell_h),
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    });
                 } else {
                     let _ = segment.line.paint(
                         point(origin.x + px(x), origin.y + px(y)),
@@ -1787,6 +1566,8 @@ mod tests {
                 bg: Some(gpui::rgb(0x334455)),
                 block: None,
                 powerline: None,
+                is_icon: false,
+                spare_cell: false,
                 fg: gpui::rgb(0xffffff),
                 underline: TerminalUnderlineStyle::None,
                 underline_color: None,
@@ -1800,6 +1581,8 @@ mod tests {
                 bg: Some(gpui::rgb(0x334455)),
                 block: None,
                 powerline: None,
+                is_icon: false,
+                spare_cell: false,
                 fg: gpui::rgb(0xffffff),
                 underline: TerminalUnderlineStyle::None,
                 underline_color: None,
@@ -1813,6 +1596,8 @@ mod tests {
                 bg: None,
                 block: None,
                 powerline: None,
+                is_icon: false,
+                spare_cell: false,
                 fg: gpui::rgb(0xffffff),
                 underline: TerminalUnderlineStyle::None,
                 underline_color: None,
@@ -1846,5 +1631,108 @@ mod tests {
             &mut b,
         );
         assert_ne!(a.finish(), b.finish());
+    }
+
+    #[test]
+    fn ascii_fast_path_merges_same_style_runs_and_clamps_cols() {
+        let row = TerminalRowSnapshot {
+            runs: vec![
+                arcpi_contract::TerminalRun {
+                    text: "hello ".to_owned(),
+                    style: style(TerminalColor::Default, TerminalColor::Default),
+                },
+                arcpi_contract::TerminalRun {
+                    text: "world!".to_owned(),
+                    style: style(TerminalColor::Default, TerminalColor::Default),
+                },
+            ],
+            wrapped: false,
+        };
+        let segments = build_segments(&row, 9);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].text, "hello wor");
+        assert_eq!(segments[0].cells, 9);
+        assert!(!is_fast_ascii_run("a\nb"));
+        assert!(!is_fast_ascii_run("中文"));
+    }
+
+    #[test]
+    fn pua_icon_spare_cell_checks_neighbor_space_bg_and_right_edge() {
+        // 图标后紧跟同背景空格 -> 允许借宽
+        let with_space = TerminalRowSnapshot {
+            runs: vec![
+                arcpi_contract::TerminalRun {
+                    text: "\u{e0a0}".to_owned(),
+                    style: style(TerminalColor::Default, TerminalColor::Default),
+                },
+                arcpi_contract::TerminalRun {
+                    text: " branch".to_owned(),
+                    style: style(TerminalColor::Default, TerminalColor::Default),
+                },
+            ],
+            wrapped: false,
+        };
+        let segs = build_segments(&with_space, 10);
+        assert!(segs[0].is_icon);
+        assert!(segs[0].spare_cell);
+
+        // 图标后紧跟非空格字符 -> 不借宽
+        let tight = TerminalRowSnapshot {
+            runs: vec![
+                arcpi_contract::TerminalRun {
+                    text: "\u{e0a0}".to_owned(),
+                    style: style(TerminalColor::Default, TerminalColor::Default),
+                },
+                arcpi_contract::TerminalRun {
+                    text: "x".to_owned(),
+                    style: style(TerminalColor::Default, TerminalColor::Default),
+                },
+            ],
+            wrapped: false,
+        };
+        let segs = build_segments(&tight, 10);
+        assert!(segs[0].is_icon);
+        assert!(!segs[0].spare_cell);
+
+        // 图标后空格背景不同 -> 不借宽
+        let diff_bg = TerminalRowSnapshot {
+            runs: vec![
+                arcpi_contract::TerminalRun {
+                    text: "\u{e0a0}".to_owned(),
+                    style: style(TerminalColor::Default, TerminalColor::Indexed(4)),
+                },
+                arcpi_contract::TerminalRun {
+                    text: " ".to_owned(),
+                    style: style(TerminalColor::Default, TerminalColor::Default),
+                },
+            ],
+            wrapped: false,
+        };
+        let segs = build_segments(&diff_bg, 10);
+        assert!(!segs[0].spare_cell);
+
+        // 图标位于最后一列 -> 不借宽
+        let edge = TerminalRowSnapshot {
+            runs: vec![arcpi_contract::TerminalRun {
+                text: "\u{e0a0}".to_owned(),
+                style: style(TerminalColor::Default, TerminalColor::Default),
+            }],
+            wrapped: false,
+        };
+        let segs = build_segments(&edge, 1);
+        assert!(!segs[0].spare_cell);
+    }
+
+    #[test]
+    fn icon_allow_cells_protects_selection_boundary() {
+        assert_eq!(icon_allow_cells(true, false, false), 2);
+        assert_eq!(icon_allow_cells(true, true, true), 2);
+        assert_eq!(icon_allow_cells(true, true, false), 1);
+        assert_eq!(icon_allow_cells(true, false, true), 1);
+        assert_eq!(icon_allow_cells(false, false, false), 1);
+
+        let sel = Some(((2, 3), (2, 4)));
+        assert!(cell_in_selection(2, 3, sel));
+        assert!(!cell_in_selection(2, 4, sel));
     }
 }

@@ -1693,6 +1693,7 @@ pub struct FmState {
     pub overlay: Option<FmOverlay>,
     pub menu_anchor: Option<(f32, f32)>,
     pub settings_open: bool,
+    pub floating_ball_pos: Option<(f32, f32)>,
     pub settings: SettingsState,
     pub new_chat: NewChatDraft,
     pub chat_threads: HashMap<String, ChatThread>,
@@ -1772,6 +1773,7 @@ impl Default for FmState {
     }
 }
 
+mod chat_events;
 mod chat_ops;
 
 mod popover;

@@ -130,6 +130,16 @@ pub trait SessionRuntime: Send {
         None
     }
 
+    /// 获取带额外底部历史行的终端快照（供折叠块输出后补齐底部显示行）。
+    fn terminal_snapshot_with_extra(
+        &mut self,
+        terminal_id: &str,
+        extra_lines: usize,
+    ) -> Option<arcpi_contract::TerminalScreenSnapshot> {
+        let _ = extra_lines;
+        self.terminal_snapshot(terminal_id)
+    }
+
     /// 取出终端运行时事件（Cwd / Bell / Notify / Clipboard / Link）。
     fn terminal_take_events(
         &mut self,
@@ -221,6 +231,23 @@ pub trait SessionRuntime: Send {
     ) -> Option<arcpi_contract::TranscriptTelemetry> {
         let _ = (cwd, external_session_id);
         None
+    }
+
+    /// 异步读取本地或 WSL Agent 会话日志（如 Claude `.jsonl`），避免在 UI 主线程阻塞 `wsl.exe`。
+    fn load_transcript_telemetry_async(
+        &mut self,
+        tab_key: &str,
+        cwd: &str,
+        external_session_id: &str,
+    ) {
+        let _ = (tab_key, cwd, external_session_id);
+    }
+
+    /// 消费后台已完成的 transcript 计量回填结果 `(tab_key, external_session_id, telemetry)`。
+    fn take_transcript_telemetry_results(
+        &mut self,
+    ) -> Vec<(String, String, Option<arcpi_contract::TranscriptTelemetry>)> {
+        Vec::new()
     }
 
     /// 异步探测本机 WSL 发行版列表（通过后台线程调用 `wsl.exe`，不阻塞 UI）。

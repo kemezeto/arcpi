@@ -330,8 +330,9 @@ mod win {
     const WM_CLOSE: u32 = 0x0010;
     const WM_COMMAND: u32 = 0x0111;
     const WM_NULL: u32 = 0x0000;
-    const WM_NCLBUTTONDOWN: u32 = 0x00A1;
-    const HTCAPTION: usize = 2;
+    const WM_SYSCOMMAND: u32 = 0x0112;
+    /// `SC_MOVE (0xF010) | HTCAPTION (0x0002)`：绕过 GPUI 对 `WM_NCLBUTTONDOWN` 的拦截，直达 `DefWindowProcW` 启动系统拖动循环。
+    const SC_MOVE_DRAG: usize = 0xF012;
     const WM_APP: u32 = 0x8000;
     const WM_TRAY: u32 = WM_APP + 1;
     const WM_LBUTTONUP: u32 = 0x0202;
@@ -774,12 +775,9 @@ mod win {
         if hwnd.is_null() {
             return;
         }
-        let mut point = Point { x: 0, y: 0 };
         unsafe {
-            GetCursorPos(&mut point);
             ReleaseCapture();
-            let lparam = (((point.y as isize) & 0xffff) << 16) | ((point.x as isize) & 0xffff);
-            PostMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, lparam);
+            PostMessageW(hwnd, WM_SYSCOMMAND, SC_MOVE_DRAG, 0);
         }
     }
 

@@ -48,6 +48,86 @@ impl TermImage {
     }
 }
 
+/// 图片放置在折叠视图中的显示偏移与可绘制行区间。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResolvedImagePlacement {
+    /// 放置左上角相对视口第 0 行的行偏移（当图片顶部滚出视口上方时为负数）。
+    pub start_display_row: isize,
+    /// 实际允许绘制的显示行区间 `[clip_top_row, clip_bottom_row)`（遇折叠行截断，不覆盖折叠条）。
+    pub clip_top_row: usize,
+    pub clip_bottom_row: usize,
+}
+
+/// 将图片放置映射到折叠后的显示视图；若完全落在折叠块内或视口外则返回 `None`。
+pub(crate) fn resolve_image_placement_display(
+    placement: &TerminalImagePlacement,
+    snap_first_line: u64,
+    view: &[super::terminal_canvas::TerminalViewRow],
+) -> Option<ResolvedImagePlacement> {
+    use super::terminal_canvas::TerminalViewRow;
+
+    let rows = u64::from(placement.rows.max(1));
+    let anchor = if placement.alt {
+        snap_first_line.saturating_add(placement.line)
+    } else {
+        placement.line
+    };
+    let img_end = anchor.saturating_add(rows);
+
+    if anchor >= snap_first_line {
+        let display_row = view.iter().position(
+            |row| matches!(row, TerminalViewRow::Line { abs_line, .. } if *abs_line == anchor),
+        )?;
+        let mut visible_rows = 0usize;
+        for (offset, row) in view[display_row..].iter().enumerate() {
+            let expected = anchor.saturating_add(offset as u64);
+            if expected >= img_end {
+                break;
+            }
+            match *row {
+                TerminalViewRow::Line { abs_line, .. } if abs_line == expected => {
+                    visible_rows += 1;
+                }
+                _ => break,
+            }
+        }
+        (visible_rows > 0).then_some(ResolvedImagePlacement {
+            start_display_row: display_row as isize,
+            clip_top_row: display_row,
+            clip_bottom_row: display_row + visible_rows,
+        })
+    } else {
+        if placement.alt || img_end <= snap_first_line {
+            return None;
+        }
+        if !matches!(
+            view.first(),
+            Some(TerminalViewRow::Line { abs_line, .. }) if *abs_line == snap_first_line
+        ) {
+            return None;
+        }
+        let hidden_top = isize::try_from(snap_first_line - anchor).ok()?;
+        let mut visible_rows = 0usize;
+        for (offset, row) in view.iter().enumerate() {
+            let expected = snap_first_line.saturating_add(offset as u64);
+            if expected >= img_end {
+                break;
+            }
+            match *row {
+                TerminalViewRow::Line { abs_line, .. } if abs_line == expected => {
+                    visible_rows += 1;
+                }
+                _ => break,
+            }
+        }
+        (visible_rows > 0).then_some(ResolvedImagePlacement {
+            start_display_row: -hidden_top,
+            clip_top_row: 0,
+            clip_bottom_row: visible_rows,
+        })
+    }
+}
+
 /// 一个终端标签的图片与放置状态。
 #[derive(Clone, Default, Debug)]
 pub struct TerminalImages {
@@ -69,7 +149,7 @@ impl TerminalImages {
         }
         let before = self.placements.len();
         self.placements
-            .retain(|p| p.alt || p.line.saturating_add(u64::from(p.rows)) > oldest_line);
+            .retain(|p| p.alt || p.line.saturating_add(u64::from(p.rows.max(1))) > oldest_line);
         if self.placements.len() != before {
             self.prune_unreferenced();
         }
@@ -448,5 +528,140 @@ mod tests {
         images.prune_history(5);
         assert_eq!(images.placements.len(), 1);
         assert_eq!(images.placements[0].image_id, 2);
+    }
+
+    #[test]
+    fn prune_history_treats_zero_rows_as_one_row() {
+        let mut images = TerminalImages::default();
+        images.placements.push(TerminalImagePlacement {
+            image_id: 1,
+            line: 5,
+            rows: 0,
+            ..Default::default()
+        });
+        images.prune_history(5);
+        assert_eq!(images.placements.len(), 1);
+        images.prune_history(6);
+        assert!(images.placements.is_empty());
+    }
+
+    #[test]
+    fn folded_image_placement_skips_hidden_clips_and_backfills_bottom() {
+        use super::super::terminal_canvas::{build_terminal_view, folded_extra_lines_needed};
+        use arcpi_contract::{TerminalBlock, TerminalRowSnapshot, TerminalScreenSnapshot};
+        use std::collections::HashSet;
+
+        let snap = TerminalScreenSnapshot {
+            cols: 80,
+            rows: 6,
+            first_line: 10,
+            scroll_offset: 5,
+            lines: (0..8).map(|_| TerminalRowSnapshot::default()).collect(),
+            blocks: vec![TerminalBlock {
+                id: 1,
+                prompt: 10,
+                command: 11,
+                output: Some(12),
+                end: Some(15),
+                exit: Some(0),
+                duration_ms: None,
+                text: "cmd".to_owned(),
+                cwd: String::new(),
+            }],
+            ..Default::default()
+        };
+        let folded: HashSet<u32> = [1].into_iter().collect();
+        assert_eq!(folded_extra_lines_needed(&snap, &folded), 2);
+        let view = build_terminal_view(&snap, &folded);
+        // 10, 11, Fold(12..15), 15, 16, 17
+        assert_eq!(view.len(), 6);
+
+        // 完全在折叠块内部：隐藏
+        let inside = TerminalImagePlacement {
+            image_id: 1,
+            line: 13,
+            rows: 2,
+            ..Default::default()
+        };
+        assert_eq!(resolve_image_placement_display(&inside, 10, &view), None);
+
+        // 起始于折叠块上方并跨入折叠块：在折叠条前截断
+        let crossing = TerminalImagePlacement {
+            image_id: 2,
+            line: 11,
+            rows: 4,
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_image_placement_display(&crossing, 10, &view),
+            Some(ResolvedImagePlacement {
+                start_display_row: 1,
+                clip_top_row: 1,
+                clip_bottom_row: 2,
+            })
+        );
+
+        // 折叠补齐底部历史后，原视口外的第 16 行图片进入可见区（display_row = 4）
+        let backfilled = TerminalImagePlacement {
+            image_id: 3,
+            line: 16,
+            rows: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_image_placement_display(&backfilled, 10, &view),
+            Some(ResolvedImagePlacement {
+                start_display_row: 4,
+                clip_top_row: 4,
+                clip_bottom_row: 6,
+            })
+        );
+
+        // 图片顶部滚出视口上方，遇折叠行截断
+        let top_clipped = TerminalImagePlacement {
+            image_id: 4,
+            line: 8,
+            rows: 6,
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_image_placement_display(&top_clipped, 10, &view),
+            Some(ResolvedImagePlacement {
+                start_display_row: -2,
+                clip_top_row: 0,
+                clip_bottom_row: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn delete_inside_folded_block_still_removes_placement_and_frees_image() {
+        let mut images = TerminalImages::default();
+        images.apply(TerminalGraphicsEvent::Transmit {
+            id: 9,
+            format: TerminalImageFormat::Rgba,
+            compressed: false,
+            width: 1,
+            height: 1,
+            data: vec![1, 2, 3, 255],
+            placement: Some(TerminalImagePlacement {
+                image_id: 9,
+                line: 13,
+                col: 2,
+                cols: 2,
+                rows: 2,
+                ..Default::default()
+            }),
+        });
+        assert!(!images.is_empty());
+        images.delete(TerminalImageDelete::AtCell {
+            alt: false,
+            line: 14,
+            col: 3,
+            z: None,
+            free: true,
+        });
+        assert!(images.is_empty());
+        assert!(images.images.is_empty());
     }
 }

@@ -48,6 +48,25 @@ impl ArcPiShell {
         cx.notify();
     }
 
+    /// 异步返回右侧文件面板上级目录（把 WSL UNC / 本地目录读取移出 UI 主线程）。
+    pub(crate) fn spawn_right_panel_parent_refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(cur) = self
+            .fm
+            .right_panel
+            .active_tab()
+            .and_then(|t| t.browse_path.clone())
+        else {
+            return;
+        };
+        let path = std::path::Path::new(&cur);
+        if let Some(parent) = path.parent() {
+            let parent_str = parent.to_string_lossy().to_string();
+            if !parent_str.is_empty() && parent_str != cur {
+                self.spawn_right_panel_files_refresh(Some(parent_str), cx);
+            }
+        }
+    }
+
     /// 异步刷新右侧文件面板（把磁盘 / WSL UNC 目录读取移出 UI 主线程）。
     pub(crate) fn spawn_right_panel_files_refresh(
         &mut self,

@@ -439,8 +439,7 @@ impl ArcPiShell {
                             palette,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.fm.navigate_right_panel_parent();
-                            cx.notify();
+                            this.spawn_right_panel_parent_refresh(cx);
                         })),
                     )
                     .when(!path_focused, |el| {

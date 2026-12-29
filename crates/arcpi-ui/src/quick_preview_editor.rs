@@ -19,6 +19,29 @@ use crate::theme::{
 pub(crate) struct QuickPreviewEditorSlot {
     pub path: String,
     pub state: Entity<EditorState>,
+    pub applied_target: Option<(usize, usize)>,
+}
+
+/// 将 1-based 的目标行列钳位到编辑器可接受的 0-based `(line, col)`。
+pub(crate) fn clamp_editor_position(
+    text: &str,
+    line_1based: usize,
+    col_1based: usize,
+) -> (u32, u32) {
+    let line_idx = line_1based.saturating_sub(1);
+    let col_idx = col_1based.saturating_sub(1);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let line_count = lines.len().max(1);
+    let clamped_line = line_idx.min(line_count - 1);
+    let line_text = lines
+        .get(clamped_line)
+        .copied()
+        .unwrap_or("")
+        .strip_suffix('\r')
+        .unwrap_or_else(|| lines.get(clamped_line).copied().unwrap_or(""));
+    let line_chars = line_text.chars().count();
+    let clamped_col = col_idx.min(line_chars);
+    (clamped_line as u32, clamped_col as u32)
 }
 
 pub(crate) fn is_preview_image(name: &str) -> bool {
@@ -86,17 +109,42 @@ impl ArcPiShell {
                 let state = cx.new(|cx| {
                     let s = EditorState::new(window, cx);
                     let s = if lang.is_empty() { s } else { s.language(lang) };
-                    s.default_value(text)
+                    s.default_value(&text)
                 });
                 self.quick_preview_editor = Some(QuickPreviewEditorSlot {
-                    path: full_path,
+                    path: full_path.clone(),
                     state,
+                    applied_target: None,
                 });
                 self.quick_preview_editable = false;
+            }
+            let target_pos = self
+                .preview_target_line
+                .as_ref()
+                .filter(|(path, _, _)| {
+                    path == &full_path
+                        || std::path::Path::new(path) == std::path::Path::new(&full_path)
+                })
+                .map(|(_, line, col)| (*line, *col));
+            if let (Some((target_line, target_col)), Some(slot)) =
+                (target_pos, self.quick_preview_editor.as_mut())
+            {
+                if slot.applied_target != Some((target_line, target_col)) {
+                    let (pos_line, pos_col) = clamp_editor_position(&text, target_line, target_col);
+                    slot.state.update(cx, |state, cx| {
+                        state.set_cursor_position(
+                            gpui_component::input::Position::new(pos_line, pos_col),
+                            window,
+                            cx,
+                        );
+                    });
+                    slot.applied_target = Some((target_line, target_col));
+                }
             }
         } else if self.quick_preview_editor.is_some() {
             self.quick_preview_editor = None;
             self.quick_preview_editable = false;
+            self.preview_target_line = None;
         }
     }
 
@@ -271,6 +319,7 @@ impl ArcPiShell {
                                         this.fm.overlay = None;
                                         this.quick_preview_editor = None;
                                         this.quick_preview_editable = false;
+                                        this.preview_target_line = None;
                                         cx.notify();
                                     },
                                 )),
@@ -369,7 +418,7 @@ impl ArcPiShell {
 
 #[cfg(test)]
 mod tests {
-    use super::language_for_filename;
+    use super::{clamp_editor_position, language_for_filename};
 
     #[test]
     fn language_for_filename_maps_common_extensions() {
@@ -380,5 +429,17 @@ mod tests {
         assert_eq!(language_for_filename("README.md"), "markdown");
         assert_eq!(language_for_filename("Makefile"), "");
         assert_eq!(language_for_filename("data.unknownext"), "");
+    }
+
+    #[test]
+    fn clamp_editor_position_handles_bounds_crlf_and_empty() {
+        let text = "abc\r\n中文行\nlast";
+        assert_eq!(clamp_editor_position(text, 1, 2), (0, 1));
+        assert_eq!(clamp_editor_position(text, 2, 3), (1, 2));
+        assert_eq!(clamp_editor_position(text, 0, 0), (0, 0));
+        assert_eq!(clamp_editor_position(text, 99, 1), (2, 0));
+        assert_eq!(clamp_editor_position(text, 1, 99), (0, 3));
+        assert_eq!(clamp_editor_position(text, 2, 99), (1, 3));
+        assert_eq!(clamp_editor_position("", 3, 5), (0, 0));
     }
 }

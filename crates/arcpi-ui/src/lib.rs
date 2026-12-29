@@ -16,6 +16,7 @@ pub(crate) mod composer_tray;
 pub mod decision_card;
 pub mod file_changes_view;
 pub(crate) mod floating_ball;
+mod floating_ball_menu;
 pub mod fm_files;
 pub mod fm_mock;
 pub mod fm_state;

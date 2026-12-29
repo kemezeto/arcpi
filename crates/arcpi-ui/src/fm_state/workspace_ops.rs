@@ -404,11 +404,21 @@ impl FmState {
     pub fn navigate_current(&mut self, target: impl Into<String>) {
         let old_key = self.active_tab().chat_key().to_owned();
         let t = target.into();
-        if matches!(self.active_tab().kind, TabKind::Settings | TabKind::NewChat) {
+        let is_secondary = self.dual_pane_enabled && self.focused_secondary;
+        if !is_secondary
+            && (self.active_tab().kind == TabKind::Settings || self.active_tab().is_chat_tab())
+        {
             if let Some(idx) = self
                 .tabs
                 .iter()
-                .rposition(|tab| tab.kind == TabKind::Workspace)
+                .rposition(|tab| {
+                    tab.kind == TabKind::Workspace && tab.agent.is_none() && tab.path == t
+                })
+                .or_else(|| {
+                    self.tabs
+                        .iter()
+                        .rposition(|tab| tab.kind == TabKind::Workspace && tab.agent.is_none())
+                })
             {
                 self.active_tab_idx = idx;
             } else {
@@ -417,12 +427,16 @@ impl FmState {
                 self.tabs.push(PaneTab::new(id, t.clone()));
                 self.active_tab_idx = self.tabs.len() - 1;
             }
+            let target_id = self.active_tab().id;
+            if self.is_split_active() && !self.tiled_panes.contains(&target_id) {
+                self.clear_split();
+            }
         }
         self.settings_open = false;
         self.settings.search_focused = false;
         self.new_chat.focused = false;
         let cache_key = t.clone();
-        if self.dual_pane_enabled && self.focused_secondary {
+        if is_secondary {
             if self.secondary_path != t {
                 self.secondary_history
                     .truncate(self.secondary_history_idx + 1);
@@ -434,6 +448,7 @@ impl FmState {
         } else {
             let tab = self.active_tab_mut();
             tab.agent = None;
+            tab.thread_key = None;
             tab.navigate(t);
         }
         self.search_query.clear();
@@ -1682,5 +1697,44 @@ impl FmState {
             },
         );
         self.operations.truncate(20);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigate_to_usage_from_session_preserves_session_and_allows_reopen() {
+        let mut state = FmState::new();
+        state.open_live_session_tab("arcpi", "调试终端", "Claude", "sid-123");
+        assert_eq!(state.active_tab().agent.as_deref(), Some("Claude"));
+        assert_eq!(state.active_tab().chat_key(), "sid-123");
+        let tabs_with_session = state.tabs.len();
+
+        // 在会话中点击「用量」：不应覆写会话标签，也不应残留 thread_key
+        state.navigate_current("用量");
+        assert_eq!(state.active_tab().path, "用量");
+        assert!(state.active_tab().agent.is_none());
+        assert!(state.active_tab().thread_key.is_none());
+        assert!(state
+            .tabs
+            .iter()
+            .any(|t| t.agent.as_deref() == Some("Claude") && t.chat_key() == "sid-123"));
+        let usage_tab_count = state.tabs.len();
+        assert!(usage_tab_count >= tabs_with_session);
+
+        // 再次点击侧栏原会话：必须切回真正的会话标签，而不是停留在「用量」
+        state.open_live_session_tab("arcpi", "调试终端", "Claude", "sid-123");
+        assert_eq!(state.active_tab().agent.as_deref(), Some("Claude"));
+        assert_eq!(state.active_tab().chat_key(), "sid-123");
+        assert_ne!(state.active_tab().path, "用量");
+        assert_eq!(state.tabs.len(), usage_tab_count);
+
+        // 再次点击「用量」：复用已有「用量」标签，不重复创建
+        state.navigate_current("用量");
+        assert_eq!(state.active_tab().path, "用量");
+        assert!(state.active_tab().agent.is_none());
+        assert_eq!(state.tabs.len(), usage_tab_count);
     }
 }

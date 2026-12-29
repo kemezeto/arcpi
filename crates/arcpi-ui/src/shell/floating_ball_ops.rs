@@ -1,24 +1,75 @@
-//! 主窗口最小化后的悬浮球窗口生命周期与后台完成通知。
+//! 主窗口最小化后的悬浮球窗口生命周期、位置持久化、直达会话与伴随弹窗。
 
 use std::time::Instant;
 
+use arcpi_contract::SessionId;
 use gpui::{
     point, px, size, AnyWindowHandle, AppContext, Bounds, Context, Pixels, TitlebarOptions,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, WindowVisibility,
 };
 
-use crate::floating_ball::{FloatingBallView, BALL_WINDOW_SIZE, BALL_WINDOW_TITLE};
+use crate::floating_ball::{
+    compute_floating_ball_popup_origin, snap_floating_ball_origin, FloatingBallView,
+    BALL_WINDOW_SIZE, BALL_WINDOW_TITLE,
+};
+use crate::floating_ball_menu::{FloatingBallPopupKind, FloatingBallPopupView};
 
 use super::ArcPiShell;
 
+fn display_tuple(bounds: Bounds<Pixels>) -> (f32, f32, f32, f32) {
+    (
+        f32::from(bounds.origin.x),
+        f32::from(bounds.origin.y),
+        f32::from(bounds.size.width),
+        f32::from(bounds.size.height),
+    )
+}
+
 impl ArcPiShell {
-    fn pending_approval_thread_count(&self) -> u32 {
-        self.fm
-            .chat_threads
-            .values()
-            .filter(|thread| !thread.pending_approvals.is_empty())
-            .count()
-            .min(u32::MAX as usize) as u32
+    fn pending_approval_summary(&self) -> (u32, Option<String>, Option<String>) {
+        let mut count = 0u32;
+        let mut first_key: Option<String> = None;
+        let mut first_title: Option<String> = None;
+        for (key, thread) in &self.fm.chat_threads {
+            if !thread.pending_approvals.is_empty() {
+                count = count.saturating_add(1);
+                if first_key.is_none() {
+                    first_key = Some(key.clone());
+                    first_title = Some(format!("待审批：{}", self.session_display_label(key)));
+                }
+            }
+        }
+        (count, first_key, first_title)
+    }
+
+    fn running_session_summary(&self) -> (u32, Option<String>) {
+        let mut count = 0u32;
+        let mut first_key: Option<String> = None;
+        for (key, thread) in &self.fm.chat_threads {
+            if thread.is_streaming {
+                count = count.saturating_add(1);
+                if first_key.is_none() {
+                    first_key = Some(key.clone());
+                }
+            }
+        }
+        (count, first_key)
+    }
+
+    fn session_display_label(&self, session_key: &str) -> String {
+        if let Some(tab) = self
+            .fm
+            .tabs
+            .iter()
+            .find(|t| t.chat_key() == session_key && t.agent.is_some())
+        {
+            return tab.display_title();
+        }
+        let sid = SessionId::from_raw(session_key);
+        if let Some((_, title, _)) = self.fm.find_project_session_by_db_id(&sid) {
+            return title;
+        }
+        session_key.to_owned()
     }
 
     fn refresh_floating_ball_window(&self, cx: &mut Context<Self>) {
@@ -27,6 +78,61 @@ impl ArcPiShell {
                 window.refresh();
                 cx.notify();
             });
+        }
+        if let Some((_, handle)) = self.floating_ball_popup {
+            let _ = handle.update(cx, |_view, window, cx| {
+                window.refresh();
+                cx.notify();
+            });
+        }
+    }
+
+    fn find_display_for_point(
+        &self,
+        pos: (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let px_x = px(pos.0);
+        let px_y = px(pos.1);
+        for display in cx.displays() {
+            let b = display.visible_bounds();
+            if px_x >= b.origin.x
+                && px_x <= b.origin.x + b.size.width
+                && px_y >= b.origin.y
+                && px_y <= b.origin.y + b.size.height
+            {
+                return Some(b);
+            }
+        }
+        None
+    }
+
+    fn save_floating_ball_position(&mut self, cx: &mut Context<Self>) {
+        let Some(handle) = self.floating_ball_window else {
+            return;
+        };
+        type CapturedBallPos = ((f32, f32), Option<Bounds<Pixels>>);
+        let mut captured: Option<CapturedBallPos> = None;
+        let _ = handle.update(cx, |_view, window, cx| {
+            let origin = window.bounds().origin;
+            let disp = window.display(cx).map(|d| d.visible_bounds());
+            captured = Some(((f32::from(origin.x), f32::from(origin.y)), disp));
+        });
+        let Some((raw_origin, disp)) = captured else {
+            return;
+        };
+        let display = disp
+            .or_else(|| self.find_display_for_point(raw_origin, cx))
+            .or_else(|| cx.displays().first().map(|d| d.visible_bounds()));
+        let saved = match display {
+            Some(bounds) => {
+                snap_floating_ball_origin(raw_origin, BALL_WINDOW_SIZE, display_tuple(bounds))
+            }
+            None => raw_origin,
+        };
+        if self.fm.floating_ball_pos != Some(saved) {
+            self.fm.floating_ball_pos = Some(saved);
+            self.persist_ui_state_if_dirty();
         }
     }
 
@@ -38,9 +144,12 @@ impl ArcPiShell {
         display_bounds: Option<Bounds<Pixels>>,
         cx: &mut Context<Self>,
     ) {
+        self.floating_ball_main_window = Some(main_handle);
         match visibility {
             WindowVisibility::Hidden => {
-                if !self.fm.settings.show_floating_ball {
+                if !self.fm.settings.show_floating_ball
+                    || self.floating_ball_dismissed_until_restore
+                {
                     self.floating_ball_visible = false;
                     self.close_floating_ball_window(cx);
                     return;
@@ -49,11 +158,18 @@ impl ArcPiShell {
                 self.floating_ball_visible = true;
                 if !was_visible {
                     self.floating_ball_generation = self.floating_ball_generation.wrapping_add(1);
-                    let pending = self.pending_approval_thread_count();
+                    let (pending, approval_key, approval_summary) = self.pending_approval_summary();
+                    let (running, running_key) = self.running_session_summary();
                     let mut state = self.floating_ball_state.borrow_mut();
                     state.theme = self.theme;
                     state.reset_badge();
-                    state.pending_approvals = pending;
+                    state.set_running(running, running_key);
+                    state.set_approval_session(
+                        pending,
+                        approval_key,
+                        approval_summary,
+                        Instant::now(),
+                    );
                 }
                 if self.floating_ball_window.is_some() || self.floating_ball_opening.is_some() {
                     self.refresh_floating_ball_window(cx);
@@ -62,15 +178,17 @@ impl ArcPiShell {
                 self.open_floating_ball_window(main_handle, display_bounds, cx);
             }
             WindowVisibility::Visible => {
+                self.floating_ball_dismissed_until_restore = false;
                 let active = self.floating_ball_visible
                     || self.floating_ball_window.is_some()
-                    || self.floating_ball_opening.is_some();
+                    || self.floating_ball_opening.is_some()
+                    || self.floating_ball_popup.is_some();
                 if active {
                     self.floating_ball_visible = false;
                     self.floating_ball_generation = self.floating_ball_generation.wrapping_add(1);
                     self.floating_ball_opening = None;
-                    self.floating_ball_state.borrow_mut().reset_badge();
                     self.close_floating_ball_window(cx);
+                    self.floating_ball_state.borrow_mut().reset_badge();
                 }
             }
         }
@@ -85,24 +203,35 @@ impl ArcPiShell {
         let generation = self.floating_ball_generation;
         self.floating_ball_opening = Some(generation);
         let ball_size = px(BALL_WINDOW_SIZE);
-        let display_bounds = display_bounds.or_else(|| {
+        let fallback_display = display_bounds.or_else(|| {
             cx.displays()
                 .first()
                 .map(|display| display.visible_bounds())
         });
-        let bounds = match display_bounds {
-            Some(display) => {
-                let margin = px(24.0);
-                let min_x = display.origin.x;
-                let min_y = display.origin.y;
-                let origin = point(
-                    (display.origin.x + display.size.width - ball_size - margin).max(min_x),
-                    (display.origin.y + display.size.height - ball_size - margin).max(min_y),
-                );
-                Bounds::new(origin, size(ball_size, ball_size))
+        let origin = if let Some(saved) = self.fm.floating_ball_pos {
+            match self.find_display_for_point(saved, cx).or(fallback_display) {
+                Some(display) => {
+                    let (x, y) =
+                        snap_floating_ball_origin(saved, BALL_WINDOW_SIZE, display_tuple(display));
+                    point(px(x), px(y))
+                }
+                None => point(px(24.0), px(24.0)),
             }
-            None => Bounds::new(point(px(24.0), px(24.0)), size(ball_size, ball_size)),
+        } else {
+            match fallback_display {
+                Some(display) => {
+                    let margin = px(24.0);
+                    let min_x = display.origin.x;
+                    let min_y = display.origin.y;
+                    point(
+                        (display.origin.x + display.size.width - ball_size - margin).max(min_x),
+                        (display.origin.y + display.size.height - ball_size - margin).max(min_y),
+                    )
+                }
+                None => point(px(24.0), px(24.0)),
+            }
         };
+        let bounds = Bounds::new(origin, size(ball_size, ball_size));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -115,7 +244,7 @@ impl ArcPiShell {
             focus: false,
             show: true,
             is_resizable: false,
-            is_movable: false,
+            is_movable: true,
             is_minimizable: false,
             app_id: Some("arcpi-floating-ball".to_owned()),
             ..Default::default()
@@ -168,20 +297,190 @@ impl ArcPiShell {
     }
 
     pub(crate) fn close_floating_ball_window(&mut self, cx: &mut Context<Self>) {
+        self.close_floating_ball_popup(cx);
+        self.save_floating_ball_position(cx);
         self.floating_ball_opening = None;
         if let Some(handle) = self.floating_ball_window.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
     }
 
+    /// 打开悬浮球伴随弹窗（悬停摘要胶囊或右键快捷菜单）。
+    pub(crate) fn open_floating_ball_popup(
+        &mut self,
+        kind: FloatingBallPopupKind,
+        ball_bounds: Bounds<Pixels>,
+        display_bounds: Option<Bounds<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.floating_ball_visible {
+            return;
+        }
+        // 右键菜单已打开时不被悬停摘要覆盖。
+        if kind == FloatingBallPopupKind::HoverSummary
+            && self
+                .floating_ball_popup
+                .as_ref()
+                .is_some_and(|(k, _)| *k == FloatingBallPopupKind::ContextMenu)
+        {
+            return;
+        }
+        self.close_floating_ball_popup(cx);
+        let Some(main_handle) = self.floating_ball_main_window else {
+            return;
+        };
+        let popup_size = kind.size();
+        let display = display_bounds
+            .or_else(|| cx.displays().first().map(|d| d.visible_bounds()))
+            .map(display_tuple)
+            .unwrap_or((0.0, 0.0, 1920.0, 1080.0));
+        let (px_x, px_y) = compute_floating_ball_popup_origin(
+            (
+                f32::from(ball_bounds.origin.x),
+                f32::from(ball_bounds.origin.y),
+            ),
+            BALL_WINDOW_SIZE,
+            popup_size,
+            display,
+        );
+        let bounds = Bounds::new(
+            point(px(px_x), px(px_y)),
+            size(px(popup_size.0), px(popup_size.1)),
+        );
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("ArcPiFloatingBallPopup".into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            window_background: WindowBackgroundAppearance::Transparent,
+            kind: WindowKind::PopUp,
+            focus: false,
+            show: true,
+            is_resizable: false,
+            is_movable: false,
+            is_minimizable: false,
+            app_id: Some("arcpi-floating-ball-popup".to_owned()),
+            ..Default::default()
+        };
+        let state = self.floating_ball_state.clone();
+        let shell = cx.weak_entity();
+        let generation = self.floating_ball_generation;
+        let task = cx.open_window(options, move |_window, cx| {
+            cx.new(|_cx| FloatingBallPopupView::new(kind, state, main_handle, shell))
+        });
+        cx.spawn(async move |this, cx| match task.await {
+            Ok(handle) => {
+                let _ = this.update(cx, |shell, cx| {
+                    if shell.floating_ball_visible && shell.floating_ball_generation == generation {
+                        shell.close_floating_ball_popup(cx);
+                        shell.floating_ball_popup = Some((kind, handle));
+                    } else {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                });
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to open floating ball popup");
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn close_floating_ball_popup(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, handle)) = self.floating_ball_popup.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
+    pub(crate) fn close_floating_ball_popup_if_kind(
+        &mut self,
+        kind: FloatingBallPopupKind,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .floating_ball_popup
+            .as_ref()
+            .is_some_and(|(k, _)| *k == kind)
+        {
+            self.close_floating_ball_popup(cx);
+        }
+    }
+
+    /// 激活主窗口，并按需直达悬浮球当前目标会话（错误 > 审批 > 完成 > 运行中）。
+    pub(crate) fn activate_from_floating_ball(
+        &mut self,
+        main_window: AnyWindowHandle,
+        jump_to_target: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let target_key = jump_to_target
+            .then(|| {
+                self.floating_ball_state
+                    .borrow()
+                    .target_session_key()
+                    .map(str::to_owned)
+            })
+            .flatten();
+        self.close_floating_ball_popup(cx);
+        if let Some(key) = target_key {
+            if let Some(idx) = self
+                .fm
+                .tabs
+                .iter()
+                .position(|tab| tab.agent.is_some() && tab.chat_key() == key.as_str())
+            {
+                self.fm.select_tab(idx);
+            } else {
+                let sid = SessionId::from_raw(&key);
+                if let Some((project_name, title, agent)) =
+                    self.fm.find_project_session_by_db_id(&sid)
+                {
+                    self.open_persisted_session(&project_name, &title, &agent, &sid, cx);
+                }
+            }
+        }
+        let _ = cx.update_window(main_window, |_, window, _| {
+            window.activate_window();
+        });
+        cx.notify();
+    }
+
+    /// 本次最小化期间临时隐藏悬浮球（下次恢复主窗口后自动重置）。
+    pub(crate) fn dismiss_floating_ball_temporarily(&mut self, cx: &mut Context<Self>) {
+        self.floating_ball_dismissed_until_restore = true;
+        self.floating_ball_visible = false;
+        self.floating_ball_generation = self.floating_ball_generation.wrapping_add(1);
+        self.close_floating_ball_window(cx);
+        cx.notify();
+    }
+
+    /// 永久关闭「最小化时显示桌面悬浮球」设置并持久化。
+    pub(crate) fn disable_floating_ball_permanently(&mut self, cx: &mut Context<Self>) {
+        self.fm.settings.show_floating_ball = false;
+        self.floating_ball_visible = false;
+        self.floating_ball_generation = self.floating_ball_generation.wrapping_add(1);
+        self.close_floating_ball_window(cx);
+        self.persist_ui_state_if_dirty();
+        cx.notify();
+    }
+
     /// 后台对话完成时播放悬浮球动画并累计完成角标。
-    pub(crate) fn notify_floating_ball_completed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn notify_floating_ball_completed(
+        &mut self,
+        session_key: &str,
+        cx: &mut Context<Self>,
+    ) {
         if !self.floating_ball_visible || !self.fm.settings.show_floating_ball {
             return;
         }
-        self.floating_ball_state
-            .borrow_mut()
-            .on_completed(Instant::now());
+        let summary = format!("已完成：{}", self.session_display_label(session_key));
+        self.floating_ball_state.borrow_mut().on_completed_session(
+            Some(session_key.to_owned()),
+            Some(summary),
+            Instant::now(),
+        );
         self.refresh_floating_ball_window(cx);
     }
 
@@ -192,17 +491,22 @@ impl ArcPiShell {
         }
     }
 
-    /// 同步等待审批的会话数量到悬浮球状态（审批新增时触发提醒）。
+    /// 同步运行中、等待审批会话与主题到悬浮球状态（状态变化时才刷新窗口）。
     pub(crate) fn sync_floating_ball_status(&mut self, cx: &mut Context<Self>) {
         if !self.floating_ball_visible || !self.fm.settings.show_floating_ball {
             return;
         }
-        let pending = self.pending_approval_thread_count();
+        let (pending, approval_key, approval_summary) = self.pending_approval_summary();
+        let (running, running_key) = self.running_session_summary();
+        let theme = self.theme;
         let changed = {
             let mut state = self.floating_ball_state.borrow_mut();
-            let before = state.pending_approvals;
-            state.set_pending_approvals(pending, Instant::now());
-            before != pending
+            let theme_changed = state.theme != theme;
+            state.theme = theme;
+            let running_changed = state.set_running(running, running_key);
+            let approval_changed =
+                state.set_approval_session(pending, approval_key, approval_summary, Instant::now());
+            theme_changed || running_changed || approval_changed
         };
         if changed {
             self.refresh_floating_ball_window(cx);
@@ -214,11 +518,14 @@ impl ArcPiShell {
         if !self.floating_ball_visible || !self.fm.settings.show_floating_ball {
             return;
         }
+        let summary = format!("异常：{}", self.session_display_label(session_key));
         let changed = {
             let mut state = self.floating_ball_state.borrow_mut();
-            let before = state.error_sessions.len();
+            let before_len = state.error_sessions.len();
+            let before_key = state.error_session_key.clone();
             state.mark_error(session_key, Instant::now());
-            before != state.error_sessions.len()
+            state.recent_summary = Some(summary);
+            before_len != state.error_sessions.len() || before_key != state.error_session_key
         };
         if changed {
             self.refresh_floating_ball_window(cx);

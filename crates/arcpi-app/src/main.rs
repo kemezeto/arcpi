@@ -28,9 +28,15 @@ use tracing_subscriber::EnvFilter;
 const BRAND_LOGO_ASSET: &str = "brand/arcpi-logo.svg";
 const BRAND_MARK_ASSET: &str = "brand/arcpi-mark.svg";
 const BRAND_MARK_SMALL_ASSET: &str = "brand/arcpi-mark-small.svg";
+const BRAND_BALL_OUTER_ASSET: &str = "brand/arcpi-ball-outer.svg";
+const BRAND_BALL_INNER_ASSET: &str = "brand/arcpi-ball-inner.svg";
+const BRAND_BALL_CORE_ASSET: &str = "brand/arcpi-ball-core.svg";
 const BRAND_LOGO_SVG: &[u8] = include_bytes!("../../../assets/arcpi-logo.svg");
 const BRAND_MARK_SVG: &[u8] = include_bytes!("../../../assets/arcpi-mark.svg");
 const BRAND_MARK_SMALL_SVG: &[u8] = include_bytes!("../../../assets/arcpi-mark-small.svg");
+const BRAND_BALL_OUTER_SVG: &[u8] = include_bytes!("../../../assets/arcpi-ball-outer.svg");
+const BRAND_BALL_INNER_SVG: &[u8] = include_bytes!("../../../assets/arcpi-ball-inner.svg");
+const BRAND_BALL_CORE_SVG: &[u8] = include_bytes!("../../../assets/arcpi-ball-core.svg");
 
 const DEFAULT_WINDOW_WIDTH: f32 = 1240.0;
 const DEFAULT_WINDOW_HEIGHT: f32 = 780.0;
@@ -46,6 +52,9 @@ impl AssetSource for ArcPiAssetSource {
             BRAND_LOGO_ASSET => Ok(Some(Cow::Borrowed(BRAND_LOGO_SVG))),
             BRAND_MARK_ASSET => Ok(Some(Cow::Borrowed(BRAND_MARK_SVG))),
             BRAND_MARK_SMALL_ASSET => Ok(Some(Cow::Borrowed(BRAND_MARK_SMALL_SVG))),
+            BRAND_BALL_OUTER_ASSET => Ok(Some(Cow::Borrowed(BRAND_BALL_OUTER_SVG))),
+            BRAND_BALL_INNER_ASSET => Ok(Some(Cow::Borrowed(BRAND_BALL_INNER_SVG))),
+            BRAND_BALL_CORE_ASSET => Ok(Some(Cow::Borrowed(BRAND_BALL_CORE_SVG))),
             _ => Ok(load_lucide_asset(path)
                 .or_else(|| load_agent_asset(path))
                 .or_else(|| load_os_asset(path))
@@ -59,6 +68,9 @@ impl AssetSource for ArcPiAssetSource {
                 BRAND_LOGO_ASSET.into(),
                 BRAND_MARK_ASSET.into(),
                 BRAND_MARK_SMALL_ASSET.into(),
+                BRAND_BALL_OUTER_ASSET.into(),
+                BRAND_BALL_INNER_ASSET.into(),
+                BRAND_BALL_CORE_ASSET.into(),
             ]);
         }
         if path == "icons/lucide" || path == "icons/lucide/" {
@@ -553,7 +565,27 @@ mod tests {
         let small_svg = std::str::from_utf8(&small_bytes).expect("valid utf-8");
         assert!(small_svg.contains("width=\"24\" height=\"24\""));
         let listed = source.list("brand").expect("brand list should succeed");
-        assert_eq!(listed.len(), 3);
+        for asset in [
+            BRAND_BALL_OUTER_ASSET,
+            BRAND_BALL_INNER_ASSET,
+            BRAND_BALL_CORE_ASSET,
+        ] {
+            let bytes = source
+                .load(asset)
+                .expect("ball layer load should succeed")
+                .expect("ball layer asset must exist");
+            let svg = std::str::from_utf8(&bytes).expect("ball layer svg must be valid utf-8");
+            assert!(svg.contains("<svg"), "{asset} missing <svg> root");
+            assert!(
+                !svg.contains("Gradient"),
+                "{asset} must not contain gradients"
+            );
+            assert!(
+                listed.iter().any(|item| item.as_ref() == asset),
+                "{asset} missing from brand listing"
+            );
+        }
+        assert_eq!(listed.len(), 6);
         let lucide_list = source
             .list("icons/lucide")
             .expect("lucide list should succeed");
