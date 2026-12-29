@@ -31,12 +31,23 @@ const BRAND_MARK_SMALL_ASSET: &str = "brand/arcpi-mark-small.svg";
 const BRAND_BALL_OUTER_ASSET: &str = "brand/arcpi-ball-outer.svg";
 const BRAND_BALL_INNER_ASSET: &str = "brand/arcpi-ball-inner.svg";
 const BRAND_BALL_CORE_ASSET: &str = "brand/arcpi-ball-core.svg";
+const BRAND_BALL_CORE_BASE_ASSET: &str = "brand/arcpi-ball-core-base.svg";
+const BRAND_BALL_CORE_LIGHT_ASSET: &str = "brand/arcpi-ball-core-light.svg";
+const BRAND_BALL_CORE_SHADOW_ASSET: &str = "brand/arcpi-ball-core-shadow.svg";
+const BRAND_BALL_CORE_STROKE_ASSET: &str = "brand/arcpi-ball-core-stroke.svg";
 const BRAND_LOGO_SVG: &[u8] = include_bytes!("../../../assets/arcpi-logo.svg");
 const BRAND_MARK_SVG: &[u8] = include_bytes!("../../../assets/arcpi-mark.svg");
 const BRAND_MARK_SMALL_SVG: &[u8] = include_bytes!("../../../assets/arcpi-mark-small.svg");
 const BRAND_BALL_OUTER_SVG: &[u8] = include_bytes!("../../../assets/arcpi-ball-outer.svg");
 const BRAND_BALL_INNER_SVG: &[u8] = include_bytes!("../../../assets/arcpi-ball-inner.svg");
 const BRAND_BALL_CORE_SVG: &[u8] = include_bytes!("../../../assets/arcpi-ball-core.svg");
+const BRAND_BALL_CORE_BASE_SVG: &[u8] = include_bytes!("../../../assets/arcpi-ball-core-base.svg");
+const BRAND_BALL_CORE_LIGHT_SVG: &[u8] =
+    include_bytes!("../../../assets/arcpi-ball-core-light.svg");
+const BRAND_BALL_CORE_SHADOW_SVG: &[u8] =
+    include_bytes!("../../../assets/arcpi-ball-core-shadow.svg");
+const BRAND_BALL_CORE_STROKE_SVG: &[u8] =
+    include_bytes!("../../../assets/arcpi-ball-core-stroke.svg");
 
 const DEFAULT_WINDOW_WIDTH: f32 = 1240.0;
 const DEFAULT_WINDOW_HEIGHT: f32 = 780.0;
@@ -55,6 +66,10 @@ impl AssetSource for ArcPiAssetSource {
             BRAND_BALL_OUTER_ASSET => Ok(Some(Cow::Borrowed(BRAND_BALL_OUTER_SVG))),
             BRAND_BALL_INNER_ASSET => Ok(Some(Cow::Borrowed(BRAND_BALL_INNER_SVG))),
             BRAND_BALL_CORE_ASSET => Ok(Some(Cow::Borrowed(BRAND_BALL_CORE_SVG))),
+            BRAND_BALL_CORE_BASE_ASSET => Ok(Some(Cow::Borrowed(BRAND_BALL_CORE_BASE_SVG))),
+            BRAND_BALL_CORE_LIGHT_ASSET => Ok(Some(Cow::Borrowed(BRAND_BALL_CORE_LIGHT_SVG))),
+            BRAND_BALL_CORE_SHADOW_ASSET => Ok(Some(Cow::Borrowed(BRAND_BALL_CORE_SHADOW_SVG))),
+            BRAND_BALL_CORE_STROKE_ASSET => Ok(Some(Cow::Borrowed(BRAND_BALL_CORE_STROKE_SVG))),
             _ => Ok(load_lucide_asset(path)
                 .or_else(|| load_agent_asset(path))
                 .or_else(|| load_os_asset(path))
@@ -71,6 +86,10 @@ impl AssetSource for ArcPiAssetSource {
                 BRAND_BALL_OUTER_ASSET.into(),
                 BRAND_BALL_INNER_ASSET.into(),
                 BRAND_BALL_CORE_ASSET.into(),
+                BRAND_BALL_CORE_BASE_ASSET.into(),
+                BRAND_BALL_CORE_LIGHT_ASSET.into(),
+                BRAND_BALL_CORE_SHADOW_ASSET.into(),
+                BRAND_BALL_CORE_STROKE_ASSET.into(),
             ]);
         }
         if path == "icons/lucide" || path == "icons/lucide/" {
@@ -569,6 +588,10 @@ mod tests {
             BRAND_BALL_OUTER_ASSET,
             BRAND_BALL_INNER_ASSET,
             BRAND_BALL_CORE_ASSET,
+            BRAND_BALL_CORE_BASE_ASSET,
+            BRAND_BALL_CORE_LIGHT_ASSET,
+            BRAND_BALL_CORE_SHADOW_ASSET,
+            BRAND_BALL_CORE_STROKE_ASSET,
         ] {
             let bytes = source
                 .load(asset)
@@ -585,7 +608,7 @@ mod tests {
                 "{asset} missing from brand listing"
             );
         }
-        assert_eq!(listed.len(), 6);
+        assert_eq!(listed.len(), 10);
         let lucide_list = source
             .list("icons/lucide")
             .expect("lucide list should succeed");

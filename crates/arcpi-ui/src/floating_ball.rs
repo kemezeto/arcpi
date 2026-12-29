@@ -6,9 +6,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    div, img, prelude::*, px, radians, svg, Animation, AnimationExt, AnyElement, AnyWindowHandle,
-    Context, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, SharedString,
-    Transformation, WeakEntity, Window,
+    div, point, prelude::*, px, radians, size, svg, Animation, AnimationExt, AnyElement,
+    AnyWindowHandle, Context, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render,
+    SharedString, Transformation, WeakEntity, Window,
 };
 
 use crate::floating_ball_menu::FloatingBallPopupKind;
@@ -28,19 +28,39 @@ const STATUS_DOT_SIZE: f32 = 12.0;
 const STATUS_DOT_OFFSET: f32 = 19.0;
 const BADGE_SIZE: f32 = 18.0;
 const BADGE_OFFSET: f32 = 16.0;
-/// 完成双色涟漪最大外扩增量（`56 + 22 = 78px`，半径 39px < 44px）。
+/// 完成单次青绿涟漪最大外扩增量（`56 + 22 = 78px`，半径 39px < 44px）。
 const COMPLETION_RIPPLE_SPREAD: f32 = 22.0;
-/// 图标原始品牌色（外青绿弧 / 内暖金弧）与浅色徽章深墨字色。
+/// 图标原始品牌色（外青绿弧 / 内暖金弧）、低饱和朱砂红与石块固定配色。
 const BRAND_OUTER_GREEN: u32 = 0x4E7B67;
 const BRAND_INNER_GOLD: u32 = 0xE8BD58;
+const BRAND_ERROR_CINNABAR: u32 = 0xD9534F;
 const BADGE_INK_DARK: u32 = 0x1E2421;
+const CORE_BASE_COLOR: u32 = 0xB4C6BA;
+const CORE_LIGHT_COLOR: u32 = 0xDFE7E1;
+const CORE_SHADOW_COLOR: u32 = 0x91A397;
+const CORE_STROKE_COLOR: u32 = 0x547765;
+/// 石块拆层 SVG `viewBox="11.25 6.95 10 10"` 在 `38×38` 图标框中的缩放与静止坐标。
+const CORE_SVG_SCALE: f32 = MARK_SIZE / 24.0;
+const CORE_SIZE: f32 = 10.0 * CORE_SVG_SCALE;
+const CORE_REST_LEFT: f32 = 11.25 * CORE_SVG_SCALE;
+const CORE_REST_TOP: f32 = 6.95 * CORE_SVG_SCALE;
+/// `38×38` 图标框与石块静止中心相对 `88×88` 窗口中心 `(44, 44)` 的偏移。
+const MARK_ORIGIN: f32 = (BALL_WINDOW_SIZE - MARK_SIZE) * 0.5;
+const CORE_REST_CENTER_DX: f32 = MARK_ORIGIN + 16.25 * CORE_SVG_SCALE - BALL_WINDOW_SIZE * 0.5;
+const CORE_REST_CENTER_DY: f32 = MARK_ORIGIN + 11.95 * CORE_SVG_SCALE - BALL_WINDOW_SIZE * 0.5;
+/// 运行中态：石块绕 56px 球体外缘做圆周公转的轨道半径（替代原右上角绿点）。
+const RUNNING_ORBIT_RADIUS: f32 = BALL_SIZE * 0.5;
 /// 边缘安全留白与自动吸附阈值。
 const EDGE_MARGIN: f32 = 12.0;
 const EDGE_SNAP_THRESHOLD: f32 = 28.0;
-/// 完成 / 运行 / 审批 / 异常统一动效时长（避免多周期互相打架）。
-const COMPLETION_ANIMATION_MS: u64 = 900;
-const LOOP_BREATH_MS: u64 = 2200;
-const ERROR_SHAKE_MS: u64 = 360;
+/// 五阶段石块核心动效时长。
+pub(crate) const COMPLETION_DROP_BOUNCE_MS: u64 = 750;
+#[cfg(test)]
+pub(crate) const COMPLETION_ANIMATION_MS: u64 = COMPLETION_DROP_BOUNCE_MS;
+pub(crate) const COMPLETION_DWELL_MS: u64 = 4000;
+const ERROR_CYCLE_MS: u64 = 1850;
+const APPROVAL_CYCLE_MS: u64 = 2500;
+const RUNNING_CYCLE_MS: u64 = 2800;
 
 /// 悬浮球提示色调（优先级：`Error > Approval > Running > Normal`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +81,11 @@ pub(crate) struct FloatingBallState {
     pub completed_session_key: Option<String>,
     pub running_count: u32,
     pub running_session_key: Option<String>,
+    pub orbit_started_at: Option<Instant>,
+    pub last_orbit_stopped: Option<(f32, Instant)>,
+    pub completion_start_theta: f32,
+    pub completion_orbit_arc: f32,
+    pub completion_orbit_ms: u64,
     pub pending_approvals: u32,
     pub approval_session_key: Option<String>,
     pub error_sessions: HashSet<String>,
@@ -80,6 +105,11 @@ impl Default for FloatingBallState {
             completed_session_key: None,
             running_count: 0,
             running_session_key: None,
+            orbit_started_at: None,
+            last_orbit_stopped: None,
+            completion_start_theta: 0.0,
+            completion_orbit_arc: 0.0,
+            completion_orbit_ms: 0,
             pending_approvals: 0,
             approval_session_key: None,
             error_sessions: HashSet::new(),
@@ -159,13 +189,38 @@ impl FloatingBallState {
         self.on_completed_session(None, None, now);
     }
 
-    /// 记录指定会话完成并保存直达目标与摘要。
+    /// 记录指定会话完成并保存直达目标与摘要；若此前处于公转运行态，记录收尾弧长实现无缝衔接。
     pub(crate) fn on_completed_session(
         &mut self,
         session_key: Option<String>,
         summary: Option<String>,
         now: Instant,
     ) {
+        let top_theta = drop_top_theta();
+        let active_theta = self
+            .orbit_started_at
+            .map(|started| orbit_theta_at(started, now))
+            .or_else(|| {
+                self.last_orbit_stopped
+                    .take()
+                    .and_then(|(theta, stopped_at)| {
+                        (now.saturating_duration_since(stopped_at) < Duration::from_secs(2))
+                            .then_some(theta)
+                    })
+            });
+        if let Some(start_theta) = active_theta {
+            let tau = std::f32::consts::TAU;
+            let rem = (top_theta - start_theta).rem_euclid(tau);
+            let arc = if rem < 0.20 * tau { rem + tau } else { rem };
+            let orbit_ms = ((arc / tau) * RUNNING_CYCLE_MS as f32).round() as u64;
+            self.completion_start_theta = start_theta;
+            self.completion_orbit_arc = arc;
+            self.completion_orbit_ms = orbit_ms;
+        } else {
+            self.completion_start_theta = top_theta;
+            self.completion_orbit_arc = 0.0;
+            self.completion_orbit_ms = 0;
+        }
         self.completed_count = self.completed_count.saturating_add(1);
         self.completion_epoch = self.completion_epoch.wrapping_add(1);
         self.last_completed_at = Some(now);
@@ -181,6 +236,15 @@ impl FloatingBallState {
     pub(crate) fn set_running(&mut self, count: u32, session_key: Option<String>) -> bool {
         let next_key = if count > 0 { session_key } else { None };
         let changed = self.running_count != count || self.running_session_key != next_key;
+        if count > 0 && self.orbit_started_at.is_none() {
+            self.orbit_started_at = Some(Instant::now());
+            self.last_orbit_stopped = None;
+        } else if count == 0 {
+            if let Some(started) = self.orbit_started_at.take() {
+                let now = Instant::now();
+                self.last_orbit_stopped = Some((orbit_theta_at(started, now), now));
+            }
+        }
         self.running_count = count;
         self.running_session_key = next_key;
         changed
@@ -246,6 +310,11 @@ impl FloatingBallState {
         self.completed_session_key = None;
         self.running_count = 0;
         self.running_session_key = None;
+        self.orbit_started_at = None;
+        self.last_orbit_stopped = None;
+        self.completion_start_theta = 0.0;
+        self.completion_orbit_arc = 0.0;
+        self.completion_orbit_ms = 0;
         self.pending_approvals = 0;
         self.approval_session_key = None;
         self.error_sessions.clear();
@@ -255,24 +324,44 @@ impl FloatingBallState {
         self.last_alert_at = None;
     }
 
-    fn progress_since(started: Option<Instant>, now: Instant) -> Option<f32> {
+    /// 当前完成动画总时长（收尾公转时长 + 下落轻跃阻尼时长）。
+    pub(crate) fn completion_total_ms(&self) -> u64 {
+        self.completion_orbit_ms + COMPLETION_DROP_BOUNCE_MS
+    }
+
+    fn progress_since_duration(
+        started: Option<Instant>,
+        duration_ms: u64,
+        now: Instant,
+    ) -> Option<f32> {
         let started = started?;
+        let total = duration_ms.max(1);
         let elapsed = now.saturating_duration_since(started).as_millis() as u64;
-        if elapsed >= COMPLETION_ANIMATION_MS {
+        if elapsed >= total {
             None
         } else {
-            Some(elapsed as f32 / COMPLETION_ANIMATION_MS as f32)
+            Some(elapsed as f32 / total as f32)
         }
     }
 
     /// 当前完成动画进度 `0..1`；没有动画或已结束时返回 `None`。
     pub(crate) fn animation_progress(&self, now: Instant) -> Option<f32> {
-        Self::progress_since(self.last_completed_at, now)
+        Self::progress_since_duration(self.last_completed_at, self.completion_total_ms(), now)
+    }
+
+    /// 刚完成后的驻留窗口（动画时长 + 驻留 `4000ms`）是否仍在生效。
+    pub(crate) fn completion_dwell_active(&self, now: Instant) -> bool {
+        let Some(started) = self.last_completed_at else {
+            return false;
+        };
+        let elapsed = now.saturating_duration_since(started).as_millis() as u64;
+        elapsed < self.completion_total_ms() + COMPLETION_DWELL_MS
     }
 
     /// 当前审批/错误提醒动画进度 `0..1`。
+    #[cfg(test)]
     pub(crate) fn alert_animation_progress(&self, now: Instant) -> Option<f32> {
-        Self::progress_since(self.last_alert_at, now)
+        Self::progress_since_duration(self.last_alert_at, COMPLETION_ANIMATION_MS, now)
     }
 }
 
@@ -347,17 +436,26 @@ pub(crate) enum BallAnimMode {
     Pressed,
     Running,
     Completed,
+    CompletedDwell,
     Approval,
-    ErrorShake,
-    ErrorStatic,
+    Error,
     Reduced,
+}
+
+/// 完成数字角标仅在石块完全落下并平稳后显示（动画进行中暂不展示）。
+pub(crate) fn should_show_completed_badge(
+    tone: FloatingBallTone,
+    completed_count: u32,
+    mode: BallAnimMode,
+) -> bool {
+    tone == FloatingBallTone::Normal && completed_count > 0 && mode != BallAnimMode::Completed
 }
 
 /// 按严格优先级解析当前唯一动效模式。
 pub(crate) fn resolve_ball_anim_mode(
     tone: FloatingBallTone,
     completion_active: bool,
-    alert_active: bool,
+    completion_dwell: bool,
     hovered: bool,
     pressed: bool,
     reduce_motion: bool,
@@ -365,18 +463,153 @@ pub(crate) fn resolve_ball_anim_mode(
     if reduce_motion {
         return BallAnimMode::Reduced;
     }
-    if pressed {
-        return BallAnimMode::Pressed;
-    }
     match tone {
-        FloatingBallTone::Error if alert_active => BallAnimMode::ErrorShake,
-        FloatingBallTone::Error => BallAnimMode::ErrorStatic,
+        FloatingBallTone::Error => BallAnimMode::Error,
         FloatingBallTone::Approval => BallAnimMode::Approval,
         FloatingBallTone::Running => BallAnimMode::Running,
+        FloatingBallTone::Normal if pressed => BallAnimMode::Pressed,
         FloatingBallTone::Normal if completion_active => BallAnimMode::Completed,
+        FloatingBallTone::Normal if completion_dwell => BallAnimMode::CompletedDwell,
         FloatingBallTone::Normal if hovered => BallAnimMode::Hover,
         FloatingBallTone::Normal => BallAnimMode::Idle,
     }
+}
+
+/// 石块核心几何姿态（固定配色，无明暗变化）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CorePose {
+    pub dx: f32,
+    pub dy: f32,
+    pub deg: f32,
+    pub scale: f32,
+}
+
+impl CorePose {
+    pub(crate) const REST: Self = Self {
+        dx: 0.0,
+        dy: 0.0,
+        deg: 0.0,
+        scale: 1.0,
+    };
+}
+
+/// 异常态：前 `350ms` 原地短促左右震颤 3 下（`±2.5px` + `±6°`），后 `1500ms` 停顿。
+pub(crate) fn error_core_pose(t: f32) -> CorePose {
+    let t = t.clamp(0.0, 1.0);
+    let active_frac = 350.0 / ERROR_CYCLE_MS as f32;
+    if t >= active_frac {
+        return CorePose::REST;
+    }
+    let u = t / active_frac;
+    let env = (u * std::f32::consts::PI).sin();
+    let osc = (u * std::f32::consts::TAU * 3.0).sin();
+    CorePose {
+        dx: osc * 2.5 * env,
+        dy: 0.0,
+        deg: osc * 6.0 * env,
+        scale: 1.0,
+    }
+}
+
+/// 待审批态：前 `500ms` 悬停轻叩两下（最高 `-3px`），后 `2000ms` 停顿。
+pub(crate) fn approval_core_pose(t: f32) -> CorePose {
+    let t = t.clamp(0.0, 1.0);
+    let active_frac = 500.0 / APPROVAL_CYCLE_MS as f32;
+    if t >= active_frac {
+        return CorePose::REST;
+    }
+    let u = t / active_frac;
+    let (dy, deg) = if u < 0.5 {
+        let wave = (u * 2.0 * std::f32::consts::PI).sin();
+        (-3.0 * wave, -5.0 * wave)
+    } else {
+        let wave = ((u - 0.5) * 2.0 * std::f32::consts::PI).sin();
+        (-2.4 * wave, -4.0 * wave)
+    };
+    CorePose {
+        dx: 0.0,
+        dy,
+        deg,
+        scale: 1.0,
+    }
+}
+
+/// 石块静止位置垂直正上方在公转轨道圆上的 Y 偏移（相对 `88×88` 窗口中心）。
+fn drop_top_dy() -> f32 {
+    -(RUNNING_ORBIT_RADIUS * RUNNING_ORBIT_RADIUS - CORE_REST_CENTER_DX * CORE_REST_CENTER_DX)
+        .max(0.0)
+        .sqrt()
+}
+
+/// 石块静止位置垂直正上方在公转轨道圆上的极角（弧度）。
+fn drop_top_theta() -> f32 {
+    drop_top_dy().atan2(CORE_REST_CENTER_DX)
+}
+
+/// 给定公转起始时刻与当前时刻，计算石块在圆周轨道上的连续极角（弧度）。
+pub(crate) fn orbit_theta_at(started: Instant, now: Instant) -> f32 {
+    let secs = now.saturating_duration_since(started).as_secs_f32();
+    -std::f32::consts::FRAC_PI_4
+        + (secs / (RUNNING_CYCLE_MS as f32 / 1000.0)) * std::f32::consts::TAU
+}
+
+/// 给定极角，返回石块相对球心（88×88 窗口中心）的 GPU 亚像素浮点平移偏移 `(dx, dy)`。
+pub(crate) fn running_orbit_delta_for_theta(theta: f32) -> (f32, f32) {
+    (
+        RUNNING_ORBIT_RADIUS * theta.cos(),
+        RUNNING_ORBIT_RADIUS * theta.sin(),
+    )
+}
+
+/// 运行中态：返回石块相对球心（88×88 窗口中心）的 GPU 亚像素浮点平移偏移 `(dx, dy)`。
+#[cfg(test)]
+pub(crate) fn running_orbit_delta(t: f32) -> (f32, f32) {
+    let theta = -std::f32::consts::FRAC_PI_4 + t.clamp(0.0, 1.0) * std::f32::consts::TAU;
+    running_orbit_delta_for_theta(theta)
+}
+
+/// 运行中态：石块替代外侧绿点，从右上角出发绕球体外缘匀速圆周公转，不自身旋转。
+#[cfg(test)]
+pub(crate) fn running_orbit_offset(t: f32) -> (f32, f32) {
+    let (dx, dy) = running_orbit_delta(t);
+    let center = BALL_WINDOW_SIZE * 0.5;
+    (center + dx - CORE_SIZE * 0.5, center + dy - CORE_SIZE * 0.5)
+}
+
+/// 刚完成态：从当前公转角无缝收尾至静止位正上方，垂直自由落体、轻跃一次并柔和阻尼归位（不放大、不旋转）。
+pub(crate) fn completed_return_delta(
+    t: f32,
+    start_theta: f32,
+    orbit_arc: f32,
+    orbit_ms: u64,
+) -> (f32, f32) {
+    let t = t.clamp(0.0, 1.0);
+    let total_ms = (orbit_ms + COMPLETION_DROP_BOUNCE_MS).max(1) as f32;
+    let orbit_frac = orbit_ms as f32 / total_ms;
+    if orbit_ms > 0 && t < orbit_frac {
+        let u = t / orbit_frac;
+        return running_orbit_delta_for_theta(start_theta + orbit_arc * u);
+    }
+    let u = if orbit_frac >= 1.0 {
+        1.0
+    } else {
+        ((t - orbit_frac) / (1.0 - orbit_frac)).clamp(0.0, 1.0)
+    };
+    let top_y = drop_top_dy();
+    let rest_y = CORE_REST_CENTER_DY;
+    let y = if u < 0.42 {
+        let g = (u / 0.42).powi(2);
+        top_y + (rest_y - top_y) * g
+    } else if u < 0.80 {
+        let p = (u - 0.42) / 0.38;
+        let hop = 4.0 * p * (1.0 - p);
+        rest_y - 5.5 * hop
+    } else {
+        let q = (u - 0.80) / 0.20;
+        let dip = (q * std::f32::consts::PI).sin() * (1.0 - q);
+        rest_y + 1.2 * dip
+    };
+    (CORE_REST_CENTER_DX, y)
 }
 
 /// 按主题深浅返回悬浮球实体材质配色：`(ball_bg, inner_bevel, base_border)`。
@@ -396,7 +629,7 @@ pub(crate) fn ball_surface_colors(theme: ArkeTheme) -> (gpui::Rgba, gpui::Rgba, 
     }
 }
 
-/// 计算完成双色涟漪（青绿先发、暖金延迟 `delay`）的直径与不透明度。
+/// 计算完成细环的直径与不透明度。
 pub(crate) fn completion_ripple_radius(t: f32, delay: f32) -> Option<(f32, f32)> {
     let local = (t - delay) / (1.0 - delay).max(0.01);
     if !(0.0..=1.0).contains(&local) {
@@ -408,28 +641,106 @@ pub(crate) fn completion_ripple_radius(t: f32, delay: f32) -> Option<(f32, f32)>
     Some((size, opacity))
 }
 
-/// 计算异常态瞬间阻尼正弦水平微震偏移（`±2.5px`，结束归零）。
-pub(crate) fn error_shake_offset_x(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    if t >= 1.0 {
-        return 0.0;
-    }
-    let decay = 1.0 - t;
-    (t * std::f32::consts::TAU * 3.0).sin() * 2.5 * decay
+fn core_layer_box(pose: CorePose) -> (f32, f32, f32) {
+    let sz = CORE_SIZE * pose.scale;
+    let left = CORE_REST_LEFT - (sz - CORE_SIZE) * 0.5 + pose.dx;
+    let top = CORE_REST_TOP - (sz - CORE_SIZE) * 0.5 + pose.dy;
+    (sz, left, top)
 }
 
-/// 计算待审批态内暖金弧 `±6°` 温和钟摆旋转弧度（保持双弧抱核不穿模）。
-pub(crate) fn approval_sway_radians(t: f32) -> f32 {
-    let angle_deg = (t.clamp(0.0, 1.0) * std::f32::consts::TAU).sin() * 6.0;
-    angle_deg.to_radians()
+fn stone_core_svg_stack(sz: f32, deg: f32) -> Vec<AnyElement> {
+    const LAYERS: [(&str, u32); 4] = [
+        ("brand/arcpi-ball-core-base.svg", CORE_BASE_COLOR),
+        ("brand/arcpi-ball-core-light.svg", CORE_LIGHT_COLOR),
+        ("brand/arcpi-ball-core-shadow.svg", CORE_SHADOW_COLOR),
+        ("brand/arcpi-ball-core-stroke.svg", CORE_STROKE_COLOR),
+    ];
+    let rot = Transformation::rotate(radians(deg.to_radians()));
+    LAYERS
+        .into_iter()
+        .map(|(path, color)| {
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    svg()
+                        .path(path)
+                        .size(px(sz))
+                        .text_color(gpui::rgb(color))
+                        .with_transformation(rot),
+                )
+                .into_any_element()
+        })
+        .collect()
 }
 
-/// 计算静态 / 减少动画状态下的外青绿弧与内暖金弧角度（单位：度）。
-pub(crate) fn static_arc_angles(tone: FloatingBallTone, hovered: bool) -> (f32, f32) {
-    match tone {
-        FloatingBallTone::Normal if hovered => (-5.0, 6.0),
-        _ => (0.0, 0.0),
+fn render_static_stone_core(pose: CorePose) -> AnyElement {
+    let (sz, left, top) = core_layer_box(pose);
+    div()
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .size(px(sz))
+        .children(stone_core_svg_stack(sz, pose.deg))
+        .into_any_element()
+}
+
+fn render_animated_stone_core(
+    key_prefix: String,
+    duration_ms: u64,
+    repeat: bool,
+    pose_fn: fn(f32) -> CorePose,
+) -> AnyElement {
+    const LAYERS: [(&str, &str, u32); 4] = [
+        ("base", "brand/arcpi-ball-core-base.svg", CORE_BASE_COLOR),
+        ("light", "brand/arcpi-ball-core-light.svg", CORE_LIGHT_COLOR),
+        (
+            "shadow",
+            "brand/arcpi-ball-core-shadow.svg",
+            CORE_SHADOW_COLOR,
+        ),
+        (
+            "stroke",
+            "brand/arcpi-ball-core-stroke.svg",
+            CORE_STROKE_COLOR,
+        ),
+    ];
+    let make_anim = || {
+        let anim = Animation::new(Duration::from_millis(duration_ms));
+        if repeat {
+            anim.repeat_synced()
+        } else {
+            anim
+        }
+    };
+    let mut container = div()
+        .absolute()
+        .left(px(CORE_REST_LEFT))
+        .top(px(CORE_REST_TOP))
+        .size(px(CORE_SIZE));
+    for (name, path, color) in LAYERS {
+        container = container.child(
+            div().absolute().inset_0().child(
+                svg()
+                    .path(path)
+                    .size(px(CORE_SIZE))
+                    .text_color(gpui::rgb(color))
+                    .with_animation(
+                        SharedString::from(format!("{key_prefix}-{name}")),
+                        make_anim(),
+                        move |el, t| {
+                            let pose = pose_fn(t);
+                            el.with_transformation(
+                                Transformation::translate(point(px(pose.dx), px(pose.dy)))
+                                    .with_rotation(radians(pose.deg.to_radians()))
+                                    .with_scaling(size(pose.scale, pose.scale)),
+                            )
+                        },
+                    ),
+            ),
+        );
     }
+    container.into_any_element()
 }
 
 /// 悬浮球独立窗口的根视图。
@@ -481,37 +792,30 @@ impl Render for FloatingBallView {
             FloatingBallTone::Running => palette.signal(),
             FloatingBallTone::Normal => palette.success,
         };
-        let alert_progress = snapshot.alert_animation_progress(now);
         let completion_progress = snapshot.animation_progress(now);
-        let animation_key = if alert_progress.is_some() {
-            format!("alert-{}", snapshot.alert_epoch)
-        } else if completion_progress.is_some() {
-            format!("complete-{}", snapshot.completion_epoch)
-        } else {
-            String::new()
-        };
+        let completion_dwell = snapshot.completion_dwell_active(now);
         let outer_green = gpui::rgb(BRAND_OUTER_GREEN);
         let inner_gold = gpui::rgb(BRAND_INNER_GOLD);
+        let error_red = gpui::rgb(BRAND_ERROR_CINNABAR);
         let reduce = crate::motion::reduce_motion();
         let mode = resolve_ball_anim_mode(
             tone,
             completion_progress.is_some(),
-            alert_progress.is_some(),
+            completion_dwell,
             self.hovered,
             self.press_start.is_some(),
             reduce,
         );
         let idle_dimmed = mode == BallAnimMode::Idle;
-        let base_ball_size = match mode {
-            BallAnimMode::Pressed => BALL_SIZE - 2.0,
-            BallAnimMode::Hover => BALL_SIZE + 2.0,
-            _ => BALL_SIZE,
+        let base_ball_size = if !reduce && self.press_start.is_some() {
+            BALL_SIZE - 2.0
+        } else {
+            BALL_SIZE
         };
-        let (static_outer_deg, static_inner_deg) = static_arc_angles(tone, self.hovered);
 
         let (ball_bg, inner_bevel, base_border) = ball_surface_colors(snapshot.theme);
 
-        let make_ripple = |id: String, color: gpui::Rgba, delay: f32| {
+        let make_ripple = |id: String, color: gpui::Rgba, duration_ms: u64, delay: f32| {
             div()
                 .absolute()
                 .rounded(px(R_FULL))
@@ -519,7 +823,7 @@ impl Render for FloatingBallView {
                 .border_color(color)
                 .with_animation(
                     SharedString::from(id),
-                    Animation::new(Duration::from_millis(COMPLETION_ANIMATION_MS)),
+                    Animation::new(Duration::from_millis(duration_ms.max(1))),
                     move |el, t| match completion_ripple_radius(t, delay) {
                         Some((sz, op)) => {
                             let offset = (BALL_WINDOW_SIZE - sz) * 0.5;
@@ -534,83 +838,70 @@ impl Render for FloatingBallView {
                 )
         };
 
-        // 统一外环槽：采用紧贴球体背后的柔和半透明填充光晕，告别悬空脏灰细线框
+        // 外环层：仅在异常 / 待审批 / 刚完成时按语义呈现；静息、悬停与运行中保持克制干净
         let mut ring_layers: Vec<AnyElement> = Vec::new();
         match mode {
             BallAnimMode::Completed => {
+                let total_ms = snapshot.completion_total_ms().max(1);
+                let impact_delay = (snapshot.completion_orbit_ms as f32
+                    + 0.42 * COMPLETION_DROP_BOUNCE_MS as f32)
+                    / total_ms as f32;
                 ring_layers.push(
                     make_ripple(
                         format!("fb-ripple-outer-{}", snapshot.completion_epoch),
                         outer_green,
-                        0.0,
-                    )
-                    .into_any_element(),
-                );
-                ring_layers.push(
-                    make_ripple(
-                        format!("fb-ripple-inner-{}", snapshot.completion_epoch),
-                        inner_gold,
-                        0.16,
+                        total_ms,
+                        impact_delay,
                     )
                     .into_any_element(),
                 );
             }
-            BallAnimMode::Running => {
+            BallAnimMode::Approval => {
                 ring_layers.push(
                     div()
                         .absolute()
                         .rounded(px(R_FULL))
+                        .border_1()
+                        .border_color(inner_gold)
                         .with_animation(
-                            "fb-running-halo",
-                            Animation::new(Duration::from_millis(LOOP_BREATH_MS)).repeat(),
+                            "fb-approval-ripple",
+                            Animation::new(Duration::from_millis(APPROVAL_CYCLE_MS)).repeat(),
                             move |el, t| {
-                                let wave = (t.clamp(0.0, 1.0) * std::f32::consts::TAU)
-                                    .sin()
-                                    .mul_add(0.5, 0.5);
-                                let sz = BALL_SIZE + 4.0 + 10.0 * wave;
+                                let u = t.clamp(0.0, 1.0);
+                                let eased = crate::motion::ease_out_cubic(u);
+                                let sz = BALL_SIZE + 2.0 + 14.0 * eased;
                                 let offset = (BALL_WINDOW_SIZE - sz) * 0.5;
                                 el.w(px(sz))
                                     .h(px(sz))
                                     .left(px(offset))
                                     .top(px(offset))
-                                    .bg(outer_green.alpha(0.10 + 0.16 * (1.0 - wave)))
+                                    .opacity((1.0 - u) * 0.32)
                             },
                         )
                         .into_any_element(),
                 );
             }
-            BallAnimMode::Hover => {
-                let sz = BALL_SIZE + 6.0;
-                let offset = (BALL_WINDOW_SIZE - sz) * 0.5;
+            BallAnimMode::Error => {
                 ring_layers.push(
                     div()
                         .absolute()
-                        .w(px(sz))
-                        .h(px(sz))
-                        .left(px(offset))
-                        .top(px(offset))
                         .rounded(px(R_FULL))
-                        .bg(outer_green.alpha(0.14))
-                        .into_any_element(),
-                );
-            }
-            BallAnimMode::Approval | BallAnimMode::ErrorShake | BallAnimMode::ErrorStatic => {
-                let sz = BALL_SIZE + 8.0;
-                let offset = (BALL_WINDOW_SIZE - sz) * 0.5;
-                let color = if mode == BallAnimMode::Approval {
-                    inner_gold
-                } else {
-                    palette.danger
-                };
-                ring_layers.push(
-                    div()
-                        .absolute()
-                        .w(px(sz))
-                        .h(px(sz))
-                        .left(px(offset))
-                        .top(px(offset))
-                        .rounded(px(R_FULL))
-                        .bg(color.alpha(0.20))
+                        .with_animation(
+                            SharedString::from(format!("fb-error-halo-{}", snapshot.alert_epoch)),
+                            Animation::new(Duration::from_millis(ERROR_CYCLE_MS)).repeat(),
+                            move |el, t| {
+                                let wave = (t.clamp(0.0, 1.0) * std::f32::consts::TAU)
+                                    .sin()
+                                    .mul_add(0.5, 0.5);
+                                let sz = BALL_SIZE + 6.0 + 4.0 * wave;
+                                let offset = (BALL_WINDOW_SIZE - sz) * 0.5;
+                                el.w(px(sz))
+                                    .h(px(sz))
+                                    .left(px(offset))
+                                    .top(px(offset))
+                                    .bg(error_red.alpha(0.10 + 0.14 * wave))
+                            },
+                        )
                         .into_any_element(),
                 );
             }
@@ -632,99 +923,123 @@ impl Render for FloatingBallView {
             _ => {}
         }
 
-        // 三层图标：统一由 BallAnimMode 驱动，保持「双弧抱核」完整构图绝不穿模
-        let static_svg = |path: &'static str, color: gpui::Rgba, deg: f32| {
-            svg()
-                .path(path)
-                .size(px(MARK_SIZE))
-                .text_color(color)
-                .with_transformation(Transformation::rotate(radians(deg.to_radians())))
-                .into_any_element()
-        };
-        let (outer_layer, inner_layer): (AnyElement, AnyElement) = match mode {
-            BallAnimMode::Running => (
-                svg()
-                    .path("brand/arcpi-ball-outer.svg")
-                    .size(px(MARK_SIZE))
-                    .text_color(outer_green)
-                    .with_animation(
-                        "fb-outer-breath",
-                        Animation::new(Duration::from_millis(LOOP_BREATH_MS)).repeat(),
-                        |el, t| {
-                            let deg = (t * std::f32::consts::TAU).sin() * -5.0;
-                            el.with_transformation(Transformation::rotate(radians(
-                                deg.to_radians(),
-                            )))
-                        },
-                    )
-                    .into_any_element(),
-                svg()
-                    .path("brand/arcpi-ball-inner.svg")
-                    .size(px(MARK_SIZE))
-                    .text_color(inner_gold)
-                    .with_animation(
-                        "fb-inner-breath",
-                        Animation::new(Duration::from_millis(LOOP_BREATH_MS)).repeat(),
-                        |el, t| {
-                            let deg = (t * std::f32::consts::TAU).sin() * 5.0;
-                            el.with_transformation(Transformation::rotate(radians(
-                                deg.to_radians(),
-                            )))
-                        },
-                    )
-                    .into_any_element(),
-            ),
-            BallAnimMode::Approval => (
-                static_svg("brand/arcpi-ball-outer.svg", outer_green, 0.0),
-                svg()
-                    .path("brand/arcpi-ball-inner.svg")
-                    .size(px(MARK_SIZE))
-                    .text_color(inner_gold)
-                    .with_animation(
-                        "fb-inner-sway",
-                        Animation::new(Duration::from_millis(LOOP_BREATH_MS)).repeat(),
-                        |el, t| {
-                            el.with_transformation(Transformation::rotate(radians(
-                                approval_sway_radians(t),
-                            )))
-                        },
-                    )
-                    .into_any_element(),
-            ),
-            BallAnimMode::Hover => (
-                static_svg("brand/arcpi-ball-outer.svg", outer_green, static_outer_deg),
-                static_svg("brand/arcpi-ball-inner.svg", inner_gold, static_inner_deg),
-            ),
-            _ => (
-                static_svg("brand/arcpi-ball-outer.svg", outer_green, 0.0),
-                static_svg("brand/arcpi-ball-inner.svg", inner_gold, 0.0),
-            ),
+        // 双月牙完全静止作为稳定怀抱/轨道，所有状态动效仅作用于固定配色的石块核心
+        let outer_layer = svg()
+            .path("brand/arcpi-ball-outer.svg")
+            .size(px(MARK_SIZE))
+            .text_color(outer_green);
+        let inner_layer = svg()
+            .path("brand/arcpi-ball-inner.svg")
+            .size(px(MARK_SIZE))
+            .text_color(inner_gold);
+
+        let core_layer: Option<AnyElement> = match mode {
+            BallAnimMode::Error => Some(render_animated_stone_core(
+                format!("fb-core-err-{}", snapshot.alert_epoch),
+                ERROR_CYCLE_MS,
+                true,
+                error_core_pose,
+            )),
+            BallAnimMode::Approval => Some(render_animated_stone_core(
+                "fb-core-approval".to_owned(),
+                APPROVAL_CYCLE_MS,
+                true,
+                approval_core_pose,
+            )),
+            BallAnimMode::Running | BallAnimMode::Completed => None,
+            BallAnimMode::Hover => Some(render_static_stone_core(CorePose {
+                dy: -1.5,
+                ..CorePose::REST
+            })),
+            BallAnimMode::Idle
+            | BallAnimMode::CompletedDwell
+            | BallAnimMode::Pressed
+            | BallAnimMode::Reduced => Some(render_static_stone_core(CorePose::REST)),
         };
 
-        let core_layer = img("brand/arcpi-ball-core.svg")
-            .w(px(MARK_SIZE))
-            .h(px(MARK_SIZE))
-            .flex_shrink_0();
+        let orbiting_stone: Option<AnyElement> =
+            matches!(mode, BallAnimMode::Running | BallAnimMode::Completed).then(|| {
+                const LAYERS: [(&str, &str, u32); 4] = [
+                    ("base", "brand/arcpi-ball-core-base.svg", CORE_BASE_COLOR),
+                    ("light", "brand/arcpi-ball-core-light.svg", CORE_LIGHT_COLOR),
+                    (
+                        "shadow",
+                        "brand/arcpi-ball-core-shadow.svg",
+                        CORE_SHADOW_COLOR,
+                    ),
+                    (
+                        "stroke",
+                        "brand/arcpi-ball-core-stroke.svg",
+                        CORE_STROKE_COLOR,
+                    ),
+                ];
+                let center_offset = (BALL_WINDOW_SIZE - CORE_SIZE) * 0.5;
+                let mut container = div()
+                    .absolute()
+                    .left(px(center_offset))
+                    .top(px(center_offset))
+                    .size(px(CORE_SIZE));
+                let orbit_started = snapshot.orbit_started_at;
+                let total_ms = snapshot.completion_total_ms().max(1);
+                let start_theta = snapshot.completion_start_theta;
+                let orbit_arc = snapshot.completion_orbit_arc;
+                let orbit_ms = snapshot.completion_orbit_ms;
+                let done_epoch = snapshot.completion_epoch;
+                for (name, path, color) in LAYERS {
+                    let animated_svg = if mode == BallAnimMode::Running {
+                        svg()
+                            .path(path)
+                            .size(px(CORE_SIZE))
+                            .text_color(gpui::rgb(color))
+                            .with_animation(
+                                SharedString::from(format!("fb-core-orbit-{name}")),
+                                Animation::new(Duration::from_millis(RUNNING_CYCLE_MS))
+                                    .repeat_synced(),
+                                move |el, t| {
+                                    let theta = match orbit_started {
+                                        Some(started) => orbit_theta_at(started, Instant::now()),
+                                        None => {
+                                            -std::f32::consts::FRAC_PI_4
+                                                + t.clamp(0.0, 1.0) * std::f32::consts::TAU
+                                        }
+                                    };
+                                    let (dx, dy) = running_orbit_delta_for_theta(theta);
+                                    el.with_transformation(Transformation::translate(point(
+                                        px(dx),
+                                        px(dy),
+                                    )))
+                                },
+                            )
+                    } else {
+                        svg()
+                            .path(path)
+                            .size(px(CORE_SIZE))
+                            .text_color(gpui::rgb(color))
+                            .with_animation(
+                                SharedString::from(format!("fb-core-done-{done_epoch}-{name}")),
+                                Animation::new(Duration::from_millis(total_ms)),
+                                move |el, t| {
+                                    let (dx, dy) =
+                                        completed_return_delta(t, start_theta, orbit_arc, orbit_ms);
+                                    el.with_transformation(Transformation::translate(point(
+                                        px(dx),
+                                        px(dy),
+                                    )))
+                                },
+                            )
+                    };
+                    container = container.child(div().absolute().inset_0().child(animated_svg));
+                }
+                container.into_any_element()
+            });
 
-        let mark_box = div()
+        let layered_mark = div()
             .relative()
             .size(px(MARK_SIZE))
             .flex_shrink_0()
             .child(div().absolute().inset_0().child(outer_layer))
             .child(div().absolute().inset_0().child(inner_layer))
-            .child(div().absolute().inset_0().child(core_layer));
-
-        let layered_mark: AnyElement = if mode == BallAnimMode::ErrorShake {
-            mark_box
-                .with_animation(
-                    SharedString::from(format!("fb-error-shake-{}", snapshot.alert_epoch)),
-                    Animation::new(Duration::from_millis(ERROR_SHAKE_MS)),
-                    |el, t| el.left(px(error_shake_offset_x(t))),
-                )
-                .into_any_element()
-        } else {
-            mark_box.into_any_element()
-        };
+            .children(core_layer);
 
         let ball = div()
             .relative()
@@ -732,12 +1047,18 @@ impl Render for FloatingBallView {
             .rounded(px(R_FULL))
             .bg(ball_bg)
             .border_1()
-            .border_color(match tone {
-                FloatingBallTone::Error => palette.danger,
-                FloatingBallTone::Approval => inner_gold,
-                FloatingBallTone::Running => outer_green,
-                FloatingBallTone::Normal if self.hovered => outer_green.alpha(0.75),
-                FloatingBallTone::Normal => base_border,
+            .border_color(match mode {
+                BallAnimMode::Error => error_red,
+                BallAnimMode::Approval => inner_gold,
+                BallAnimMode::Running => outer_green.alpha(0.55),
+                BallAnimMode::Completed => outer_green,
+                BallAnimMode::CompletedDwell | BallAnimMode::Hover => outer_green.alpha(0.75),
+                BallAnimMode::Idle | BallAnimMode::Pressed | BallAnimMode::Reduced => match tone {
+                    FloatingBallTone::Error => error_red,
+                    FloatingBallTone::Approval => inner_gold,
+                    FloatingBallTone::Running => outer_green.alpha(0.55),
+                    FloatingBallTone::Normal => base_border,
+                },
             })
             .shadow(palette.elev_float())
             .flex()
@@ -752,22 +1073,6 @@ impl Render for FloatingBallView {
                     .border_color(inner_bevel),
             )
             .child(layered_mark);
-
-        let ball = if mode == BallAnimMode::Completed {
-            ball.with_animation(
-                SharedString::from(format!("fb-complete-bounce-{animation_key}")),
-                Animation::new(Duration::from_millis(COMPLETION_ANIMATION_MS))
-                    .with_easing(crate::motion::ease_out_cubic),
-                move |el, t| {
-                    let wave = (t.clamp(0.0, 1.0) * std::f32::consts::PI).sin().abs();
-                    let size = BALL_SIZE + 4.0 * wave;
-                    el.w(px(size)).h(px(size)).rounded(px(R_FULL))
-                },
-            )
-            .into_any_element()
-        } else {
-            ball.into_any_element()
-        };
 
         enum BadgeSpec {
             Dot(gpui::Rgba),
@@ -799,11 +1104,15 @@ impl Render for FloatingBallView {
                         bg: outer_green,
                         fg: palette.on_accent,
                     })
-                } else {
+                } else if mode == BallAnimMode::Reduced {
                     Some(BadgeSpec::Dot(outer_green))
+                } else {
+                    None
                 }
             }
-            FloatingBallTone::Normal if snapshot.completed_count > 0 => {
+            FloatingBallTone::Normal
+                if should_show_completed_badge(tone, snapshot.completed_count, mode) =>
+            {
                 let count = snapshot.completed_count;
                 Some(BadgeSpec::Pill {
                     label: if count > 99 {
@@ -966,6 +1275,7 @@ impl Render for FloatingBallView {
             )
             .children(ring_layers)
             .child(ball)
+            .children(orbiting_stone)
             .children(badge)
     }
 }
@@ -1122,38 +1432,100 @@ mod tests {
 
     #[test]
     fn orbital_animation_math_curves_stay_bounded_and_settle() {
-        // 双色涟漪：延迟前不可见，推进时尺寸单调增大且结束时透明度归零
+        // 单次青绿细环：推进时尺寸单调增大且结束时透明度归零
         assert!(completion_ripple_radius(0.1, 0.16).is_none());
         let (r1, o1) = completion_ripple_radius(0.2, 0.0).unwrap();
         let (r2, o2) = completion_ripple_radius(0.9, 0.0).unwrap();
         assert!(r2 > r1 && o1 > o2);
         assert_eq!(completion_ripple_radius(1.0, 0.0).unwrap().1, 0.0);
 
-        // 异常微震有界且结束时精确归零
-        assert!(error_shake_offset_x(0.15).abs() <= 2.5);
-        assert_eq!(error_shake_offset_x(1.0), 0.0);
+        // 异常态：前 350ms 左右震颤 ±2.5px / ±6°，后 1500ms 停顿归位
+        let err_active = error_core_pose(0.05);
+        assert!(err_active.dx.abs() <= 2.51);
+        assert!(err_active.deg.abs() <= 6.01);
+        assert_eq!(err_active.dy, 0.0);
+        assert_eq!(err_active.scale, 1.0);
+        assert_eq!(error_core_pose(0.5), CorePose::REST);
+        assert_eq!(error_core_pose(1.0), CorePose::REST);
 
-        // 审批钟摆角度控制在 ±6° 内
-        assert!(approval_sway_radians(0.25).to_degrees() <= 6.01);
-        assert!(approval_sway_radians(0.75).to_degrees() >= -6.01);
+        // 待审批态：前 500ms 上浮轻叩两下（最高 -3px），后 2000ms 停顿归位
+        let knock1 = approval_core_pose(0.05);
+        assert!((-3.01..=0.01).contains(&knock1.dy));
+        assert!((-5.01..=0.01).contains(&knock1.deg));
+        let knock2 = approval_core_pose(0.15);
+        assert!((-2.41..=0.01).contains(&knock2.dy));
+        assert!((-4.01..=0.01).contains(&knock2.deg));
+        assert_eq!(approval_core_pose(0.5), CorePose::REST);
+        assert_eq!(approval_core_pose(1.0), CorePose::REST);
 
-        // 静态角映射（保持完整抱核构图）
-        assert_eq!(
-            static_arc_angles(FloatingBallTone::Normal, false),
-            (0.0, 0.0)
-        );
-        assert_eq!(
-            static_arc_angles(FloatingBallTone::Normal, true),
-            (-5.0, 6.0)
-        );
-        assert_eq!(
-            static_arc_angles(FloatingBallTone::Approval, false),
-            (0.0, 0.0)
-        );
-        assert_eq!(
-            static_arc_angles(FloatingBallTone::Error, false),
-            (0.0, 0.0)
-        );
+        // 运行中态：石块替代右上角绿点，绕球体外缘匀速圆周公转，不自转
+        let center = BALL_WINDOW_SIZE * 0.5;
+        let (ox0, oy0) = running_orbit_offset(0.0);
+        let (ox_half, oy_half) = running_orbit_offset(0.5);
+        let (ox1, oy1) = running_orbit_offset(1.0);
+        let (cx0, cy0) = (ox0 + CORE_SIZE * 0.5, oy0 + CORE_SIZE * 0.5);
+        let (cx_half, cy_half) = (ox_half + CORE_SIZE * 0.5, oy_half + CORE_SIZE * 0.5);
+        assert!(cx0 > center && cy0 < center);
+        assert!(cx_half < center && cy_half > center);
+        assert!((cx0 + cx_half - 2.0 * center).abs() < 0.01);
+        assert!((cy0 + cy_half - 2.0 * center).abs() < 0.01);
+        assert!((ox1 - ox0).abs() < 0.01 && (oy1 - oy0).abs() < 0.01);
+        assert!(((cx0 - center).hypot(cy0 - center) - RUNNING_ORBIT_RADIUS).abs() < 0.01);
+
+        // 刚完成态：从当前公转角无缝收尾至正上方 -> 自由落体 -> 轻跃一次 -> 柔和阻尼归位（无放大）
+        let start_theta = 0.7;
+        let top_theta = drop_top_theta();
+        let rem = (top_theta - start_theta).rem_euclid(std::f32::consts::TAU);
+        let orbit_arc = if rem < 0.20 * std::f32::consts::TAU {
+            rem + std::f32::consts::TAU
+        } else {
+            rem
+        };
+        let orbit_ms =
+            ((orbit_arc / std::f32::consts::TAU) * RUNNING_CYCLE_MS as f32).round() as u64;
+        let total_ms = (orbit_ms + COMPLETION_DROP_BOUNCE_MS) as f32;
+        let orbit_frac = orbit_ms as f32 / total_ms;
+        let (dx0, dy0) = completed_return_delta(0.0, start_theta, orbit_arc, orbit_ms);
+        let (exp_x0, exp_y0) = running_orbit_delta_for_theta(start_theta);
+        assert!((dx0 - exp_x0).abs() < 0.01 && (dy0 - exp_y0).abs() < 0.01);
+        let (dx_top, dy_top) = completed_return_delta(orbit_frac, start_theta, orbit_arc, orbit_ms);
+        assert!((dx_top - CORE_REST_CENTER_DX).abs() < 0.02);
+        assert!((dy_top - drop_top_dy()).abs() < 0.02);
+        let t_impact = (orbit_ms as f32 + 0.42 * COMPLETION_DROP_BOUNCE_MS as f32) / total_ms;
+        let (dx_land, dy_land) = completed_return_delta(t_impact, start_theta, orbit_arc, orbit_ms);
+        assert!((dx_land - CORE_REST_CENTER_DX).abs() < 0.01);
+        assert!((dy_land - CORE_REST_CENTER_DY).abs() < 0.05);
+        let t_hop = (orbit_ms as f32 + 0.61 * COMPLETION_DROP_BOUNCE_MS as f32) / total_ms;
+        let (_, dy_hop) = completed_return_delta(t_hop, start_theta, orbit_arc, orbit_ms);
+        assert!(dy_hop < CORE_REST_CENTER_DY - 4.0);
+        let (dx_end, dy_end) = completed_return_delta(1.0, start_theta, orbit_arc, orbit_ms);
+        assert!((dx_end - CORE_REST_CENTER_DX).abs() < 0.01);
+        assert!((dy_end - CORE_REST_CENTER_DY).abs() < 0.01);
+
+        // 从运行中切至完成会记录收尾公转时长并纳入总动画与驻留窗口
+        let start = Instant::now();
+        let mut state = FloatingBallState::new(ArkeTheme::Dark);
+        assert!(!state.completion_dwell_active(start));
+        state.set_running(1, Some("s1".to_owned()));
+        state.on_completed(start);
+        assert!(state.completion_orbit_ms > 0);
+        let total = state.completion_total_ms();
+        assert_eq!(total, state.completion_orbit_ms + COMPLETION_DROP_BOUNCE_MS);
+        assert!(state.completion_dwell_active(start + Duration::from_millis(500)));
+        assert!(state
+            .animation_progress(start + Duration::from_millis(total + 50))
+            .is_none());
+        assert!(state.completion_dwell_active(start + Duration::from_millis(total + 50)));
+        assert!(!state
+            .completion_dwell_active(start + Duration::from_millis(total + COMPLETION_DWELL_MS)));
+
+        // 模拟 runtime_poller 真实顺序：先 set_running(0) 清空运行态，再调用 on_completed
+        let mut state2 = FloatingBallState::new(ArkeTheme::Dark);
+        state2.set_running(1, Some("s2".to_owned()));
+        state2.set_running(0, None);
+        state2.on_completed(Instant::now());
+        assert!(state2.completion_orbit_ms > 0);
+        assert!(state2.completion_orbit_arc >= 0.20 * std::f32::consts::TAU);
     }
 
     #[test]
@@ -1164,27 +1536,39 @@ mod tests {
         );
         assert_eq!(
             resolve_ball_anim_mode(FloatingBallTone::Error, true, true, true, true, false),
-            BallAnimMode::Pressed
+            BallAnimMode::Error
         );
         assert_eq!(
-            resolve_ball_anim_mode(FloatingBallTone::Error, false, true, false, false, false),
-            BallAnimMode::ErrorShake
-        );
-        assert_eq!(
-            resolve_ball_anim_mode(FloatingBallTone::Error, false, false, false, false, false),
-            BallAnimMode::ErrorStatic
-        );
-        assert_eq!(
-            resolve_ball_anim_mode(FloatingBallTone::Approval, true, false, false, false, false),
+            resolve_ball_anim_mode(FloatingBallTone::Approval, true, true, true, true, false),
             BallAnimMode::Approval
         );
         assert_eq!(
-            resolve_ball_anim_mode(FloatingBallTone::Running, true, false, false, false, false),
+            resolve_ball_anim_mode(FloatingBallTone::Running, true, true, true, true, false),
             BallAnimMode::Running
         );
         assert_eq!(
-            resolve_ball_anim_mode(FloatingBallTone::Normal, true, false, true, false, false),
+            resolve_ball_anim_mode(FloatingBallTone::Normal, true, true, true, true, false),
+            BallAnimMode::Pressed
+        );
+        assert_eq!(
+            resolve_ball_anim_mode(FloatingBallTone::Error, false, false, false, false, false),
+            BallAnimMode::Error
+        );
+        assert_eq!(
+            resolve_ball_anim_mode(FloatingBallTone::Approval, true, true, false, false, false),
+            BallAnimMode::Approval
+        );
+        assert_eq!(
+            resolve_ball_anim_mode(FloatingBallTone::Running, true, true, false, false, false),
+            BallAnimMode::Running
+        );
+        assert_eq!(
+            resolve_ball_anim_mode(FloatingBallTone::Normal, true, true, true, false, false),
             BallAnimMode::Completed
+        );
+        assert_eq!(
+            resolve_ball_anim_mode(FloatingBallTone::Normal, false, true, true, false, false),
+            BallAnimMode::CompletedDwell
         );
         assert_eq!(
             resolve_ball_anim_mode(FloatingBallTone::Normal, false, false, true, false, false),
@@ -1194,19 +1578,50 @@ mod tests {
             resolve_ball_anim_mode(FloatingBallTone::Normal, false, false, false, false, false),
             BallAnimMode::Idle
         );
+
+        assert!(!should_show_completed_badge(
+            FloatingBallTone::Normal,
+            1,
+            BallAnimMode::Completed
+        ));
+        assert!(should_show_completed_badge(
+            FloatingBallTone::Normal,
+            1,
+            BallAnimMode::CompletedDwell
+        ));
+        assert!(should_show_completed_badge(
+            FloatingBallTone::Normal,
+            1,
+            BallAnimMode::Idle
+        ));
+        assert!(should_show_completed_badge(
+            FloatingBallTone::Normal,
+            1,
+            BallAnimMode::Hover
+        ));
+        assert!(!should_show_completed_badge(
+            FloatingBallTone::Normal,
+            0,
+            BallAnimMode::Idle
+        ));
+        assert!(!should_show_completed_badge(
+            FloatingBallTone::Running,
+            1,
+            BallAnimMode::Running
+        ));
     }
 
     #[test]
     fn ball_geometry_stays_inside_elliptic_region() {
         const {
             assert!(MARK_SIZE < BALL_SIZE);
+            assert!(CORE_SIZE < MARK_SIZE);
         }
         let radius = std::hint::black_box(BALL_WINDOW_SIZE * 0.5);
         assert!(BALL_SIZE * 0.5 < radius);
-        // 弹跳、运行光晕、审批/错误光晕、最大完成涟漪均严格在窗口内切圆内
-        assert!((BALL_SIZE + 4.0) * 0.5 < radius);
-        assert!((BALL_SIZE + 4.0 + 10.0) * 0.5 < radius);
-        assert!((BALL_SIZE + 8.0) * 0.5 < radius);
+        // 审批波纹 (56+16)、错误光晕 (56+10)、完成细环 (56+22) 均严格在窗口内切圆内
+        assert!((BALL_SIZE + 16.0) * 0.5 < radius);
+        assert!((BALL_SIZE + 10.0) * 0.5 < radius);
         assert!((BALL_SIZE + COMPLETION_RIPPLE_SPREAD) * 0.5 < radius);
 
         // 单任务运行状态点外缘距圆心 < radius
@@ -1214,6 +1629,16 @@ mod tests {
         let dot_cx = (BALL_WINDOW_SIZE - STATUS_DOT_OFFSET - dot_r) - radius;
         let dot_cy = (STATUS_DOT_OFFSET + dot_r) - radius;
         assert!((dot_cx.hypot(dot_cy) + dot_r) < radius);
+
+        // 运行中公转石块整个包围盒在 360° 轨迹上严格落在窗口内切圆内
+        for i in 0..32 {
+            let (ox, oy) = running_orbit_offset(i as f32 / 32.0);
+            for cx in [ox - radius, ox + CORE_SIZE - radius] {
+                for cy in [oy - radius, oy + CORE_SIZE - radius] {
+                    assert!(cx.hypot(cy) < radius, "orbit corner escaped clip at i={i}");
+                }
+            }
+        }
 
         // 紧凑角标圆外缘与包围盒右上角距圆心均 < radius
         let badge_r = BADGE_SIZE * 0.5;

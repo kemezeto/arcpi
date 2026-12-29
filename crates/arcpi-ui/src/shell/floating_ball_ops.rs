@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::floating_ball::{
     compute_floating_ball_popup_origin, snap_floating_ball_origin, FloatingBallView,
-    BALL_POPUP_WINDOW_TITLE, BALL_WINDOW_SIZE, BALL_WINDOW_TITLE,
+    BALL_POPUP_WINDOW_TITLE, BALL_WINDOW_SIZE, BALL_WINDOW_TITLE, COMPLETION_DWELL_MS,
 };
 use crate::floating_ball_menu::{FloatingBallPopupKind, FloatingBallPopupView};
 
@@ -316,13 +316,15 @@ impl ArcPiShell {
         if !self.floating_ball_visible {
             return;
         }
-        // 右键菜单已打开时不被悬停摘要覆盖。
-        if kind == FloatingBallPopupKind::HoverSummary
-            && self
-                .floating_ball_popup
-                .as_ref()
-                .is_some_and(|(k, _)| *k == FloatingBallPopupKind::ContextMenu)
+        // 右键菜单已打开时不被悬停摘要覆盖；再次右键悬浮球则切换关闭。
+        if self
+            .floating_ball_popup
+            .as_ref()
+            .is_some_and(|(k, _)| *k == FloatingBallPopupKind::ContextMenu)
         {
+            if kind == FloatingBallPopupKind::ContextMenu {
+                self.close_floating_ball_popup(cx);
+            }
             return;
         }
         self.close_floating_ball_popup(cx);
@@ -382,9 +384,7 @@ impl ArcPiShell {
                             let _ = old.update(cx, |_, window, _| window.remove_window());
                         }
                         shell.floating_ball_popup = Some((kind, handle));
-                        if kind == FloatingBallPopupKind::HoverSummary {
-                            shell.spawn_hover_summary_watchdog(popup_epoch, cx);
-                        }
+                        shell.spawn_popup_watchdog(kind, popup_epoch, cx);
                     } else {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }
@@ -427,37 +427,53 @@ impl ArcPiShell {
         }
     }
 
-    /// 仅在 `HoverSummary` 存活期间运行的轻量看门狗（每 150ms 核验一次全局指针位置，关闭即退出）。
-    fn spawn_hover_summary_watchdog(&self, popup_epoch: u64, cx: &mut Context<Self>) {
+    /// 仅在悬浮球弹窗存活期间运行的轻量看门狗（每 150ms 核验一次全局指针位置，关闭即退出）。
+    fn spawn_popup_watchdog(
+        &self,
+        kind: FloatingBallPopupKind,
+        popup_epoch: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let (margin_px, miss_limit, fallback_ms) = match kind {
+            FloatingBallPopupKind::HoverSummary => (10, 1u8, 3500u64),
+            FloatingBallPopupKind::ContextMenu => (14, 3u8, 8000u64),
+        };
         let started = Instant::now();
+        let mut outside_streak = 0u8;
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(150))
                 .await;
             let mut keep_running = false;
             let updated = this.update(cx, |shell, cx| {
-                let is_live_summary = shell.floating_ball_visible
+                let is_live = shell.floating_ball_visible
                     && shell.floating_ball_popup_epoch == popup_epoch
                     && shell
                         .floating_ball_popup
                         .as_ref()
-                        .is_some_and(|(k, _)| *k == FloatingBallPopupKind::HoverSummary);
-                if !is_live_summary {
+                        .is_some_and(|(k, _)| *k == kind);
+                if !is_live {
                     return;
                 }
-                match shell
-                    .runtime
-                    .is_cursor_over_own_windows(&[BALL_WINDOW_TITLE, BALL_POPUP_WINDOW_TITLE], 10)
-                {
+                match shell.runtime.is_cursor_over_own_windows(
+                    &[BALL_WINDOW_TITLE, BALL_POPUP_WINDOW_TITLE],
+                    margin_px,
+                ) {
                     Some(false) => {
-                        shell.close_floating_ball_popup(cx);
-                        shell.clear_floating_ball_hover(cx);
+                        outside_streak = outside_streak.saturating_add(1);
+                        if outside_streak >= miss_limit {
+                            shell.close_floating_ball_popup(cx);
+                            shell.clear_floating_ball_hover(cx);
+                        } else {
+                            keep_running = true;
+                        }
                     }
                     Some(true) => {
+                        outside_streak = 0;
                         keep_running = true;
                     }
                     None => {
-                        if started.elapsed() >= Duration::from_millis(3500) {
+                        if started.elapsed() >= Duration::from_millis(fallback_ms) {
                             shell.close_floating_ball_popup(cx);
                             shell.clear_floating_ball_hover(cx);
                         } else {
@@ -555,12 +571,47 @@ impl ArcPiShell {
             return;
         }
         let summary = format!("已完成：{}", self.session_display_label(session_key));
-        self.floating_ball_state.borrow_mut().on_completed_session(
-            Some(session_key.to_owned()),
-            Some(summary),
-            Instant::now(),
-        );
+        let (epoch, total_ms) = {
+            let mut state = self.floating_ball_state.borrow_mut();
+            state.on_completed_session(Some(session_key.to_owned()), Some(summary), Instant::now());
+            (state.completion_epoch, state.completion_total_ms())
+        };
         self.refresh_floating_ball_window(cx);
+        let land_after_ms = total_ms + 30;
+        let dwell_after_ms = COMPLETION_DWELL_MS + 20;
+        cx.spawn(async move |weak, cx| {
+            // 第一阶段：石块落位平稳后刷新，进入驻留态并显示完成数字角标
+            cx.background_executor()
+                .timer(Duration::from_millis(land_after_ms))
+                .await;
+            let keep_waiting = weak
+                .update(cx, |shell, cx| {
+                    if shell.floating_ball_visible
+                        && shell.floating_ball_state.borrow().completion_epoch == epoch
+                    {
+                        shell.refresh_floating_ball_window(cx);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if !keep_waiting {
+                return;
+            }
+            // 第二阶段：驻留结束后刷新，平滑回落至静息态（保留完成数字角标）
+            cx.background_executor()
+                .timer(Duration::from_millis(dwell_after_ms))
+                .await;
+            let _ = weak.update(cx, |shell, cx| {
+                if shell.floating_ball_visible
+                    && shell.floating_ball_state.borrow().completion_epoch == epoch
+                {
+                    shell.refresh_floating_ball_window(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// 拖动悬浮球：平台层按标题找到悬浮球窗口并进入系统移动循环。
