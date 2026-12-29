@@ -792,6 +792,10 @@ impl ArcPiShell {
             }
         }
 
+        if self.handle_extensions_modal_key(key, shift, ctrl, alt, window, cx) {
+            return;
+        }
+
         if matches!(self.fm.overlay, Some(FmOverlay::ProfileEditorModal(_))) {
             if let Some(FmOverlay::ProfileEditorModal(mut state)) = self.fm.overlay.take() {
                 if key == "escape" {

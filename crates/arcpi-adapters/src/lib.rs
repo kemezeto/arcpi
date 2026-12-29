@@ -4,6 +4,7 @@ pub mod claude_transcript;
 pub mod codex;
 mod common;
 mod job;
+pub mod mcp_probe;
 pub mod pi;
 pub mod probe;
 pub mod process;
@@ -13,6 +14,7 @@ pub mod wsl;
 
 pub use claude::ClaudeAdapter;
 pub use codex::CodexAdapter;
+pub use mcp_probe::probe_mcp_server;
 pub use probe::probe_executable_version;
 pub use process::ProcessSession;
 pub use pty::PtyTerminalSession;

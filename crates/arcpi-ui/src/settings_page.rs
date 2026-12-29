@@ -23,6 +23,7 @@ pub fn category_icon(cat: SettingsCategory) -> LucideIcon {
         SettingsCategory::Browser => LucideIcon::Globe,
         SettingsCategory::Remote => LucideIcon::Radio,
         SettingsCategory::Agents => LucideIcon::Cpu,
+        SettingsCategory::Extensions => LucideIcon::WorkflowGraph,
         SettingsCategory::ModelApi => LucideIcon::KeyRound,
         SettingsCategory::Memory => LucideIcon::Brain,
         SettingsCategory::Bots => LucideIcon::Bot,
@@ -288,6 +289,10 @@ pub fn render_settings_page(
                                                     && this.fm.settings.storage_scan.is_none()
                                                 {
                                                     this.scan_storage_now(cx);
+                                                } else if cat == SettingsCategory::Extensions
+                                                    && !this.fm.settings.extensions.loaded
+                                                {
+                                                    this.refresh_extensions_overview(cx);
                                                 }
                                                 cx.notify();
                                             }))
@@ -391,6 +396,10 @@ pub fn render_settings_page(
                                                 && this.fm.settings.storage_scan.is_none()
                                             {
                                                 this.scan_storage_now(cx);
+                                            } else if cat == SettingsCategory::Extensions
+                                                && !this.fm.settings.extensions.loaded
+                                            {
+                                                this.refresh_extensions_overview(cx);
                                             }
                                             cx.notify();
                                         }))
@@ -1026,6 +1035,9 @@ fn render_category_body(
         )
         .into_any_element(),
         SettingsCategory::Remote => crate::settings_remote_ui::render_remote_settings(fm, palette, cx),
+        SettingsCategory::Extensions => {
+            crate::settings_extensions::render_extensions_settings(fm, palette, cx)
+        }
         SettingsCategory::Agents => div()
             .flex()
             .flex_col()

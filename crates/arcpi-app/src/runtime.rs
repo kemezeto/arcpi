@@ -154,6 +154,8 @@ pub struct ProcessRuntimeBridge {
     terminals: HashMap<String, TerminalSlot>,
     probe_tx: std::sync::mpsc::Sender<(String, AppResult<String>)>,
     probe_rx: std::sync::mpsc::Receiver<(String, AppResult<String>)>,
+    mcp_probe_tx: std::sync::mpsc::Sender<arcpi_contract::McpProbeResult>,
+    mcp_probe_rx: std::sync::mpsc::Receiver<arcpi_contract::McpProbeResult>,
     wsl_tx: std::sync::mpsc::Sender<AppResult<Vec<arcpi_contract::WslDistroInfo>>>,
     wsl_rx: std::sync::mpsc::Receiver<AppResult<Vec<arcpi_contract::WslDistroInfo>>>,
     wsl_dir_tx: std::sync::mpsc::Sender<AppResult<arcpi_contract::WslDirListing>>,
@@ -167,6 +169,7 @@ pub struct ProcessRuntimeBridge {
 impl Default for ProcessRuntimeBridge {
     fn default() -> Self {
         let (probe_tx, probe_rx) = std::sync::mpsc::channel();
+        let (mcp_probe_tx, mcp_probe_rx) = std::sync::mpsc::channel();
         let (wsl_tx, wsl_rx) = std::sync::mpsc::channel();
         let (wsl_dir_tx, wsl_dir_rx) = std::sync::mpsc::channel();
         let (transcript_tx, transcript_rx) = std::sync::mpsc::channel();
@@ -175,6 +178,8 @@ impl Default for ProcessRuntimeBridge {
             terminals: HashMap::new(),
             probe_tx,
             probe_rx,
+            mcp_probe_tx,
+            mcp_probe_rx,
             wsl_tx,
             wsl_rx,
             wsl_dir_tx,
@@ -322,6 +327,23 @@ impl SessionRuntime for ProcessRuntimeBridge {
 
     fn take_probe_results(&mut self) -> Vec<(String, AppResult<String>)> {
         self.probe_rx.try_iter().collect()
+    }
+
+    fn probe_mcp_server_async(&mut self, server_id: &str, transport: arcpi_contract::McpTransport) {
+        let server_id = server_id.to_owned();
+        let tx = self.mcp_probe_tx.clone();
+        std::thread::spawn(move || {
+            let res = arcpi_adapters::probe_mcp_server(
+                &server_id,
+                &transport,
+                std::time::Duration::from_secs(8),
+            );
+            let _ = tx.send(res);
+        });
+    }
+
+    fn take_mcp_probe_results(&mut self) -> Vec<arcpi_contract::McpProbeResult> {
+        self.mcp_probe_rx.try_iter().collect()
     }
 
     fn terminal_start(&mut self, terminal_id: &str, cwd: Option<&str>) -> AppResult<()> {

@@ -243,6 +243,28 @@ impl ArcPiShell {
         if raw_prompt.is_empty() && !has_attachments {
             return;
         }
+        // 本地快捷跳转：无附件且精确输入 /mcp 或 /skills 时直接打开设置页「拓展」对应子标签。
+        if !has_attachments {
+            match raw_prompt.as_str() {
+                "/mcp" => {
+                    self.fm.new_chat.input.clear();
+                    self.open_extensions_settings(
+                        crate::extensions_state::ExtensionsSubTab::Mcp,
+                        cx,
+                    );
+                    return;
+                }
+                "/skills" => {
+                    self.fm.new_chat.input.clear();
+                    self.open_extensions_settings(
+                        crate::extensions_state::ExtensionsSubTab::Skills,
+                        cx,
+                    );
+                    return;
+                }
+                _ => {}
+            }
+        }
         let Some(pid) = self.fm.new_chat.project_id else {
             self.fm.toast = Some(ToastNotice {
                 message: "请先选择项目后再输入".to_owned(),
@@ -437,6 +459,28 @@ impl ArcPiShell {
         if raw_prompt.is_empty() && !has_attachments {
             return;
         }
+        // 本地快捷跳转：无附件且精确输入 /mcp 或 /skills 时直接打开设置页「拓展」对应子标签。
+        if !broadcast && !has_attachments {
+            match raw_prompt.as_str() {
+                "/mcp" => {
+                    self.fm.chat_reply_input.clear();
+                    self.open_extensions_settings(
+                        crate::extensions_state::ExtensionsSubTab::Mcp,
+                        cx,
+                    );
+                    return;
+                }
+                "/skills" => {
+                    self.fm.chat_reply_input.clear();
+                    self.open_extensions_settings(
+                        crate::extensions_state::ExtensionsSubTab::Skills,
+                        cx,
+                    );
+                    return;
+                }
+                _ => {}
+            }
+        }
         self.fm.chat_input_history.push_sent(&raw_prompt);
         let attachments = std::mem::take(&mut self.fm.composer_attachments);
         let agent_attachments: Vec<arcpi_contract::AgentAttachment> = attachments
@@ -560,6 +604,17 @@ impl ArcPiShell {
             }
             PaletteTarget::Command("open_settings") => {
                 self.fm.open_settings_page();
+            }
+            PaletteTarget::Command("open_extensions_mcp") => {
+                self.open_extensions_settings(crate::extensions_state::ExtensionsSubTab::Mcp, cx);
+                return;
+            }
+            PaletteTarget::Command("open_extensions_skills") => {
+                self.open_extensions_settings(
+                    crate::extensions_state::ExtensionsSubTab::Skills,
+                    cx,
+                );
+                return;
             }
             PaletteTarget::Command("new_worktree_chat") => {
                 let Some(repo_str) = self.fm.active_project_path() else {

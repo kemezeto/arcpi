@@ -81,6 +81,7 @@ actions!(
 
 mod agent_switch_ops;
 mod commands;
+mod extensions_ops;
 mod file_ops;
 mod floating_ball_ops;
 mod git_ops;
@@ -909,8 +910,13 @@ impl ArcPiShell {
     }
 
     pub(crate) fn focus_profile_field(&mut self, idx: usize) {
-        if let Some(FmOverlay::ProfileEditorModal(state)) = &mut self.fm.overlay {
-            state.focus = idx.min(3);
+        match &mut self.fm.overlay {
+            Some(FmOverlay::ProfileEditorModal(state)) => state.focus = idx.min(3),
+            Some(FmOverlay::McpEditorModal(state)) => {
+                state.focus = idx.min(state.field_count().saturating_sub(1));
+            }
+            Some(FmOverlay::NewSkillModal(state)) => state.focus = idx.min(1),
+            _ => {}
         }
     }
 
@@ -1303,6 +1309,9 @@ impl ArcPiShell {
                     _ => &state.extra_args,
                 })
             }
+            Some(FmOverlay::McpEditorModal(state)) => return Some(state.active_field()),
+            Some(FmOverlay::McpImportJsonModal(state)) => return Some(&state.json_input),
+            Some(FmOverlay::NewSkillModal(state)) => return Some(state.active_field()),
             Some(FmOverlay::NewChatProjectMenu) if self.fm.new_chat.project_search_focused => {
                 return Some(&self.fm.new_chat.project_search);
             }
@@ -1397,6 +1406,9 @@ impl ArcPiShell {
                     | FmOverlay::RenameRightPanelTabModal { .. }
                     | FmOverlay::NewFolderModal { .. }
                     | FmOverlay::ProfileEditorModal(_)
+                    | FmOverlay::McpEditorModal(_)
+                    | FmOverlay::McpImportJsonModal(_)
+                    | FmOverlay::NewSkillModal(_)
                     | FmOverlay::ApprovalTextInput { .. }
             )
         );
@@ -1415,6 +1427,9 @@ impl ArcPiShell {
                     2 => &mut state.model,
                     _ => &mut state.extra_args,
                 }),
+                Some(FmOverlay::McpEditorModal(state)) => Some(state.active_field_mut()),
+                Some(FmOverlay::McpImportJsonModal(state)) => Some(&mut state.json_input),
+                Some(FmOverlay::NewSkillModal(state)) => Some(state.active_field_mut()),
                 _ => None,
             };
         }

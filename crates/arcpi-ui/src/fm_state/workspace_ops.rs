@@ -1674,6 +1674,8 @@ impl FmState {
             ("toggle_hidden", "显示 / 隐藏隐藏项", "Ctrl+H"),
             ("toggle_sidebar", "折叠 / 展开侧栏", "Ctrl+B"),
             ("open_settings", "打开设置", "偏好"),
+            ("open_extensions_mcp", "拓展：MCP 服务管理", "MCP"),
+            ("open_extensions_skills", "拓展：Skills 技能管理", "Skills"),
             ("open_terminal", "打开右侧终端", "终端"),
             ("new_worktree_chat", "在独立 Worktree 新建会话", "Git"),
             ("export_chat", "导出当前会话 Markdown", "导出"),

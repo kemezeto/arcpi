@@ -2,6 +2,7 @@ pub mod agent;
 pub mod command;
 pub mod error;
 pub mod event;
+pub mod extensions;
 pub mod ids;
 pub mod status;
 pub mod terminal;
@@ -17,6 +18,12 @@ pub use error::{AppError, AppErrorCode, AppResult};
 pub use event::{
     AgentCommandInfo, AgentEvent, AgentEventEnvelope, AgentModelInfo, ApprovalKind, ApprovalOption,
     ContextUsageSnapshot, ModelUsageSnapshot, RequestMetric, TranscriptTelemetry, TurnUsage,
+};
+pub use extensions::{
+    is_env_var_reference, redact_secret_value, redact_url_userinfo_and_query, AgentMcpSyncStatus,
+    AgentSkillSyncStatus, DiscoveredMcpServer, DiscoveredSkill, ExtensionAgentTarget,
+    ManagedMcpServer, ManagedSkill, McpOverview, McpProbeResult, McpTargetScope, McpToolInfo,
+    McpTransport, ProjectMcpDecision, ProjectMcpItem, ProjectMcpReport, SkillOverview,
 };
 pub use ids::{AgentKind, ApprovalId, MessageId, ProfileId, SessionId, SpaceId, ToolCallId};
 pub use status::{ApprovalDecision, PinState, SessionStatus, ToolCallStatus};

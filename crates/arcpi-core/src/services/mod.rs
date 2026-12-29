@@ -1,10 +1,15 @@
 pub mod git_service;
 pub mod layout_service;
 pub mod maintenance_service;
+pub mod mcp_config_io;
+pub mod mcp_service;
 pub mod message_service;
 pub mod profile_service;
+pub mod project_mcp_service;
 pub mod remote_service;
 pub mod session_service;
+pub mod skill_frontmatter;
+pub mod skill_service;
 pub mod space_service;
 pub mod usage_service;
 

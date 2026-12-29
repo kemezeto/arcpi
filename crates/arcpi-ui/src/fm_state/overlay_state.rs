@@ -108,6 +108,9 @@ pub enum FmOverlay {
         action: GitConfirmKind,
     },
     ProfileEditorModal(Box<ProfileEditorState>),
+    McpEditorModal(Box<crate::extensions_state::McpEditorModalState>),
+    McpImportJsonModal(crate::extensions_state::McpImportJsonModalState),
+    NewSkillModal(crate::extensions_state::NewSkillModalState),
     AgentInstallModal(AgentInstallModalState),
     PathMentionMenu {
         target: MentionTarget,

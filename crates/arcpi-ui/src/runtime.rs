@@ -57,6 +57,16 @@ pub trait SessionRuntime: Send {
         Vec::new()
     }
 
+    /// 异步执行 MCP 服务连接探活与 `tools/list`（后台线程执行，避免阻塞 UI）。
+    fn probe_mcp_server_async(&mut self, server_id: &str, transport: arcpi_contract::McpTransport) {
+        let _ = (server_id, transport);
+    }
+
+    /// 收集已完成异步探活的 MCP 结果。
+    fn take_mcp_probe_results(&mut self) -> Vec<arcpi_contract::McpProbeResult> {
+        Vec::new()
+    }
+
     /// 右侧拓展栏终端：启动、写入、读取与停止均通过运行时代理子进程（P3）。
     fn terminal_start(&mut self, terminal_id: &str, cwd: Option<&str>) -> AppResult<()> {
         let _ = (terminal_id, cwd);

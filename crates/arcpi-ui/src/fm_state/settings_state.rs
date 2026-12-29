@@ -14,6 +14,7 @@ pub enum SettingsCategory {
     Browser,
     Remote,
     Agents,
+    Extensions,
     ModelApi,
     Memory,
     Bots,
@@ -38,6 +39,7 @@ impl SettingsCategory {
         &[
             Self::Remote,
             Self::Agents,
+            Self::Extensions,
             Self::ModelApi,
             Self::Memory,
             Self::Bots,
@@ -60,6 +62,7 @@ impl SettingsCategory {
             Self::Browser => "浏览器",
             Self::Remote => "远程控制",
             Self::Agents => "智能体",
+            Self::Extensions => "拓展",
             Self::ModelApi => "模型API",
             Self::Memory => "记忆",
             Self::Bots => "Bots",
@@ -88,6 +91,7 @@ impl SettingsCategory {
             Self::Browser => "浏览器 链接 预览",
             Self::Remote => "远程控制 安卓 android 配对 手机 remote wsl ssh 主机",
             Self::Agents => "智能体 claude codex pi cli",
+            Self::Extensions => "拓展 扩展 extensions mcp skill skills 技能 工具 同步",
             Self::ModelApi => "模型 api key 端点",
             Self::Memory => "记忆 上下文 知识",
             Self::Bots => "bots 机器人 自动化",
@@ -158,6 +162,8 @@ pub struct SettingsState {
     pub git_diff_expanded: bool,
     /// 最近一次点击复制的控件 ID 与时间，用于 1.5s 对勾态反馈（瞬态）。
     pub copied_feedback: Option<(String, Instant)>,
+    /// 「拓展（MCP & Skills）」聚合状态（瞬态，按需加载）。
+    pub extensions: crate::extensions_state::ExtensionsUiState,
 }
 impl Default for SettingsState {
     fn default() -> Self {
@@ -196,6 +202,7 @@ impl Default for SettingsState {
             confirm_delete_archived: None,
             git_diff_expanded: false,
             copied_feedback: None,
+            extensions: crate::extensions_state::ExtensionsUiState::default(),
         }
     }
 }

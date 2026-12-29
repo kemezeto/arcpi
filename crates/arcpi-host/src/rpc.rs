@@ -432,6 +432,16 @@ pub fn dispatch_rpc(ctx: &mut HostContext<'_>, method: &str, params: Value) -> A
                 "size_bytes": result.size_bytes,
             }))
         }
+        "extensions.mcp.list" => {
+            let ext_root = arcpi_core::default_extensions_root();
+            let home_dir = arcpi_core::default_home_dir();
+            list_extensions_mcp_redacted(&ext_root, &home_dir)
+        }
+        "extensions.skills.list" => {
+            let ext_root = arcpi_core::default_extensions_root();
+            let home_dir = arcpi_core::default_home_dir();
+            list_extensions_skills(&ext_root, &home_dir)
+        }
         "approvals.pending" => {
             let params: PendingApprovalsParams = parse_params(params)?;
             require_session(ctx.core, &params.session_id)?;
@@ -670,6 +680,32 @@ fn validate_remote_session_cwd(core: &AppCore, raw_cwd: &str) -> AppResult<Strin
         AppErrorCode::SpaceDirNotFound,
         "远程创建会话的目录必须位于已注册项目空间内",
     ))
+}
+
+/// 远程只读返回托管 MCP 列表与同步状态（强制脱敏 env/headers/URL 凭据，满足 P9）。
+pub fn list_extensions_mcp_redacted(
+    ext_root: &std::path::Path,
+    home_dir: &std::path::Path,
+) -> AppResult<Value> {
+    let ov = arcpi_core::load_mcp_overview(ext_root, home_dir, None)?;
+    let servers: Vec<arcpi_contract::ManagedMcpServer> =
+        ov.servers.iter().map(|s| s.redacted()).collect();
+    to_json(json!({
+        "servers": servers,
+        "sync_statuses": ov.sync_statuses,
+    }))
+}
+
+/// 远程只读返回托管 Skills 列表与同步状态。
+pub fn list_extensions_skills(
+    ext_root: &std::path::Path,
+    home_dir: &std::path::Path,
+) -> AppResult<Value> {
+    let ov = arcpi_core::load_skill_overview(ext_root, home_dir, None)?;
+    to_json(json!({
+        "skills": ov.skills,
+        "sync_statuses": ov.sync_statuses,
+    }))
 }
 
 #[cfg(test)]
@@ -1382,6 +1418,53 @@ mod tests {
             json!({ "cwd": allowed_sub.to_string_lossy(), "title": "Sub" }),
         )
         .is_ok());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ac_ext_10_remote_extensions_rpc_redacts_secrets() {
+        let base = std::env::temp_dir().join(format!("arcpi-host-ext-test-{}", std::process::id()));
+        let ext = base.join("ext");
+        let home = base.join("home");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&ext).expect("mkdir ext");
+        std::fs::create_dir_all(&home).expect("mkdir home");
+
+        arcpi_core::upsert_managed_mcp(
+            &ext,
+            arcpi_contract::ManagedMcpServer {
+                id: String::new(),
+                name: "secret-srv".to_owned(),
+                enabled: true,
+                transport: arcpi_contract::McpTransport::Http {
+                    url: "https://user:pass@mcp.example.com/v1?token=raw-url-token".to_owned(),
+                    headers: std::collections::BTreeMap::from([
+                        (
+                            "Authorization".to_owned(),
+                            "Bearer raw-secret-token".to_owned(),
+                        ),
+                        ("X-Ref".to_owned(), "${KEEP_REF}".to_owned()),
+                    ]),
+                },
+                scope: arcpi_contract::McpTargetScope::All,
+                source_label: Some("测试".to_owned()),
+                updated_at_ms: 0,
+            },
+        )
+        .expect("upsert secret mcp");
+        arcpi_core::create_blank_skill(&ext, "demo-skill", "演示 Skill").expect("create skill");
+
+        let mcp_json = list_extensions_mcp_redacted(&ext, &home).expect("mcp list");
+        let dumped = mcp_json.to_string();
+        assert!(dumped.contains("secret-srv"));
+        assert!(!dumped.contains("raw-secret-token"));
+        assert!(!dumped.contains("raw-url-token"));
+        assert!(!dumped.contains("user:pass"));
+        assert!(dumped.contains("${KEEP_REF}"));
+
+        let skill_json = list_extensions_skills(&ext, &home).expect("skills list");
+        assert!(skill_json.to_string().contains("demo-skill"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

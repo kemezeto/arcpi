@@ -48,6 +48,8 @@ regex = { version = "=1.13.2", default-features = false, features = ["std", "per
 # 终端 Kitty 内联图片解码（均已随 gpui/png 锁定在 Cargo.lock）。
 image = { version = "=0.25.10", default-features = false, features = ["png", "gif", "jpeg"] }
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+# Codex config.toml 无损编辑（已锁定在 Cargo.lock，ADR-027）。
+toml_edit = { version = "=0.22.27", default-features = false, features = ["parse", "display"] }
 
 # 调试信息仅保留行号，依赖不开调试信息并开启 opt-level = 2，兼顾编译速度与开发期交互流畅度。
 [profile.dev]

@@ -41,6 +41,7 @@ ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
 | `regex` | `=1.13.2` | 终端查找正则模式（已随 `gpui` 入锁，显式锁定，ADR-026） |
 | `image` | `=0.25.10` | 终端 Kitty 内联图片解码（关闭默认特性，ADR-026） |
 | `flate2` | `=1.1.11` | 终端 Kitty zlib 解压（`rust_backend`，ADR-026） |
+| `toml_edit` | `=0.22.27` | Codex `config.toml` 无损编辑（`parse`、`display`，ADR-027） |
 
 > 图标：Lucide 1.89.0 按需 SVG 已内嵌于 `assets/icons`（`arcpi-ui::icons`），未引入 `gpui-icons` crate。
 
@@ -58,3 +59,4 @@ ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
 | 2026-12-25 | 依据 ADR-023 修订 P6 允许 `arcpi-adapters` 内嵌纯 Win32 ConPTY + 自写 VT500 交互式终端与独享模式 | 用户显式确认升级右侧终端并支持隐藏主会话只看侧边栏+终端 |
 | 2026-12-25 | 依据 ADR-023 方案 A 移植 `Winc-dev/crates/winc-pty` 为 `arcpi-pty` 并锁定 `vte = "=0.15.0"`、`unicode-width = "0.2"` | 用户拍板直接复用 Winc 成熟终端内核（Kitty 键盘/reflow/APP_CURSOR/ConPTY） |
 | 2026-12-29 | 依据 ADR-026 闭环 P0：远程 `sessions.create` 强制 Space 沙箱、Noise 主机私钥改用 Windows DPAPI 加密，并登记快速预览单文件编辑与锁定依赖 | 全仓 P0 审计修复 |
+| 2026-12-29 | 依据 ADR-027 登记 `toml_edit = "=0.22.27"` | 新增 MCP & Skill 托管管理，支持 Codex `config.toml` 无损编辑 |

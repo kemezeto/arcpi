@@ -289,7 +289,25 @@ impl ArcPiShell {
                             );
                         }
                         let probe_results = shell.runtime.take_probe_results();
+                        let mcp_probe_results = shell.runtime.take_mcp_probe_results();
                         let mut probe_updated = false;
+                        if !mcp_probe_results.is_empty() {
+                            for res in mcp_probe_results {
+                                shell
+                                    .fm
+                                    .settings
+                                    .extensions
+                                    .probing_mcp_ids
+                                    .remove(&res.server_id);
+                                shell
+                                    .fm
+                                    .settings
+                                    .extensions
+                                    .mcp_probe_results
+                                    .insert(res.server_id.clone(), res);
+                            }
+                            probe_updated = true;
+                        }
                         if let Some(wsl_res) = shell.runtime.take_wsl_distro_results() {
                             shell.fm.wsl_distros_loading = false;
                             match wsl_res {
