@@ -907,15 +907,59 @@ impl FmState {
         if trimmed.is_empty() {
             return false;
         }
+        let mut renamed: Option<(String, String, Option<String>)> = None;
         if let Some(p) = self.host_projects.iter_mut().find(|p| p.id == project_id) {
+            let project_name = p.name.clone();
             if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
                 let old = s.title.clone();
+                let db_key = s.db_session_id.as_ref().map(|id| id.as_str().to_owned());
                 s.title = trimmed.to_owned();
-                self.record_op("重命名会话", format!("{old} → {trimmed}"));
-                return true;
+                renamed = Some((project_name, old, db_key));
             }
         }
-        false
+        let Some((project_name, old, db_key)) = renamed else {
+            return false;
+        };
+        let old_path = format!("{project_name}/{old}");
+        let new_path = format!("{project_name}/{trimmed}");
+        for tab in &mut self.tabs {
+            if tab.agent.is_none() {
+                continue;
+            }
+            let matches = match db_key.as_deref() {
+                Some(k) => {
+                    tab.thread_key.as_deref() == Some(k)
+                        || (tab.thread_key.is_none() && tab.path == old_path)
+                }
+                None => tab.thread_key.is_none() && tab.path == old_path,
+            };
+            if matches {
+                tab.path = new_path.clone();
+            }
+        }
+        if db_key.is_none() && old_path != new_path {
+            if let Some(thread) = self.chat_threads.remove(&old_path) {
+                self.chat_threads.entry(new_path.clone()).or_insert(thread);
+            }
+        }
+        for fav in &mut self.pinned_favorite_sessions {
+            let matches = match db_key.as_deref() {
+                Some(k) => {
+                    fav.db_session_id.as_deref() == Some(k)
+                        || fav.chat_key == k
+                        || (fav.db_session_id.is_none() && fav.chat_key == old_path)
+                }
+                None => fav.db_session_id.is_none() && fav.chat_key == old_path,
+            };
+            if matches {
+                fav.title = trimmed.to_owned();
+                if fav.chat_key == old_path {
+                    fav.chat_key = new_path.clone();
+                }
+            }
+        }
+        self.record_op("重命名会话", format!("{old} → {trimmed}"));
+        true
     }
 
     pub fn toggle_session_archive(&mut self, project_id: u64, session_id: u64) {
@@ -1736,5 +1780,100 @@ mod tests {
         assert_eq!(state.active_tab().path, "用量");
         assert!(state.active_tab().agent.is_none());
         assert_eq!(state.tabs.len(), usage_tab_count);
+    }
+
+    #[test]
+    fn rename_session_syncs_tabs_and_favorites_for_db_and_mock_sessions() {
+        let mut state = FmState::new();
+        let pid = state.next_id;
+        state.next_id += 1;
+        let sid_db = state.next_id;
+        state.next_id += 1;
+        let sid_mock = state.next_id;
+        state.next_id += 1;
+        state.host_projects.push(HostProject {
+            id: pid,
+            host: HostKind::ThisPc,
+            name: "arcpi".to_owned(),
+            path: r"E:\bio_inf\arcpi".to_owned(),
+            updated_rank: 1,
+            pinned_local: false,
+            pinned_global: false,
+            archived: false,
+            expanded: true,
+            session_sort: SessionSortMode::RecentActive,
+            show_archived_sessions: false,
+            db_space_id: None,
+            sessions: vec![
+                ProjectSession {
+                    id: sid_db,
+                    title: "旧标题A".to_owned(),
+                    agent: "Claude".to_owned(),
+                    created_rank: 1,
+                    active_rank: 1,
+                    pinned: false,
+                    archived: false,
+                    db_session_id: Some(SessionId::from_raw("db-1")),
+                },
+                ProjectSession {
+                    id: sid_mock,
+                    title: "旧标题B".to_owned(),
+                    agent: "Codex".to_owned(),
+                    created_rank: 2,
+                    active_rank: 2,
+                    pinned: false,
+                    archived: false,
+                    db_session_id: None,
+                },
+            ],
+        });
+
+        state.open_live_session_tab("arcpi", "旧标题A", "Claude", "db-1");
+        state.open_session_tab("arcpi", "旧标题B", "Codex");
+        state.ensure_chat_thread("arcpi/旧标题B");
+        state
+            .pinned_favorite_sessions
+            .push(crate::pinned_favorites::PinnedFavoriteSession {
+                chat_key: "db-1".to_owned(),
+                title: "旧标题A".to_owned(),
+                agent: "Claude".to_owned(),
+                project_name: "arcpi".to_owned(),
+                db_session_id: Some("db-1".to_owned()),
+            });
+        state
+            .pinned_favorite_sessions
+            .push(crate::pinned_favorites::PinnedFavoriteSession {
+                chat_key: "arcpi/旧标题B".to_owned(),
+                title: "旧标题B".to_owned(),
+                agent: "Codex".to_owned(),
+                project_name: "arcpi".to_owned(),
+                db_session_id: None,
+            });
+
+        assert!(state.rename_session(pid, sid_db, " 新标题A ".to_owned()));
+        assert!(state.rename_session(pid, sid_mock, "新标题B".to_owned()));
+
+        let tab_a = state
+            .tabs
+            .iter()
+            .find(|t| t.thread_key.as_deref() == Some("db-1"))
+            .unwrap();
+        assert_eq!(tab_a.display_title(), "新标题A");
+        assert_eq!(tab_a.path, "arcpi/新标题A");
+
+        let tab_b = state
+            .tabs
+            .iter()
+            .find(|t| t.agent.as_deref() == Some("Codex"))
+            .unwrap();
+        assert_eq!(tab_b.display_title(), "新标题B");
+        assert_eq!(tab_b.path, "arcpi/新标题B");
+        assert!(state.chat_threads.contains_key("arcpi/新标题B"));
+        assert!(!state.chat_threads.contains_key("arcpi/旧标题B"));
+
+        assert_eq!(state.pinned_favorite_sessions[0].title, "新标题A");
+        assert_eq!(state.pinned_favorite_sessions[0].chat_key, "db-1");
+        assert_eq!(state.pinned_favorite_sessions[1].title, "新标题B");
+        assert_eq!(state.pinned_favorite_sessions[1].chat_key, "arcpi/新标题B");
     }
 }

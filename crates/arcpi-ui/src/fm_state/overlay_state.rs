@@ -127,6 +127,10 @@ pub enum FmOverlay {
         secret: bool,
         input: TextFieldState,
     },
+    ImageLightbox {
+        path: std::path::PathBuf,
+        label: String,
+    },
     ShortcutsHelp,
 }
 

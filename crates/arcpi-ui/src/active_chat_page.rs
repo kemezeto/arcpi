@@ -303,7 +303,21 @@ pub fn render_active_chat_page(
                             timestamp,
                         } => {
                             let grp: SharedString = format!("user-msg-{mi}").into();
-                            let forward_text_base = text.clone();
+                            let parsed =
+                                crate::chat_attachments::parse_user_message_attachments(&text);
+                            let copy_payload = if parsed.body.is_empty() {
+                                text.clone()
+                            } else {
+                                parsed.body.clone()
+                            };
+                            let edit_body = parsed.body.clone();
+                            let restore_atts: Vec<crate::chat_attachments::ParsedUserAttachment> =
+                                parsed
+                                    .attachments
+                                    .iter()
+                                    .filter(|a| a.local_path.exists())
+                                    .cloned()
+                                    .collect();
                             div()
                                 .w_full()
                                 .group(grp.clone())
@@ -311,17 +325,9 @@ pub fn render_active_chat_page(
                                 .flex_col()
                                 .items_end()
                                 .gap(px(S_4))
-                                .child(
-                                    div()
-                                        .max_w(px(560.0))
-                                        .px(px(16.0))
-                                        .py(px(10.0))
-                                        .rounded(px(14.0))
-                                        .bg(palette.wash_strong())
-                                        .text_size(px(FS_15))
-                                        .text_color(palette.text())
-                                        .child(text),
-                                )
+                                .child(crate::chat_attachments::render_user_message_content(
+                                    mi, &parsed, &palette, cx,
+                                ))
                                 .child({
                                     let meta_label = if source.trim().is_empty() || source == "本机"
                                     {
@@ -348,11 +354,30 @@ pub fn render_active_chat_page(
                                                 &palette,
                                             )
                                             .on_click({
-                                                let edit_text = forward_text_base.clone();
                                                 cx.listener(move |this, _, _, cx| {
                                                     this.fm
                                                         .chat_reply_input
-                                                        .set_value(edit_text.clone());
+                                                        .set_value(edit_body.clone());
+                                                    for att in &restore_atts {
+                                                        if this
+                                                            .fm
+                                                            .composer_attachments
+                                                            .iter()
+                                                            .any(|a| a.path == att.local_path)
+                                                        {
+                                                            continue;
+                                                        }
+                                                        let id = this.fm.next_id;
+                                                        this.fm.next_id += 1;
+                                                        this.fm.composer_attachments.push(
+                                                            crate::composer_extras::ComposerAttachment {
+                                                                id,
+                                                                label: att.label.clone(),
+                                                                path: att.local_path.clone(),
+                                                                is_image: att.is_image,
+                                                            },
+                                                        );
+                                                    }
                                                     this.fm.chat_reply_focused = true;
                                                     this.fm.new_chat.focused = false;
                                                     cx.notify();
@@ -363,7 +388,7 @@ pub fn render_active_chat_page(
                                         ))
                                         .child(copy_btn(
                                             format!("usr-copy-{mi}"),
-                                            forward_text_base.clone(),
+                                            copy_payload,
                                             "已复制用户输入",
                                             cx,
                                         ))
@@ -781,7 +806,7 @@ pub fn render_active_chat_page(
             let outline_items: Vec<OutlineItem> = nav_items
                 .into_iter()
                 .map(|c| OutlineItem {
-                    label: c.label,
+                    label: crate::chat_attachments::outline_preview_label(&c.label),
                     meta: c.date,
                     target_idx: item_to_display_idx.get(c.item_idx).copied().unwrap_or(0),
                 })
@@ -998,63 +1023,12 @@ pub fn render_active_chat_page(
                                 )
                                 .when(!fm.composer_attachments.is_empty(), |el| {
                                     el.child(
-                                        div()
-                                            .w_full()
-                                            .flex()
-                                            .flex_wrap()
-                                            .gap(px(S_6))
-                                            .pb(px(S_4))
-                                            .children(fm.composer_attachments.iter().map(|att| {
-                                                let att_id = att.id;
-                                                let att_label = att.label.clone();
-                                                let att_icon = if att.is_image {
-                                                    LucideIcon::Palette
-                                                } else {
-                                                    LucideIcon::FileText
-                                                };
-                                                div()
-                                                    .h(px(24.0))
-                                                    .px(px(S_8))
-                                                    .rounded(px(R_8))
-                                                    .bg(palette.wash())
-                                                    .border_1()
-                                                    .border_color(palette.line())
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(S_4))
-                                                    .text_size(px(FS_12))
-                                                    .text_color(palette.text())
-                                                    .child(icon(
-                                                        att_icon,
-                                                        12.0,
-                                                        palette.text_muted(),
-                                                    ))
-                                                    .child(att_label)
-                                                    .child(
-                                                        div()
-                                                            .id(SharedString::from(format!(
-                                                                "ac-att-rm-{att_id}"
-                                                            )))
-                                                            .cursor_pointer()
-                                                            .text_color(palette.text_subtle())
-                                                            .hover(|s| {
-                                                                s.text_color(palette.danger)
-                                                            })
-                                                            .on_click(cx.listener(
-                                                                move |this, _, _, cx| {
-                                                                    this.fm
-                                                                        .composer_attachments
-                                                                        .retain(|a| a.id != att_id);
-                                                                    cx.notify();
-                                                                },
-                                                            ))
-                                                            .child(icon(
-                                                                LucideIcon::X,
-                                                                11.0,
-                                                                palette.text_subtle(),
-                                                            )),
-                                                    )
-                                            })),
+                                        crate::chat_attachments::render_composer_attachment_strip(
+                                            "ac",
+                                            &fm.composer_attachments,
+                                            &palette,
+                                            cx,
+                                        ),
                                     )
                                 })
                                 .child(
@@ -1079,6 +1053,7 @@ pub fn render_active_chat_page(
                                             gpui::MouseButton::Left,
                                             cx.listener(
                                                 move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                                                    this.focus_handle.focus(window, cx);
                                                     this.fm.chat_reply_focused = true;
                                                     this.fm.new_chat.focused = false;
                                                     this.fm.search_focused = false;
@@ -1115,8 +1090,9 @@ pub fn render_active_chat_page(
                                         )
                                         .on_mouse_down(
                                             gpui::MouseButton::Right,
-                                            cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                                            cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
                                                 cx.stop_propagation();
+                                                this.focus_handle.focus(window, cx);
                                                 this.fm.chat_reply_focused = true;
                                                 this.fm.new_chat.focused = false;
                                                 this.fm.overlay = None;

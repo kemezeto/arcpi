@@ -546,12 +546,6 @@ impl ArcPiShell {
             .values()
             .filter(|thread| !thread.pending_approvals.is_empty())
             .count();
-        let running_sessions = self
-            .fm
-            .chat_threads
-            .values()
-            .filter(|thread| thread.is_streaming)
-            .count();
         let errored_sessions = self
             .fm
             .chat_threads
@@ -741,35 +735,6 @@ impl ArcPiShell {
                         .flex_1()
                         .h_full()
                         .window_control_area(WindowControlArea::Drag),
-                )
-            })
-            .when(running_sessions > 0, |el| {
-                el.child(
-                    div()
-                        .id("title-running-sessions")
-                        .h(px(H_CTL_SM))
-                        .px(px(S_8))
-                        .mr(px(S_6))
-                        .rounded(px(R_FULL))
-                        .bg(palette.wash())
-                        .border_1()
-                        .border_color(palette.line())
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(S_4))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(palette.wash_strong()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.jump_to_next_status_session(true, cx);
-                        }))
-                        .child(div().size(px(6.0)).rounded_full().bg(palette.signal()))
-                        .child(
-                            div()
-                                .text_size(px(FS_12))
-                                .text_color(palette.text_muted())
-                                .child(format!("运行中 {running_sessions}")),
-                        ),
                 )
             })
             .when(errored_sessions > 0, |el| {

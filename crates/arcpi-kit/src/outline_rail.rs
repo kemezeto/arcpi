@@ -20,6 +20,11 @@ pub const REST_PITCH: f32 = 8.0;
 pub const OPEN_PITCH: f32 = 13.0;
 pub const LIST_ROW_H: f32 = 32.0;
 
+/// 将大纲条目标题折叠为干净单行（消除换行/制表/多余空白导致的垂直溢出重叠）。
+pub fn sanitize_outline_label(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutlineItem {
     pub label: String,
@@ -277,6 +282,8 @@ pub fn render_outline_rail<V: OutlineRailHost>(
                 .flex()
                 .flex_col()
                 .justify_center()
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .children((0..dashes).map(|i| {
                     let dist = (i as f32 - props.wave_center).abs();
                     let wave = fisheye_weight(dist, 1.8);
@@ -335,6 +342,7 @@ pub fn render_outline_rail<V: OutlineRailHost>(
         .when(show_card, |el| {
             let hover_turn = props.hover_idx.map(|t| t.min(total_msgs - 1));
             let card = div()
+                .id("kit-outline-card")
                 .relative()
                 .left(px(-10.0 * (1.0 - nav_hover_strength)))
                 .opacity(nav_hover_strength)
@@ -344,6 +352,8 @@ pub fn render_outline_rail<V: OutlineRailHost>(
                 .border_1()
                 .border_color(palette.line_strong())
                 .shadow(palette.elev_menu())
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .id("kit-outline-card-scroll")
@@ -390,6 +400,7 @@ pub fn render_outline_rail<V: OutlineRailHost>(
                                 .items_center()
                                 .justify_between()
                                 .gap(px(S_12))
+                                .overflow_hidden()
                                 .cursor_pointer()
                                 .on_hover(cx.listener(
                                     move |this: &mut V, hovered: &bool, _, cx| {
@@ -420,8 +431,10 @@ pub fn render_outline_rail<V: OutlineRailHost>(
                                         } else {
                                             palette.text_muted()
                                         })
-                                        .truncate()
-                                        .child(item.label),
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(sanitize_outline_label(&item.label)),
                                 )
                                 .child(
                                     div()
@@ -472,5 +485,15 @@ mod tests {
         );
         assert_eq!(dash_length(RailDensity::Full, 0.0, None, true), 14.0);
         assert_eq!(dash_length(RailDensity::Compact, 0.0, None, true), 11.0);
+    }
+
+    #[test]
+    fn sanitize_outline_label_collapses_newlines_and_whitespace() {
+        assert_eq!(
+            sanitize_outline_label("  第一行\r\n  第二行\t\t第三行  "),
+            "第一行 第二行 第三行"
+        );
+        assert_eq!(sanitize_outline_label("单行标题"), "单行标题");
+        assert_eq!(sanitize_outline_label(" \n\t "), "");
     }
 }

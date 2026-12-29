@@ -895,4 +895,84 @@ impl FmState {
         self.apply_telemetry_snapshot_to_thread(&target);
         Ok(())
     }
+
+    /// 展开当前会话的输入建议占位符并聚焦回复输入框。
+    pub fn accept_prompt_suggestion(&mut self, chat_key: &str) -> bool {
+        if !self.settings.ext.prompt_suggestions || !self.chat_reply_input.value.is_empty() {
+            return false;
+        }
+        let suggestion = self
+            .chat_threads
+            .get_mut(chat_key)
+            .filter(|t| {
+                t.live_phase != LivePhase::StartingSession
+                    && !t.is_streaming
+                    && t.pending_approvals.is_empty()
+            })
+            .and_then(|t| {
+                let valid = t
+                    .prompt_suggestion
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
+                if valid {
+                    t.prompt_suggestion.take().map(|s| s.trim().to_owned())
+                } else {
+                    None
+                }
+            });
+        let Some(text) = suggestion else {
+            return false;
+        };
+        self.chat_reply_input.set_value(text);
+        self.chat_reply_focused = true;
+        self.new_chat.focused = false;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accept_prompt_suggestion_expands_and_guards_state() {
+        let mut state = FmState::new();
+        let key = "sid-tab-test";
+        state.settings.ext.prompt_suggestions = true;
+        state.chat_reply_focused = false;
+        state.chat_reply_input.set_value("");
+        let mut thread = ChatThread::sample_for("开始实现吧");
+        thread.prompt_suggestion = Some("  继续优化测试  ".to_owned());
+        state.chat_threads.insert(key.to_owned(), thread);
+
+        // 未聚焦输入框时也能直接按 Tab 展开并聚焦
+        assert!(state.accept_prompt_suggestion(key));
+        assert_eq!(state.chat_reply_input.value, "继续优化测试");
+        assert!(state.chat_reply_focused);
+        assert!(state
+            .chat_threads
+            .get(key)
+            .unwrap()
+            .prompt_suggestion
+            .is_none());
+
+        // 输入非空时不误覆盖
+        state.chat_threads.get_mut(key).unwrap().prompt_suggestion = Some("下一条".to_owned());
+        assert!(!state.accept_prompt_suggestion(key));
+        assert_eq!(state.chat_reply_input.value, "继续优化测试");
+
+        // 启动中 / 流式运行中不触发
+        state.chat_reply_input.set_value("");
+        state.chat_threads.get_mut(key).unwrap().live_phase = LivePhase::StartingSession;
+        assert!(!state.accept_prompt_suggestion(key));
+        state.chat_threads.get_mut(key).unwrap().live_phase = LivePhase::Idle;
+        state.chat_threads.get_mut(key).unwrap().is_streaming = true;
+        assert!(!state.accept_prompt_suggestion(key));
+
+        // 关闭设置时不触发
+        state.chat_threads.get_mut(key).unwrap().is_streaming = false;
+        state.settings.ext.prompt_suggestions = false;
+        assert!(!state.accept_prompt_suggestion(key));
+    }
 }

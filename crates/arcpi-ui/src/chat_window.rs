@@ -148,8 +148,7 @@ pub(crate) fn estimate_display_heights(items: &[DisplayItem]) -> Vec<f32> {
         .map(|item| {
             let body = match item {
                 DisplayItem::User { text, .. } => {
-                    let lines = text.chars().count().max(1).div_ceil(43) as f32;
-                    44.0 + lines * 22.0 + 22.0
+                    crate::chat_attachments::estimate_user_message_height(text)
                 }
                 DisplayItem::TraceOnly(group) => estimate_trace_height(group),
                 DisplayItem::AssistantTurn {

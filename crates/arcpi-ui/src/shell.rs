@@ -279,7 +279,7 @@ pub struct ArcPiShell {
     live_sessions: HashMap<String, SessionId>,
     session_to_tab: HashMap<SessionId, String>,
     runtime_poll_active: bool,
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     theme: ArkeTheme,
     pub(crate) fm: FmState,
     pub(crate) chat_scroll: ScrollHandle,

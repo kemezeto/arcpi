@@ -107,6 +107,15 @@ impl ArcPiShell {
             return;
         }
 
+        if matches!(self.fm.overlay, Some(FmOverlay::ImageLightbox { .. })) {
+            if key == "escape" {
+                self.fm.overlay = None;
+                self.fm.menu_anchor = None;
+                cx.notify();
+            }
+            return;
+        }
+
         if matches!(self.fm.overlay, Some(FmOverlay::SidebarSearchPopup)) {
             let results =
                 crate::sidebar_model::search_results(&self.fm, &self.fm.sidebar_search.value);
@@ -990,20 +999,11 @@ impl ArcPiShell {
                 && !ctrl
                 && !alt
                 && self.fm.overlay.is_none()
-                && self.fm.chat_reply_input.value.is_empty()
-                && self.fm.settings.ext.prompt_suggestions
+                && self.fm.accept_prompt_suggestion(&chat_key)
             {
-                let suggestion = self
-                    .fm
-                    .chat_threads
-                    .get_mut(&chat_key)
-                    .filter(|t| !t.is_streaming && t.pending_approvals.is_empty())
-                    .and_then(|t| t.prompt_suggestion.take());
-                if let Some(text) = suggestion {
-                    self.fm.chat_reply_input.set_value(text);
-                    cx.notify();
-                    return;
-                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
             }
             let prev_value = self.fm.chat_reply_input.value.clone();
             if key == "enter" && !ev.keystroke.modifiers.alt {
@@ -1152,6 +1152,30 @@ impl ArcPiShell {
             }
             cx.notify();
             return;
+        }
+
+        if key == "tab"
+            && !shift
+            && !ctrl
+            && !alt
+            && !self.fm.settings_open
+            && self.fm.overlay.is_none()
+            && !self.session_find.open
+            && !self.fm.search_focused
+            && !self.fm.path_input_focused
+            && !self.fm.right_terminal_focused
+            && !self.ops_filter_focused
+            && !self.fm.new_chat.focused
+            && self.fm.active_tab().kind == TabKind::Workspace
+            && self.fm.active_tab().agent.is_some()
+        {
+            let chat_key = self.fm.active_tab().chat_key().to_owned();
+            if self.fm.accept_prompt_suggestion(&chat_key) {
+                self.focus_handle.focus(window, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
         }
 
         if self.fm.active_tab().kind == TabKind::NewChat && self.fm.new_chat.focused {

@@ -189,6 +189,11 @@ impl ArcPiShell {
                 input,
                 ..
             } => self.render_approval_text_input_modal(title, *secret, input, &palette, window, cx),
+            FmOverlay::ImageLightbox { path, label } => {
+                crate::chat_attachments::render_image_lightbox(
+                    path, label, viewport_w, viewport_h, &palette, cx,
+                )
+            }
             FmOverlay::ShortcutsHelp => self.render_shortcuts_help_modal(&palette, cx),
             FmOverlay::PathMentionMenu {
                 entries, selected, ..
