@@ -2,7 +2,7 @@
 
 use arcpi_contract::{
     AgentCommand, AgentEvent, AgentKind, AppError, AppErrorCode, AppResult, ApprovalDecision,
-    ApprovalKind, ApprovalOption, PermissionMode, TurnUsage,
+    ApprovalKind, ApprovalOption, ContextUsageSnapshot, PermissionMode, TurnUsage,
 };
 use serde_json::{json, Value};
 
@@ -520,6 +520,7 @@ impl ProtocolCodec for ClaudeAdapter {
             "result" => {
                 self.saw_stream_text_delta = false;
                 self.pending_permission_inputs.clear();
+                let last_context = self.last_request_context.take();
                 if val.get("is_error").and_then(Value::as_bool) == Some(true) {
                     let reason = val
                         .get("result")
@@ -604,6 +605,7 @@ impl ProtocolCodec for ClaudeAdapter {
                     context_window,
                     total_cost_microusd,
                     model_usage: delta_model_usage.or(parsed_model_usage),
+                    context_snapshot: last_context,
                 });
                 out.push(AgentEvent::TurnCompleted { usage });
                 out
@@ -637,6 +639,25 @@ fn parse_question_answers(input: &Value, feedback: &str) -> serde_json::Map<Stri
 
 impl ClaudeAdapter {
     fn parse_assistant_message(&mut self, val: &Value) -> Vec<AgentEvent> {
+        if let Some(u) = val.pointer("/message/usage") {
+            let input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+            let cache_read_tokens = u
+                .get("cache_read_input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let cache_creation_tokens = u
+                .get("cache_creation_input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let snap = ContextUsageSnapshot {
+                input_tokens,
+                cache_read_tokens,
+                cache_creation_tokens,
+            };
+            if snap.total_input() > 0 {
+                self.last_request_context = Some(snap);
+            }
+        }
         let Some(items) = val.pointer("/message/content").and_then(Value::as_array) else {
             return Vec::new();
         };

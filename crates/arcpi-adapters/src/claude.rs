@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use arcpi_contract::{
     AgentCommandInfo, AgentEvent, AgentModelInfo, AppError, AppErrorCode, AppResult,
-    ModelUsageSnapshot, PermissionMode,
+    ContextUsageSnapshot, ModelUsageSnapshot, PermissionMode,
 };
 use serde_json::{json, Value};
 
@@ -42,6 +42,8 @@ pub struct ClaudeAdapter {
     pub(super) session_totals: Option<BTreeMap<String, ModelUsageSnapshot>>,
     /// `--resume` 前从本地 `.jsonl` `cost-state` 读取的基线快照（防止重开后 Token 双倍计数）。
     pub(super) inherited_totals: Option<BTreeMap<String, ModelUsageSnapshot>>,
+    /// 当前回合最近一次 `assistant` 事件的单请求上下文占用（避免多工具回合误用 `result.usage` 累计值）。
+    pub(super) last_request_context: Option<ContextUsageSnapshot>,
     /// 启动握手（initialize 控制请求）是否已收到响应。
     pub(super) handshake_complete: bool,
 }
@@ -1058,5 +1060,41 @@ mod tests {
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].name, "review");
         assert_eq!(commands[0].argument_hint.as_deref(), Some("<path>"));
+    }
+
+    #[test]
+    fn claude_context_snapshot_uses_last_assistant_request_not_turn_sum() {
+        let mut adapter = ClaudeAdapter::new();
+        let _ = adapter.parse_line(
+            r#"{"type":"system","subtype":"init","session_id":"ext-ctx","model":"claude-sonnet-4-5"}"#,
+        );
+        // 模拟单轮内 2 次 assistant 请求，每次上下文约 40k
+        let _ = adapter.parse_line(
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}],"usage":{"input_tokens":1000,"cache_read_input_tokens":36000,"cache_creation_input_tokens":2000}}}"#,
+        );
+        let _ = adapter.parse_line(
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}],"usage":{"input_tokens":1000,"cache_read_input_tokens":38000,"cache_creation_input_tokens":1000}}}"#,
+        );
+        // result.usage 为整轮累计和（400k）
+        let evs = adapter.parse_line(
+            r#"{"type":"result","usage":{"input_tokens":10000,"output_tokens":500,"cache_read_input_tokens":380000,"cache_creation_input_tokens":10000},"modelUsage":{"claude-sonnet-4-5":{"contextWindow":200000,"inputTokens":10000}}}"#,
+        );
+        assert!(matches!(
+            evs.as_slice(),
+            [AgentEvent::TurnCompleted {
+                usage: Some(TurnUsage {
+                    input_tokens: Some(10000),
+                    output_tokens: Some(500),
+                    cache_read_tokens: Some(380000),
+                    cache_creation_tokens: Some(10000),
+                    context_window: Some(200000),
+                    context_snapshot: Some(ctx),
+                    ..
+                })
+            }] if ctx.input_tokens == 1000
+                && ctx.cache_read_tokens == 38000
+                && ctx.cache_creation_tokens == 1000
+                && ctx.total_input() == 40000
+        ));
     }
 }

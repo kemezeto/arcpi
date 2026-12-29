@@ -16,6 +16,8 @@ use crate::theme::{ArkeTheme, FmPalette, FW_STRONG, R_FULL};
 
 /// 悬浮球窗口标题（用于平台层按标题+进程定位 HWND）。
 pub(crate) const BALL_WINDOW_TITLE: &str = "ArcPiFloatingBall";
+/// 悬浮球伴随弹窗窗口标题（用于看门狗命中检测）。
+pub(crate) const BALL_POPUP_WINDOW_TITLE: &str = "ArcPiFloatingBallPopup";
 /// 悬浮球窗口的逻辑尺寸（88px 给光晕、阴影和角标留足安全边距，避免硬裁剪裁边）。
 pub(crate) const BALL_WINDOW_SIZE: f32 = 88.0;
 /// 圆形球体直径与三层图标容器尺寸。
@@ -458,6 +460,12 @@ impl FloatingBallView {
             hovered: false,
             hover_seq: 0,
         }
+    }
+
+    /// 强制清理悬停态并使旧的打开/关闭定时器失效。
+    pub(crate) fn clear_hover(&mut self) {
+        self.hovered = false;
+        self.hover_seq = self.hover_seq.wrapping_add(1);
     }
 }
 

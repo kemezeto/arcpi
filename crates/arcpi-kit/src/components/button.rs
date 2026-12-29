@@ -17,31 +17,40 @@ pub fn os_icon(brand: crate::icons::OsBrandIcon, size_px: f32) -> impl IntoEleme
     gpui::img(brand.asset_path()).size(px(size_px)).flex_none()
 }
 
-/// 返回 Agent 对应的 theSVG 彩色品牌色（浅/暗主题均保持清晰辨识度）。
+/// 返回 Agent 对应的品牌强调色（Codex/ChatGPT 蓝色，Pi 与三色像素图蓝色一致）。
 pub fn agent_brand_color(agent: &str, palette: &FmPalette) -> Rgba {
     let lower = agent.to_ascii_lowercase();
     if lower.contains("claude") {
         gpui::rgb(0xD97757)
-    } else if lower.contains("codex") || lower.contains("openai") {
-        gpui::rgb(0x10A37F)
-    } else if lower.contains("pi") {
+    } else if lower.contains("codex") || lower.contains("openai") || lower.contains("chatgpt") {
         if palette.is_dark {
-            gpui::rgb(0xA78BFA)
+            gpui::rgb(0x3B82F6)
         } else {
-            gpui::rgb(0x7C3AED)
+            gpui::rgb(0x2563EB)
         }
+    } else if lower.contains("pi") {
+        gpui::rgb(0x4D9ABF)
     } else {
         palette.text_muted()
     }
 }
 
-/// 渲染 Agent 原版品牌矢量图标（取自 theSVG 品牌集合，着色遵循 `agent_brand_color`）。
-pub fn agent_icon(agent: &str, size_px: f32, palette: &FmPalette) -> impl IntoElement {
-    gpui::svg()
-        .path(crate::icons::agent_icon_path(agent))
-        .size(px(size_px))
-        .flex_none()
-        .text_color(agent_brand_color(agent, palette))
+/// 渲染 Agent 原版品牌图标（Pi 使用三色像素原图，其余使用矢量图着色）。
+pub fn agent_icon(agent: &str, size_px: f32, palette: &FmPalette) -> gpui::AnyElement {
+    let lower = agent.to_ascii_lowercase();
+    if lower.contains("pi") {
+        gpui::img(crate::icons::AGENT_PI_COLOR_PATH)
+            .size(px(size_px))
+            .flex_none()
+            .into_any_element()
+    } else {
+        gpui::svg()
+            .path(crate::icons::agent_icon_path(agent))
+            .size(px(size_px))
+            .flex_none()
+            .text_color(agent_brand_color(agent, palette))
+            .into_any_element()
+    }
 }
 
 /// Arke 按钮变体（对齐 `arke-ui-src/components/button.rs`）。

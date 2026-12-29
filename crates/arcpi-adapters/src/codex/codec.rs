@@ -2,7 +2,7 @@
 
 use arcpi_contract::{
     AgentCommand, AgentEvent, AgentKind, AppError, AppErrorCode, AppResult, ApprovalDecision,
-    StreamingBehavior, TurnUsage,
+    ContextUsageSnapshot, StreamingBehavior, TurnUsage,
 };
 use serde_json::{json, Value};
 
@@ -480,6 +480,9 @@ impl ProtocolCodec for CodexAdapter {
                                 acc.cache_write = acc.cache_write.saturating_add(cache_write);
                                 acc.reasoning_output =
                                     acc.reasoning_output.saturating_add(reasoning);
+                                acc.last_input = input;
+                                acc.last_cached_input = cached;
+                                acc.last_cache_write = cache_write;
                                 self.last_usage_signature = Some(signature);
                             }
                         }
@@ -635,18 +638,31 @@ impl ProtocolCodec for CodexAdapter {
                     .filter(|u| {
                         u.input > 0 || u.output > 0 || u.cached_input > 0 || u.cache_write > 0
                     })
-                    .map(|u| TurnUsage {
-                        input_tokens: Some(
-                            u.input
-                                .saturating_sub(u.cached_input)
-                                .saturating_sub(u.cache_write),
-                        ),
-                        output_tokens: Some(u.output),
-                        cache_read_tokens: Some(u.cached_input),
-                        cache_creation_tokens: Some(u.cache_write),
-                        context_window: self.model_context_window,
-                        total_cost_microusd: None,
-                        model_usage: None,
+                    .map(|u| {
+                        let context_snapshot =
+                            (u.last_input > 0 || u.last_cached_input > 0 || u.last_cache_write > 0)
+                                .then_some(ContextUsageSnapshot {
+                                    input_tokens: u
+                                        .last_input
+                                        .saturating_sub(u.last_cached_input)
+                                        .saturating_sub(u.last_cache_write),
+                                    cache_read_tokens: u.last_cached_input,
+                                    cache_creation_tokens: u.last_cache_write,
+                                });
+                        TurnUsage {
+                            input_tokens: Some(
+                                u.input
+                                    .saturating_sub(u.cached_input)
+                                    .saturating_sub(u.cache_write),
+                            ),
+                            output_tokens: Some(u.output),
+                            cache_read_tokens: Some(u.cached_input),
+                            cache_creation_tokens: Some(u.cache_write),
+                            context_window: self.model_context_window,
+                            total_cost_microusd: None,
+                            model_usage: None,
+                            context_snapshot,
+                        }
                     });
                 vec![AgentEvent::TurnCompleted { usage }]
             }

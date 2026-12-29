@@ -133,6 +133,7 @@ impl ArcPiShell {
             )),
             floating_ball_window: None,
             floating_ball_popup: None,
+            floating_ball_popup_epoch: 0,
             floating_ball_main_window: None,
             floating_ball_dismissed_until_restore: false,
             floating_ball_opening: None,

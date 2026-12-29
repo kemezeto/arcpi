@@ -101,6 +101,24 @@ pub struct TranscriptTelemetry {
     pub recent_requests: Vec<RequestMetric>,
 }
 
+/// 单次 API 请求的真实上下文占用快照（区别于整轮工具调用累加后的计费 Token）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ContextUsageSnapshot {
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_creation_tokens: u64,
+}
+
+impl ContextUsageSnapshot {
+    pub fn total_input(&self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.cache_read_tokens)
+            .saturating_add(self.cache_creation_tokens)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TurnUsage {
     pub input_tokens: Option<u64>,
@@ -115,6 +133,9 @@ pub struct TurnUsage {
     pub total_cost_microusd: Option<u64>,
     #[serde(default)]
     pub model_usage: Option<BTreeMap<String, ModelUsageSnapshot>>,
+    /// 本轮最后一次单请求上下文占用（多工具调用回合中用于准确显示上下文进度条）。
+    #[serde(default)]
+    pub context_snapshot: Option<ContextUsageSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -15,6 +15,9 @@ pub(super) struct CodexTurnUsage {
     pub(super) cached_input: u64,
     pub(super) cache_write: u64,
     pub(super) reasoning_output: u64,
+    pub(super) last_input: u64,
+    pub(super) last_cached_input: u64,
+    pub(super) last_cache_write: u64,
 }
 
 /// Codex `app-server --stdio` JSON-RPC 2.0 编解码器（对齐 Kettu / Codex 0.166+ 协议）。
@@ -1074,6 +1077,42 @@ mod tests {
                     && usage.cache_read_tokens == Some(20)
                     && usage.cache_creation_tokens == Some(5)
                     && usage.context_window == Some(200000)
+                    && usage.context_snapshot.is_some_and(|c| {
+                        c.input_tokens == 75
+                            && c.cache_read_tokens == 20
+                            && c.cache_creation_tokens == 5
+                    })
+        ));
+    }
+
+    #[test]
+    fn codex_context_snapshot_tracks_last_request_not_multi_step_sum() {
+        let mut adapter = CodexAdapter::new();
+        adapter.parse_line(
+            r#"{"jsonrpc":"2.0","method":"turn/started","params":{"turn":{"id":"turn-multi"}}}"#,
+        );
+        for step in 1..=5u64 {
+            let line = format!(
+                r#"{{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{{"threadId":"thr","turnId":"turn-multi","tokenUsage":{{"last":{{"inputTokens":60000,"cachedInputTokens":45000,"cacheWriteInputTokens":5000,"outputTokens":100,"reasoningOutputTokens":0,"totalTokens":60100}},"total":{{"inputTokens":{},"cachedInputTokens":{},"cacheWriteInputTokens":{},"outputTokens":{},"reasoningOutputTokens":0,"totalTokens":{}}},"modelContextWindow":258000}}}}}}"#,
+                step * 60_000,
+                step * 45_000,
+                step * 5_000,
+                step * 100,
+                step * 60_100
+            );
+            adapter.parse_line(&line);
+        }
+        let completed = adapter.parse_line(
+            r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"turn-multi","status":"completed"}}}"#,
+        );
+        assert!(matches!(
+            &completed[0],
+            AgentEvent::TurnCompleted { usage: Some(usage) }
+                if usage.input_tokens == Some(50_000)
+                    && usage.cache_read_tokens == Some(225_000)
+                    && usage.cache_creation_tokens == Some(25_000)
+                    && usage.context_window == Some(258_000)
+                    && usage.context_snapshot.is_some_and(|c| c.total_input() == 60_000)
         ));
     }
 }

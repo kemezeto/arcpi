@@ -2,10 +2,11 @@
 
 use gpui::{prelude::*, AnyElement, Context};
 
-use crate::components::{segment_item, segmented_track, switch};
+use crate::components::{segment_item, segmented_track};
 use crate::fm_state::FmState;
 use crate::icons::LucideIcon;
 use crate::settings_page::setting_row;
+use crate::settings_page::switch;
 use crate::shell::ArcPiShell;
 use crate::theme::FmPalette;
 

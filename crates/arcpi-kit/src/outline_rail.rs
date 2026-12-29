@@ -7,7 +7,10 @@
 
 use std::time::Duration;
 
-use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
+use gpui::{
+    div, point, prelude::*, px, AnyElement, Context, ScrollEvent, ScrollHandle, SharedString,
+    Window,
+};
 
 use crate::glide_fill::{render_glide_fill_layer, GlideFillState};
 use crate::motion::{fisheye_weight, SpringSpec, SpringValue};
@@ -54,14 +57,17 @@ impl RailDensity {
     }
 }
 
-/// 运行期大纲导航轨状态（防抖定时器令牌 + 刻度展开弹簧 + 悬浮列表共享滑块）。
+/// 运行期大纲导航轨状态（防抖定时器令牌 + 刻度展开弹簧 + 悬浮列表共享滑块 + 平滑滚动）。
 #[derive(Debug, Clone)]
 pub struct OutlineRailState {
     pub glide: GlideFillState,
     pub spread: SpringValue,
     pub rail_hovered: bool,
+    pub card_hovered: bool,
     pub hover_seq: u64,
     pub card_visible: bool,
+    pub scroll_handle: ScrollHandle,
+    pub scroll_spring: SpringValue,
 }
 
 impl Default for OutlineRailState {
@@ -76,10 +82,67 @@ impl OutlineRailState {
             glide: GlideFillState::new(),
             spread: SpringValue::new(0.0, SpringSpec::SNAPPY),
             rail_hovered: false,
+            card_hovered: false,
             hover_seq: 0,
             card_visible: false,
+            scroll_handle: ScrollHandle::new(),
+            scroll_spring: SpringValue::new(0.0, SpringSpec::SCROLL),
         }
     }
+
+    /// 立即收起弹框并清理悬停态，同时使所有在途防抖定时器失效。
+    pub fn reset_closed(&mut self) {
+        self.hover_seq = self.hover_seq.wrapping_add(1);
+        self.rail_hovered = false;
+        self.card_hovered = false;
+        self.card_visible = false;
+        self.glide.clear();
+        self.spread.snap_to(0.0);
+    }
+
+    /// 处理弹框滚轮增量：触控板返回 `Some(next_y)` 直写偏移；鼠标滚轮更新弹簧目标返回 `None`。
+    pub fn apply_scroll_delta(&mut self, dy: f32, precise: bool, max_y: f32) -> Option<f32> {
+        if max_y <= 0.0 || dy.abs() < 0.01 {
+            return None;
+        }
+        if precise {
+            let cur_y = f32::from(self.scroll_handle.offset().y);
+            let next_y = (cur_y + dy).clamp(-max_y, 0.0);
+            self.scroll_spring.snap_to(next_y);
+            return Some(next_y);
+        }
+        if !self.scroll_spring.is_animating() {
+            let cur_y = f32::from(self.scroll_handle.offset().y).clamp(-max_y, 0.0);
+            self.scroll_spring.snap_to(cur_y);
+        }
+        let next_target = (self.scroll_spring.target + dy * 1.15).clamp(-max_y, 0.0);
+        self.scroll_spring.set_target(next_target);
+        None
+    }
+
+    /// 每帧推进弹框平滑滚动弹簧并与 `ScrollHandle` 同步。
+    pub fn tick_scroll(&mut self, window: &mut Window) {
+        let max_y = f32::from(self.scroll_handle.max_offset().y).max(0.0);
+        if max_y <= 0.0 {
+            self.scroll_spring.snap_to(0.0);
+            return;
+        }
+        if self.scroll_spring.is_animating() {
+            let clamped_target = self.scroll_spring.target.clamp(-max_y, 0.0);
+            self.scroll_spring.target = clamped_target;
+            let next_y = self.scroll_spring.tick(window).clamp(-max_y, 0.0);
+            self.scroll_handle.set_offset(point(px(0.0), px(next_y)));
+        } else {
+            let cur_y = f32::from(self.scroll_handle.offset().y).clamp(-max_y, 0.0);
+            self.scroll_spring.snap_to(cur_y);
+        }
+    }
+}
+
+/// 立即关闭大纲弹框并通知宿主复位悬停状态。
+pub fn close_outline_immediately<V: OutlineRailHost>(host: &mut V, scope: &str) {
+    host.outline_state_mut().reset_closed();
+    host.on_outline_hover(scope, None, false);
 }
 
 /// 按视口可用高度计算最多绘制的刻度数（展开总高不超过视口一半）。
@@ -201,8 +264,7 @@ pub fn schedule_outline_close<V: OutlineRailHost>(
         cx.background_executor().timer(LIST_CLOSE_DELAY).await;
         let _ = this.update(cx, |s, cx| {
             let state = s.outline_state_mut();
-            if state.hover_seq == seq {
-                state.rail_hovered = false;
+            if state.hover_seq == seq && !state.rail_hovered && !state.card_hovered {
                 state.spread.set_target(0.0);
                 state.card_visible = false;
                 s.on_outline_hover(&scope, None, false);
@@ -226,6 +288,7 @@ pub struct OutlineRailProps<'a> {
     pub compact: bool,
     pub viewport_h: f32,
     pub hit_counts: Option<&'a [usize]>,
+    pub scroll_handle: &'a ScrollHandle,
 }
 
 /// 渲染通用左侧大纲导航轨与共享滑块悬浮列表。
@@ -255,7 +318,8 @@ pub fn render_outline_rail<V: OutlineRailHost>(
     let pitch = REST_PITCH + (OPEN_PITCH - REST_PITCH) * spread_strength;
     let rail_h = (dashes as f32 * pitch + 20.0).max(28.0);
     let scope = props.scope.to_owned();
-    let scope_leave = scope.clone();
+    let scope_ruler_hov = scope.clone();
+    let scope_card_hov = scope.clone();
     let (glide_y, glide_h, glide_a) = props.glide;
 
     div()
@@ -267,11 +331,6 @@ pub fn render_outline_rail<V: OutlineRailHost>(
         .flex()
         .items_center()
         .gap(px(S_8))
-        .on_hover(cx.listener(move |this: &mut V, hovered: &bool, _, cx| {
-            if !*hovered {
-                schedule_outline_close(this, scope_leave.clone(), cx);
-            }
-        }))
         .child(
             div()
                 .id("kit-outline-ruler")
@@ -283,6 +342,24 @@ pub fn render_outline_rail<V: OutlineRailHost>(
                 .flex_col()
                 .justify_center()
                 .occlude()
+                .on_hover(cx.listener(move |this: &mut V, hovered: &bool, _, cx| {
+                    if *hovered {
+                        let state = this.outline_state_mut();
+                        state.rail_hovered = true;
+                        state.hover_seq = state.hover_seq.wrapping_add(1);
+                        state.spread.set_target(1.0);
+                        cx.notify();
+                    } else {
+                        let should_close = {
+                            let state = this.outline_state_mut();
+                            state.rail_hovered = false;
+                            !state.card_hovered
+                        };
+                        if should_close {
+                            schedule_outline_close(this, scope_ruler_hov.clone(), cx);
+                        }
+                    }
+                }))
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .children((0..dashes).map(|i| {
                     let dist = (i as f32 - props.wave_center).abs();
@@ -353,10 +430,32 @@ pub fn render_outline_rail<V: OutlineRailHost>(
                 .border_color(palette.line_strong())
                 .shadow(palette.elev_menu())
                 .occlude()
+                .on_hover(cx.listener(move |this: &mut V, hovered: &bool, _, cx| {
+                    if *hovered {
+                        let state = this.outline_state_mut();
+                        state.card_hovered = true;
+                        state.hover_seq = state.hover_seq.wrapping_add(1);
+                        state.card_visible = true;
+                        state.spread.set_target(1.0);
+                        cx.notify();
+                    } else {
+                        let should_close = {
+                            let state = this.outline_state_mut();
+                            state.card_hovered = false;
+                            state.glide.clear();
+                            !state.rail_hovered
+                        };
+                        cx.notify();
+                        if should_close {
+                            schedule_outline_close(this, scope_card_hov.clone(), cx);
+                        }
+                    }
+                }))
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .id("kit-outline-card-scroll")
+                        .track_scroll(props.scroll_handle)
                         .relative()
                         .w_full()
                         .max_h(px(380.0))
@@ -365,6 +464,22 @@ pub fn render_outline_rail<V: OutlineRailHost>(
                         .flex()
                         .flex_col()
                         .gap(px(S_2))
+                        .on_scroll(cx.listener(
+                            |this: &mut V, ev: &ScrollEvent, window: &mut Window, cx| {
+                                cx.stop_propagation();
+                                let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
+                                let state = this.outline_state_mut();
+                                let max_y = f32::from(state.scroll_handle.max_offset().y).max(0.0);
+                                if let Some(next_y) =
+                                    state.apply_scroll_delta(dy, ev.delta.precise(), max_y)
+                                {
+                                    state.scroll_handle.set_offset(point(px(0.0), px(next_y)));
+                                    cx.notify();
+                                } else if dy.abs() >= 0.01 && max_y > 0.0 {
+                                    cx.notify();
+                                }
+                            },
+                        ))
                         .on_hover(cx.listener(|this: &mut V, hovered: &bool, _, cx| {
                             if !*hovered {
                                 this.outline_state_mut().glide.clear();
@@ -419,6 +534,7 @@ pub fn render_outline_rail<V: OutlineRailHost>(
                                 ))
                                 .on_click(cx.listener(move |this: &mut V, _, _, cx| {
                                     this.on_outline_select(&scope_pick, idx, target_idx);
+                                    close_outline_immediately(this, &scope_pick);
                                     cx.notify();
                                 }))
                                 .child(
@@ -495,5 +611,38 @@ mod tests {
         );
         assert_eq!(sanitize_outline_label("单行标题"), "单行标题");
         assert_eq!(sanitize_outline_label(" \n\t "), "");
+    }
+
+    #[test]
+    fn outline_scroll_delta_clamps_and_reset_closed_clears_state() {
+        let mut state = OutlineRailState::new();
+        // 内容不足一屏或微小增量不触发滚动
+        assert_eq!(state.apply_scroll_delta(-100.0, false, 0.0), None);
+        assert_eq!(state.apply_scroll_delta(0.001, true, 200.0), None);
+
+        // 普通鼠标滚轮按 1.15 倍率更新弹簧目标并钳制在 [-max_y, 0]
+        assert_eq!(state.apply_scroll_delta(-100.0, false, 200.0), None);
+        assert!((state.scroll_spring.target - (-115.0)).abs() < 1e-3);
+        assert!(state.scroll_spring.is_animating());
+        assert_eq!(state.apply_scroll_delta(-500.0, false, 200.0), None);
+        assert_eq!(state.scroll_spring.target, -200.0);
+
+        // 高精度触控板直写钳制值
+        assert_eq!(state.apply_scroll_delta(500.0, true, 200.0), Some(0.0));
+        assert_eq!(state.scroll_spring.target, 0.0);
+        assert_eq!(state.apply_scroll_delta(-250.0, true, 200.0), Some(-200.0));
+
+        // reset_closed 彻底复位悬停/弹框态并使旧定时器 seq 失效
+        let prev_seq = state.hover_seq;
+        state.rail_hovered = true;
+        state.card_hovered = true;
+        state.card_visible = true;
+        state.spread.set_target(1.0);
+        state.reset_closed();
+        assert!(state.hover_seq > prev_seq);
+        assert!(!state.rail_hovered);
+        assert!(!state.card_hovered);
+        assert!(!state.card_visible);
+        assert_eq!(state.spread.value, 0.0);
     }
 }

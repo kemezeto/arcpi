@@ -43,13 +43,17 @@ impl ArcPiShell {
         session_id: u64,
         new_title: String,
     ) -> bool {
-        ui_store::rename_session(
+        let ok = ui_store::rename_session(
             &mut self.core,
             &mut self.fm,
             project_id,
             session_id,
             new_title,
-        )
+        );
+        if ok {
+            self.persist_ui_state_if_dirty();
+        }
+        ok
     }
 
     pub(crate) fn toggle_session_pin_persisted(&mut self, project_id: u64, session_id: u64) {

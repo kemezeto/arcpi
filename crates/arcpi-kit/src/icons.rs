@@ -196,9 +196,11 @@ impl LucideIcon {
 const AGENT_CLAUDE_PATH: &str = "icons/agents/claude.svg";
 const AGENT_CODEX_PATH: &str = "icons/agents/codex.svg";
 const AGENT_PI_PATH: &str = "icons/agents/pi.svg";
+pub const AGENT_PI_COLOR_PATH: &str = "icons/agents/pi-color.svg";
 const AGENT_CLAUDE_SVG: &[u8] = include_bytes!("../../../assets/icons/agents/claude.svg");
 const AGENT_CODEX_SVG: &[u8] = include_bytes!("../../../assets/icons/agents/codex.svg");
 const AGENT_PI_SVG: &[u8] = include_bytes!("../../../assets/icons/agents/pi.svg");
+const AGENT_PI_COLOR_SVG: &[u8] = include_bytes!("../../../assets/icons/agents/pi-color.svg");
 
 /// 根据 Agent 名称返回对应品牌图标的资源路径。
 pub fn agent_icon_path(agent: &str) -> &'static str {
@@ -219,12 +221,18 @@ pub fn load_agent_asset(path: &str) -> Option<&'static [u8]> {
         AGENT_CLAUDE_PATH => Some(AGENT_CLAUDE_SVG),
         AGENT_CODEX_PATH => Some(AGENT_CODEX_SVG),
         AGENT_PI_PATH => Some(AGENT_PI_SVG),
+        AGENT_PI_COLOR_PATH => Some(AGENT_PI_COLOR_SVG),
         _ => None,
     }
 }
 
 pub fn list_agent_assets() -> Vec<&'static str> {
-    vec![AGENT_CLAUDE_PATH, AGENT_CODEX_PATH, AGENT_PI_PATH]
+    vec![
+        AGENT_CLAUDE_PATH,
+        AGENT_CODEX_PATH,
+        AGENT_PI_PATH,
+        AGENT_PI_COLOR_PATH,
+    ]
 }
 
 /// 主机操作系统品牌图标（Microsoft 四色 / Linux Tux），来自 thesvg 品牌图标集合。
@@ -370,7 +378,7 @@ mod tests {
 
     #[test]
     fn agent_brand_icons_resolve_and_inherit_color() {
-        assert_eq!(list_agent_assets().len(), 3);
+        assert_eq!(list_agent_assets().len(), 4);
         assert_eq!(agent_icon_path("Claude Code"), AGENT_CLAUDE_PATH);
         assert_eq!(agent_icon_path("Codex"), AGENT_CODEX_PATH);
         assert_eq!(agent_icon_path("Pi"), AGENT_PI_PATH);
@@ -380,10 +388,16 @@ mod tests {
             let bytes = load_agent_asset(path).expect("agent icon must resolve");
             let svg = std::str::from_utf8(bytes).expect("agent svg must be valid utf-8");
             assert!(svg.contains("<svg"), "{path} missing <svg>");
-            assert!(
-                svg.contains("fill=\"currentColor\""),
-                "{path} must use currentColor"
-            );
+            if path == AGENT_PI_COLOR_PATH {
+                for hex in ["#F09082", "#4D9ABF", "#F1BE58"] {
+                    assert!(svg.contains(hex), "{path} missing color {hex}");
+                }
+            } else {
+                assert!(
+                    svg.contains("fill=\"currentColor\""),
+                    "{path} must use currentColor"
+                );
+            }
             assert!(svg.contains("</svg>"), "{path} missing </svg>");
         }
     }

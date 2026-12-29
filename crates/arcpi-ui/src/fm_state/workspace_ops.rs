@@ -947,19 +947,101 @@ impl FmState {
                 Some(k) => {
                     fav.db_session_id.as_deref() == Some(k)
                         || fav.chat_key == k
-                        || (fav.db_session_id.is_none() && fav.chat_key == old_path)
+                        || (fav.db_session_id.is_none()
+                            && (fav.chat_key == old_path
+                                || (fav.project_name == project_name && fav.title == old)))
                 }
-                None => fav.db_session_id.is_none() && fav.chat_key == old_path,
+                None => {
+                    fav.db_session_id.is_none()
+                        && (fav.chat_key == old_path
+                            || (fav.project_name == project_name && fav.title == old))
+                }
             };
             if matches {
                 fav.title = trimmed.to_owned();
                 if fav.chat_key == old_path {
                     fav.chat_key = new_path.clone();
                 }
+                if fav.db_session_id.is_none() {
+                    fav.db_session_id = db_key.clone();
+                }
             }
         }
         self.record_op("重命名会话", format!("{old} → {trimmed}"));
         true
+    }
+
+    fn match_favorite_session_in_projects<'a>(
+        projects: &'a [HostProject],
+        fav: &crate::pinned_favorites::PinnedFavoriteSession,
+    ) -> Option<(&'a HostProject, &'a ProjectSession)> {
+        if let Some(raw_id) = fav
+            .db_session_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            if let Some(hit) = projects.iter().find_map(|p| {
+                p.sessions
+                    .iter()
+                    .find(|s| {
+                        s.db_session_id
+                            .as_ref()
+                            .is_some_and(|id| id.as_str() == raw_id)
+                    })
+                    .map(|s| (p, s))
+            }) {
+                return Some(hit);
+            }
+        }
+        if let Some(hit) = projects.iter().find_map(|p| {
+            p.sessions
+                .iter()
+                .find(|s| {
+                    s.db_session_id
+                        .as_ref()
+                        .is_some_and(|id| id.as_str() == fav.chat_key)
+                })
+                .map(|s| (p, s))
+        }) {
+            return Some(hit);
+        }
+        projects.iter().find_map(|p| {
+            p.sessions
+                .iter()
+                .find(|s| {
+                    let key = format!("{}/{}", p.name, s.title);
+                    key == fav.chat_key || (p.name == fav.project_name && s.title == fav.title)
+                })
+                .map(|s| (p, s))
+        })
+    }
+
+    /// 解析常用栏固定会话的最新标题（优先取 `host_projects` 中的权威标题）。
+    pub fn resolved_favorite_session_title(
+        &self,
+        fav: &crate::pinned_favorites::PinnedFavoriteSession,
+    ) -> String {
+        Self::match_favorite_session_in_projects(&self.host_projects, fav)
+            .map(|(_, s)| s.title.clone())
+            .unwrap_or_else(|| fav.title.clone())
+    }
+
+    /// 用 `host_projects` 中权威的会话标题校准 `pinned_favorite_sessions`（并回填缺失 `db_session_id`）。
+    pub fn sync_pinned_favorite_titles(&mut self) {
+        let projects = &self.host_projects;
+        for fav in &mut self.pinned_favorite_sessions {
+            if let Some((p, s)) = Self::match_favorite_session_in_projects(projects, fav) {
+                if fav.title != s.title {
+                    fav.title = s.title.clone();
+                }
+                if fav.project_name != p.name {
+                    fav.project_name = p.name.clone();
+                }
+                if fav.db_session_id.is_none() {
+                    fav.db_session_id = s.db_session_id.as_ref().map(|id| id.as_str().to_owned());
+                }
+            }
+        }
     }
 
     pub fn toggle_session_archive(&mut self, project_id: u64, session_id: u64) {
@@ -1875,5 +1957,39 @@ mod tests {
         assert_eq!(state.pinned_favorite_sessions[0].chat_key, "db-1");
         assert_eq!(state.pinned_favorite_sessions[1].title, "新标题B");
         assert_eq!(state.pinned_favorite_sessions[1].chat_key, "arcpi/新标题B");
+
+        // 启动恢复或旧快照中 db_session_id 缺失、标题陈旧时，sync 与 resolved 都能校准为权威标题
+        state
+            .pinned_favorite_sessions
+            .push(crate::pinned_favorites::PinnedFavoriteSession {
+                chat_key: "db-1".to_owned(),
+                title: "过期旧标题".to_owned(),
+                agent: "Claude".to_owned(),
+                project_name: "arcpi".to_owned(),
+                db_session_id: None,
+            });
+        assert_eq!(
+            state.resolved_favorite_session_title(&state.pinned_favorite_sessions[2]),
+            "新标题A"
+        );
+        state.sync_pinned_favorite_titles();
+        assert_eq!(state.pinned_favorite_sessions[2].title, "新标题A");
+        assert_eq!(
+            state.pinned_favorite_sessions[2].db_session_id.as_deref(),
+            Some("db-1")
+        );
+
+        // 无 db_session_id 且 chat_key 格式不同的旧常用项，重命名也能按 (project_name, old_title) 命中
+        state
+            .pinned_favorite_sessions
+            .push(crate::pinned_favorites::PinnedFavoriteSession {
+                chat_key: "legacy-key".to_owned(),
+                title: "新标题B".to_owned(),
+                agent: "Codex".to_owned(),
+                project_name: "arcpi".to_owned(),
+                db_session_id: None,
+            });
+        assert!(state.rename_session(pid, sid_mock, "最终标题B".to_owned()));
+        assert_eq!(state.pinned_favorite_sessions[3].title, "最终标题B");
     }
 }

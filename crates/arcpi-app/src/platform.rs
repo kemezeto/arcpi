@@ -82,6 +82,10 @@ impl PlatformBridge {
         platform_set_floating_ball_region(title);
     }
 
+    pub fn is_cursor_over_own_windows(&self, titles: &[&str], margin_px: i32) -> Option<bool> {
+        platform_is_cursor_over_own_windows(titles, margin_px)
+    }
+
     pub fn take_events(&mut self) -> Vec<PlatformEvent> {
         shared()
             .lock()
@@ -532,6 +536,7 @@ mod win {
         fn GetWindowThreadProcessId(hwnd: Hwnd, process_id: *mut u32) -> u32;
         fn ReleaseCapture() -> i32;
         fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+        fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
         fn CreateEllipticRgn(left: i32, top: i32, right: i32, bottom: i32) -> Hrgn;
         fn SetWindowRgn(hwnd: Hwnd, region: Hrgn, redraw: i32) -> i32;
     }
@@ -811,6 +816,38 @@ mod win {
         }
     }
 
+    pub fn is_cursor_over_own_windows(titles: &[&str], margin_px: i32) -> Option<bool> {
+        let mut cursor = Point { x: 0, y: 0 };
+        if unsafe { GetCursorPos(&mut cursor) } == 0 {
+            return None;
+        }
+        let mut found_any = false;
+        for title in titles {
+            let hwnd = find_own_window_by_title(title);
+            if hwnd.is_null() {
+                continue;
+            }
+            found_any = true;
+            let mut rect = Rect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if unsafe { GetWindowRect(hwnd, &mut rect) } != 0
+                && super::point_in_padded_rect(
+                    cursor.x,
+                    cursor.y,
+                    (rect.left, rect.top, rect.right, rect.bottom),
+                    margin_px,
+                )
+            {
+                return Some(true);
+            }
+        }
+        found_any.then_some(false)
+    }
+
     pub fn ensure_tray_thread() -> isize {
         let _ = super::shared();
         *TRAY_HWND.get_or_init(|| {
@@ -955,6 +992,26 @@ pub fn platform_set_floating_ball_region(title: &str) {
 #[cfg(not(windows))]
 pub fn platform_set_floating_ball_region(_title: &str) {}
 
+/// 判断屏幕坐标 `(px, py)` 是否落在矩形 `(left, top, right, bottom)` 外扩 `margin` 像素后的范围内。
+pub fn point_in_padded_rect(px: i32, py: i32, rect: (i32, i32, i32, i32), margin: i32) -> bool {
+    let (left, top, right, bottom) = rect;
+    let pad = margin.max(0);
+    px >= left.saturating_sub(pad)
+        && px <= right.saturating_add(pad)
+        && py >= top.saturating_sub(pad)
+        && py <= bottom.saturating_add(pad)
+}
+
+#[cfg(windows)]
+pub fn platform_is_cursor_over_own_windows(titles: &[&str], margin_px: i32) -> Option<bool> {
+    win::is_cursor_over_own_windows(titles, margin_px)
+}
+
+#[cfg(not(windows))]
+pub fn platform_is_cursor_over_own_windows(_titles: &[&str], _margin_px: i32) -> Option<bool> {
+    None
+}
+
 #[cfg(windows)]
 pub fn platform_open_url(url: &str) -> AppResult<()> {
     win::open_url(url)
@@ -1036,5 +1093,18 @@ mod tests {
                 "expected reject: {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn point_in_padded_rect_checks_bounds_and_margin() {
+        let rect = (100, 200, 188, 288);
+        assert!(point_in_padded_rect(140, 240, rect, 0));
+        assert!(point_in_padded_rect(100, 200, rect, 0));
+        assert!(point_in_padded_rect(90, 240, rect, 10));
+        assert!(!point_in_padded_rect(89, 240, rect, 10));
+        assert!(point_in_padded_rect(198, 298, rect, 10));
+        assert!(!point_in_padded_rect(199, 298, rect, 10));
+        // 负 margin 按 0 处理
+        assert!(!point_in_padded_rect(99, 240, rect, -5));
     }
 }

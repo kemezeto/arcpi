@@ -595,11 +595,12 @@ mod tests {
         let agent_list = source
             .list("icons/agents")
             .expect("agent list should succeed");
-        assert_eq!(agent_list.len(), 3);
+        assert_eq!(agent_list.len(), 4);
         for path in [
             "icons/agents/claude.svg",
             "icons/agents/codex.svg",
             "icons/agents/pi.svg",
+            "icons/agents/pi-color.svg",
         ] {
             assert!(
                 source

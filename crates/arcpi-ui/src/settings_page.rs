@@ -1,7 +1,7 @@
 use crate::components::blinking_caret;
 use crate::components::{
-    button, card, icon, icon_button, keycap, segment_item, segmented_track, switch,
-    switch_disabled, ButtonSize, ButtonVariant, IconButtonSize,
+    button, card, icon, icon_button, keycap, segment_item, segmented_track, ButtonSize,
+    ButtonVariant, IconButtonSize,
 };
 use crate::fm_state::{FmState, SettingsCategory, TabStripPlace};
 use crate::icons::LucideIcon;
@@ -1517,6 +1517,30 @@ pub(crate) fn settings_group_card(
         ))
 }
 
+/// 设置页开关（复用 `gpui_component::switch::Switch`，带原生弹簧动效与焦点环）。
+pub(crate) fn switch(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    on: bool,
+    palette: &FmPalette,
+) -> gpui_component::switch::Switch {
+    gpui_component::switch::Switch::new(id.into())
+        .checked(on)
+        .accessibility_label(label.into())
+        .color(palette.signal())
+}
+
+/// 设置页禁用态开关（复用 `gpui_component::switch::Switch`）。
+pub(crate) fn switch_disabled(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    on: bool,
+    palette: &FmPalette,
+) -> gpui_component::switch::Switch {
+    use gpui_component::Disableable as _;
+    switch(id, label, on, palette).disabled(true)
+}
+
 /// 单条 Arke 设置行（支持静态字符串委托至 `setting_row_dyn`）。
 pub(crate) fn setting_row(
     glyph: LucideIcon,
@@ -1536,12 +1560,12 @@ pub(crate) fn setting_row(
     )
 }
 
-/// 单条 Arke 设置行（支持动态文本标题与描述，`min_h = 64px`、固定 `20px` 图标列、`modified` 左侧 3px 暖橙竖条）。
+/// 单条 Arke 设置行（支持动态文本标题与描述，`min_h = 64px`、固定 `20px` 图标列）。
 pub(crate) fn setting_row_dyn(
     glyph: LucideIcon,
     title: SharedString,
     desc: Option<SharedString>,
-    modified: bool,
+    _modified: bool,
     palette: &FmPalette,
     control: impl IntoElement,
 ) -> AnyElement {
@@ -1555,17 +1579,6 @@ pub(crate) fn setting_row_dyn(
         .items_center()
         .justify_between()
         .gap(px(S_16))
-        .when(modified, |el| {
-            el.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(px(3.0))
-                    .bg(palette.signal()),
-            )
-        })
         .child(
             div()
                 .flex_1()

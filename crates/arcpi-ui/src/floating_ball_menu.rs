@@ -70,7 +70,9 @@ impl Render for FloatingBallPopupView {
                     .recent_summary
                     .clone()
                     .unwrap_or_else(|| "右键查看更多快捷操作".to_owned());
+                let main_restore = self.main_window;
                 div()
+                    .id("fb-hover-summary")
                     .size_full()
                     .rounded(px(R_12))
                     .bg(palette.surface())
@@ -79,10 +81,26 @@ impl Render for FloatingBallPopupView {
                     .shadow(palette.elev_float())
                     .px(px(S_12))
                     .py(px(S_8))
+                    .cursor_pointer()
                     .flex()
                     .flex_col()
                     .justify_center()
                     .gap(px(S_4))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            let _ = this.shell.update(cx, |shell, cx| {
+                                shell.activate_from_floating_ball(main_restore, false, cx);
+                            });
+                        }),
+                    )
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if !*hovered {
+                            let _ = this.shell.update(cx, |shell, cx| {
+                                shell.dismiss_hover_summary_if_outside(cx);
+                            });
+                        }
+                    }))
                     .child(
                         div()
                             .flex()

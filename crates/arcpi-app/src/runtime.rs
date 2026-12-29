@@ -471,6 +471,10 @@ impl SessionRuntime for ProcessRuntimeBridge {
         self.platform.set_floating_ball_region(title);
     }
 
+    fn is_cursor_over_own_windows(&self, titles: &[&str], margin_px: i32) -> Option<bool> {
+        self.platform.is_cursor_over_own_windows(titles, margin_px)
+    }
+
     fn take_platform_events(&mut self) -> Vec<PlatformEvent> {
         self.platform.take_events()
     }

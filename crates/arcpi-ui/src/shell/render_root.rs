@@ -201,6 +201,7 @@ impl Render for ArcPiShell {
             };
             self.nav_wave_spring.set_target(target_wave);
             self.nav_open_spring.set_target(target_open);
+            self.outline_rail.tick_scroll(window);
             (
                 self.nav_wave_spring.tick(window),
                 self.nav_open_spring.tick(window),
@@ -846,6 +847,9 @@ impl Render for ArcPiShell {
                                                         .outline_rail
                                                         .glide
                                                         .tick(window),
+                                                    outline_scroll: &self
+                                                        .outline_rail
+                                                        .scroll_handle,
                                                     rail_compact: f32::from(
                                                         window.viewport_size().width,
                                                     ) < 980.0

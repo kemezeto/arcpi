@@ -191,6 +191,13 @@ pub trait SessionRuntime: Send {
         let _ = title;
     }
 
+    /// 检测系统鼠标指针当前是否位于指定标题的本进程窗口矩形（含容差）内。
+    /// 返回 `None` 表示当前平台不支持精确全局指针查询。
+    fn is_cursor_over_own_windows(&self, titles: &[&str], margin_px: i32) -> Option<bool> {
+        let _ = (titles, margin_px);
+        None
+    }
+
     /// 获取平台事件（托盘菜单、通知点击等），由 UI 轮询消费。
     fn take_platform_events(&mut self) -> Vec<PlatformEvent> {
         Vec::new()

@@ -150,6 +150,7 @@ impl ArcPiShell {
                             nav_spread_t: open_t,
                             nav_open_t: open_t,
                             outline_glide: (0.0, 0.0, 0.0),
+                            outline_scroll: &self.outline_rail.scroll_handle,
                             rail_compact: true,
                             fixed_content_w: None,
                             changes,

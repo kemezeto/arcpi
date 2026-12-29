@@ -282,7 +282,6 @@ impl ArcPiShell {
                 .child(glyph)
         };
 
-        let search_open = matches!(self.fm.overlay, Some(FmOverlay::SidebarSearchPopup));
         let home_active = !in_settings && cur == "主页";
 
         let fav_items: Vec<AnyElement> = {
@@ -313,14 +312,14 @@ impl ArcPiShell {
                 );
             }
             for sess in pinned_sessions {
+                let title_click = self.fm.resolved_favorite_session_title(&sess);
                 let active = !in_settings && active_chat_key == sess.chat_key;
-                let tip = format!("{} · {} · {}", sess.title, sess.project_name, sess.agent);
+                let tip = format!("{} · {} · {}", title_click, sess.project_name, sess.agent);
                 let glyph =
                     crate::components::agent_icon(&sess.agent, 16.0, &palette).into_any_element();
                 let chat_key_click = sess.chat_key.clone();
                 let chat_key_menu = sess.chat_key.clone();
                 let project_name = sess.project_name.clone();
-                let title_click = sess.title.clone();
                 let agent_click = sess.agent.clone();
                 let db_sid = sess.db_session_id.clone();
                 items.push(
@@ -410,50 +409,6 @@ impl ArcPiShell {
                     .flex_col()
                     .items_center()
                     .gap(px(S_2))
-                    .child(
-                        make_rail_btn(
-                            SharedString::from("rail-new-chat"),
-                            "新建对话".to_owned(),
-                            false,
-                            icon(LucideIcon::Plus, 16.0, text_muted).into_any_element(),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fm.open_new_chat_tab(None);
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        make_rail_btn(
-                            SharedString::from("rail-search"),
-                            "搜索项目与会话".to_owned(),
-                            search_open,
-                            icon(
-                                LucideIcon::Search,
-                                16.0,
-                                if search_open { text_hi } else { text_muted },
-                            )
-                            .into_any_element(),
-                        )
-                        .on_click(cx.listener(
-                            |this, ev: &gpui::ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                let pos = ev.position();
-                                let same_open =
-                                    matches!(this.fm.overlay, Some(FmOverlay::SidebarSearchPopup));
-                                if same_open {
-                                    this.fm.overlay = None;
-                                    this.fm.menu_anchor = None;
-                                } else {
-                                    this.fm.menu_anchor =
-                                        Some((f32::from(pos.x), f32::from(pos.y)));
-                                    this.fm.overlay = Some(FmOverlay::SidebarSearchPopup);
-                                    this.fm.sidebar_search.set_value("");
-                                    this.fm.sidebar_search_selected = 0;
-                                }
-                                cx.notify();
-                            },
-                        )),
-                    )
                     .child(
                         make_rail_btn(
                             SharedString::from("rail-home"),

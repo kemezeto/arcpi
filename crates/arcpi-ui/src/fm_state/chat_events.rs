@@ -443,11 +443,19 @@ impl FmState {
                         let out = u.output_tokens.unwrap_or(0);
                         let cache_r = u.cache_read_tokens.unwrap_or(0);
                         let cache_w = u.cache_creation_tokens.unwrap_or(0);
+                        let (ctx_inp, ctx_cache_r, ctx_cache_w) = match u.context_snapshot {
+                            Some(snap) => (
+                                snap.input_tokens,
+                                snap.cache_read_tokens,
+                                snap.cache_creation_tokens,
+                            ),
+                            None => (inp, cache_r, cache_w),
+                        };
                         let tel = &mut thread.telemetry;
-                        tel.last_input_tokens = inp;
+                        tel.last_input_tokens = ctx_inp;
                         tel.last_output_tokens = out;
-                        tel.last_cache_read = cache_r;
-                        tel.last_cache_creation = cache_w;
+                        tel.last_cache_read = ctx_cache_r;
+                        tel.last_cache_creation = ctx_cache_w;
                         tel.total_input_tokens = tel.total_input_tokens.saturating_add(inp);
                         tel.total_output_tokens = tel.total_output_tokens.saturating_add(out);
                         tel.total_cache_read = tel.total_cache_read.saturating_add(cache_r);
@@ -503,7 +511,9 @@ impl FmState {
                                 .map(|r| ((r / max_r) * 9.0).round().clamp(1.0, 9.0) as u8)
                                 .collect();
                         }
-                        let used_ctx = inp.saturating_add(cache_r).saturating_add(cache_w);
+                        let used_ctx = ctx_inp
+                            .saturating_add(ctx_cache_r)
+                            .saturating_add(ctx_cache_w);
                         if let Some(win) = tel.context_window {
                             thread.context_pct =
                                 ((used_ctx.saturating_mul(100)) / win).min(100) as u8;
@@ -1115,5 +1125,42 @@ impl FmState {
             set.reverted = !set.reverted;
             thread.touch_view();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_pct_uses_snapshot_instead_of_multi_tool_turn_sum() {
+        let mut state = FmState::new();
+        let key = "ctx-snap-test";
+        state.start_live_user_turn(key, "run multi tools");
+        state.apply_agent_event(
+            key,
+            &AgentEvent::TurnCompleted {
+                usage: Some(arcpi_contract::TurnUsage {
+                    input_tokens: Some(10_000),
+                    output_tokens: Some(500),
+                    cache_read_tokens: Some(380_000),
+                    cache_creation_tokens: Some(10_000),
+                    context_window: Some(200_000),
+                    context_snapshot: Some(arcpi_contract::ContextUsageSnapshot {
+                        input_tokens: 1_000,
+                        cache_read_tokens: 38_000,
+                        cache_creation_tokens: 1_000,
+                    }),
+                    ..arcpi_contract::TurnUsage::default()
+                }),
+            },
+        );
+        let thread = state.ensure_chat_thread(key);
+        assert_eq!(thread.context_pct, 20);
+        assert_eq!(thread.context_used_label, "4万 / 20万");
+        // 用量统计仍累加整轮计费 Token
+        assert_eq!(thread.telemetry.total_input_tokens, 10_000);
+        assert_eq!(thread.telemetry.total_cache_read, 380_000);
+        assert_eq!(thread.telemetry.total_cache_creation, 10_000);
     }
 }

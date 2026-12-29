@@ -376,6 +376,7 @@ pub struct ArcPiShell {
         crate::floating_ball_menu::FloatingBallPopupKind,
         gpui::WindowHandle<crate::floating_ball_menu::FloatingBallPopupView>,
     )>,
+    pub(crate) floating_ball_popup_epoch: u64,
     floating_ball_main_window: Option<gpui::AnyWindowHandle>,
     floating_ball_dismissed_until_restore: bool,
     floating_ball_opening: Option<u64>,

@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use arcpi_contract::{
     AgentCommand, AgentCommandInfo, AgentEvent, AgentKind, AgentModelInfo, AppError, AppErrorCode,
-    AppResult, ApprovalDecision, ApprovalKind, ApprovalOption, PermissionMode, StreamingBehavior,
-    TurnUsage,
+    AppResult, ApprovalDecision, ApprovalKind, ApprovalOption, ContextUsageSnapshot,
+    PermissionMode, StreamingBehavior, TurnUsage,
 };
 use serde_json::{json, Value};
 
@@ -693,6 +693,15 @@ impl PiAdapter {
                     .and_then(Value::as_u64)
                     .filter(|window| *window > 0)
                     .or(self.context_window);
+                let context_snapshot = data
+                    .pointer("/contextUsage/tokens")
+                    .and_then(Value::as_u64)
+                    .filter(|tokens| *tokens > 0)
+                    .map(|input_tokens| ContextUsageSnapshot {
+                        input_tokens,
+                        cache_read_tokens: 0,
+                        cache_creation_tokens: 0,
+                    });
                 let usage = TurnUsage {
                     input_tokens: Some(delta(input, prev_in)),
                     output_tokens: Some(delta(output, prev_out)),
@@ -701,6 +710,7 @@ impl PiAdapter {
                     context_window,
                     total_cost_microusd: Some((cost_usd * 1_000_000.0).round() as u64),
                     model_usage: None,
+                    context_snapshot,
                 };
                 let event = self.finish_turn_event(Some(usage));
                 vec![event]

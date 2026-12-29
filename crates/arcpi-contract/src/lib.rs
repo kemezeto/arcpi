@@ -16,7 +16,7 @@ pub use command::{AgentAttachment, AgentCommand, PermissionMode, StreamingBehavi
 pub use error::{AppError, AppErrorCode, AppResult};
 pub use event::{
     AgentCommandInfo, AgentEvent, AgentEventEnvelope, AgentModelInfo, ApprovalKind, ApprovalOption,
-    ModelUsageSnapshot, RequestMetric, TranscriptTelemetry, TurnUsage,
+    ContextUsageSnapshot, ModelUsageSnapshot, RequestMetric, TranscriptTelemetry, TurnUsage,
 };
 pub use ids::{AgentKind, ApprovalId, MessageId, ProfileId, SessionId, SpaceId, ToolCallId};
 pub use status::{ApprovalDecision, PinState, SessionStatus, ToolCallStatus};

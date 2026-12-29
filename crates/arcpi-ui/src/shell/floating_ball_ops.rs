@@ -1,6 +1,6 @@
 //! 主窗口最小化后的悬浮球窗口生命周期、位置持久化、直达会话与伴随弹窗。
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use arcpi_contract::SessionId;
 use gpui::{
@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::floating_ball::{
     compute_floating_ball_popup_origin, snap_floating_ball_origin, FloatingBallView,
-    BALL_WINDOW_SIZE, BALL_WINDOW_TITLE,
+    BALL_POPUP_WINDOW_TITLE, BALL_WINDOW_SIZE, BALL_WINDOW_TITLE,
 };
 use crate::floating_ball_menu::{FloatingBallPopupKind, FloatingBallPopupView};
 
@@ -350,7 +350,7 @@ impl ArcPiShell {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("ArcPiFloatingBallPopup".into()),
+                title: Some(BALL_POPUP_WINDOW_TITLE.into()),
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
@@ -367,15 +367,24 @@ impl ArcPiShell {
         let state = self.floating_ball_state.clone();
         let shell = cx.weak_entity();
         let generation = self.floating_ball_generation;
+        let popup_epoch = self.floating_ball_popup_epoch;
         let task = cx.open_window(options, move |_window, cx| {
             cx.new(|_cx| FloatingBallPopupView::new(kind, state, main_handle, shell))
         });
         cx.spawn(async move |this, cx| match task.await {
             Ok(handle) => {
                 let _ = this.update(cx, |shell, cx| {
-                    if shell.floating_ball_visible && shell.floating_ball_generation == generation {
-                        shell.close_floating_ball_popup(cx);
+                    if shell.floating_ball_visible
+                        && shell.floating_ball_generation == generation
+                        && shell.floating_ball_popup_epoch == popup_epoch
+                    {
+                        if let Some((_, old)) = shell.floating_ball_popup.take() {
+                            let _ = old.update(cx, |_, window, _| window.remove_window());
+                        }
                         shell.floating_ball_popup = Some((kind, handle));
+                        if kind == FloatingBallPopupKind::HoverSummary {
+                            shell.spawn_hover_summary_watchdog(popup_epoch, cx);
+                        }
                     } else {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }
@@ -389,9 +398,79 @@ impl ArcPiShell {
     }
 
     pub(crate) fn close_floating_ball_popup(&mut self, cx: &mut Context<Self>) {
+        self.floating_ball_popup_epoch = self.floating_ball_popup_epoch.wrapping_add(1);
         if let Some((_, handle)) = self.floating_ball_popup.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
+    }
+
+    fn clear_floating_ball_hover(&self, cx: &mut Context<Self>) {
+        if let Some(ball_handle) = self.floating_ball_window {
+            let _ = ball_handle.update(cx, |view, _w, cx| {
+                view.clear_hover();
+                cx.notify();
+            });
+        }
+    }
+
+    /// 摘要弹窗自身收到移出事件后做一次快速命中复核，避免从摘要滑回悬浮球时闪烁。
+    pub(crate) fn dismiss_hover_summary_if_outside(&mut self, cx: &mut Context<Self>) {
+        match self
+            .runtime
+            .is_cursor_over_own_windows(&[BALL_WINDOW_TITLE, BALL_POPUP_WINDOW_TITLE], 10)
+        {
+            Some(true) => {}
+            Some(false) | None => {
+                self.close_floating_ball_popup_if_kind(FloatingBallPopupKind::HoverSummary, cx);
+                self.clear_floating_ball_hover(cx);
+            }
+        }
+    }
+
+    /// 仅在 `HoverSummary` 存活期间运行的轻量看门狗（每 150ms 核验一次全局指针位置，关闭即退出）。
+    fn spawn_hover_summary_watchdog(&self, popup_epoch: u64, cx: &mut Context<Self>) {
+        let started = Instant::now();
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let mut keep_running = false;
+            let updated = this.update(cx, |shell, cx| {
+                let is_live_summary = shell.floating_ball_visible
+                    && shell.floating_ball_popup_epoch == popup_epoch
+                    && shell
+                        .floating_ball_popup
+                        .as_ref()
+                        .is_some_and(|(k, _)| *k == FloatingBallPopupKind::HoverSummary);
+                if !is_live_summary {
+                    return;
+                }
+                match shell
+                    .runtime
+                    .is_cursor_over_own_windows(&[BALL_WINDOW_TITLE, BALL_POPUP_WINDOW_TITLE], 10)
+                {
+                    Some(false) => {
+                        shell.close_floating_ball_popup(cx);
+                        shell.clear_floating_ball_hover(cx);
+                    }
+                    Some(true) => {
+                        keep_running = true;
+                    }
+                    None => {
+                        if started.elapsed() >= Duration::from_millis(3500) {
+                            shell.close_floating_ball_popup(cx);
+                            shell.clear_floating_ball_hover(cx);
+                        } else {
+                            keep_running = true;
+                        }
+                    }
+                }
+            });
+            if updated.is_err() || !keep_running {
+                break;
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn close_floating_ball_popup_if_kind(

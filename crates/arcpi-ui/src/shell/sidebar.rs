@@ -640,7 +640,8 @@ impl ArcPiShell {
                                 palette.signal(),
                             ));
                         }
-                        for s in pinned_sessions {
+                        for mut s in pinned_sessions {
+                            s.title = self.fm.resolved_favorite_session_title(&s);
                             tiles.push(FavTileItem::Session(s));
                         }
                         let active_fav_key: Option<String> =

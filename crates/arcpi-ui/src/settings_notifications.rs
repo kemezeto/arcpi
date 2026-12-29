@@ -2,9 +2,10 @@
 
 use gpui::{prelude::*, AnyElement, Context};
 
-use crate::components::{button, switch, ButtonSize, ButtonVariant};
+use crate::components::{button, ButtonSize, ButtonVariant};
 use crate::fm_state::FmState;
 use crate::icons::LucideIcon;
+use crate::settings_page::switch;
 use crate::settings_page::{setting_row, settings_group_card};
 use crate::shell::ArcPiShell;
 use crate::theme::FmPalette;
