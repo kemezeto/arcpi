@@ -219,6 +219,7 @@ pub fn dispatch_rpc(ctx: &mut HostContext<'_>, method: &str, params: Value) -> A
         }
         "sessions.create" => {
             let params: SessionsCreateParams = parse_params(params)?;
+            let safe_cwd = validate_remote_session_cwd(ctx.core, &params.cwd)?;
             let kind = params.kind.unwrap_or(AgentKind::Claude);
             let project_name = params.project_name.unwrap_or_else(|| "ArcPi".to_owned());
             let title = params
@@ -230,7 +231,7 @@ pub fn dispatch_rpc(ctx: &mut HostContext<'_>, method: &str, params: Value) -> A
                 ctx.core,
                 kind,
                 params.profile_id.as_ref(),
-                &params.cwd,
+                &safe_cwd,
                 &project_name,
                 &title,
             )?;
@@ -615,6 +616,60 @@ fn to_json<T: Serialize>(value: T) -> AppResult<Value> {
 
 fn clamp_limit(limit: Option<usize>, default: usize, max: usize) -> usize {
     limit.unwrap_or(default).clamp(1, max)
+}
+
+fn normalize_path_key(raw: &str) -> String {
+    raw.trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+/// 校验远程 `sessions.create` 传入的 `cwd` 必须位于已注册的 Space 根目录内，防止绕过文件沙箱。
+fn validate_remote_session_cwd(core: &AppCore, raw_cwd: &str) -> AppResult<String> {
+    let trimmed = raw_cwd.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(AppError::new(
+            AppErrorCode::SpaceDirNotFound,
+            "远程会话目录为空或包含非法字符",
+        ));
+    }
+    if std::path::Path::new(trimmed)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(AppError::new(
+            AppErrorCode::SpaceDirNotFound,
+            "远程会话目录禁止包含上级路径跳转",
+        ));
+    }
+    let spaces = core.list_spaces(500)?;
+    if let Ok(canon_cwd) = std::fs::canonicalize(trimmed) {
+        for space in &spaces {
+            if let Ok(canon_root) = std::fs::canonicalize(&space.root_dir) {
+                if canon_cwd.starts_with(&canon_root) {
+                    return Ok(arcpi_contract::strip_windows_extended_prefix(
+                        &canon_cwd.to_string_lossy(),
+                    ));
+                }
+            }
+        }
+        return Err(AppError::new(
+            AppErrorCode::SpaceDirNotFound,
+            "远程创建会话的目录必须位于已注册项目空间内",
+        ));
+    }
+    // 兼容无磁盘目录的单元测试/WSL 虚拟路径：仅允许与已注册 Space 根目录精确匹配。
+    let needle = normalize_path_key(trimmed);
+    for space in &spaces {
+        if normalize_path_key(&space.root_dir) == needle {
+            return Ok(space.root_dir.clone());
+        }
+    }
+    Err(AppError::new(
+        AppErrorCode::SpaceDirNotFound,
+        "远程创建会话的目录必须位于已注册项目空间内",
+    ))
 }
 
 #[cfg(test)]
@@ -1243,5 +1298,91 @@ mod tests {
         )
         .expect_err("unknown session");
         assert_eq!(err.code, AppErrorCode::SessionStatusInvalid);
+    }
+
+    #[test]
+    fn ac_rpc_sessions_create_rejects_unregistered_cwd() {
+        let base = std::env::temp_dir().join(format!("arcpi-rpc-sandbox-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let allowed_root = base.join("space");
+        let allowed_sub = allowed_root.join("sub");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&allowed_sub).expect("create allowed sub");
+        std::fs::create_dir_all(&outside).expect("create outside");
+
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let mut store = ClaudeLiveStore::default();
+        let mut runtime = FakeRuntime::default();
+        let profile = core
+            .create_profile(
+                AgentKind::Claude,
+                "Claude",
+                "claude",
+                None,
+                PermissionMode::Manual,
+                Vec::new(),
+            )
+            .expect("create profile");
+        core.create_space(
+            "SandboxSpace",
+            &allowed_root.to_string_lossy(),
+            "#638C7D",
+            Some(&profile.id),
+        )
+        .expect("create space");
+
+        // 越界目录被拒绝
+        let err = call(
+            &mut core,
+            &mut store,
+            &mut runtime,
+            "sessions.create",
+            json!({ "cwd": outside.to_string_lossy() }),
+        )
+        .expect_err("outside cwd must fail");
+        assert_eq!(err.code, AppErrorCode::SpaceDirNotFound);
+
+        // 含 .. 的目录穿越被拒绝
+        let traversal = allowed_root.join("..").join("outside");
+        let err = call(
+            &mut core,
+            &mut store,
+            &mut runtime,
+            "sessions.create",
+            json!({ "cwd": traversal.to_string_lossy() }),
+        )
+        .expect_err("traversal cwd must fail");
+        assert_eq!(err.code, AppErrorCode::SpaceDirNotFound);
+
+        // 未注册的虚拟路径也被拒绝
+        let err = call(
+            &mut core,
+            &mut store,
+            &mut runtime,
+            "sessions.create",
+            json!({ "cwd": r"C:\Windows\System32" }),
+        )
+        .expect_err("system cwd must fail");
+        assert_eq!(err.code, AppErrorCode::SpaceDirNotFound);
+
+        // 已注册 Space 根目录与子目录允许创建
+        assert!(call(
+            &mut core,
+            &mut store,
+            &mut runtime,
+            "sessions.create",
+            json!({ "cwd": allowed_root.to_string_lossy(), "title": "Root" }),
+        )
+        .is_ok());
+        assert!(call(
+            &mut core,
+            &mut store,
+            &mut runtime,
+            "sessions.create",
+            json!({ "cwd": allowed_sub.to_string_lossy(), "title": "Sub" }),
+        )
+        .is_ok());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

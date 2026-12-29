@@ -37,14 +37,32 @@ pub struct RemoteIdentityInit {
     pub devices: Vec<PairedDevice>,
 }
 
+/// 持久化到 SQLite 的 DPAPI 加密私钥前缀（旧版无前缀明文会在读取时自动升级）。
+const DPAPI_KEY_PREFIX: &str = "dpapi:";
+
+fn encode_stored_private_key(raw: &[u8]) -> AppResult<String> {
+    let cipher = crate::platform::dpapi_protect(raw)?;
+    Ok(format!(
+        "{DPAPI_KEY_PREFIX}{}",
+        URL_SAFE_NO_PAD.encode(cipher)
+    ))
+}
+
 /// 读取或初始化主机远程访问身份与已配对设备（使用 `AppCore` 单写入口）。
 pub fn load_remote_state(core: &mut AppCore) -> AppResult<RemoteIdentityInit> {
     let host_keys = match core.load_remote_identity()? {
-        Some(record) => decode_identity(&record.public_key, &record.private_key)?,
+        Some(record) => {
+            let (keys, needs_migration) = decode_identity(&record.public_key, &record.private_key)?;
+            if needs_migration {
+                let protected = encode_stored_private_key(keys.private_key())?;
+                core.save_remote_identity(&record.public_key, &protected)?;
+            }
+            keys
+        }
         None => {
             let keys = ChannelKeyPair::generate()?;
             let public_key = URL_SAFE_NO_PAD.encode(keys.public_key());
-            let private_key = URL_SAFE_NO_PAD.encode(keys.private_key());
+            let private_key = encode_stored_private_key(keys.private_key())?;
             core.save_remote_identity(&public_key, &private_key)?;
             keys
         }
@@ -62,14 +80,29 @@ pub fn load_remote_state(core: &mut AppCore) -> AppResult<RemoteIdentityInit> {
     Ok(RemoteIdentityInit { host_keys, devices })
 }
 
-fn decode_identity(public_key: &str, private_key: &str) -> AppResult<ChannelKeyPair> {
+fn decode_identity(public_key: &str, private_key: &str) -> AppResult<(ChannelKeyPair, bool)> {
     let public = URL_SAFE_NO_PAD
         .decode(public_key.trim())
         .map_err(|err| remote_error(format!("主机公钥不是合法 Base64URL：{err}")))?;
-    let private = URL_SAFE_NO_PAD
-        .decode(private_key.trim())
-        .map_err(|err| remote_error(format!("主机私钥不是合法 Base64URL：{err}")))?;
-    ChannelKeyPair::from_parts(&private, &public)
+    let trimmed_priv = private_key.trim();
+    let (private, needs_migration) = match trimmed_priv.strip_prefix(DPAPI_KEY_PREFIX) {
+        Some(b64) => {
+            let cipher = URL_SAFE_NO_PAD
+                .decode(b64)
+                .map_err(|err| remote_error(format!("主机加密私钥不是合法 Base64URL：{err}")))?;
+            (crate::platform::dpapi_unprotect(&cipher)?, false)
+        }
+        None => {
+            let plain = URL_SAFE_NO_PAD
+                .decode(trimmed_priv)
+                .map_err(|err| remote_error(format!("主机私钥不是合法 Base64URL：{err}")))?;
+            (plain, true)
+        }
+    };
+    Ok((
+        ChannelKeyPair::from_parts(&private, &public)?,
+        needs_migration,
+    ))
 }
 
 /// 事件总线出口：把 UI 线程落库后的事件转发给已订阅的远程客户端。
@@ -408,7 +441,7 @@ impl RemoteAccessController for RemoteAccessRuntime {
     fn reset_host_identity(&mut self) -> AppResult<()> {
         let new_keys = ChannelKeyPair::generate()?;
         let pub_b64 = URL_SAFE_NO_PAD.encode(new_keys.public_key());
-        let priv_b64 = URL_SAFE_NO_PAD.encode(new_keys.private_key());
+        let priv_stored = encode_stored_private_key(new_keys.private_key())?;
         let was_running = self.server.is_some();
         let allow_lan = self.allow_lan;
         self.stop_server_internal();
@@ -417,7 +450,7 @@ impl RemoteAccessController for RemoteAccessRuntime {
             guard.dirty = true;
         }
         self.host_keys = new_keys;
-        self.dirty_identity = Some((pub_b64, priv_b64));
+        self.dirty_identity = Some((pub_b64, priv_stored));
         if was_running {
             self.start_server(allow_lan)?;
         }
@@ -736,9 +769,30 @@ mod tests {
         assert!(first.devices.is_empty());
         let public_key = first.host_keys.public_key().to_vec();
         assert_eq!(public_key.len(), 32);
+        let stored = core
+            .load_remote_identity()
+            .expect("read stored")
+            .expect("identity stored");
+        assert!(stored.private_key.starts_with(DPAPI_KEY_PREFIX));
+        assert_ne!(
+            stored.private_key,
+            URL_SAFE_NO_PAD.encode(first.host_keys.private_key())
+        );
         let second = load_remote_state(&mut core).expect("reload remote state");
         assert_eq!(second.host_keys.public_key(), public_key.as_slice());
         assert!(second.devices.is_empty());
+
+        // 旧版明文私钥在加载时应无感迁移为 DPAPI 密文
+        let plain_priv = URL_SAFE_NO_PAD.encode(first.host_keys.private_key());
+        core.save_remote_identity(&stored.public_key, &plain_priv)
+            .expect("save legacy plaintext");
+        let migrated = load_remote_state(&mut core).expect("migrate legacy identity");
+        assert_eq!(migrated.host_keys.public_key(), public_key.as_slice());
+        let after_migrate = core
+            .load_remote_identity()
+            .expect("read migrated")
+            .expect("migrated exists");
+        assert!(after_migrate.private_key.starts_with(DPAPI_KEY_PREFIX));
 
         core.replace_paired_devices(&[PairedDeviceRecord {
             id: "dev-1".to_owned(),
@@ -983,7 +1037,8 @@ Wireless LAN adapter WLAN:\r\n\
         let snap = runtime.snapshot();
         assert_ne!(snap.host_key_fingerprint, old_fp);
         assert!(snap.devices.is_empty());
-        assert!(runtime.take_dirty_identity().is_some());
+        let dirty = runtime.take_dirty_identity().expect("dirty identity");
+        assert!(dirty.1.starts_with(DPAPI_KEY_PREFIX));
         assert!(runtime.take_dirty_devices().is_some_and(|d| d.is_empty()));
     }
 

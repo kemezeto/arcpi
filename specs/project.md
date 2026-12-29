@@ -14,7 +14,7 @@ ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
 | P3 | `arcpi-ui` 禁止直接依赖 `arcpi-adapters` 或 `rusqlite`；禁止直接 spawn 子进程 | `checks/check-layering.ps1` |
 | P4 | `arcpi-adapters` 禁止直接依赖 `arcpi-core` 或 `rusqlite`；原始 CLI JSON 字段不得泄漏出适配器 crate | `checks/check-layering.ps1` + review |
 | P5 | `arcpi-contract` 禁止任何文件/网络/数据库/子进程 IO | `checks/check-layering.ps1` + review |
-| P6 | 禁止引入内置代码编辑器；按 ADR-003 允许在 `arcpi-core` 调用系统 `git` CLI（禁止 `git2` 与 UI 层 spawn）；按 ADR-023（方案 A）允许移植 `Winc-dev` 的 `winc-pty` 为内部 crate `arcpi-pty`（GPL-3.0-or-later，锁定 `vte = "=0.15.0"`、`unicode-width = "0.2"`），并在 `arcpi-adapters` 以纯 Win32 ConPTY FFI 驱动交互式终端 | PR diff + review |
+| P6 | 禁止引入多标签完整内置代码编辑器（按 ADR-026 仅允许 `quick_preview_editor.rs` 模态弹窗提供单文件快速预览与轻量编辑保存）；按 ADR-003 允许在 `arcpi-core` 调用系统 `git` CLI（禁止 `git2` 与 UI 层 spawn）；按 ADR-023（方案 A）允许移植 `Winc-dev` 的 `winc-pty` 为内部 crate `arcpi-pty`（GPL-3.0-or-later，锁定 `vte = "=0.15.0"`、`unicode-width = "0.2"`），并在 `arcpi-adapters` 以纯 Win32 ConPTY FFI 驱动交互式终端 | PR diff + review |
 | P7 | 禁止新增第三方 crate 依赖，除非任务明确允许并说明理由（依赖须锁定版本，禁止 `*`） | PR diff 检查 |
 | P8 | 严禁默认启用跳过审批参数（如 `--dangerously-skip-permissions`） | 单测 + review |
 | P9 | 严禁读取、持久化或打印 API Key / Token 明文 | review + 日志脱敏单测 |
@@ -37,6 +37,10 @@ ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
 | `qrcode` | `0.14.1` | 配对链接二维码矩阵生成（ADR-019；关闭 image/svg 默认特性） |
 | `vte` | `=0.15.0` | `arcpi-pty` VT 序列切分状态机（ADR-023 方案 A，移植自 Winc `winc-pty`） |
 | `unicode-width` | `0.2.3` | `arcpi-pty` 字符显示宽度计算（ADR-023 方案 A） |
+| `gpui-component` | `=1.1.0` | 桌面通用组件（开关/弹窗/单文件快速预览框，ADR-026） |
+| `regex` | `=1.13.2` | 终端查找正则模式（已随 `gpui` 入锁，显式锁定，ADR-026） |
+| `image` | `=0.25.10` | 终端 Kitty 内联图片解码（关闭默认特性，ADR-026） |
+| `flate2` | `=1.1.11` | 终端 Kitty zlib 解压（`rust_backend`，ADR-026） |
 
 > 图标：Lucide 1.89.0 按需 SVG 已内嵌于 `assets/icons`（`arcpi-ui::icons`），未引入 `gpui-icons` crate。
 
@@ -53,3 +57,4 @@ ArcPi 全局技术栈、目录分层、冻结边界与禁止清单。
 | 2026-12-24 | 依据 ADR-019 P1c 增加 `qrcode 0.14.1` 依赖（关闭 image/svg 特性） | 设置页展示配对链接二维码 |
 | 2026-12-25 | 依据 ADR-023 修订 P6 允许 `arcpi-adapters` 内嵌纯 Win32 ConPTY + 自写 VT500 交互式终端与独享模式 | 用户显式确认升级右侧终端并支持隐藏主会话只看侧边栏+终端 |
 | 2026-12-25 | 依据 ADR-023 方案 A 移植 `Winc-dev/crates/winc-pty` 为 `arcpi-pty` 并锁定 `vte = "=0.15.0"`、`unicode-width = "0.2"` | 用户拍板直接复用 Winc 成熟终端内核（Kitty 键盘/reflow/APP_CURSOR/ConPTY） |
+| 2026-12-29 | 依据 ADR-026 闭环 P0：远程 `sessions.create` 强制 Space 沙箱、Noise 主机私钥改用 Windows DPAPI 加密，并登记快速预览单文件编辑与锁定依赖 | 全仓 P0 审计修复 |

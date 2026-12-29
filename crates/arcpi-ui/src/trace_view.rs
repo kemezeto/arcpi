@@ -301,6 +301,7 @@ fn render_stat_pill(kind: TraceKind, count: usize, palette: &FmPalette) -> impl 
         .flex_none()
         .items_center()
         .gap(px(S_4))
+        .whitespace_nowrap()
         .text_size(px(FS_12))
         .text_color(st.accent)
         .child(div().size(px(5.0)).rounded(px(R_FULL)).bg(st.accent))
@@ -376,8 +377,9 @@ fn render_trace_step(
                 .child(render_step_icon_chip(&st))
                 .child(
                     div()
-                        .w(px(36.0))
+                        .min_w(px(36.0))
                         .flex_none()
+                        .whitespace_nowrap()
                         .text_size(px(FS_13))
                         .font_weight(FW_STRONG)
                         .text_color(palette.text())

@@ -545,6 +545,113 @@ mod win {
     extern "system" {
         fn GetModuleHandleW(module_name: Lpcwstr) -> Hinstance;
         fn GetCurrentProcessId() -> u32;
+        fn LocalFree(hmem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    }
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CryptProtectData(
+            data_in: *const DataBlob,
+            data_descr: Lpcwstr,
+            optional_entropy: *const DataBlob,
+            reserved: *mut std::ffi::c_void,
+            prompt_struct: *mut std::ffi::c_void,
+            flags: u32,
+            data_out: *mut DataBlob,
+        ) -> i32;
+        fn CryptUnprotectData(
+            data_in: *const DataBlob,
+            data_descr: *mut *mut u16,
+            optional_entropy: *const DataBlob,
+            reserved: *mut std::ffi::c_void,
+            prompt_struct: *mut std::ffi::c_void,
+            flags: u32,
+            data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    pub(crate) fn dpapi_protect(plain: &[u8]) -> AppResult<Vec<u8>> {
+        let len = u32::try_from(plain.len())
+            .map_err(|_| AppError::new(AppErrorCode::AdapterProtocolError, "待加密数据过长"))?;
+        let input = DataBlob {
+            cb_data: len,
+            pb_data: plain.as_ptr() as *mut u8,
+        };
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: std::ptr::null_mut(),
+        };
+        // Safety: input points to valid slice for the call duration; output is allocated by DPAPI
+        // and freed with LocalFree below.
+        let ok = unsafe {
+            CryptProtectData(
+                &input,
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+        if ok == 0 || output.pb_data.is_null() {
+            return Err(AppError::new(
+                AppErrorCode::AdapterProtocolError,
+                "Windows DPAPI 加密失败",
+            ));
+        }
+        let bytes =
+            unsafe { std::slice::from_raw_parts(output.pb_data, output.cb_data as usize).to_vec() };
+        unsafe {
+            LocalFree(output.pb_data.cast());
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn dpapi_unprotect(cipher: &[u8]) -> AppResult<Vec<u8>> {
+        let len = u32::try_from(cipher.len())
+            .map_err(|_| AppError::new(AppErrorCode::AdapterProtocolError, "密文数据过长"))?;
+        let input = DataBlob {
+            cb_data: len,
+            pb_data: cipher.as_ptr() as *mut u8,
+        };
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: std::ptr::null_mut(),
+        };
+        // Safety: input points to valid slice for the call duration; output is allocated by DPAPI
+        // and freed with LocalFree below.
+        let ok = unsafe {
+            CryptUnprotectData(
+                &input,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+        if ok == 0 || output.pb_data.is_null() {
+            return Err(AppError::new(
+                AppErrorCode::AdapterProtocolError,
+                "Windows DPAPI 解密失败",
+            ));
+        }
+        let bytes =
+            unsafe { std::slice::from_raw_parts(output.pb_data, output.cb_data as usize).to_vec() };
+        unsafe {
+            LocalFree(output.pb_data.cast());
+        }
+        Ok(bytes)
     }
 
     static TRAY_HWND: OnceLock<isize> = OnceLock::new();
@@ -1025,6 +1132,32 @@ pub fn platform_open_url(_url: &str) -> AppResult<()> {
     ))
 }
 
+#[cfg(windows)]
+pub(crate) fn dpapi_protect(plain: &[u8]) -> AppResult<Vec<u8>> {
+    win::dpapi_protect(plain)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn dpapi_protect(_plain: &[u8]) -> AppResult<Vec<u8>> {
+    Err(AppError::new(
+        AppErrorCode::AdapterProtocolError,
+        "当前平台不支持 DPAPI 加密",
+    ))
+}
+
+#[cfg(windows)]
+pub(crate) fn dpapi_unprotect(cipher: &[u8]) -> AppResult<Vec<u8>> {
+    win::dpapi_unprotect(cipher)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn dpapi_unprotect(_cipher: &[u8]) -> AppResult<Vec<u8>> {
+    Err(AppError::new(
+        AppErrorCode::AdapterProtocolError,
+        "当前平台不支持 DPAPI 解密",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1106,5 +1239,18 @@ mod tests {
         assert!(!point_in_padded_rect(199, 298, rect, 10));
         // 负 margin 按 0 处理
         assert!(!point_in_padded_rect(99, 240, rect, -5));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dpapi_roundtrip_encrypts_and_rejects_corrupted_payload() {
+        let secret = b"arcpi-noise-private-key-material-32b";
+        let encrypted = dpapi_protect(secret).expect("dpapi protect");
+        assert_ne!(encrypted.as_slice(), secret.as_slice());
+        let decrypted = dpapi_unprotect(&encrypted).expect("dpapi unprotect");
+        assert_eq!(decrypted.as_slice(), secret.as_slice());
+        let mut tampered = encrypted.clone();
+        tampered[0] ^= 0xFF;
+        assert!(dpapi_unprotect(&tampered).is_err());
     }
 }
