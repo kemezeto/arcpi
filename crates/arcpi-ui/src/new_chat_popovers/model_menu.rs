@@ -218,6 +218,7 @@ pub(crate) fn render_model_menu(
                     this.fm.new_chat.model_explicit = false;
                     this.fm.new_chat.profile_id = None;
                     this.fm.new_chat.model_name = model_for_agent.clone();
+                    this.persist_ui_state_if_dirty();
                     cx.notify();
                 }))
             };
@@ -303,6 +304,7 @@ pub(crate) fn render_model_menu(
                     this.fm.new_chat.model_explicit = true;
                     this.fm.new_chat.effort =
                         clamp_effort_to_info(&info_click, this.fm.new_chat.effort);
+                    this.persist_ui_state_if_dirty();
                     cx.notify();
                 }
             }))
@@ -365,6 +367,7 @@ pub(crate) fn render_model_menu(
                                 );
                             } else {
                                 this.fm.new_chat.effort = lvl;
+                                this.persist_ui_state_if_dirty();
                                 cx.notify();
                             }
                         })),
@@ -413,6 +416,7 @@ pub(crate) fn render_model_menu(
                                 this.switch_active_fast_mode(&fast_key, *checked, cx);
                             } else {
                                 this.fm.new_chat.fast_mode = *checked;
+                                this.persist_ui_state_if_dirty();
                                 cx.notify();
                             }
                         })),
@@ -457,6 +461,7 @@ pub(crate) fn render_model_menu(
                                 this.switch_active_ultracode(&ultra_key, *checked, cx);
                             } else {
                                 this.fm.new_chat.ultracode = *checked;
+                                this.persist_ui_state_if_dirty();
                                 cx.notify();
                             }
                         })),

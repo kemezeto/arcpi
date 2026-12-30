@@ -440,7 +440,7 @@ fn render_remote_scoped(
         });
     let (row_icon, row_title, row_badge) = match cat {
         SettingsCategory::Agents => (LucideIcon::Cpu, "远程智能体", "远端宿主管理"),
-        SettingsCategory::Extensions => (LucideIcon::WorkflowGraph, "远程拓展", "远端宿主管理"),
+        SettingsCategory::Extensions => (LucideIcon::ListPlus, "远程拓展", "远端宿主管理"),
         SettingsCategory::ModelApi => (LucideIcon::KeyRound, "远程鉴权与 API", "远端独立鉴权"),
         SettingsCategory::DevTools => (LucideIcon::Terminal, "远程开发工具", "远端环境"),
         SettingsCategory::Permissions => (LucideIcon::Shield, "默认审批模式", "Manual"),

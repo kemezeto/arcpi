@@ -205,6 +205,7 @@ impl ArcPiShell {
             self.fm.new_chat.model_explicit = true;
             self.fm.new_chat.effort =
                 crate::new_chat_popovers::clamp_effort_to_info(info, self.fm.new_chat.effort);
+            self.persist_ui_state_if_dirty();
         }
         self.fm.overlay = None;
         self.fm.menu_anchor = None;
@@ -242,6 +243,18 @@ impl ArcPiShell {
                     self.fm.claude_models.clone()
                 }
             });
+        let agent_key = thread
+            .map(|thread| {
+                let lower = thread.agent_label.to_ascii_lowercase();
+                if lower.contains("codex") {
+                    "Codex"
+                } else if lower.contains("pi") {
+                    "Pi"
+                } else {
+                    "Claude"
+                }
+            })
+            .unwrap_or("Claude");
         let adjusted_effort = super::commands::adjusted_effort_for_model(
             &catalog,
             model_name,
@@ -252,6 +265,15 @@ impl ArcPiShell {
             snap.effort = adjusted_effort.clone();
         }
         self.fm.set_session_launch_snapshot(tab_key, snap);
+        self.fm.new_chat.agent = agent_key.to_owned();
+        self.fm.new_chat.model_name = model_name.to_owned();
+        self.fm.new_chat.model_explicit = !model_name.eq_ignore_ascii_case("default");
+        if let Some(level) = adjusted_effort
+            .as_deref()
+            .and_then(crate::fm_state::EffortLevel::from_cli)
+        {
+            self.fm.new_chat.effort = level;
+        }
 
         let live_sid = self.live_sessions.get(tab_key).cloned();
         let mut live_sent = false;
@@ -297,6 +319,7 @@ impl ArcPiShell {
             message,
             can_undo: false,
         });
+        self.persist_ui_state_if_dirty();
         cx.notify();
     }
 
@@ -337,6 +360,7 @@ impl ArcPiShell {
             message,
             can_undo: false,
         });
+        self.persist_ui_state_if_dirty();
         cx.notify();
     }
 
@@ -377,6 +401,7 @@ impl ArcPiShell {
             message,
             can_undo: false,
         });
+        self.persist_ui_state_if_dirty();
         cx.notify();
     }
 
@@ -417,6 +442,7 @@ impl ArcPiShell {
             message,
             can_undo: false,
         });
+        self.persist_ui_state_if_dirty();
         cx.notify();
     }
 

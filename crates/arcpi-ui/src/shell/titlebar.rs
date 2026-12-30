@@ -3,45 +3,6 @@
 use super::*;
 
 impl ArcPiShell {
-    /// 在标题栏全局态势角标点击后循环跳转到下一个运行中或异常会话。
-    pub(super) fn jump_to_next_status_session(&mut self, streaming: bool, cx: &mut Context<Self>) {
-        let mut keys: Vec<String> = self
-            .fm
-            .chat_threads
-            .iter()
-            .filter(|(_, thread)| {
-                if streaming {
-                    thread.is_streaming
-                } else {
-                    !thread.is_streaming && thread.last_error.is_some()
-                }
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        keys.sort();
-        if keys.is_empty() {
-            return;
-        }
-        let current = self.fm.active_tab().chat_key();
-        let next_idx = keys
-            .iter()
-            .position(|k| k.as_str() == current)
-            .map(|i| (i + 1) % keys.len())
-            .unwrap_or(0);
-        let target_key = keys[next_idx].clone();
-        if !self.open_chat_key(&target_key, cx) {
-            self.fm.toast = Some(ToastNotice {
-                message: if streaming {
-                    "存在运行中的会话，请从侧栏打开".to_owned()
-                } else {
-                    "存在异常会话，请从侧栏打开".to_owned()
-                },
-                can_undo: false,
-            });
-            cx.notify();
-        }
-    }
-
     pub(crate) fn render_tab_strip(
         &self,
         in_title: bool,
@@ -457,6 +418,27 @@ impl ArcPiShell {
                         })),
                     )
                     .child({
+                        let ext_active = !in_settings && cur == "拓展";
+                        make_rail_btn(
+                            SharedString::from("rail-extensions"),
+                            "拓展".to_owned(),
+                            ext_active,
+                            icon(
+                                LucideIcon::ListPlus,
+                                16.0,
+                                if ext_active { text_hi } else { text_muted },
+                            )
+                            .into_any_element(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.navigate_current("拓展");
+                            if !this.fm.settings.extensions.loaded {
+                                this.refresh_extensions_overview(cx);
+                            }
+                            cx.notify();
+                        }))
+                    })
+                    .child({
                         let usage_active = !in_settings && cur == "用量";
                         make_rail_btn(
                             SharedString::from("rail-usage"),
@@ -525,18 +507,6 @@ impl ArcPiShell {
         let in_settings = self.fm.settings_open;
         let layout_menu_open = matches!(self.fm.overlay, Some(FmOverlay::LayoutMenu));
         let lead_w = self.effective_sidebar_w(window);
-        let pending_approvals = self
-            .fm
-            .chat_threads
-            .values()
-            .filter(|thread| !thread.pending_approvals.is_empty())
-            .count();
-        let errored_sessions = self
-            .fm
-            .chat_threads
-            .values()
-            .filter(|thread| !thread.is_streaming && thread.last_error.is_some())
-            .count();
 
         div()
             .h(px(H_BAR))
@@ -720,64 +690,6 @@ impl ArcPiShell {
                         .flex_1()
                         .h_full()
                         .window_control_area(WindowControlArea::Drag),
-                )
-            })
-            .when(errored_sessions > 0, |el| {
-                el.child(
-                    div()
-                        .id("title-errored-sessions")
-                        .h(px(H_CTL_SM))
-                        .px(px(S_8))
-                        .mr(px(S_6))
-                        .rounded(px(R_FULL))
-                        .bg(palette.wash())
-                        .border_1()
-                        .border_color(palette.danger)
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(S_4))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(palette.wash_strong()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.jump_to_next_status_session(false, cx);
-                        }))
-                        .child(div().size(px(6.0)).rounded_full().bg(palette.danger))
-                        .child(
-                            div()
-                                .text_size(px(FS_12))
-                                .text_color(palette.danger)
-                                .child(format!("异常 {errored_sessions}")),
-                        ),
-                )
-            })
-            .when(pending_approvals > 0, |el| {
-                el.child(
-                    div()
-                        .id("title-pending-approvals")
-                        .h(px(H_CTL_SM))
-                        .px(px(S_8))
-                        .mr(px(S_6))
-                        .rounded(px(R_FULL))
-                        .bg(palette.signal_wash())
-                        .border_1()
-                        .border_color(palette.signal_line())
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(S_4))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(palette.signal_wash()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.jump_to_first_pending_approval(cx);
-                        }))
-                        .child(icon(LucideIcon::Shield, 12.0, palette.signal()))
-                        .child(
-                            div()
-                                .text_size(px(FS_12))
-                                .text_color(palette.signal())
-                                .child(format!("待审批 {pending_approvals}")),
-                        ),
                 )
             })
             .child(

@@ -300,9 +300,9 @@ fn project_sessions_create_sort_pin_archive_delete_and_undo() {
 }
 #[test]
 fn settings_categories_groups_search_and_reset_work() {
-    assert_eq!(SettingsCategory::all().len(), 19);
+    assert_eq!(SettingsCategory::all().len(), 18);
     assert_eq!(SettingsCategory::GROUPS[0].len(), 7);
-    assert_eq!(SettingsCategory::GROUPS[1].len(), 10);
+    assert_eq!(SettingsCategory::GROUPS[1].len(), 9);
     assert_eq!(SettingsCategory::GROUPS[2].len(), 2);
 
     let mut state = FmState::new();

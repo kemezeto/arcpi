@@ -426,12 +426,16 @@ impl ArcPiShell {
         match sec.id {
             SidebarSectionId::Home => {
                 let is_home = cur == "主页";
+                let is_extensions = cur == "拓展";
                 let is_usage = cur == "用量";
                 let home_probe = self.sidebar_probe("sidebar-home");
                 let home_probe_draw = home_probe.clone();
+                let ext_probe = self.sidebar_probe("sidebar-extensions");
+                let ext_probe_draw = ext_probe.clone();
                 let usage_probe = self.sidebar_probe("sidebar-usage");
                 let usage_probe_draw = usage_probe.clone();
                 let home_root = glide_root.clone();
+                let ext_root = glide_root.clone();
                 let usage_root = glide_root;
                 div()
                     .flex()
@@ -491,6 +495,66 @@ impl ArcPiShell {
                                 },
                             ))
                             .child("主页"),
+                    )
+                    .child(
+                        div()
+                            .id("sec-extensions")
+                            .relative()
+                            .child(Self::sidebar_probe_canvas(ext_probe_draw))
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    if is_extensions {
+                                        this.sidebar_glide.clear();
+                                    } else if let (Some(r), Some(rt)) =
+                                        (ext_probe.get(), ext_root.get())
+                                    {
+                                        this.sidebar_glide.point_at(
+                                            "sidebar-extensions",
+                                            r[1] - rt[1],
+                                            r[3],
+                                        );
+                                    }
+                                    cx.notify();
+                                }
+                            }))
+                            .h(px(H_ROW_SIDE))
+                            .px(px(S_8))
+                            .rounded(px(R_ROW))
+                            .flex()
+                            .items_center()
+                            .gap(px(S_8))
+                            .bg(if is_extensions {
+                                palette.selection()
+                            } else {
+                                palette.clear().into()
+                            })
+                            .text_size(px(FS_14))
+                            .text_color(if is_extensions {
+                                palette.text()
+                            } else {
+                                palette.text_muted()
+                            })
+                            .cursor_pointer()
+                            .when(!is_extensions, |el| {
+                                el.hover(move |s| s.text_color(text_hi))
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.fm.navigate_current("拓展");
+                                if !this.fm.settings.extensions.loaded {
+                                    this.refresh_extensions_overview(cx);
+                                }
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                LucideIcon::ListPlus,
+                                16.0,
+                                if is_extensions {
+                                    palette.signal()
+                                } else {
+                                    palette.text_muted()
+                                },
+                            ))
+                            .child("拓展"),
                     )
                     .child(
                         div()

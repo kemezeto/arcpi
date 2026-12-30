@@ -9,14 +9,13 @@ use crate::extensions_state::{
 };
 
 impl ArcPiShell {
-    /// 打开设置页「拓展」分类并切换到指定子标签。
+    /// 打开独立的「拓展」页面并切换到指定子标签。
     pub(crate) fn open_extensions_settings(
         &mut self,
         tab: ExtensionsSubTab,
         cx: &mut Context<Self>,
     ) {
-        self.fm.open_settings_page();
-        self.fm.settings.active = crate::fm_state::SettingsCategory::Extensions;
+        self.fm.navigate_current("拓展");
         self.fm.settings.extensions.active_tab = tab;
         self.fm.settings.extensions.confirm_delete = None;
         self.refresh_extensions_overview(cx);

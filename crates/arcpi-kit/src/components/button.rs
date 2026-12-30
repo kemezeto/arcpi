@@ -108,6 +108,7 @@ pub fn icon_aria_label(glyph: LucideIcon) -> &'static str {
         LucideIcon::LayoutGrid => "网格",
         LucideIcon::LayoutList => "平铺",
         LucideIcon::List => "列表",
+        LucideIcon::ListPlus => "拓展",
         LucideIcon::MessageSquare => "消息",
         LucideIcon::Minus => "最小化",
         LucideIcon::Moon => "深色主题",

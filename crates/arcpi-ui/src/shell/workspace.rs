@@ -492,7 +492,8 @@ impl ArcPiShell {
             });
         let show_active_ring = self.fm.dual_pane_enabled && focused;
         let is_usage_page = path == "用量";
-        let hide_toolbar = is_usage_page || path == "主页";
+        let is_extensions_page = path == "拓展";
+        let hide_toolbar = is_usage_page || is_extensions_page || path == "主页";
 
         div()
             .flex_1()
@@ -522,7 +523,7 @@ impl ArcPiShell {
                 palette,
                 cx,
             ))
-            .when(!is_usage_page, |el| {
+            .when(!is_usage_page && !is_extensions_page, |el| {
                 el.child(self.render_status_bar(
                     entries.len(),
                     hidden_count,
@@ -1019,6 +1020,12 @@ impl ArcPiShell {
         {
             self.spawn_usage_scan(false, cx);
         }
+        if !self.fm.settings_open
+            && self.fm.active_tab().path == "拓展"
+            && !self.fm.settings.extensions.loaded
+        {
+            self.refresh_extensions_overview(cx);
+        }
         if self.fm.settings_open
             || self.fm.active_tab().kind != TabKind::Workspace
             || self.fm.active_tab().agent.is_some()
@@ -1030,7 +1037,10 @@ impl ArcPiShell {
             paths.push(self.fm.secondary_path.clone());
         }
         for path in &paths {
-            if matches!(path.as_str(), "主页" | "用量" | "此电脑" | "WSL" | "bot") {
+            if matches!(
+                path.as_str(),
+                "主页" | "拓展" | "用量" | "此电脑" | "WSL" | "bot"
+            ) {
                 continue;
             }
             if !self.fm.is_dir_cache_fresh(path) && self.fm.begin_dir_load(path) {
@@ -1052,7 +1062,10 @@ impl ArcPiShell {
             }
         }
         for path in &paths {
-            if matches!(path.as_str(), "主页" | "用量" | "此电脑" | "WSL" | "bot") {
+            if matches!(
+                path.as_str(),
+                "主页" | "拓展" | "用量" | "此电脑" | "WSL" | "bot"
+            ) {
                 continue;
             }
             if self.fm.prefs_for(path).view != ViewMode::Architecture {
@@ -1090,7 +1103,7 @@ impl ArcPiShell {
         let focused_path = self.fm.focused_workspace_path();
         if matches!(
             focused_path.as_str(),
-            "主页" | "用量" | "此电脑" | "WSL" | "bot"
+            "主页" | "拓展" | "用量" | "此电脑" | "WSL" | "bot"
         ) || !std::path::Path::new(&focused_path).is_dir()
         {
             return;
@@ -1294,11 +1307,12 @@ impl ArcPiShell {
         };
 
         let is_home = path == "主页";
+        let is_extensions = path == "拓展";
         let is_usage = path == "用量";
         let is_this_pc = path == "此电脑";
         let is_wsl = path == "WSL";
         let is_bot = path == "bot";
-        let is_place = is_home || is_usage || is_this_pc || is_wsl || is_bot;
+        let is_place = is_home || is_extensions || is_usage || is_this_pc || is_wsl || is_bot;
         let dir_state = self.fm.dir_ui_state(path);
         let has_cache = self.fm.cached_entries_for_display(path).is_some();
         let query = self.fm.search_query.value.trim().to_owned();
@@ -1532,6 +1546,21 @@ impl ArcPiShell {
                     &palette,
                     on_nav.clone(),
                 ))
+            })
+            .when(is_extensions, |el| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("{id_prefix}-extensions-scroll")))
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_y_scroll()
+                        .p(px(S_24))
+                        .child(div().w_full().max_w(px(1080.0)).mx_auto().child(
+                            crate::extensions_page::render_extensions_page(&self.fm, &palette, cx),
+                        )),
+                )
             })
             .when(is_usage, |el| {
                 el.child(

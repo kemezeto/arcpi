@@ -8,10 +8,11 @@ use arcpi_core::{AppCore, LayoutStateRecord};
 use serde::{Deserialize, Serialize};
 
 use crate::fm_state::{
-    FmState, FolderPrefs, GroupMode, HostKind, RightPanelMode, RightPanelTab,
-    SessionLaunchSnapshot, SessionSortMode, SettingsState, SortDir, SortField, TabKind,
-    TabStripPlace, UndoAction, ViewMode,
+    ApprovalMode, FmState, FolderPrefs, GroupMode, HostKind, ProjectSortMode, RightPanelMode,
+    RightPanelTab, SessionLaunchSnapshot, SessionSortMode, SettingsState, SidebarSectionId,
+    SortDir, SortField, TabKind, TabStripPlace, UndoAction, ViewMode,
 };
+use crate::host_registry::HostFilter;
 use crate::live_session::ensure_space_and_profile;
 
 pub const UI_STATE_KEY: &str = "ui_state";
@@ -33,6 +34,8 @@ pub struct ProjectUiPrefs {
     pub archived: bool,
     pub session_sort: String,
     pub show_archived_sessions: bool,
+    #[serde(default)]
+    pub expanded: Option<bool>,
 }
 
 impl Default for ProjectUiPrefs {
@@ -43,7 +46,115 @@ impl Default for ProjectUiPrefs {
             archived: false,
             session_sort: "recent_active".to_owned(),
             show_archived_sessions: false,
+            expanded: None,
         }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PersistedSidebarSection {
+    pub id: String,
+    pub visible: bool,
+    pub expanded: bool,
+}
+
+fn approval_mode_str(mode: ApprovalMode) -> &'static str {
+    match mode {
+        ApprovalMode::AskBeforeEdit => "ask_before_edit",
+        ApprovalMode::AcceptEdits => "accept_edits",
+        ApprovalMode::PlanOnly => "plan_only",
+        ApprovalMode::Auto => "auto",
+        ApprovalMode::FullAccess => "full_access",
+    }
+}
+
+fn parse_approval_mode(raw: &str) -> Option<ApprovalMode> {
+    match raw {
+        "ask_before_edit" => Some(ApprovalMode::AskBeforeEdit),
+        "accept_edits" => Some(ApprovalMode::AcceptEdits),
+        "plan_only" => Some(ApprovalMode::PlanOnly),
+        "auto" => Some(ApprovalMode::Auto),
+        "full_access" => Some(ApprovalMode::FullAccess),
+        _ => None,
+    }
+}
+
+fn host_kind_str(host: HostKind) -> &'static str {
+    match host {
+        HostKind::ThisPc => "this_pc",
+        HostKind::Wsl => "wsl",
+    }
+}
+
+fn parse_host_kind(raw: &str) -> Option<HostKind> {
+    match raw {
+        "this_pc" => Some(HostKind::ThisPc),
+        "wsl" => Some(HostKind::Wsl),
+        _ => None,
+    }
+}
+
+fn sidebar_section_id_str(id: SidebarSectionId) -> &'static str {
+    match id {
+        SidebarSectionId::Home => "home",
+        SidebarSectionId::Favorites => "favorites",
+        SidebarSectionId::Bot => "bot",
+        SidebarSectionId::ThisPc => "this_pc",
+        SidebarSectionId::Wsl => "wsl",
+    }
+}
+
+fn parse_sidebar_section_id(raw: &str) -> Option<SidebarSectionId> {
+    match raw {
+        "home" => Some(SidebarSectionId::Home),
+        "favorites" => Some(SidebarSectionId::Favorites),
+        "bot" => Some(SidebarSectionId::Bot),
+        "this_pc" => Some(SidebarSectionId::ThisPc),
+        "wsl" => Some(SidebarSectionId::Wsl),
+        _ => None,
+    }
+}
+
+fn host_filter_str(filter: &HostFilter) -> String {
+    match filter {
+        HostFilter::All => "all".to_owned(),
+        HostFilter::Local => "local".to_owned(),
+        HostFilter::WslAll => "wsl_all".to_owned(),
+        HostFilter::WslDistro(d) => format!("wsl:{d}"),
+        HostFilter::Remote(id) => format!("remote:{id}"),
+    }
+}
+
+fn parse_host_filter(raw: &str) -> Option<HostFilter> {
+    match raw {
+        "all" => Some(HostFilter::All),
+        "local" => Some(HostFilter::Local),
+        "wsl_all" => Some(HostFilter::WslAll),
+        other => {
+            if let Some(d) = other.strip_prefix("wsl:") {
+                (!d.trim().is_empty()).then(|| HostFilter::WslDistro(d.to_owned()))
+            } else if let Some(id) = other.strip_prefix("remote:") {
+                (!id.trim().is_empty()).then(|| HostFilter::Remote(id.to_owned()))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn project_sort_str(mode: ProjectSortMode) -> &'static str {
+    match mode {
+        ProjectSortMode::Recent => "recent",
+        ProjectSortMode::Manual => "manual",
+    }
+}
+
+fn parse_project_sort(raw: &str) -> Option<ProjectSortMode> {
+    match raw {
+        "recent" => Some(ProjectSortMode::Recent),
+        "manual" => Some(ProjectSortMode::Manual),
+        _ => None,
     }
 }
 
@@ -259,10 +370,53 @@ impl PersistedFolderPrefs {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PersistedNewChatDraft {
+    pub agent: Option<String>,
+    pub model_name: Option<String>,
+    pub model_explicit: bool,
+    pub effort: Option<String>,
+    pub fast_mode: bool,
+    pub ultracode: bool,
+    #[serde(default)]
+    pub approval: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PersistedUiState {
     pub settings: PersistedSettings,
+    #[serde(default)]
+    pub new_chat: PersistedNewChatDraft,
+    #[serde(default)]
+    pub claude_models: Vec<arcpi_contract::AgentModelInfo>,
+    #[serde(default)]
+    pub codex_models: Vec<arcpi_contract::AgentModelInfo>,
+    #[serde(default)]
+    pub pi_models: Vec<arcpi_contract::AgentModelInfo>,
+    #[serde(default)]
+    pub claude_commands: Vec<arcpi_contract::AgentCommandInfo>,
+    #[serde(default)]
+    pub codex_commands: Vec<arcpi_contract::AgentCommandInfo>,
+    #[serde(default)]
+    pub pi_commands: Vec<arcpi_contract::AgentCommandInfo>,
+    #[serde(default)]
+    pub sidebar_sections: Vec<PersistedSidebarSection>,
+    #[serde(default)]
+    pub collapsed_remote_peers: Vec<String>,
+    #[serde(default)]
+    pub sidebar_host_filter: Option<String>,
+    #[serde(default)]
+    pub this_pc_sort: Option<String>,
+    #[serde(default)]
+    pub wsl_sort: Option<String>,
+    #[serde(default)]
+    pub show_hidden: bool,
+    #[serde(default)]
+    pub composer_height: f32,
     pub sidebar_width: Option<f32>,
     pub dual_pane_enabled: bool,
     pub secondary_path: String,
@@ -303,11 +457,46 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
                 archived: project.archived,
                 session_sort: session_sort_str(project.session_sort).to_owned(),
                 show_archived_sessions: project.show_archived_sessions,
+                expanded: Some(project.expanded),
             },
         );
     }
+    let mut collapsed_remote_peers: Vec<String> =
+        fm.collapsed_remote_peers.iter().cloned().collect();
+    collapsed_remote_peers.sort();
     PersistedUiState {
         settings: snapshot_settings(&fm.settings),
+        new_chat: PersistedNewChatDraft {
+            agent: Some(fm.new_chat.agent.clone()),
+            model_name: Some(fm.new_chat.model_name.clone()),
+            model_explicit: fm.new_chat.model_explicit,
+            effort: Some(fm.new_chat.effort.cli_value().to_owned()),
+            fast_mode: fm.new_chat.fast_mode,
+            ultracode: fm.new_chat.ultracode,
+            approval: Some(approval_mode_str(fm.new_chat.approval).to_owned()),
+            host: Some(host_kind_str(fm.new_chat.host).to_owned()),
+        },
+        claude_models: fm.claude_models.clone(),
+        codex_models: fm.codex_models.clone(),
+        pi_models: fm.pi_models.clone(),
+        claude_commands: fm.claude_commands.clone(),
+        codex_commands: fm.codex_commands.clone(),
+        pi_commands: fm.pi_commands.clone(),
+        sidebar_sections: fm
+            .sidebar_sections
+            .iter()
+            .map(|s| PersistedSidebarSection {
+                id: sidebar_section_id_str(s.id).to_owned(),
+                visible: s.visible,
+                expanded: s.expanded,
+            })
+            .collect(),
+        collapsed_remote_peers,
+        sidebar_host_filter: Some(host_filter_str(&fm.sidebar_host_filter)),
+        this_pc_sort: Some(project_sort_str(fm.this_pc_sort).to_owned()),
+        wsl_sort: Some(project_sort_str(fm.wsl_sort).to_owned()),
+        show_hidden: fm.show_hidden,
+        composer_height: fm.composer_height,
         sidebar_width: Some(sidebar_width),
         dual_pane_enabled: fm.dual_pane_enabled,
         secondary_path: fm.secondary_path.clone(),
@@ -1353,5 +1542,148 @@ mod tests {
         assert_eq!(restored.persisted_remote_peers.len(), 1);
         assert_eq!(restored.persisted_remote_peers[0].name, "MacBook-Pro");
         assert_eq!(restored.persisted_remote_peers[0].os, "macos");
+    }
+
+    #[test]
+    fn new_chat_model_and_effort_persist_across_restart() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let mut fm = FmState::new();
+        fm.new_chat.agent = "Claude".to_owned();
+        fm.new_chat.model_name = "opus".to_owned();
+        fm.new_chat.model_explicit = true;
+        fm.new_chat.effort = crate::fm_state::EffortLevel::High;
+        fm.new_chat.fast_mode = true;
+        fm.new_chat.ultracode = true;
+
+        let ui = snapshot_ui_state(&fm, 240.0);
+        let layout = build_layout_record(&fm, 240.0);
+        let ui_json = serde_json::to_string(&ui).expect("serialize ui");
+        persist_ui_state_json(&mut core, &ui_json, &layout).expect("persist ui");
+
+        let mut restored = FmState::new();
+        let _ = restore_ui_state(&core, &mut restored);
+        assert_eq!(restored.new_chat.agent, "Claude");
+        assert_eq!(restored.new_chat.model_name, "opus");
+        assert!(restored.new_chat.model_explicit);
+        assert_eq!(restored.new_chat.effort, crate::fm_state::EffortLevel::High);
+        assert!(restored.new_chat.fast_mode);
+        assert!(restored.new_chat.ultracode);
+    }
+
+    #[test]
+    fn cached_model_catalogs_persist_and_seed_restored_threads() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let mut fm = FmState::new();
+        let claude_entry = arcpi_contract::AgentModelInfo {
+            value: "opus".to_owned(),
+            display_name: "Opus Custom".to_owned(),
+            resolved_model: Some("claude-opus-custom".to_owned()),
+            ..Default::default()
+        };
+        let codex_entry = arcpi_contract::AgentModelInfo {
+            value: "gpt-5-codex".to_owned(),
+            display_name: "GPT-5 Codex".to_owned(),
+            ..Default::default()
+        };
+        let pi_entry = arcpi_contract::AgentModelInfo {
+            value: "pi-fast".to_owned(),
+            display_name: "Pi Fast".to_owned(),
+            ..Default::default()
+        };
+        fm.claude_models = vec![claude_entry.clone()];
+        fm.codex_models = vec![codex_entry.clone()];
+        fm.pi_models = vec![pi_entry.clone()];
+
+        let ui = snapshot_ui_state(&fm, 240.0);
+        let layout = build_layout_record(&fm, 240.0);
+        let ui_json = serde_json::to_string(&ui).expect("serialize ui");
+        persist_ui_state_json(&mut core, &ui_json, &layout).expect("persist ui");
+
+        let mut restored = FmState::new();
+        let _ = restore_ui_state(&core, &mut restored);
+        assert_eq!(restored.claude_models, vec![claude_entry.clone()]);
+        assert_eq!(restored.codex_models, vec![codex_entry]);
+        assert_eq!(restored.pi_models, vec![pi_entry]);
+
+        let mut thread = crate::fm_state::ChatThread::sample_for("hi");
+        thread.agent_label = "Claude Code".to_owned();
+        thread.model_catalog.clear();
+        restored.chat_threads.insert("sid-seed".to_owned(), thread);
+        restored.apply_launch_snapshot_to_thread("sid-seed");
+        assert_eq!(
+            restored.chat_threads.get("sid-seed").unwrap().model_catalog,
+            vec![claude_entry]
+        );
+    }
+
+    #[test]
+    fn full_ui_preferences_and_commands_persist_across_restart() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let mut fm = FmState::new();
+        fm.new_chat.approval = ApprovalMode::AcceptEdits;
+        fm.new_chat.host = HostKind::Wsl;
+        fm.sidebar_sections.reverse();
+        fm.sidebar_sections[0].visible = false;
+        fm.sidebar_sections[1].expanded = false;
+        if let Some(proj) = fm.host_projects.first_mut() {
+            proj.expanded = false;
+        }
+        let target_proj_path = fm.host_projects.first().map(|p| p.path.clone());
+        fm.collapsed_remote_peers.insert("peer-b".to_owned());
+        fm.collapsed_remote_peers.insert("peer-a".to_owned());
+        fm.sidebar_host_filter = HostFilter::WslDistro("Ubuntu".to_owned());
+        fm.this_pc_sort = ProjectSortMode::Recent;
+        fm.wsl_sort = ProjectSortMode::Recent;
+        fm.show_hidden = true;
+        fm.composer_height = 160.0;
+        let cmd = arcpi_contract::AgentCommandInfo {
+            name: "review".to_owned(),
+            description: "Review changes".to_owned(),
+            source: Some("project".to_owned()),
+            ..Default::default()
+        };
+        fm.claude_commands = vec![cmd.clone()];
+
+        let ui = snapshot_ui_state(&fm, 240.0);
+        let layout = build_layout_record(&fm, 240.0);
+        let ui_json = serde_json::to_string(&ui).expect("serialize ui");
+        persist_ui_state_json(&mut core, &ui_json, &layout).expect("persist ui");
+
+        let mut restored = FmState::new();
+        let _ = restore_ui_state(&core, &mut restored);
+        assert_eq!(restored.new_chat.approval, ApprovalMode::AcceptEdits);
+        assert_eq!(restored.new_chat.host, HostKind::Wsl);
+        assert_eq!(restored.sidebar_sections[0].id, fm.sidebar_sections[0].id);
+        assert!(!restored.sidebar_sections[0].visible);
+        assert!(!restored.sidebar_sections[1].expanded);
+        if let Some(path) = target_proj_path {
+            let p = restored
+                .host_projects
+                .iter()
+                .find(|p| p.path == path)
+                .expect("restored project");
+            assert!(!p.expanded);
+        }
+        assert!(restored.collapsed_remote_peers.contains("peer-a"));
+        assert!(restored.collapsed_remote_peers.contains("peer-b"));
+        assert_eq!(
+            restored.sidebar_host_filter,
+            HostFilter::WslDistro("Ubuntu".to_owned())
+        );
+        assert_eq!(restored.this_pc_sort, ProjectSortMode::Recent);
+        assert_eq!(restored.wsl_sort, ProjectSortMode::Recent);
+        assert!(restored.show_hidden);
+        assert!((restored.composer_height - 160.0).abs() < 0.01);
+        assert_eq!(restored.claude_commands, vec![cmd.clone()]);
+
+        let mut thread = crate::fm_state::ChatThread::sample_for("hi");
+        thread.agent_label = "Claude Code".to_owned();
+        thread.commands.clear();
+        restored.chat_threads.insert("sid-cmd".to_owned(), thread);
+        restored.apply_launch_snapshot_to_thread("sid-cmd");
+        assert_eq!(
+            restored.chat_threads.get("sid-cmd").unwrap().commands,
+            vec![cmd]
+        );
     }
 }

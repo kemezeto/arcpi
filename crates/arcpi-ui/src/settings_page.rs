@@ -23,7 +23,7 @@ pub fn category_icon(cat: SettingsCategory) -> LucideIcon {
         SettingsCategory::Browser => LucideIcon::Globe,
         SettingsCategory::Remote => LucideIcon::Radio,
         SettingsCategory::Agents => LucideIcon::Cpu,
-        SettingsCategory::Extensions => LucideIcon::WorkflowGraph,
+        SettingsCategory::Extensions => LucideIcon::ListPlus,
         SettingsCategory::ModelApi => LucideIcon::KeyRound,
         SettingsCategory::Memory => LucideIcon::Brain,
         SettingsCategory::Bots => LucideIcon::Bot,
@@ -1079,7 +1079,7 @@ fn render_category_body(
             crate::settings_remote_ui::render_remote_settings(fm, palette, cx)
         }
         SettingsCategory::Extensions => {
-            crate::settings_extensions::render_extensions_settings(fm, palette, cx)
+            crate::extensions_page::render_extensions_page(fm, palette, cx)
         }
         SettingsCategory::Agents => div()
             .flex()

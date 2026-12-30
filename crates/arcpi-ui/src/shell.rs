@@ -51,8 +51,8 @@ use crate::runtime::{PlatformEvent, PlatformSettings, SessionRuntime, SystemNoti
 use crate::settings_page::{render_settings_page, render_tab_strip_layout_choices};
 use crate::theme::{
     ArkeTheme, FmPalette, UiFont as _, DIALOG_W, DIALOG_W_WIDE, FS_12, FS_13, FS_14, FS_15,
-    FW_STRONG, H_BAR, H_CTL, H_CTL_SM, H_ROW_SIDE, LIST_INSET, PAPER_GAP, RAIL_W, R_12, R_8,
-    R_FULL, R_PAPER, R_ROW, SIDEBAR_W, S_12, S_16, S_2, S_20, S_24, S_4, S_6, S_8,
+    FW_STRONG, H_BAR, H_CTL, H_ROW_SIDE, LIST_INSET, PAPER_GAP, RAIL_W, R_12, R_8, R_FULL, R_PAPER,
+    R_ROW, SIDEBAR_W, S_12, S_16, S_2, S_20, S_24, S_4, S_6, S_8,
 };
 use crate::trace_view::TraceAnimState;
 use crate::ui_store;
@@ -1315,25 +1315,6 @@ impl ArcPiShell {
         self.fm.search_focused = false;
         self.fm.overlay = Some(FmOverlay::CommandPalette { input, selected: 0 });
         cx.notify();
-    }
-
-    fn jump_to_first_pending_approval(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self
-            .fm
-            .chat_threads
-            .iter()
-            .find(|(_, thread)| !thread.pending_approvals.is_empty())
-            .map(|(key, _)| key.clone())
-        else {
-            return;
-        };
-        if !self.open_chat_key(&key, cx) {
-            self.fm.toast = Some(ToastNotice {
-                message: "存在等待审批的会话，请从侧栏打开".to_owned(),
-                can_undo: false,
-            });
-            cx.notify();
-        }
     }
 
     fn active_text_field(&self) -> Option<&TextFieldState> {

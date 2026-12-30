@@ -38,6 +38,9 @@ impl Render for ArcPiShell {
                     window.minimize_window();
                     false
                 } else {
+                    if let Some(entity) = weak.upgrade() {
+                        entity.update(cx, |shell, _| shell.persist_ui_state_if_dirty());
+                    }
                     true
                 }
             });

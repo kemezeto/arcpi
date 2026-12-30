@@ -2,7 +2,7 @@ use gpui::{svg, Rgba, Svg};
 
 use crate::theme::FmPalette;
 
-/// 按需嵌入的界面矢量图标（56 个 `@thesvg/ui@5.1.0` 填充柔和圆角图标 + 3 个 Lucide 1.89.0 回退图标）。
+/// 按需嵌入的界面矢量图标（57 个 `@thesvg/ui@5.1.0` 填充柔和圆角图标 + 3 个 Lucide 1.89.0 回退图标）。
 ///
 /// 署名与许可说明见 `assets/icons/NOTICE.md`（theSVG UI icons: CC BY 4.0；Lucide: ISC）。
 macro_rules! define_lucide_icons {
@@ -77,6 +77,7 @@ define_lucide_icons! {
     LayoutGrid => "layout-grid",
     LayoutList => "layout-list",
     List => "list",
+    ListPlus => "list-plus",
     MessageSquare => "message-square",
     Minus => "minus",
     Moon => "moon",
@@ -169,6 +170,7 @@ impl LucideIcon {
             | Self::LayoutGrid
             | Self::LayoutList
             | Self::List
+            | Self::ListPlus
             | Self::Minus
             | Self::PanelLeft
             | Self::PanelRight
@@ -292,7 +294,7 @@ mod tests {
     #[test]
     fn all_on_demand_lucide_icons_are_valid_thin_svgs() {
         let listed = list_lucide_assets();
-        assert_eq!(listed.len(), 59);
+        assert_eq!(listed.len(), 60);
         assert_eq!(listed.len(), LucideIcon::ALL.len());
 
         let mut thesvg_count = 0;
@@ -341,7 +343,7 @@ mod tests {
             }
         }
 
-        assert_eq!(thesvg_count, 56);
+        assert_eq!(thesvg_count, 57);
         assert_eq!(fallback_count, 3);
         assert!(load_lucide_asset("icons/lucide/not-included.svg").is_none());
     }

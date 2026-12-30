@@ -44,6 +44,7 @@ impl FmState {
 
         let mut sync_tel: Option<crate::fm_state::SessionTelemetry> = None;
         let mut cached_models: Option<(String, Vec<arcpi_contract::AgentModelInfo>)> = None;
+        let mut cached_commands: Option<(String, Vec<arcpi_contract::AgentCommandInfo>)> = None;
         let mut resume_handoff_label: Option<String> = None;
         let mut reset_fork_snapshot = false;
         match event {
@@ -554,6 +555,12 @@ impl FmState {
             } => {
                 if !commands.is_empty() {
                     thread.commands = commands.clone();
+                    let agent_key = match thread.agent_label.to_ascii_lowercase().as_str() {
+                        label if label.contains("codex") => "codex",
+                        label if label.contains("pi") => "pi",
+                        _ => "claude",
+                    };
+                    cached_commands = Some((agent_key.to_owned(), commands.clone()));
                 }
                 if !models.is_empty() {
                     thread.model_catalog = models.clone();
@@ -711,6 +718,13 @@ impl FmState {
                 "codex" => self.codex_models = models,
                 "pi" => self.pi_models = models,
                 _ => self.claude_models = models,
+            }
+        }
+        if let Some((agent_key, commands)) = cached_commands {
+            match agent_key.as_str() {
+                "codex" => self.codex_commands = commands,
+                "pi" => self.pi_commands = commands,
+                _ => self.claude_commands = commands,
             }
         }
     }
@@ -947,10 +961,11 @@ impl FmState {
     }
 
     pub fn apply_launch_snapshot_to_thread(&mut self, key: &str) {
-        let Some(snapshot) = self.launch_snapshots.get(key).cloned() else {
+        let snapshot = self.launch_snapshots.get(key).cloned();
+        let Some(thread) = self.chat_threads.get_mut(key) else {
             return;
         };
-        if let Some(thread) = self.chat_threads.get_mut(key) {
+        if let Some(snapshot) = snapshot {
             thread.launch_profile_id = snapshot.profile_id;
             thread.launch_model = snapshot.model;
             thread.launch_permission = snapshot.permission;
@@ -958,6 +973,32 @@ impl FmState {
             thread.launch_fast_mode = snapshot.fast_mode;
             thread.launch_ultracode = snapshot.ultracode;
             thread.launch_fork_session = snapshot.fork_session;
+        }
+        if thread.model_catalog.is_empty() {
+            let lower = thread.agent_label.to_ascii_lowercase();
+            let cached = if lower.contains("codex") {
+                &self.codex_models
+            } else if lower.contains("pi") {
+                &self.pi_models
+            } else {
+                &self.claude_models
+            };
+            if !cached.is_empty() {
+                thread.model_catalog = cached.clone();
+            }
+        }
+        if thread.commands.is_empty() {
+            let lower = thread.agent_label.to_ascii_lowercase();
+            let cached = if lower.contains("codex") {
+                &self.codex_commands
+            } else if lower.contains("pi") {
+                &self.pi_commands
+            } else {
+                &self.claude_commands
+            };
+            if !cached.is_empty() {
+                thread.commands = cached.clone();
+            }
         }
     }
 

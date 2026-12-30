@@ -1743,6 +1743,12 @@ pub struct FmState {
     pub codex_models: Vec<arcpi_contract::AgentModelInfo>,
     /// 最近一次 Pi `get_available_models` 返回的模型目录。
     pub pi_models: Vec<arcpi_contract::AgentModelInfo>,
+    /// 最近一次 Claude Code 返回的动态斜杠命令缓存。
+    pub claude_commands: Vec<arcpi_contract::AgentCommandInfo>,
+    /// 最近一次 Codex 返回的动态斜杠命令缓存。
+    pub codex_commands: Vec<arcpi_contract::AgentCommandInfo>,
+    /// 最近一次 Pi 返回的动态斜杠命令缓存。
+    pub pi_commands: Vec<arcpi_contract::AgentCommandInfo>,
     /// 按线程键保存的启动快照（Profile/模型/权限），随 ui_state 持久化。
     pub launch_snapshots: HashMap<String, SessionLaunchSnapshot>,
     /// 按线程键保存的真实会话计量（模型/速度/上下文），随 ui_state 持久化。

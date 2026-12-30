@@ -79,6 +79,61 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
     }
     fm.sidebar_collapsed = loaded.layout.sidebar_collapsed;
     fm.floating_ball_pos = loaded.ui.floating_ball_pos;
+    fm.claude_models = loaded.ui.claude_models.clone();
+    fm.codex_models = loaded.ui.codex_models.clone();
+    fm.pi_models = loaded.ui.pi_models.clone();
+    fm.claude_commands = loaded.ui.claude_commands.clone();
+    fm.codex_commands = loaded.ui.codex_commands.clone();
+    fm.pi_commands = loaded.ui.pi_commands.clone();
+    fm.show_hidden = loaded.ui.show_hidden;
+    if loaded.ui.composer_height > 0.0 {
+        fm.composer_height = loaded.ui.composer_height.clamp(48.0, 420.0);
+    }
+    if let Some(filter) = loaded
+        .ui
+        .sidebar_host_filter
+        .as_deref()
+        .and_then(parse_host_filter)
+    {
+        fm.sidebar_host_filter = filter;
+    }
+    if let Some(sort) = loaded
+        .ui
+        .this_pc_sort
+        .as_deref()
+        .and_then(parse_project_sort)
+    {
+        fm.this_pc_sort = sort;
+    }
+    if let Some(sort) = loaded.ui.wsl_sort.as_deref().and_then(parse_project_sort) {
+        fm.wsl_sort = sort;
+    }
+    fm.collapsed_remote_peers = loaded.ui.collapsed_remote_peers.iter().cloned().collect();
+    if !loaded.ui.sidebar_sections.is_empty() {
+        let mut rebuilt = Vec::new();
+        for item in &loaded.ui.sidebar_sections {
+            if let Some(id) = parse_sidebar_section_id(&item.id) {
+                if !rebuilt
+                    .iter()
+                    .any(|s: &crate::fm_state::SidebarSectionConfig| s.id == id)
+                {
+                    rebuilt.push(crate::fm_state::SidebarSectionConfig {
+                        id,
+                        visible: item.visible,
+                        expanded: item.expanded,
+                    });
+                }
+            }
+        }
+        for default_sec in &fm.sidebar_sections {
+            if !rebuilt.iter().any(|s| s.id == default_sec.id) {
+                rebuilt.push(default_sec.clone());
+            }
+        }
+        if !rebuilt.is_empty() {
+            fm.sidebar_sections = rebuilt;
+        }
+    }
 
     for project in &mut fm.host_projects {
         if let Some(prefs) = loaded.ui.project_prefs.get(&project.path) {
@@ -89,6 +144,9 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
                 project.session_sort = sort;
             }
             project.show_archived_sessions = prefs.show_archived_sessions;
+            if let Some(expanded) = prefs.expanded {
+                project.expanded = expanded;
+            }
         }
     }
 
@@ -146,6 +204,80 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
     fm.persisted_remote_peers = loaded.ui.remote_peers.clone();
     fm.pinned_favorite_sessions = loaded.ui.pinned_favorite_sessions.clone();
     fm.sync_pinned_favorite_titles();
+
+    for thread in fm.chat_threads.values_mut() {
+        if thread.model_catalog.is_empty() {
+            let lower = thread.agent_label.to_ascii_lowercase();
+            let cached = if lower.contains("codex") {
+                &fm.codex_models
+            } else if lower.contains("pi") {
+                &fm.pi_models
+            } else {
+                &fm.claude_models
+            };
+            if !cached.is_empty() {
+                thread.model_catalog = cached.clone();
+            }
+        }
+        if thread.commands.is_empty() {
+            let lower = thread.agent_label.to_ascii_lowercase();
+            let cached = if lower.contains("codex") {
+                &fm.codex_commands
+            } else if lower.contains("pi") {
+                &fm.pi_commands
+            } else {
+                &fm.claude_commands
+            };
+            if !cached.is_empty() {
+                thread.commands = cached.clone();
+            }
+        }
+    }
+
+    if let Some(agent) = loaded
+        .ui
+        .new_chat
+        .agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        fm.new_chat.agent = agent.to_owned();
+    }
+    if let Some(model) = loaded
+        .ui
+        .new_chat
+        .model_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        fm.new_chat.model_name = model.to_owned();
+    }
+    fm.new_chat.model_explicit = loaded.ui.new_chat.model_explicit;
+    if let Some(effort) = loaded
+        .ui
+        .new_chat
+        .effort
+        .as_deref()
+        .and_then(crate::fm_state::EffortLevel::from_cli)
+    {
+        fm.new_chat.effort = effort;
+    }
+    fm.new_chat.fast_mode = loaded.ui.new_chat.fast_mode;
+    fm.new_chat.ultracode = loaded.ui.new_chat.ultracode;
+    if let Some(approval) = loaded
+        .ui
+        .new_chat
+        .approval
+        .as_deref()
+        .and_then(parse_approval_mode)
+    {
+        fm.new_chat.approval = approval;
+    }
+    if let Some(host) = loaded.ui.new_chat.host.as_deref().and_then(parse_host_kind) {
+        fm.new_chat.host = host;
+    }
 
     for (key, p) in &loaded.ui.session_telemetry {
         let tel = crate::fm_state::SessionTelemetry {

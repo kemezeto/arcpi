@@ -48,7 +48,6 @@ impl SettingsCategory {
         &[
             Self::Remote,
             Self::Agents,
-            Self::Extensions,
             Self::ModelApi,
             Self::Memory,
             Self::Bots,
@@ -92,9 +91,9 @@ impl SettingsCategory {
         )
     }
 
-    /// 尚未接入真实能力的占位分类，在设置侧栏中隐藏以减少噪音。
+    /// 尚未接入真实能力或已迁出为独立页面的分类，在设置侧栏中隐藏以减少噪音。
     pub fn is_placeholder(self) -> bool {
-        matches!(self, Self::Memory | Self::Bots)
+        matches!(self, Self::Memory | Self::Bots | Self::Extensions)
     }
 
     pub fn keywords(self) -> &'static str {

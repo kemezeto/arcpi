@@ -296,22 +296,17 @@ fn parse_kv_pairs(raw: &str) -> BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fm_state::{FmState, SettingsCategory};
+    use crate::fm_state::SettingsCategory;
 
     #[test]
     fn extensions_category_matches_mcp_and_skill_keywords() {
-        let mut state = FmState::new();
-        assert!(!SettingsCategory::Extensions.is_placeholder());
-        state.settings.search.value = "mcp".to_owned();
-        assert_eq!(
-            state.settings.filtered_groups(),
-            vec![vec![SettingsCategory::Extensions]]
-        );
-        state.settings.search.value = "skill".to_owned();
-        assert_eq!(
-            state.settings.filtered_groups(),
-            vec![vec![SettingsCategory::Extensions]]
-        );
+        assert!(SettingsCategory::Extensions.is_placeholder());
+        assert!(!SettingsCategory::GROUPS
+            .into_iter()
+            .flatten()
+            .any(|c| *c == SettingsCategory::Extensions));
+        assert!(SettingsCategory::Extensions.keywords().contains("mcp"));
+        assert!(SettingsCategory::Extensions.keywords().contains("skill"));
     }
 
     #[test]
