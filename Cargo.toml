@@ -8,6 +8,7 @@ members = [
   "crates/arcpi-kit",
   "crates/arcpi-host",
   "crates/arcpi-remote",
+  "crates/arcpi-hostd",
   "crates/arcpi-ui",
   "crates/arcpi-app",
 ]

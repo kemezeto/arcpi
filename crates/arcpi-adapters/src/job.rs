@@ -188,6 +188,7 @@ mod win {
     pub(crate) struct ProcessJob;
 
     impl ProcessJob {
+        #[allow(dead_code)]
         pub(crate) fn attach_raw_handle(_process_handle: *mut std::ffi::c_void) -> Option<Self> {
             None
         }

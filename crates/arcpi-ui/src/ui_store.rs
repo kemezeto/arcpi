@@ -285,6 +285,8 @@ pub struct PersistedUiState {
     pub pending_agent_handoffs: BTreeMap<String, String>,
     pub wsl_agent_versions: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
+    pub remote_peers: Vec<arcpi_host::RemotePeerRecord>,
+    #[serde(default)]
     pub pinned_favorite_sessions: Vec<crate::pinned_favorites::PinnedFavoriteSession>,
     #[serde(default)]
     pub floating_ball_pos: Option<(f32, f32)>,
@@ -417,6 +419,7 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         wsl_agent_versions: fm.wsl_agent_versions.clone(),
+        remote_peers: fm.persisted_remote_peers.clone(),
         pinned_favorite_sessions: fm.pinned_favorite_sessions.clone(),
         floating_ball_pos: fm.floating_ball_pos,
     }
@@ -1326,5 +1329,29 @@ mod tests {
             .profiles
             .iter()
             .all(|p| p.detected_version.is_none()));
+    }
+
+    #[test]
+    fn remote_peers_persist_roundtrip() {
+        let mut core = AppCore::open_in_memory().expect("open core");
+        let mut fm = FmState::new();
+        fm.persisted_remote_peers = vec![arcpi_host::RemotePeerRecord {
+            host_id: "host-abc".to_owned(),
+            name: "MacBook-Pro".to_owned(),
+            os: "macos".to_owned(),
+            arch: "aarch64".to_owned(),
+            public_key: "pub-abc".to_owned(),
+            addresses: vec!["192.168.1.20:4567".to_owned()],
+            relay_url: None,
+        }];
+        let ui = snapshot_ui_state(&fm, 240.0);
+        let layout = build_layout_record(&fm, 240.0);
+        persist_ui_state(&mut core, &ui, &layout).expect("persist ui");
+
+        let mut restored = FmState::new();
+        let _ = restore_ui_state(&core, &mut restored);
+        assert_eq!(restored.persisted_remote_peers.len(), 1);
+        assert_eq!(restored.persisted_remote_peers[0].name, "MacBook-Pro");
+        assert_eq!(restored.persisted_remote_peers[0].os, "macos");
     }
 }

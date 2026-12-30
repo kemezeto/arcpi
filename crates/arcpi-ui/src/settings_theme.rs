@@ -6,8 +6,7 @@ use crate::components::icon;
 use crate::icons::LucideIcon;
 use crate::shell::ArcPiShell;
 use crate::theme::{
-    ArkeTheme, FmPalette, FS_11, FS_12, FS_13, FS_14, FW_STRONG, R_4, R_8, S_12, S_16, S_2, S_4,
-    S_6, S_8,
+    ArkeTheme, FmPalette, FS_11, FS_12, FS_14, FW_STRONG, R_4, R_8, S_12, S_16, S_2, S_4, S_6, S_8,
 };
 
 pub(crate) fn render_theme_picker(
@@ -40,12 +39,6 @@ pub(crate) fn render_theme_picker(
                                 .text_size(px(FS_14))
                                 .text_color(palette.text())
                                 .child("界面主题"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FS_13))
-                                .text_color(palette.text_subtle())
-                                .child("六套配色方案（暗色 / 浅色），点击色卡即时切换"),
                         ),
                 ),
         )

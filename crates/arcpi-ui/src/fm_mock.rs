@@ -28,6 +28,7 @@ pub(crate) fn default_host_projects() -> Vec<HostProject> {
             session_sort: SessionSortMode::RecentActive,
             show_archived_sessions: false,
             db_space_id: None,
+            remote_host_id: None,
             sessions: vec![
                 ProjectSession {
                     id: 5001,
@@ -64,6 +65,7 @@ pub(crate) fn default_host_projects() -> Vec<HostProject> {
             session_sort: SessionSortMode::RecentActive,
             show_archived_sessions: false,
             db_space_id: None,
+            remote_host_id: None,
             sessions: vec![
                 ProjectSession {
                     id: 5003,
@@ -100,6 +102,7 @@ pub(crate) fn default_host_projects() -> Vec<HostProject> {
             session_sort: SessionSortMode::RecentActive,
             show_archived_sessions: false,
             db_space_id: None,
+            remote_host_id: None,
             sessions: vec![ProjectSession {
                 id: 5005,
                 title: "排查质控脚本内存峰值".to_owned(),
@@ -124,6 +127,7 @@ pub(crate) fn default_host_projects() -> Vec<HostProject> {
             session_sort: SessionSortMode::RecentActive,
             show_archived_sessions: false,
             db_space_id: None,
+            remote_host_id: None,
             sessions: vec![ProjectSession {
                 id: 5006,
                 title: "构建 Linux 批处理容器".to_owned(),

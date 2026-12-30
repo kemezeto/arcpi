@@ -276,6 +276,59 @@ impl ArcPiShell {
         let agent = self.fm.new_chat.agent.clone();
         let kind = agent_kind_from_label(&agent);
         let project_opt = self.fm.host_project_by_id(pid).cloned();
+        if let Some(proj) = project_opt
+            .as_ref()
+            .filter(|p| p.remote_host_id.is_some() && !p.archived)
+        {
+            let host_id = proj.remote_host_id.clone().unwrap_or_default();
+            let space_id = proj
+                .db_space_id
+                .as_ref()
+                .map(|s| s.as_str().to_owned())
+                .unwrap_or_default();
+            let prompt_key = format!("{host_id}:{space_id}");
+            let title: String = raw_prompt
+                .lines()
+                .next()
+                .unwrap_or("新会话")
+                .chars()
+                .take(24)
+                .collect();
+            self.fm.new_chat.input.clear();
+            self.fm.composer_attachments.clear();
+            self.fm
+                .pending_remote_first_prompts
+                .insert(prompt_key, raw_prompt);
+            match self.remote_peers.as_ref() {
+                Some(manager) => {
+                    manager.create_session_async(
+                        &host_id,
+                        &space_id,
+                        &proj.path,
+                        &proj.name,
+                        kind,
+                        if title.trim().is_empty() {
+                            "新会话"
+                        } else {
+                            &title
+                        },
+                    );
+                    self.fm.toast = Some(ToastNotice {
+                        message: format!("正在远程项目 {} 创建 {} 会话…", proj.name, kind.as_str()),
+                        can_undo: false,
+                    });
+                }
+                None => {
+                    self.fm.toast = Some(ToastNotice {
+                        message: "远程主机客户端未装配".to_owned(),
+                        can_undo: false,
+                    });
+                }
+            }
+            self.ensure_runtime_poller(cx);
+            cx.notify();
+            return;
+        }
         let can_run_live = project_opt.as_ref().is_some_and(|p| {
             !p.archived
                 && ((p.host == HostKind::ThisPc && PathBuf::from(&p.path).is_dir())
@@ -482,6 +535,13 @@ impl ArcPiShell {
             }
         }
         self.fm.chat_input_history.push_sent(&raw_prompt);
+        if let Some((host_id, session_id)) = crate::host_registry::parse_remote_chat_key(&tab_key) {
+            let host_id = host_id.to_owned();
+            let session_id = session_id.to_owned();
+            self.fm.composer_attachments.clear();
+            self.send_remote_chat_message(&tab_key, &host_id, &session_id, &raw_prompt, cx);
+            return;
+        }
         let attachments = std::mem::take(&mut self.fm.composer_attachments);
         let agent_attachments: Vec<arcpi_contract::AgentAttachment> = attachments
             .iter()
@@ -768,6 +828,31 @@ impl ArcPiShell {
         feedback: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if let Some((host_id, session_id)) = crate::host_registry::parse_remote_chat_key(tab_key) {
+            let host_id = host_id.to_owned();
+            let session_id = session_id.to_owned();
+            let decision = if allow {
+                ApprovalDecision::AllowOnce
+            } else {
+                ApprovalDecision::Deny
+            };
+            self.decision_selections.remove(external_request_id);
+            self.fm.approval_text_answers.remove(external_request_id);
+            if let Some(manager) = self.remote_peers.as_ref() {
+                manager.resolve_approval_async(
+                    &host_id,
+                    &session_id,
+                    external_request_id,
+                    decision,
+                    feedback,
+                );
+            }
+            self.fm
+                .resolve_pending_approval(tab_key, external_request_id);
+            self.sync_floating_ball_status(cx);
+            cx.notify();
+            return;
+        }
         let Some(session_id) = self
             .live_sessions
             .get(tab_key)

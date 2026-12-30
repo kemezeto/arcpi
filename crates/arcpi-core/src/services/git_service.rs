@@ -114,6 +114,7 @@ fn git_path_arg(repo_dir: &Path, target: &Path) -> String {
 }
 
 fn git_command_inner(dir: &Path, readonly: bool) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = if let Some((distro, posix_cwd)) = wsl_target_for_dir(dir) {
         let mut cmd = Command::new(resolve_wsl_executable());
         cmd.args([

@@ -85,6 +85,7 @@ mod extensions_ops;
 mod file_ops;
 mod floating_ball_ops;
 mod git_ops;
+mod host_switcher;
 mod init;
 mod input_ops;
 mod overlay;
@@ -277,6 +278,7 @@ pub struct ArcPiShell {
     live_store: ClaudeLiveStore,
     remote: Option<arcpi_host::RemoteHostBridge>,
     remote_controller: Option<Box<dyn arcpi_host::RemoteAccessController>>,
+    remote_peers: Option<Box<dyn arcpi_host::RemotePeerManager>>,
     live_sessions: HashMap<String, SessionId>,
     session_to_tab: HashMap<SessionId, String>,
     runtime_poll_active: bool,
@@ -1090,6 +1092,23 @@ impl ArcPiShell {
     }
 
     pub(crate) fn interrupt_active_chat(&mut self, tab_key: &str, cx: &mut Context<Self>) {
+        if let Some((host_id, session_id)) = crate::host_registry::parse_remote_chat_key(tab_key) {
+            let host_id = host_id.to_owned();
+            let session_id = session_id.to_owned();
+            if let Some(manager) = self.remote_peers.as_ref() {
+                manager.interrupt_session_async(&host_id, &session_id);
+            }
+            if let Some(thread) = self.fm.chat_threads.get_mut(tab_key) {
+                thread.is_streaming = false;
+                thread.live_phase = crate::fm_state::LivePhase::Idle;
+                thread.live_status_hint.clear();
+                thread.stream_started_at = None;
+                thread.pending_approvals.clear();
+            }
+            self.sync_floating_ball_status(cx);
+            cx.notify();
+            return;
+        }
         let session_id = self
             .live_sessions
             .get(tab_key)
@@ -1191,6 +1210,31 @@ impl ArcPiShell {
         db_session_id: &SessionId,
         cx: &mut Context<Self>,
     ) {
+        if let Some((host_id, session_id)) =
+            crate::host_registry::parse_remote_chat_key(db_session_id.as_str())
+        {
+            let host_id = host_id.to_owned();
+            let session_id = session_id.to_owned();
+            let session = self
+                .fm
+                .remote_peers
+                .iter()
+                .find(|p| p.record.host_id == host_id)
+                .and_then(|p| p.sessions.iter().find(|s| s.id == session_id))
+                .cloned()
+                .unwrap_or_else(|| arcpi_host::RemotePeerSessionView {
+                    id: session_id,
+                    space_id: String::new(),
+                    title: session_title.to_owned(),
+                    agent_kind: arcpi_contract::AgentKind::from_label(agent)
+                        .as_str()
+                        .to_owned(),
+                    status: "idle".to_owned(),
+                    updated_at_ms: 0,
+                });
+            self.open_remote_session(&host_id, project_name, &session, cx);
+            return;
+        }
         if let Err(err) = self.fm.open_session_tab_with_core(
             project_name,
             session_title,

@@ -21,7 +21,7 @@ pub(crate) fn render_notifications_settings(
             setting_row(
                 LucideIcon::Bell,
                 "审批请求提醒",
-                Some("后台会话等待人工确认工具调用时发送系统通知与应用内提示"),
+                None,
                 !fm.settings.notify_on_approval,
                 palette,
                 switch(
@@ -38,7 +38,7 @@ pub(crate) fn render_notifications_settings(
             setting_row(
                 LucideIcon::Bell,
                 "任务完成提醒",
-                Some("后台会话完成回复时发送系统通知与应用内提示"),
+                None,
                 !fm.settings.notify_on_complete,
                 palette,
                 switch(
@@ -55,7 +55,7 @@ pub(crate) fn render_notifications_settings(
             setting_row(
                 LucideIcon::Info,
                 "异常与错误提醒",
-                Some("会话进程意外退出或协议出错时发送系统通知"),
+                None,
                 !fm.settings.ext.notify_on_error,
                 palette,
                 switch(
@@ -72,7 +72,7 @@ pub(crate) fn render_notifications_settings(
             setting_row(
                 LucideIcon::Radio,
                 "测试通知通道",
-                Some("立即发送一条测试通知，验证 Windows 系统提醒是否正常"),
+                None,
                 false,
                 palette,
                 button(

@@ -9,6 +9,7 @@
 //!
 //! 本 crate 只依赖 `arcpi-contract` 与基础库，不直接接触 SQLite、GPUI 或适配器进程。
 
+pub mod client;
 pub mod events;
 pub mod frame;
 pub mod noise;
@@ -18,6 +19,9 @@ pub mod relay;
 pub mod server;
 pub mod ws;
 
+pub use client::{
+    PairingOutcome, PeerConnectionState, PeerTarget, RemoteClientConfig, RemotePeerClient,
+};
 pub use events::{EventHub, EVENT_RING_CAPACITY};
 pub use frame::{read_frame, write_frame, MAX_FRAME_LEN};
 pub use noise::{

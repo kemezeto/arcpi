@@ -257,6 +257,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "arcpi-hostd"
+version = "0.1.0"
+dependencies = [
+ "arcpi-adapters",
+ "arcpi-contract",
+ "arcpi-core",
+ "arcpi-host",
+ "arcpi-remote",
+ "base64 0.22.1",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "arcpi-kit"
 version = "0.1.0"
 dependencies = [

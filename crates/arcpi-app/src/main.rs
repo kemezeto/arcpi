@@ -2,6 +2,7 @@
 
 mod platform;
 mod remote;
+mod remote_peers;
 mod runtime;
 
 use std::borrow::Cow;
@@ -487,6 +488,7 @@ fn launch_window(
                     requests: remote_queue,
                     events: Arc::new(remote::EventHubSink::new(Arc::clone(&event_hub))),
                 };
+                let peer_keys = remote_init.host_keys.clone();
                 let controller: Box<dyn arcpi_host::RemoteAccessController> =
                     Box::new(remote::RemoteAccessRuntime::new(
                         remote_init,
@@ -494,10 +496,13 @@ fn launch_window(
                         event_hub,
                         remote::DEFAULT_REMOTE_PORT,
                     ));
+                let peer_manager: Box<dyn arcpi_host::RemotePeerManager> =
+                    Box::new(remote_peers::RemotePeerRuntime::new(peer_keys));
                 let shell_view = cx.new(move |cx| {
                     let mut shell = ArcPiShell::new(core, runtime, focus, cx);
                     shell.attach_remote_bridge(bridge);
                     shell.attach_remote_access(controller);
+                    shell.attach_remote_peers(peer_manager);
                     if let Some(dir) = startup_project.as_deref() {
                         shell.open_startup_project_path(dir, cx);
                     }

@@ -1359,6 +1359,9 @@ fn handle_request(state: &SharedState, request: &RpcRequest, protocol_version: u
             "name": state.host_name,
             "version": state.host_version,
             "protocol_version": protocol_version,
+            "host_id": URL_SAFE_NO_PAD.encode(state.host_keys.public_key()),
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
         })),
         method => state
             .host_handler

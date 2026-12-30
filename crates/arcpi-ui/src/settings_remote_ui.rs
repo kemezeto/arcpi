@@ -21,17 +21,20 @@ pub(crate) fn render_remote_settings(
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
     let remote = &fm.settings.remote;
-    let status_desc = if !fm.settings.remote_enabled {
-        "关闭状态；启用后桌面端启动端到端加密远程服务".to_owned()
+    let status_desc: Option<SharedString> = if !fm.settings.remote_enabled {
+        None
     } else if remote.running {
-        format!(
-            "服务运行中 · 监听 {}",
-            remote.listen_addr.as_deref().unwrap_or("—")
+        Some(
+            format!(
+                "服务运行中 · 监听 {}",
+                remote.listen_addr.as_deref().unwrap_or("—")
+            )
+            .into(),
         )
     } else if let Some(error) = &remote.error {
-        format!("启动失败：{error}")
+        Some(format!("启动失败：{error}").into())
     } else {
-        "服务未运行".to_owned()
+        Some("服务未运行".into())
     };
 
     let lan_control = Switch::new("st-remote-lan")
@@ -46,13 +49,9 @@ pub(crate) fn render_remote_settings(
         .as_deref()
         .and_then(|link| derive_web_pairing_url(link, remote.listen_addr.as_deref()));
 
-    let pairing_desc = if let Some(url) = &web_url {
-        format!("扫码或打开网页即用（5 分钟内有效）：{}", preview_link(url))
-    } else if remote.running {
-        "生成一次性配对二维码，手机浏览器扫码即连，或复制 Android 链接配对".to_owned()
-    } else {
-        "启用远程访问后可生成一次性配对二维码与链接".to_owned()
-    };
+    let pairing_desc: Option<SharedString> = web_url
+        .as_ref()
+        .map(|url| format!("扫码或打开网页即用（5 分钟内有效）：{}", preview_link(url)).into());
 
     let cur_port = fm.settings.remote_port;
     let dec_port = cur_port.saturating_sub(1);
@@ -141,7 +140,7 @@ pub(crate) fn render_remote_settings(
         setting_row_dyn(
             LucideIcon::Radio,
             "启用远程访问（手机网页 / Android）".into(),
-            Some(status_desc.into()),
+            status_desc,
             fm.settings.remote_enabled,
             palette,
             Switch::new("st-remote-enabled")
@@ -155,7 +154,7 @@ pub(crate) fn render_remote_settings(
         setting_row_dyn(
             LucideIcon::Globe,
             "允许局域网访问".into(),
-            Some("关闭时仅监听 127.0.0.1（本机浏览器 / USB 调试）；手机扫码请开启".into()),
+            None,
             fm.settings.remote_allow_lan,
             palette,
             lan_control,
@@ -163,9 +162,7 @@ pub(crate) fn render_remote_settings(
         setting_row_dyn(
             LucideIcon::Settings,
             "监听端口".into(),
-            Some(SharedString::from(format!(
-                "当前端口：{cur_port}（冲突时可切换常用端口或 ±1 微调）"
-            ))),
+            Some(SharedString::from(format!("当前端口：{cur_port}"))),
             cur_port != 4567,
             palette,
             port_controls,
@@ -248,7 +245,11 @@ pub(crate) fn render_remote_settings(
     rows.push(setting_row_dyn(
         LucideIcon::RefreshCw,
         "配对新设备".into(),
-        Some(pairing_desc.into()),
+        if remote.pairing_link.is_some() {
+            pairing_desc
+        } else {
+            None
+        },
         remote.pairing_link.is_some(),
         palette,
         button(
@@ -605,11 +606,13 @@ pub(crate) fn render_remote_settings(
 
     let fp_label = if remote.host_key_fingerprint.is_empty() {
         "尚未加载".to_owned()
-    } else {
+    } else if remote.confirm_reset_identity {
         format!(
             "当前指纹：{} · 重置后所有设备需重新配对",
             remote.host_key_fingerprint
         )
+    } else {
+        format!("当前指纹：{}", remote.host_key_fingerprint)
     };
     let identity_control = if remote.confirm_reset_identity {
         div()
@@ -669,14 +672,12 @@ pub(crate) fn render_remote_settings(
         (Some(_), false) => Tag::warning().small().rounded_full().child("重连中"),
         (None, _) => Tag::secondary().small().rounded_full().child("未配置"),
     };
-    let relay_desc = match (&remote.relay_url, &remote.relay_error) {
+    let relay_desc: Option<SharedString> = match (&remote.relay_url, &remote.relay_error) {
         (Some(url), Some(err)) if !remote.relay_connected => {
-            format!("地址：{url} · 连接异常：{err}")
+            Some(format!("地址：{url} · 连接异常：{err}").into())
         }
-        (Some(url), _) => format!("地址：{url} · 仅盲转发 Noise 密文，零明文可见"),
-        (None, _) => {
-            "复制自托管中继地址（如 http://你的服务器:4568?key=密钥）后点击粘贴接入".to_owned()
-        }
+        (Some(url), _) => Some(format!("地址：{url}").into()),
+        (None, _) => None,
     };
     let relay_controls = div()
         .flex()
@@ -723,7 +724,7 @@ pub(crate) fn render_remote_settings(
         setting_row_dyn(
             LucideIcon::Globe,
             "中继服务器（无账号）".into(),
-            Some(relay_desc.into()),
+            relay_desc,
             remote.relay_connected,
             palette,
             relay_controls,
@@ -731,7 +732,7 @@ pub(crate) fn render_remote_settings(
         setting_row_dyn(
             LucideIcon::Terminal,
             "快速自建中继命令".into(),
-            Some("在任意 VPS / 家用服务器运行 arcpi-relay 单二进制即可".into()),
+            None,
             false,
             palette,
             button(
@@ -757,6 +758,162 @@ pub(crate) fn render_remote_settings(
     content = content.child(settings_group_card(
         Some("自托管加密中继（跨网穿透）"),
         relay_rows,
+        palette,
+    ));
+
+    let mut peer_rows = vec![setting_row_dyn(
+        LucideIcon::Globe,
+        "连接其他 ArcPi 主机".into(),
+        None,
+        false,
+        palette,
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(S_6))
+            .child(
+                button(
+                    "st-remote-wsl-hostd",
+                    "一键连接本机 WSL 宿主",
+                    Some(LucideIcon::Terminal),
+                    ButtonVariant::Standard,
+                    ButtonSize::Small,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.connect_local_wsl_hostd(cx))),
+            )
+            .child(
+                button(
+                    "st-remote-peer-pair",
+                    "粘贴配对链接并连接",
+                    Some(LucideIcon::Plus),
+                    ButtonVariant::Primary,
+                    ButtonSize::Small,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.pair_remote_peer_from_clipboard(cx))),
+            ),
+    )];
+    for peer in &fm.remote_peers {
+        let host_id_refresh = peer.record.host_id.clone();
+        let host_id_conn = peer.record.host_id.clone();
+        let host_id_disc = peer.record.host_id.clone();
+        let host_id_rm = peer.record.host_id.clone();
+        let os_label = match peer.record.os.trim() {
+            "macos" => "macOS",
+            "windows" => "Windows",
+            "linux" => "Linux",
+            other if !other.is_empty() => other,
+            _ => "远程主机",
+        };
+        let addr_label = peer
+            .connected_addr
+            .as_deref()
+            .or_else(|| peer.record.addresses.first().map(String::as_str))
+            .unwrap_or("—");
+        let desc = match (&peer.status, peer.last_error.as_deref()) {
+            (arcpi_host::RemotePeerStatus::Online, _) => format!(
+                "{os_label} · {addr_label} · {} 个项目 · {} 个会话",
+                peer.spaces.len(),
+                peer.sessions.len()
+            ),
+            (arcpi_host::RemotePeerStatus::Connecting, _) => {
+                format!("{os_label} · 正在连接 {addr_label}…")
+            }
+            (arcpi_host::RemotePeerStatus::Offline, Some(err)) => {
+                format!("{os_label} · {addr_label} · {err}")
+            }
+            (arcpi_host::RemotePeerStatus::Offline, None) => {
+                format!("{os_label} · {addr_label} · 未连接")
+            }
+        };
+        let (status_badge, is_online) = match peer.status {
+            arcpi_host::RemotePeerStatus::Online => (Tag::success().small().child("在线"), true),
+            arcpi_host::RemotePeerStatus::Connecting => {
+                (Tag::warning().small().child("连接中"), false)
+            }
+            arcpi_host::RemotePeerStatus::Offline => {
+                (Tag::secondary().small().child("离线"), false)
+            }
+        };
+        let controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(S_6))
+            .child(status_badge)
+            .when(is_online, |el| {
+                el.child(
+                    button(
+                        SharedString::from(format!("st-peer-refresh-{}", peer.record.host_id)),
+                        "刷新",
+                        Some(LucideIcon::RefreshCw),
+                        ButtonVariant::Standard,
+                        ButtonSize::Small,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.refresh_remote_peer(&host_id_refresh, cx);
+                    })),
+                )
+                .child(
+                    button(
+                        SharedString::from(format!("st-peer-disc-{}", peer.record.host_id)),
+                        "断开",
+                        None,
+                        ButtonVariant::Standard,
+                        ButtonSize::Small,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.disconnect_remote_peer(&host_id_disc, cx);
+                    })),
+                )
+            })
+            .when(
+                !is_online && peer.status != arcpi_host::RemotePeerStatus::Connecting,
+                |el| {
+                    el.child(
+                        button(
+                            SharedString::from(format!("st-peer-conn-{}", peer.record.host_id)),
+                            "重连",
+                            Some(LucideIcon::RefreshCw),
+                            ButtonVariant::Standard,
+                            ButtonSize::Small,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.connect_remote_peer(&host_id_conn, cx);
+                        })),
+                    )
+                },
+            )
+            .child(
+                button(
+                    SharedString::from(format!("st-peer-rm-{}", peer.record.host_id)),
+                    "删除",
+                    Some(LucideIcon::Trash),
+                    ButtonVariant::QuietDanger,
+                    ButtonSize::Small,
+                    palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.remove_remote_peer(&host_id_rm, cx);
+                })),
+            );
+        peer_rows.push(setting_row_dyn(
+            LucideIcon::HardDrive,
+            peer.record.name.clone().into(),
+            Some(desc.into()),
+            is_online,
+            palette,
+            controls,
+        ));
+    }
+    content = content.child(settings_group_card(
+        Some("已连接的远程主机（主控端）"),
+        peer_rows,
         palette,
     ));
 

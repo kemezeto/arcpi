@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// 设置页「主机环境」类目（智能体 / 拓展 / 模型API / 开发工具 / 权限）当前选中的主机作用域。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SettingsHostScope {
+    #[default]
+    Local,
+    Wsl(String),
+    Remote(String),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsCategory {
     #[default]
@@ -73,6 +82,14 @@ impl SettingsCategory {
             Self::Updates => "更新",
             Self::About => "关于",
         }
+    }
+
+    /// 是否为按主机独立管理的设置分类（显示顶部主机作用域切换条）。
+    pub fn is_host_scoped(self) -> bool {
+        matches!(
+            self,
+            Self::Agents | Self::Extensions | Self::ModelApi | Self::DevTools | Self::Permissions
+        )
     }
 
     /// 尚未接入真实能力的占位分类，在设置侧栏中隐藏以减少噪音。
@@ -162,6 +179,8 @@ pub struct SettingsState {
     pub git_diff_expanded: bool,
     /// 最近一次点击复制的控件 ID 与时间，用于 1.5s 对勾态反馈（瞬态）。
     pub copied_feedback: Option<(String, Instant)>,
+    /// 主机环境类设置当前选中的作用域（瞬态，默认本机）。
+    pub host_scope: SettingsHostScope,
     /// 「拓展（MCP & Skills）」聚合状态（瞬态，按需加载）。
     pub extensions: crate::extensions_state::ExtensionsUiState,
 }
@@ -202,6 +221,7 @@ impl Default for SettingsState {
             confirm_delete_archived: None,
             git_diff_expanded: false,
             copied_feedback: None,
+            host_scope: SettingsHostScope::Local,
             extensions: crate::extensions_state::ExtensionsUiState::default(),
         }
     }

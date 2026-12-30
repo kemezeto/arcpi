@@ -58,6 +58,34 @@ impl ArcPiShell {
                         entity.update(app, |shell, cx| {
                         let remote_mutated = shell.process_remote_requests();
                         let remote_updated = shell.sync_remote_access() || remote_mutated;
+                        let peer_rpc_updated = shell.process_remote_peer_rpc_outcomes(cx);
+                        let peer_events = shell.drain_remote_peer_events();
+                        let mut remote_peer_updated = peer_rpc_updated;
+                        let active_key_for_peer = shell.fm.active_tab().chat_key().to_owned();
+                        for (host_id, env) in peer_events {
+                            let peer_tab_key = crate::host_registry::remote_chat_key(
+                                &host_id,
+                                env.session_id.as_str(),
+                            );
+                            shell.fm.apply_agent_event(&peer_tab_key, &env.event);
+                            if peer_tab_key == active_key_for_peer
+                                || !is_stream_only_event(&env.event)
+                            {
+                                remote_peer_updated = true;
+                            }
+                            if matches!(
+                                &env.event,
+                                arcpi_contract::AgentEvent::TurnFailed { .. }
+                            ) {
+                                shell.mark_floating_ball_error(&peer_tab_key, cx);
+                            } else if matches!(
+                                &env.event,
+                                arcpi_contract::AgentEvent::TurnCompleted { .. }
+                            ) {
+                                shell.clear_floating_ball_error(&peer_tab_key, cx);
+                            }
+                        }
+                        let remote_updated = remote_updated || remote_peer_updated;
                         let events = shell.runtime.drain_events();
                         let had_events = !events.is_empty();
                         let has_immediate_event =

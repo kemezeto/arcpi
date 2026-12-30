@@ -1,0 +1,20 @@
+[package]
+name = "arcpi-hostd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "arcpi-hostd"
+path = "src/main.rs"
+
+[dependencies]
+arcpi-adapters = { workspace = true }
+arcpi-contract = { workspace = true }
+arcpi-core = { workspace = true }
+arcpi-host = { workspace = true }
+arcpi-remote = { workspace = true }
+base64 = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

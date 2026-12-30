@@ -313,6 +313,7 @@ impl ArcPiShell {
                 glide.0, glide.1, glide.2, S_12, S_8, hover_bg,
             ))
             .child(self.render_sidebar_splitter(true, sidebar_w, &palette, cx))
+            .child(self.render_sidebar_host_switcher(palette, cx))
             .child(
                 div()
                     .id("sidebar-scroll")
@@ -332,6 +333,30 @@ impl ArcPiShell {
                         sections.iter().enumerate().map(|(i, sec)| {
                             self.render_sidebar_section(i, sec, list_w, palette, cx)
                         }),
+                    )
+                    .children(
+                        self.fm
+                            .remote_peers
+                            .iter()
+                            .filter(|peer| {
+                                crate::host_registry::remote_peer_section_visible(
+                                    &self.fm.sidebar_host_filter,
+                                    peer,
+                                )
+                            })
+                            .map(|peer| {
+                                let expanded = !self
+                                    .fm
+                                    .collapsed_remote_peers
+                                    .contains(&peer.record.host_id);
+                                self.render_host_section_inner(
+                                    HostKind::ThisPc,
+                                    Some(peer),
+                                    expanded,
+                                    palette,
+                                    cx,
+                                )
+                            }),
                     ),
             )
             .child(
@@ -745,9 +770,17 @@ impl ArcPiShell {
                     .into_any_element()
             }
             SidebarSectionId::Bot => div().into_any_element(),
-            SidebarSectionId::ThisPc => self
-                .render_host_section(HostKind::ThisPc, sec.expanded, palette, cx)
-                .into_any_element(),
+            SidebarSectionId::ThisPc => {
+                if crate::host_registry::host_section_visible(
+                    &self.fm.sidebar_host_filter,
+                    HostKind::ThisPc,
+                ) {
+                    self.render_host_section(HostKind::ThisPc, sec.expanded, palette, cx)
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                }
+            }
             SidebarSectionId::Wsl => {
                 let has_wsl = !self.fm.wsl_distros.is_empty()
                     || self
@@ -755,7 +788,12 @@ impl ArcPiShell {
                         .host_projects
                         .iter()
                         .any(|p| p.host == HostKind::Wsl);
-                if has_wsl {
+                if has_wsl
+                    && crate::host_registry::host_section_visible(
+                        &self.fm.sidebar_host_filter,
+                        HostKind::Wsl,
+                    )
+                {
                     self.render_host_section(HostKind::Wsl, sec.expanded, palette, cx)
                         .into_any_element()
                 } else {
@@ -772,34 +810,80 @@ impl ArcPiShell {
         palette: FmPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.render_host_section_inner(host, None, expanded, palette, cx)
+    }
+
+    /// 统一主机区块渲染（ADR-028 D8）：本机、WSL 与远端主机 100% 共享同一套侧栏交互与视觉。
+    pub(crate) fn render_host_section_inner(
+        &self,
+        host: HostKind,
+        remote_peer: Option<&arcpi_host::RemotePeerView>,
+        expanded: bool,
+        palette: FmPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let cur_path = self.fm.current_path();
         let text_hi = palette.text();
-        let host_label = host.label();
-        let host_brand = match host {
-            HostKind::ThisPc => arcpi_kit::OsBrandIcon::Windows,
-            HostKind::Wsl => arcpi_kit::OsBrandIcon::Linux,
+        let is_remote = remote_peer.is_some();
+        let remote_host_id = remote_peer.map(|p| p.record.host_id.clone());
+        let remote_host_id_toggle = remote_host_id.clone();
+        let remote_host_id_refresh = remote_host_id.clone();
+        let host_label: String = match remote_peer {
+            Some(peer) => peer.record.name.clone(),
+            None => host.label().to_owned(),
         };
-        let is_active = cur_path == host_label;
+        let host_brand: Option<arcpi_kit::OsBrandIcon> = match remote_peer {
+            Some(peer) => match peer.record.os.trim().to_ascii_lowercase().as_str() {
+                "windows" => Some(arcpi_kit::OsBrandIcon::Windows),
+                "linux" => Some(arcpi_kit::OsBrandIcon::Linux),
+                _ => None,
+            },
+            None => Some(match host {
+                HostKind::ThisPc => arcpi_kit::OsBrandIcon::Windows,
+                HostKind::Wsl => arcpi_kit::OsBrandIcon::Linux,
+            }),
+        };
+        let is_active = !is_remote && cur_path == host_label;
         let sort_mode = self.fm.host_sort_mode(host);
         let search_query = String::new();
         let sidebar_filter = SidebarFilter::All;
-        let keyboard_selected = if self.fm.sidebar_keyboard_active {
+        let keyboard_selected = if !is_remote && self.fm.sidebar_keyboard_active {
             navigation_items(&self.fm)
                 .get(self.fm.sidebar_nav_index)
                 .cloned()
         } else {
             None
         };
-        let projects: Vec<HostProject> = self
-            .fm
-            .visible_host_projects(host)
-            .into_iter()
-            .filter(|project| project_visible(&self.fm, project, &search_query, sidebar_filter))
-            .collect();
-        let id_prefix = match host {
-            HostKind::ThisPc => "pc",
-            HostKind::Wsl => "wsl",
+        let projects: Vec<HostProject> = match remote_peer {
+            Some(peer) => self
+                .fm
+                .visible_remote_host_projects(&peer.record.host_id)
+                .into_iter()
+                .filter(|project| project_visible(&self.fm, project, &search_query, sidebar_filter))
+                .collect(),
+            None => self
+                .fm
+                .visible_host_projects(host)
+                .into_iter()
+                .filter(|project| {
+                    crate::host_registry::project_matches_host_filter(
+                        &self.fm.sidebar_host_filter,
+                        project,
+                    ) && project_visible(&self.fm, project, &search_query, sidebar_filter)
+                })
+                .collect(),
         };
+        let id_prefix: String = match remote_peer {
+            Some(peer) => format!("remote-{}", peer.record.host_id),
+            None => match host {
+                HostKind::ThisPc => "pc".to_owned(),
+                HostKind::Wsl => "wsl".to_owned(),
+            },
+        };
+        let show_online_dot =
+            remote_peer.is_some_and(|peer| peer.status == arcpi_host::RemotePeerStatus::Online);
+        let show_offline_dot =
+            remote_peer.is_some_and(|peer| peer.status != arcpi_host::RemotePeerStatus::Online);
 
         div()
             .flex()
@@ -861,6 +945,13 @@ impl ArcPiShell {
                             .cursor_pointer()
                             .when(!is_active, |el| el.hover(move |s| s.text_color(text_hi)))
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(ref rid) = remote_host_id_toggle {
+                                    if !this.fm.collapsed_remote_peers.insert(rid.clone()) {
+                                        this.fm.collapsed_remote_peers.remove(rid);
+                                    }
+                                    cx.notify();
+                                    return;
+                                }
                                 if let Some(s) = this
                                     .fm
                                     .sidebar_sections
@@ -881,8 +972,30 @@ impl ArcPiShell {
                                 12.0,
                                 palette.text_subtle(),
                             ))
-                            .child(arcpi_kit::components::os_icon(host_brand, 15.0))
-                            .child(host_label)
+                            .child(match host_brand {
+                                Some(b) => arcpi_kit::components::os_icon(b, 15.0).into_any_element(),
+                                None => icon(LucideIcon::Globe, 14.0, palette.text_muted())
+                                    .into_any_element(),
+                            })
+                            .child(div().truncate().child(host_label))
+                            .when(show_online_dot, |el| {
+                                el.child(
+                                    div()
+                                        .size(px(6.0))
+                                        .flex_none()
+                                        .rounded_full()
+                                        .bg(palette.success),
+                                )
+                            })
+                            .when(show_offline_dot, |el| {
+                                el.child(
+                                    div()
+                                        .size(px(6.0))
+                                        .flex_none()
+                                        .rounded_full()
+                                        .bg(palette.text_disabled()),
+                                )
+                            })
                     })
                     .child(
                         div()
@@ -890,55 +1003,75 @@ impl ArcPiShell {
                             .flex_none()
                             .items_center()
                             .gap(px(S_2))
-                            .child(
-                                icon_button(
-                                    format!("host-sort-{id_prefix}"),
-                                    LucideIcon::ArrowUpDown,
-                                    IconButtonSize::Compact,
-                                    matches!(
-                                        self.fm.overlay,
-                                        Some(FmOverlay::HostSortMenu { host: h }) if h == host
-                                    ),
-                                    true,
-                                    &palette,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, ev: &gpui::ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        let pos = ev.position();
-                                        let same_open = matches!(
-                                            this.fm.overlay,
+                            .when(!is_remote, |el| {
+                                el.child(
+                                    icon_button(
+                                        format!("host-sort-{id_prefix}"),
+                                        LucideIcon::ArrowUpDown,
+                                        IconButtonSize::Compact,
+                                        matches!(
+                                            self.fm.overlay,
                                             Some(FmOverlay::HostSortMenu { host: h }) if h == host
-                                        );
-                                        if same_open {
-                                            this.fm.overlay = None;
-                                            this.fm.menu_anchor = None;
-                                        } else {
-                                            this.fm.menu_anchor =
-                                                Some((f32::from(pos.x), f32::from(pos.y)));
-                                            this.fm.overlay =
-                                                Some(FmOverlay::HostSortMenu { host });
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                icon_button(
-                                    format!("host-add-{id_prefix}"),
-                                    LucideIcon::FolderInput,
-                                    IconButtonSize::Compact,
-                                    false,
-                                    true,
-                                    &palette,
+                                        ),
+                                        true,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, ev: &gpui::ClickEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            let pos = ev.position();
+                                            let same_open = matches!(
+                                                this.fm.overlay,
+                                                Some(FmOverlay::HostSortMenu { host: h }) if h == host
+                                            );
+                                            if same_open {
+                                                this.fm.overlay = None;
+                                                this.fm.menu_anchor = None;
+                                            } else {
+                                                this.fm.menu_anchor =
+                                                    Some((f32::from(pos.x), f32::from(pos.y)));
+                                                this.fm.overlay =
+                                                    Some(FmOverlay::HostSortMenu { host });
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.open_project_picker(host, cx);
-                                    },
-                                )),
-                            ),
+                                .child(
+                                    icon_button(
+                                        format!("host-add-{id_prefix}"),
+                                        LucideIcon::FolderInput,
+                                        IconButtonSize::Compact,
+                                        false,
+                                        true,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.open_project_picker(host, cx);
+                                        },
+                                    )),
+                                )
+                            })
+                            .when_some(remote_host_id_refresh, |el, rid| {
+                                el.child(
+                                    icon_button(
+                                        format!("host-refresh-{id_prefix}"),
+                                        LucideIcon::RefreshCw,
+                                        IconButtonSize::Compact,
+                                        false,
+                                        true,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.refresh_remote_peer(&rid, cx);
+                                        },
+                                    )),
+                                )
+                            }),
                     ),
             )
             // 展开的项目列表（每行左侧带箭头 + 拖动手柄，右侧放「置顶 + ···」）
@@ -975,9 +1108,15 @@ impl ArcPiShell {
                         .cursor_pointer()
                         .hover(move |s| s.text_color(text_hi))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_project_picker(host, cx);
+                            if !is_remote {
+                                this.open_project_picker(host, cx);
+                            }
                         }))
-                        .child("暂无项目 · 打开目录"),
+                        .child(if is_remote {
+                            "暂无远程项目 · 点击刷新"
+                        } else {
+                            "暂无项目 · 打开目录"
+                        }),
                 )
             })
             .when(expanded, |el| {

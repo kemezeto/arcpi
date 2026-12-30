@@ -343,6 +343,7 @@ mod tests {
             session_sort: crate::fm_state::SessionSortMode::RecentActive,
             show_archived_sessions: false,
             db_space_id: None,
+            remote_host_id: None,
             sessions: vec![ProjectSession {
                 id: 1,
                 title: "修复登录".to_owned(),

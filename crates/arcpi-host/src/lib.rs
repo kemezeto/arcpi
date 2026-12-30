@@ -6,6 +6,7 @@
 pub mod bridge;
 pub mod files;
 pub mod remote_access;
+pub mod remote_peers;
 pub mod rpc;
 pub mod runtime;
 pub mod store;
@@ -19,6 +20,10 @@ pub use files::{
 pub use remote_access::{
     RemoteAccessController, RemoteAccessSnapshot, RemoteDeviceView, RemotePairingOfferView,
     RemotePairingRequestView,
+};
+pub use remote_peers::{
+    RemotePeerManager, RemotePeerMessageView, RemotePeerRecord, RemotePeerRpcOutcome,
+    RemotePeerSessionView, RemotePeerSpaceView, RemotePeerStatus, RemotePeerView,
 };
 pub use rpc::{dispatch_rpc, HostContext};
 pub use runtime::AgentRuntime;

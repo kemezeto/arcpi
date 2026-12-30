@@ -8,7 +8,7 @@ use crate::extensions_state::ExtensionsSubTab;
 use crate::fm_state::FmState;
 use crate::icons::LucideIcon;
 use crate::shell::ArcPiShell;
-use crate::theme::{FmPalette, FS_12, S_12, S_20, S_8};
+use crate::theme::{FmPalette, S_12, S_20, S_8};
 
 pub(crate) fn render_extensions_settings(
     fm: &FmState,
@@ -56,29 +56,19 @@ pub(crate) fn render_extensions_settings(
                 ),
         )
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(S_8))
-                .child(
-                    div()
-                        .text_size(px(FS_12))
-                        .text_color(palette.text_subtle())
-                        .child("变更后将自动按账本防覆盖规则同步"),
+            div().flex().items_center().gap(px(S_8)).child(
+                button(
+                    "ext-refresh",
+                    "重新扫描",
+                    Some(LucideIcon::RefreshCw),
+                    ButtonVariant::Standard,
+                    ButtonSize::Small,
+                    palette,
                 )
-                .child(
-                    button(
-                        "ext-refresh",
-                        "重新扫描",
-                        Some(LucideIcon::RefreshCw),
-                        ButtonVariant::Standard,
-                        ButtonSize::Small,
-                        palette,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh_extensions_overview(cx);
-                    })),
-                ),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.refresh_extensions_overview(cx);
+                })),
+            ),
         );
 
     let body = match active_tab {

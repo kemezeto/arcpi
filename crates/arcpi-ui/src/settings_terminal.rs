@@ -18,7 +18,7 @@ pub(crate) fn render_terminal_shell_setting(
     setting_row(
         LucideIcon::Terminal,
         "右侧终端 Shell",
-        Some("默认 PowerShell（优先 pwsh）；Ctrl+= / Ctrl+- / Ctrl+0 调整字号"),
+        None,
         fm.settings.terminal_shell != "powershell",
         palette,
         segmented_track(palette).children(
@@ -53,7 +53,7 @@ pub(crate) fn render_terminal_ligatures_setting(
     setting_row(
         LucideIcon::Terminal,
         "终端字体连字",
-        Some("Cascadia Mono 等字体启用 calt / liga 连字（可能影响极少数符号宽度）"),
+        None,
         fm.settings.terminal_ligatures,
         palette,
         switch(

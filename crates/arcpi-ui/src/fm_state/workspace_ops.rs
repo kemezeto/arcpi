@@ -523,7 +523,7 @@ impl FmState {
         let mut items: Vec<HostProject> = self
             .host_projects
             .iter()
-            .filter(|p| p.host == host && !p.archived)
+            .filter(|p| p.remote_host_id.is_none() && p.host == host && !p.archived)
             .cloned()
             .collect();
         let mode = self.host_sort_mode(host);
@@ -536,6 +536,23 @@ impl FmState {
                 ProjectSortMode::Recent => b.updated_rank.cmp(&a.updated_rank),
                 ProjectSortMode::Manual => std::cmp::Ordering::Equal,
             }
+        });
+        items
+    }
+
+    pub fn visible_remote_host_projects(&self, host_id: &str) -> Vec<HostProject> {
+        let mut items: Vec<HostProject> = self
+            .host_projects
+            .iter()
+            .filter(|p| p.remote_host_id.as_deref() == Some(host_id) && !p.archived)
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| {
+            let pin_ord = b.pinned_local.cmp(&a.pinned_local);
+            if pin_ord != std::cmp::Ordering::Equal {
+                return pin_ord;
+            }
+            b.updated_rank.cmp(&a.updated_rank)
         });
         items
     }
@@ -734,6 +751,7 @@ impl FmState {
             session_sort: SessionSortMode::RecentActive,
             show_archived_sessions: false,
             db_space_id: None,
+            remote_host_id: None,
             sessions: Vec::new(),
         };
         self.host_projects.push(project);
@@ -1888,6 +1906,7 @@ mod tests {
             session_sort: SessionSortMode::RecentActive,
             show_archived_sessions: false,
             db_space_id: None,
+            remote_host_id: None,
             sessions: vec![
                 ProjectSession {
                     id: sid_db,

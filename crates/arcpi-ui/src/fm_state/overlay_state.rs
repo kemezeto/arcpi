@@ -19,6 +19,7 @@ pub enum FmOverlay {
     NewChatApprovalMenu,
     NewChatModelMenu,
     SidebarSearchPopup,
+    SidebarHostMenu,
     NewChatProfileMenu,
     NewChatHostMenu,
     NewChatProjectMenu,

@@ -109,6 +109,8 @@ impl ArcPiShell {
                             .into_any_element()
                         };
 
+                        let host_micro_badge =
+                            crate::host_registry::tab_host_micro_badge(&self.fm, tab);
                         let fav_drag = self.fm.pinned_session_for_tab(idx);
                         div()
                             .id(SharedString::from(format!("tab-{}", tab.id)))
@@ -179,7 +181,35 @@ impl ArcPiShell {
                                             })
                                             .truncate()
                                             .child(title),
-                                    ),
+                                    )
+                                    .when_some(host_micro_badge, |el, (os_brand, badge_label)| {
+                                        el.child(
+                                            div()
+                                                .flex_none()
+                                                .h(px(16.0))
+                                                .px(px(4.0))
+                                                .rounded(px(4.0))
+                                                .bg(palette.wash())
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(3.0))
+                                                .text_size(px(10.0))
+                                                .text_color(palette.text_subtle())
+                                                .child(match os_brand {
+                                                    Some(brand) => {
+                                                        arcpi_kit::components::os_icon(brand, 10.0)
+                                                            .into_any_element()
+                                                    }
+                                                    None => icon(
+                                                        LucideIcon::Globe,
+                                                        10.0,
+                                                        palette.text_subtle(),
+                                                    )
+                                                    .into_any_element(),
+                                                })
+                                                .child(badge_label),
+                                        )
+                                    }),
                             )
                             .when(show_close, |el| {
                                 el.child(

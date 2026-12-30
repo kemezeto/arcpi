@@ -80,6 +80,7 @@ pub fn render_settings_page(
     let mut flat_nav_top = nav_search_offset;
     fm.settings.search.prepare_layout(13.0);
     let search_layout_paint = fm.settings.search.layout_cell();
+    let resolved_scope = crate::settings_host_scope::resolve_host_scope(fm);
     div()
         .flex_1()
         .min_w_0()
@@ -448,10 +449,21 @@ pub fn render_settings_page(
                                         .flex_col()
                                         .gap(px(S_16))
                                         .child(render_page_header(fm, active_cat, &palette, cx))
+                                        .when(active_cat.is_host_scoped(), |el| {
+                                            el.child(
+                                                crate::settings_host_scope::render_host_scope_bar(
+                                                    fm,
+                                                    &resolved_scope,
+                                                    &palette,
+                                                    cx,
+                                                ),
+                                            )
+                                        })
                                         .child(render_category_body(
                                             fm,
                                             usage_state,
                                             active_cat,
+                                            &resolved_scope,
                                             theme,
                                             &palette,
                                             cx,
@@ -515,10 +527,16 @@ fn render_category_body(
     fm: &FmState,
     usage_state: &crate::usage_dashboard::UsageDashboardState,
     cat: SettingsCategory,
+    host_scope: &crate::fm_state::SettingsHostScope,
     theme: ArkeTheme,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
+    if cat.is_host_scoped() && *host_scope != crate::fm_state::SettingsHostScope::Local {
+        return crate::settings_host_scope::render_scoped_category(
+            fm, cat, host_scope, palette, cx,
+        );
+    }
     match cat {
         SettingsCategory::General => {
             crate::settings_general::render_general_settings(fm, palette, cx)
@@ -530,10 +548,11 @@ fn render_category_body(
             .child(settings_group_card(
                 Some("主题与显示"),
                 vec![
-                    crate::settings_theme::render_theme_picker(theme, palette, cx),                    setting_row(
+                    crate::settings_theme::render_theme_picker(theme, palette, cx),
+                    setting_row(
                         LucideIcon::Columns2,
                         "标签栏位置",
-                        Some("控制已打开的对话与设置页标签栏显示在标题栏还是独立一行"),
+                        None,
                         fm.settings.tab_strip_place != TabStripPlace::default(),
                         palette,
                         render_tab_strip_layout_choices(
@@ -546,39 +565,44 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::FileText,
                         "显示隐藏项目",
-                        Some("快捷键 Ctrl+H 随时切换"),
+                        None,
                         fm.show_hidden,
                         palette,
-                        switch("st-hidden", "显示隐藏项目", fm.show_hidden, palette).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.fm.show_hidden = !this.fm.show_hidden;
-                                cx.notify();
-                            },
-                        )),
-                    ),
-                    setting_row(
-                        LucideIcon::RefreshCw,
-                        "减少动画",
-                        Some("关闭面板弹簧、淡入与脉冲动画，适合低配设备或远程桌面"),
-                        fm.settings.reduce_motion,
-                        palette,
-                        switch("st-reduce-motion", "减少动画", fm.settings.reduce_motion, palette).on_click(
+                        switch("st-hidden", "显示隐藏项目", fm.show_hidden, palette).on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.fm.settings.reduce_motion = !this.fm.settings.reduce_motion;
+                                this.fm.show_hidden = !this.fm.show_hidden;
                                 cx.notify();
                             }),
                         ),
                     ),
                     setting_row(
+                        LucideIcon::RefreshCw,
+                        "减少动画",
+                        None,
+                        fm.settings.reduce_motion,
+                        palette,
+                        switch(
+                            "st-reduce-motion",
+                            "减少动画",
+                            fm.settings.reduce_motion,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.settings.reduce_motion = !this.fm.settings.reduce_motion;
+                            cx.notify();
+                        })),
+                    ),
+                    setting_row(
                         LucideIcon::Columns2,
                         "对话内容宽度",
-                        Some("控制会话正文阅读区域的最大列宽"),
+                        None,
                         fm.settings.ext.conversation_width
                             != crate::settings_extras::ConversationWidth::default(),
                         palette,
                         segmented_track(palette).children(
-                            crate::settings_extras::ConversationWidth::ALL.into_iter().map(
-                                |mode| {
+                            crate::settings_extras::ConversationWidth::ALL
+                                .into_iter()
+                                .map(|mode| {
                                     let selected = fm.settings.ext.conversation_width == mode;
                                     segment_item(
                                         format!("st-chat-width-{}", mode.key()),
@@ -593,54 +617,59 @@ fn render_category_body(
                                             cx.notify();
                                         },
                                     ))
-                                },
-                            ),
+                                }),
                         ),
                     ),
                     setting_row(
                         LucideIcon::FileText,
                         "正文与代码字号",
-                        Some("调节会话消息与代码块的显示密度"),
+                        None,
                         fm.settings.ext.font_scale
                             != crate::settings_extras::FontScalePreset::default(),
                         palette,
                         segmented_track(palette).children(
-                            crate::settings_extras::FontScalePreset::ALL.into_iter().map(|preset| {
-                                let selected = fm.settings.ext.font_scale == preset;
-                                segment_item(
-                                    format!("st-font-scale-{}", preset.key()),
-                                    None,
-                                    Some(preset.label()),
-                                    selected,
-                                    palette,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.fm.settings.ext.font_scale = preset;
-                                        cx.notify();
-                                    },
-                                ))
-                            }),
+                            crate::settings_extras::FontScalePreset::ALL
+                                .into_iter()
+                                .map(|preset| {
+                                    let selected = fm.settings.ext.font_scale == preset;
+                                    segment_item(
+                                        format!("st-font-scale-{}", preset.key()),
+                                        None,
+                                        Some(preset.label()),
+                                        selected,
+                                        palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.fm.settings.ext.font_scale = preset;
+                                            cx.notify();
+                                        },
+                                    ))
+                                }),
                         ),
                     ),
                     setting_row(
                         LucideIcon::List,
                         "代码块自动换行",
-                        Some("开启后长代码行自动折行，避免横向滚动"),
+                        None,
                         fm.settings.ext.code_block_wrap,
                         palette,
-                        switch("st-code-wrap", "代码块自动换行", fm.settings.ext.code_block_wrap, palette).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.fm.settings.ext.code_block_wrap =
-                                    !this.fm.settings.ext.code_block_wrap;
-                                cx.notify();
-                            }),
-                        ),
+                        switch(
+                            "st-code-wrap",
+                            "代码块自动换行",
+                            fm.settings.ext.code_block_wrap,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.settings.ext.code_block_wrap =
+                                !this.fm.settings.ext.code_block_wrap;
+                            cx.notify();
+                        })),
                     ),
                     setting_row(
                         LucideIcon::ChevronUp,
                         "超长代码块默认折叠",
-                        Some("超过阈值的代码输出默认收起，减少长对话滚动负担"),
+                        None,
                         !fm.settings.ext.code_block_collapse,
                         palette,
                         switch(
@@ -713,14 +742,14 @@ fn render_category_body(
                                         sec.visible,
                                         palette,
                                     )
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             if let Some(s) = this.fm.sidebar_sections.get_mut(i) {
                                                 s.visible = !s.visible;
                                             }
                                             cx.notify();
-                                        }),
-                                    ),
+                                        },
+                                    )),
                                 ),
                         )
                     })
@@ -738,59 +767,69 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::MessageSquare,
                         "流式渲染 Markdown",
-                        Some("Agent 输出时实时排版代码块与列表"),
+                        None,
                         !fm.settings.stream_markdown,
                         palette,
-                        switch("st-stream-md", "流式渲染 Markdown", fm.settings.stream_markdown, palette).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.fm.settings.stream_markdown = !this.fm.settings.stream_markdown;
-                                cx.notify();
-                            }),
-                        ),
+                        switch(
+                            "st-stream-md",
+                            "流式渲染 Markdown",
+                            fm.settings.stream_markdown,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.settings.stream_markdown = !this.fm.settings.stream_markdown;
+                            cx.notify();
+                        })),
                     ),
                     setting_row(
                         LucideIcon::Keyboard,
                         "Enter 直接发送消息",
-                        Some("关闭后使用 Ctrl+Enter 发送，Enter 换行"),
+                        None,
                         !fm.settings.enter_to_send,
                         palette,
-                        switch("st-enter-send", "Enter 直接发送消息", fm.settings.enter_to_send, palette).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.fm.settings.enter_to_send = !this.fm.settings.enter_to_send;
-                                cx.notify();
-                            }),
-                        ),
+                        switch(
+                            "st-enter-send",
+                            "Enter 直接发送消息",
+                            fm.settings.enter_to_send,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.settings.enter_to_send = !this.fm.settings.enter_to_send;
+                            cx.notify();
+                        })),
                     ),
                     setting_row(
                         LucideIcon::ArrowUp,
                         "运行中发送行为",
-                        Some("Agent 正在生成时再次发送消息的处理策略"),
+                        None,
                         fm.settings.ext.running_send_mode
                             != crate::settings_extras::RunningSendMode::default(),
                         palette,
                         segmented_track(palette).children(
-                            crate::settings_extras::RunningSendMode::ALL.into_iter().map(|mode| {
-                                let selected = fm.settings.ext.running_send_mode == mode;
-                                segment_item(
-                                    format!("st-run-send-{}", mode.key()),
-                                    None,
-                                    Some(mode.label()),
-                                    selected,
-                                    palette,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.fm.settings.ext.running_send_mode = mode;
-                                        cx.notify();
-                                    },
-                                ))
-                            }),
+                            crate::settings_extras::RunningSendMode::ALL
+                                .into_iter()
+                                .map(|mode| {
+                                    let selected = fm.settings.ext.running_send_mode == mode;
+                                    segment_item(
+                                        format!("st-run-send-{}", mode.key()),
+                                        None,
+                                        Some(mode.label()),
+                                        selected,
+                                        palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.fm.settings.ext.running_send_mode = mode;
+                                            cx.notify();
+                                        },
+                                    ))
+                                }),
                         ),
                     ),
                     setting_row(
                         LucideIcon::Undo2,
                         "停止生成时恢复草稿",
-                        Some("取消或中断请求时把未完成的提示词放回输入框"),
+                        None,
                         !fm.settings.ext.restore_prompt_on_cancel,
                         palette,
                         switch(
@@ -808,7 +847,7 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::MessageSquare,
                         "建议下一条消息（Tab 填入）",
-                        Some("回合结束后在空输入框中显示下一条消息建议，按 Tab 一键填入（Claude Code 原生支持）"),
+                        None,
                         !fm.settings.ext.prompt_suggestions,
                         palette,
                         switch(
@@ -832,33 +871,35 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::Brain,
                         "执行过程默认展开",
-                        Some("新会话或历史回放中执行步骤卡片的初始展开状态"),
+                        None,
                         fm.settings.ext.trace_expand_mode
                             != crate::settings_extras::TraceExpandMode::default(),
                         palette,
                         segmented_track(palette).children(
-                            crate::settings_extras::TraceExpandMode::ALL.into_iter().map(|mode| {
-                                let selected = fm.settings.ext.trace_expand_mode == mode;
-                                segment_item(
-                                    format!("st-trace-expand-{}", mode.key()),
-                                    None,
-                                    Some(mode.label()),
-                                    selected,
-                                    palette,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.fm.settings.ext.trace_expand_mode = mode;
-                                        cx.notify();
-                                    },
-                                ))
-                            }),
+                            crate::settings_extras::TraceExpandMode::ALL
+                                .into_iter()
+                                .map(|mode| {
+                                    let selected = fm.settings.ext.trace_expand_mode == mode;
+                                    segment_item(
+                                        format!("st-trace-expand-{}", mode.key()),
+                                        None,
+                                        Some(mode.label()),
+                                        selected,
+                                        palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.fm.settings.ext.trace_expand_mode = mode;
+                                            cx.notify();
+                                        },
+                                    ))
+                                }),
                         ),
                     ),
                     setting_row(
                         LucideIcon::ChevronUp,
                         "回合结束后自动折叠过程",
-                        Some("回复完成后自动收起执行过程卡片，聚焦最终正文"),
+                        None,
                         fm.settings.ext.auto_collapse_after_turn,
                         palette,
                         switch(
@@ -876,7 +917,7 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::ChartColumn,
                         "显示输出速度指示",
-                        Some("在会话输入框底栏展示 tok/s 速度统计与弹窗入口"),
+                        None,
                         !fm.settings.ext.show_speed_indicator,
                         palette,
                         switch(
@@ -894,7 +935,7 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::Info,
                         "显示上下文占用指示",
-                        Some("在会话输入框底栏展示上下文占比环形指标与明细入口"),
+                        None,
                         !fm.settings.ext.show_context_indicator,
                         palette,
                         switch(
@@ -940,7 +981,7 @@ fn render_category_body(
                 setting_row(
                     LucideIcon::Shield,
                     "默认审批模式",
-                    Some("所有 Agent 新建配置默认 Manual 人工确认，严禁默认跳过审批"),
+                    None,
                     false,
                     palette,
                     keycap("Manual", palette),
@@ -948,7 +989,7 @@ fn render_category_body(
                 setting_row(
                     LucideIcon::KeyRound,
                     "密钥与凭据脱敏",
-                    Some("禁止读取、持久化或打印任何 API Key / Token 明文"),
+                    None,
                     false,
                     palette,
                     keycap("已强制启用", palette),
@@ -994,7 +1035,7 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::Palette,
                         "图标资源",
-                        Some("按需嵌入 56 个 theSVG 圆角填充 + 3 个 Lucide 回退 + 2 个 OS 品牌标 + 3 个 Agent 矢量标"),
+                        None,
                         false,
                         palette,
                         keycap("CC BY 4.0 / ISC", palette),
@@ -1002,7 +1043,7 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::HardDrive,
                         "数据引擎",
-                        Some("SQLite bundled（WAL 模式，本地单文件）"),
+                        None,
                         false,
                         palette,
                         keycap("rusqlite 0.32", palette),
@@ -1016,7 +1057,7 @@ fn render_category_body(
             vec![setting_row(
                 LucideIcon::Globe,
                 "使用系统默认浏览器打开链接",
-                Some("右侧网页标签通过系统浏览器打开 http/https 链接；关闭后禁止外部打开"),
+                None,
                 false,
                 palette,
                 switch(
@@ -1034,7 +1075,9 @@ fn render_category_body(
             palette,
         )
         .into_any_element(),
-        SettingsCategory::Remote => crate::settings_remote_ui::render_remote_settings(fm, palette, cx),
+        SettingsCategory::Remote => {
+            crate::settings_remote_ui::render_remote_settings(fm, palette, cx)
+        }
         SettingsCategory::Extensions => {
             crate::settings_extensions::render_extensions_settings(fm, palette, cx)
         }
@@ -1098,7 +1141,7 @@ fn render_category_body(
             vec![(
                 LucideIcon::KeyRound,
                 "环境变量与外部 CLI 鉴权",
-                "ArcPi 不保存明文 API Key，复用各 Agent CLI 原生登录态",
+                None,
                 keycap("安全", palette).into_any_element(),
             )],
             palette,
@@ -1108,7 +1151,7 @@ fn render_category_body(
             vec![setting_row(
                 LucideIcon::Brain,
                 "跨会话项目记忆（未接入）",
-                Some("跨会话记忆尚未实现；当前会话上下文由各 Agent CLI 自身管理，开关暂不可用"),
+                None,
                 false,
                 palette,
                 switch_disabled(
@@ -1126,7 +1169,7 @@ fn render_category_body(
             vec![(
                 LucideIcon::Bot,
                 "独立 Bot 入口",
-                "侧栏 bot 节点保留为独立本机机器人工作区",
+                None,
                 keycap("待接入", palette).into_any_element(),
             )],
             palette,
@@ -1143,13 +1186,14 @@ fn render_category_body(
                     setting_row(
                         LucideIcon::GitFork,
                         "新会话默认工作区",
-                        Some("在 Git 仓库中发起新对话时默认所在的工作目录策略"),
+                        None,
                         fm.settings.ext.new_session_workspace
                             != crate::settings_extras::NewSessionWorkspace::default(),
                         palette,
                         segmented_track(palette).children(
-                            crate::settings_extras::NewSessionWorkspace::ALL.into_iter().map(
-                                |mode| {
+                            crate::settings_extras::NewSessionWorkspace::ALL
+                                .into_iter()
+                                .map(|mode| {
                                     let selected = fm.settings.ext.new_session_workspace == mode;
                                     segment_item(
                                         format!("st-new-ws-{}", mode.key()),
@@ -1164,8 +1208,7 @@ fn render_category_body(
                                             cx.notify();
                                         },
                                     ))
-                                },
-                            ),
+                                }),
                         ),
                     ),
                     setting_row_dyn(
@@ -1201,7 +1244,7 @@ fn render_category_body(
                 vec![setting_row(
                     LucideIcon::Wrench,
                     "结构化 JSON 日志",
-                    Some("写入 %LOCALAPPDATA%\\ArcPi\\logs\\arcpi.log（5MB 轮转，可通过 RUST_LOG 调整）"),
+                    Some("%LOCALAPPDATA%\\ArcPi\\logs\\arcpi.log"),
                     false,
                     palette,
                     div()
@@ -1243,7 +1286,7 @@ fn render_category_body(
             vec![(
                 LucideIcon::User,
                 "离线优先模式",
-                "当前为 Windows 本地专注工作台，无需云端账号登录",
+                None,
                 keycap("本地", palette).into_any_element(),
             )],
             palette,
@@ -1259,7 +1302,7 @@ fn render_category_body(
             vec![setting_row(
                 LucideIcon::Info,
                 "当前版本",
-                Some("当前为本地手动发布模式：重新运行安装包或新版 Release 可直接覆盖升级"),
+                None,
                 false,
                 palette,
                 keycap("v0.1.0", palette),
@@ -1271,14 +1314,14 @@ fn render_category_body(
 }
 fn info_module_card(
     heading: &'static str,
-    rows: Vec<(LucideIcon, &'static str, &'static str, AnyElement)>,
+    rows: Vec<(LucideIcon, &'static str, Option<&'static str>, AnyElement)>,
     palette: &FmPalette,
 ) -> AnyElement {
     settings_group_card(
         Some(heading),
         rows.into_iter()
             .map(|(glyph, title, desc, trail)| {
-                setting_row(glyph, title, Some(desc), false, palette, trail)
+                setting_row(glyph, title, desc, false, palette, trail)
             })
             .collect(),
         palette,

@@ -52,7 +52,7 @@ pub(crate) fn render_general_settings(
                 setting_row(
                     LucideIcon::Cpu,
                     "登录 Windows 时启动",
-                    Some("写入当前用户开机启动项；可通过右侧开关随时移除"),
+                    None,
                     fm.settings.launch_on_startup,
                     palette,
                     switch(
@@ -62,8 +62,7 @@ pub(crate) fn render_general_settings(
                         palette,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.fm.settings.launch_on_startup =
-                            !this.fm.settings.launch_on_startup;
+                        this.fm.settings.launch_on_startup = !this.fm.settings.launch_on_startup;
                         cx.notify();
                     })),
                 ),
@@ -87,7 +86,7 @@ pub(crate) fn render_general_settings(
                 setting_row(
                     LucideIcon::Shield,
                     "关闭窗口后继续在后台运行",
-                    Some("关闭按钮/Alt+F4 时最小化到后台，并可从托盘菜单退出"),
+                    None,
                     !fm.settings.keep_running_in_bg,
                     palette,
                     switch(
@@ -97,15 +96,14 @@ pub(crate) fn render_general_settings(
                         palette,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.fm.settings.keep_running_in_bg =
-                            !this.fm.settings.keep_running_in_bg;
+                        this.fm.settings.keep_running_in_bg = !this.fm.settings.keep_running_in_bg;
                         cx.notify();
                     })),
                 ),
                 setting_row(
                     LucideIcon::Star,
                     "最小化时显示桌面悬浮球",
-                    Some("最小化主窗口后在桌面右下角显示 ArcPi Logo；后台对话完成时播放提示动画"),
+                    None,
                     !fm.settings.show_floating_ball,
                     palette,
                     switch(
@@ -115,15 +113,14 @@ pub(crate) fn render_general_settings(
                         palette,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.fm.settings.show_floating_ball =
-                            !this.fm.settings.show_floating_ball;
+                        this.fm.settings.show_floating_ball = !this.fm.settings.show_floating_ball;
                         cx.notify();
                     })),
                 ),
                 setting_row(
                     LucideIcon::RefreshCw,
                     "启动时恢复上次会话",
-                    Some("重新打开 ArcPi 时自动定位到退出前的对话"),
+                    None,
                     !fm.settings.ext.restore_last_session,
                     palette,
                     switch(
@@ -141,7 +138,7 @@ pub(crate) fn render_general_settings(
                 setting_row(
                     LucideIcon::Info,
                     "运行中退出前确认",
-                    Some("存在活跃 Agent 会话时，退出前提示确认防止误断"),
+                    None,
                     !fm.settings.ext.confirm_quit_while_running,
                     palette,
                     switch(
@@ -165,7 +162,7 @@ pub(crate) fn render_general_settings(
                 setting_row(
                     LucideIcon::RefreshCw,
                     "备份设置",
-                    Some("导出/导入 %LOCALAPPDATA%\\ArcPi\\backups\\settings-export.json（不含密钥）"),
+                    None,
                     false,
                     palette,
                     div()
@@ -202,11 +199,7 @@ pub(crate) fn render_general_settings(
                 setting_row(
                     LucideIcon::Undo2,
                     "全部重置为默认值",
-                    Some(if fm.settings.confirm_reset_all {
-                        "再次点击确认重置全部已接入分类的偏好"
-                    } else {
-                        "恢复全部已接入分类的默认偏好"
-                    }),
+                    fm.settings.confirm_reset_all.then_some("再次点击确认重置"),
                     false,
                     palette,
                     div()
@@ -223,10 +216,12 @@ pub(crate) fn render_general_settings(
                                     ButtonSize::Small,
                                     palette,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.fm.settings.confirm_reset_all = false;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.fm.settings.confirm_reset_all = false;
+                                        cx.notify();
+                                    },
+                                )),
                             )
                         })
                         .child(

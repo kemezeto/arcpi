@@ -42,6 +42,7 @@ impl FmState {
             sidebar_search_focused: false,
             sidebar_search_selected: 0,
             sidebar_filter: crate::sidebar_model::SidebarFilter::All,
+            sidebar_host_filter: crate::host_registry::HostFilter::All,
             sidebar_nav_index: 0,
             sidebar_keyboard_active: false,
             host_projects: if cfg!(test) {
@@ -58,6 +59,10 @@ impl FmState {
             wsl_browser: crate::wsl_browser_ui::WslBrowserState::default(),
             wsl_agent_versions: std::collections::BTreeMap::new(),
             wsl_probing_distros: std::collections::HashSet::new(),
+            persisted_remote_peers: Vec::new(),
+            remote_peers: Vec::new(),
+            collapsed_remote_peers: std::collections::HashSet::new(),
+            pending_remote_first_prompts: HashMap::new(),
             claude_models: Vec::new(),
             codex_models: Vec::new(),
             pi_models: Vec::new(),
@@ -812,6 +817,7 @@ impl FmState {
                         session_sort: SessionSortMode::RecentActive,
                         show_archived_sessions: false,
                         db_space_id: Some(space.id.clone()),
+                        remote_host_id: None,
                         sessions: Vec::new(),
                     };
                     next_project_id += 1;

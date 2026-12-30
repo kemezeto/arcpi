@@ -28,7 +28,7 @@ pub(crate) fn render_wsl_settings(
         setting_row(
             LucideIcon::Radio,
             "自动探测 WSL2 发行版",
-            Some("打开「WSL · 添加项目」时自动调用本机 wsl.exe --list --verbose"),
+            None,
             true,
             palette,
             switch(

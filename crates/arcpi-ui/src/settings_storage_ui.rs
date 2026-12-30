@@ -60,7 +60,7 @@ pub(crate) fn render_storage_category(
                 setting_row(
                     LucideIcon::HardDrive,
                     "数据库目录",
-                    Some("%LOCALAPPDATA%\\ArcPi\\data\\arcpi.db · SQLite WAL"),
+                    Some("%LOCALAPPDATA%\\ArcPi\\data\\arcpi.db"),
                     false,
                     palette,
                     div()
@@ -97,7 +97,7 @@ pub(crate) fn render_storage_category(
                 setting_row(
                     LucideIcon::RefreshCw,
                     "立即备份数据库",
-                    Some("使用 VACUUM INTO 生成一致性快照到 %LOCALAPPDATA%\\ArcPi\\backups"),
+                    None,
                     false,
                     palette,
                     button(
@@ -115,7 +115,7 @@ pub(crate) fn render_storage_category(
                 setting_row(
                     LucideIcon::Shield,
                     "检查数据库完整性",
-                    Some("执行 PRAGMA integrity_check 并回收 WAL 空间"),
+                    None,
                     false,
                     palette,
                     button(
@@ -139,7 +139,7 @@ pub(crate) fn render_storage_category(
                 setting_row(
                     LucideIcon::Search,
                     "扫描本地占用",
-                    Some("仅统计可再生目录，SQLite 主库始终受保护不可清理"),
+                    None,
                     false,
                     palette,
                     button(
@@ -157,7 +157,7 @@ pub(crate) fn render_storage_category(
                 setting_row(
                     LucideIcon::Shield,
                     "会话数据库（受保护）",
-                    Some("包含全部历史对话与项目配置"),
+                    None,
                     false,
                     palette,
                     count_pill(cat_desc("data", "点击扫描查看"), palette),
@@ -165,7 +165,7 @@ pub(crate) fn render_storage_category(
                 setting_row(
                     LucideIcon::Archive,
                     "旧备份快照（保留最新 3 份）",
-                    Some("不会删除 settings-export.json"),
+                    None,
                     false,
                     palette,
                     div()
@@ -190,7 +190,7 @@ pub(crate) fn render_storage_category(
                 setting_row(
                     LucideIcon::Trash,
                     "历史轮转日志",
-                    Some("保留当前活动的 arcpi.log"),
+                    None,
                     false,
                     palette,
                     div()
@@ -221,7 +221,7 @@ pub(crate) fn render_storage_category(
                 vec![setting_row(
                     LucideIcon::Archive,
                     "暂无已归档会话",
-                    Some("在左侧会话列表右键选择归档后，可在此一键恢复或删除"),
+                    None,
                     false,
                     palette,
                     keycap("0", palette),

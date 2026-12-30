@@ -1587,6 +1587,7 @@ fn telemetry_computes_real_context_pct_model_and_filters_short_speed_samples() {
         session_sort: SessionSortMode::RecentActive,
         show_archived_sessions: false,
         db_space_id: None,
+        remote_host_id: None,
         sessions: vec![ProjectSession {
             id: 778,
             title: "查看目录".to_owned(),

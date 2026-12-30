@@ -33,6 +33,7 @@ impl ArcPiShell {
             live_store: ClaudeLiveStore::new(),
             remote: None,
             remote_controller: None,
+            remote_peers: None,
             live_sessions: HashMap::new(),
             session_to_tab: HashMap::new(),
             runtime_poll_active: false,

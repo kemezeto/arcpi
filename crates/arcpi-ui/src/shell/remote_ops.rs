@@ -176,6 +176,13 @@ impl ArcPiShell {
         self.remote_apply_preferences_inner();
     }
 
+    /// 挂载多主机互连客户端管理器（ADR-028），并按持久化记录自动重连。
+    pub fn attach_remote_peers(&mut self, mut manager: Box<dyn arcpi_host::RemotePeerManager>) {
+        manager.restore_peers(self.fm.persisted_remote_peers.clone());
+        self.remote_peers = Some(manager);
+        self.sync_remote_access();
+    }
+
     fn remote_apply_preferences_inner(&mut self) {
         let desired = self.fm.settings.remote_enabled;
         let allow_lan = self.fm.settings.remote_allow_lan;
@@ -273,7 +280,367 @@ impl ArcPiShell {
                 changed = true;
             }
         }
+        let dirty_peers = self
+            .remote_peers
+            .as_mut()
+            .and_then(|manager| manager.take_dirty_peers());
+        if let Some(peers) = dirty_peers {
+            self.fm.persisted_remote_peers = peers;
+            self.persist_ui_state_if_dirty();
+            changed = true;
+        }
+        if let Some(manager) = self.remote_peers.as_ref() {
+            let next_peers = manager.snapshot();
+            if next_peers != self.fm.remote_peers {
+                self.fm.remote_peers = next_peers;
+                self.sync_remote_peer_projects();
+                changed = true;
+            }
+        }
         changed
+    }
+
+    /// 将真正远端主机（非本机 WSL）的空间与会话投影到统一的 `fm.host_projects`（ADR-028 D8），
+    /// 使远端主机复用完全同一套侧栏交互、右键菜单、悬停滑行与「新建对话」页。
+    pub(crate) fn sync_remote_peer_projects(&mut self) {
+        let active_remote_ids: std::collections::HashSet<String> = self
+            .fm
+            .remote_peers
+            .iter()
+            .filter(|p| !crate::host_registry::is_local_wsl_hostd_peer(p))
+            .map(|p| p.record.host_id.clone())
+            .collect();
+
+        self.fm
+            .host_projects
+            .retain(|proj| match &proj.remote_host_id {
+                Some(rid) => active_remote_ids.contains(rid),
+                None => true,
+            });
+
+        let peers: Vec<arcpi_host::RemotePeerView> = self
+            .fm
+            .remote_peers
+            .iter()
+            .filter(|p| !crate::host_registry::is_local_wsl_hostd_peer(p))
+            .cloned()
+            .collect();
+
+        for peer in peers {
+            let host_id = &peer.record.host_id;
+            let host_kind = if peer.record.os.eq_ignore_ascii_case("linux") {
+                crate::fm_state::HostKind::Wsl
+            } else {
+                crate::fm_state::HostKind::ThisPc
+            };
+            for space in &peer.spaces {
+                let space_id_obj = arcpi_contract::SpaceId::from_raw(&space.id);
+                let existing_idx = self.fm.host_projects.iter().position(|p| {
+                    p.remote_host_id.as_deref() == Some(host_id.as_str())
+                        && (p.db_space_id.as_ref() == Some(&space_id_obj)
+                            || p.path == space.root_path)
+                });
+                let proj_idx = match existing_idx {
+                    Some(idx) => idx,
+                    None => {
+                        let id = 10_000 + self.fm.next_id;
+                        self.fm.next_id += 1;
+                        self.fm.project_rank_seq += 1;
+                        let rank = self.fm.project_rank_seq;
+                        self.fm.host_projects.push(crate::fm_state::HostProject {
+                            id,
+                            host: host_kind,
+                            name: space.name.clone(),
+                            path: space.root_path.clone(),
+                            updated_rank: rank,
+                            pinned_local: false,
+                            pinned_global: false,
+                            archived: false,
+                            expanded: false,
+                            session_sort: crate::fm_state::SessionSortMode::RecentActive,
+                            show_archived_sessions: false,
+                            db_space_id: Some(space_id_obj.clone()),
+                            remote_host_id: Some(host_id.clone()),
+                            sessions: Vec::new(),
+                        });
+                        self.fm.host_projects.len() - 1
+                    }
+                };
+                let proj = &mut self.fm.host_projects[proj_idx];
+                proj.name = space.name.clone();
+                proj.path = space.root_path.clone();
+                proj.db_space_id = Some(space_id_obj);
+
+                let old_sessions = std::mem::take(&mut proj.sessions);
+                let mut next_sessions = Vec::new();
+                for sess in peer.sessions.iter().filter(|s| s.space_id == space.id) {
+                    let remote_key = crate::host_registry::remote_chat_key(host_id, &sess.id);
+                    let db_sid = arcpi_contract::SessionId::from_raw(&remote_key);
+                    let agent_label = match sess.agent_kind.trim().to_ascii_lowercase().as_str() {
+                        "codex" => "Codex",
+                        "pi" => "Pi",
+                        _ => "Claude Code",
+                    }
+                    .to_owned();
+                    let prev = old_sessions
+                        .iter()
+                        .find(|old| old.db_session_id.as_ref() == Some(&db_sid));
+                    let local_id = match prev {
+                        Some(p) => p.id,
+                        None => {
+                            let id = 20_000 + self.fm.next_id;
+                            self.fm.next_id += 1;
+                            id
+                        }
+                    };
+                    next_sessions.push(crate::fm_state::ProjectSession {
+                        id: local_id,
+                        title: sess.title.clone(),
+                        agent: agent_label,
+                        created_rank: prev
+                            .map_or(sess.updated_at_ms.max(0) as u64, |p| p.created_rank),
+                        active_rank: sess.updated_at_ms.max(0) as u64,
+                        pinned: prev.is_some_and(|p| p.pinned),
+                        archived: prev.is_some_and(|p| p.archived),
+                        db_session_id: Some(db_sid),
+                    });
+                }
+                proj.sessions = next_sessions;
+            }
+        }
+    }
+
+    /// 取出全部远端主机新收到的实时事件（供 `runtime_poller` 统一应用并触发悬浮球与重绘）。
+    pub(crate) fn drain_remote_peer_events(
+        &mut self,
+    ) -> Vec<(String, arcpi_contract::AgentEventEnvelope)> {
+        self.remote_peers
+            .as_mut()
+            .map(|manager| manager.drain_peer_events())
+            .unwrap_or_default()
+    }
+
+    /// 打开远端主机上的会话（瘦代理模式：不写入本机 SQLite，直接通过 RPC 拉历史）。
+    pub(crate) fn open_remote_session(
+        &mut self,
+        host_id: &str,
+        space_name: &str,
+        session: &arcpi_host::RemotePeerSessionView,
+        cx: &mut Context<Self>,
+    ) {
+        let chat_key = crate::host_registry::remote_chat_key(host_id, &session.id);
+        let agent_label = match session.agent_kind.trim().to_ascii_lowercase().as_str() {
+            "codex" => "Codex",
+            "pi" => "Pi",
+            _ => "Claude Code",
+        };
+        if let Some(idx) =
+            self.fm.tabs.iter().position(|t| {
+                t.kind == crate::fm_state::TabKind::Workspace && t.chat_key() == chat_key
+            })
+        {
+            self.fm.select_tab(idx);
+        } else {
+            let tab_id = self.fm.next_id;
+            self.fm.next_id += 1;
+            let tab = crate::fm_state::PaneTab::new_session(
+                tab_id,
+                space_name,
+                &session.title,
+                agent_label,
+            )
+            .with_thread_key(chat_key.clone());
+            self.fm.tabs.push(tab);
+            self.fm.active_tab_idx = self.fm.tabs.len() - 1;
+            self.fm.last_chat_tab_id = Some(tab_id);
+        }
+
+        let should_fetch = self
+            .fm
+            .chat_threads
+            .get(&chat_key)
+            .is_none_or(|t| t.items.is_empty());
+        self.fm.chat_threads.entry(chat_key).or_insert_with(|| {
+            let mut thread = crate::fm_state::ChatThread::live_for(&session.title);
+            thread.agent_label = agent_label.to_owned();
+            thread.is_live = true;
+            thread.is_streaming = session.status.eq_ignore_ascii_case("running");
+            if should_fetch {
+                thread.live_status_hint = "正在拉取远程会话历史…".to_owned();
+            }
+            thread.sync_nav_items();
+            thread
+        });
+        if should_fetch {
+            if let Some(manager) = self.remote_peers.as_ref() {
+                manager.fetch_session_messages_async(host_id, &session.id, 120);
+            }
+        }
+        self.fm.settings_open = false;
+        self.chat_snap_bottom_frames = 3;
+        self.ensure_runtime_poller(cx);
+        cx.notify();
+    }
+
+    /// 向远端代理会话异步发送消息（零阻塞 UI 线程）。
+    pub(crate) fn send_remote_chat_message(
+        &mut self,
+        tab_key: &str,
+        host_id: &str,
+        session_id: &str,
+        prompt: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.fm.chat_reply_input.clear();
+        self.fm.start_live_user_turn(tab_key, prompt);
+        match self.remote_peers.as_ref() {
+            Some(manager) => {
+                manager.send_session_message_async(host_id, session_id, prompt);
+            }
+            None => {
+                self.fm
+                    .record_live_error(tab_key, "远程主机客户端未装配".to_owned());
+            }
+        }
+        self.chat_stick_to_bottom = true;
+        self.chat_scroll_bottom_frames = 4;
+        self.sync_floating_ball_status(cx);
+        self.ensure_runtime_poller(cx);
+        cx.notify();
+    }
+
+    /// 消费后台线程完成的远端 RPC 回调结果（无阻塞更新 UI 线程）。
+    pub(crate) fn process_remote_peer_rpc_outcomes(&mut self, cx: &mut Context<Self>) -> bool {
+        let outcomes = self
+            .remote_peers
+            .as_mut()
+            .map(|manager| manager.drain_rpc_outcomes())
+            .unwrap_or_default();
+        if outcomes.is_empty() {
+            return false;
+        }
+        for outcome in outcomes {
+            match outcome {
+                arcpi_host::RemotePeerRpcOutcome::MessagesLoaded {
+                    host_id,
+                    session_id,
+                    result,
+                } => {
+                    let chat_key = crate::host_registry::remote_chat_key(&host_id, &session_id);
+                    let peer_name = self
+                        .fm
+                        .remote_peers
+                        .iter()
+                        .find(|p| p.record.host_id == host_id)
+                        .map(|p| p.record.name.clone())
+                        .unwrap_or_else(|| "远程主机".to_owned());
+                    if let Some(thread) = self.fm.chat_threads.get_mut(&chat_key) {
+                        if thread.live_status_hint == "正在拉取远程会话历史…" {
+                            thread.live_status_hint.clear();
+                        }
+                        match result {
+                            Ok(messages) => {
+                                if thread.items.is_empty() {
+                                    for msg in messages {
+                                        if msg.role.eq_ignore_ascii_case("user") {
+                                            thread.items.push(
+                                                crate::fm_state::ChatMessageItem::User {
+                                                    text: msg.content,
+                                                    source: peer_name.clone(),
+                                                    timestamp: String::new(),
+                                                },
+                                            );
+                                        } else if !msg.content.trim().is_empty()
+                                            || !msg.thinking.trim().is_empty()
+                                        {
+                                            let mut parts = Vec::new();
+                                            if !msg.content.is_empty() {
+                                                parts.push((false, msg.content));
+                                            }
+                                            thread.items.push(
+                                                crate::fm_state::ChatMessageItem::Assistant {
+                                                    parts,
+                                                    meta: format!("远程 · {peer_name}"),
+                                                    changes: None,
+                                                },
+                                            );
+                                        }
+                                    }
+                                    thread.sync_nav_items();
+                                    self.chat_snap_bottom_frames = 3;
+                                }
+                            }
+                            Err(err) => {
+                                thread.last_error =
+                                    Some(format!("拉取远程历史失败：{}", err.message));
+                            }
+                        }
+                    }
+                }
+                arcpi_host::RemotePeerRpcOutcome::MessageSent {
+                    host_id,
+                    session_id,
+                    result,
+                } => {
+                    if let Err(err) = result {
+                        let chat_key = crate::host_registry::remote_chat_key(&host_id, &session_id);
+                        self.fm.record_live_error(
+                            &chat_key,
+                            format!("发送远程消息失败：{}", err.message),
+                        );
+                    }
+                }
+                arcpi_host::RemotePeerRpcOutcome::SessionCreated {
+                    host_id,
+                    space_id,
+                    space_name,
+                    result,
+                } => {
+                    let prompt_key = format!("{host_id}:{space_id}");
+                    let pending_prompt = self.fm.pending_remote_first_prompts.remove(&prompt_key);
+                    match result {
+                        Ok(session) => {
+                            let space_id_obj = arcpi_contract::SpaceId::from_raw(&space_id);
+                            if let Some(proj) = self.fm.host_projects.iter_mut().find(|p| {
+                                p.remote_host_id.as_deref() == Some(host_id.as_str())
+                                    && p.db_space_id.as_ref() == Some(&space_id_obj)
+                            }) {
+                                proj.expanded = true;
+                            }
+                            self.sync_remote_access();
+                            self.sync_remote_peer_projects();
+                            self.open_remote_session(&host_id, &space_name, &session, cx);
+                            if let Some(prompt) = pending_prompt {
+                                let chat_key =
+                                    crate::host_registry::remote_chat_key(&host_id, &session.id);
+                                self.send_remote_chat_message(
+                                    &chat_key,
+                                    &host_id,
+                                    &session.id,
+                                    &prompt,
+                                    cx,
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            self.fm.toast = Some(ToastNotice {
+                                message: format!("新建远程会话失败：{}", err.message),
+                                can_undo: false,
+                            });
+                        }
+                    }
+                }
+                arcpi_host::RemotePeerRpcOutcome::ActionFailed {
+                    host_id,
+                    session_id,
+                    message,
+                } => {
+                    let chat_key = crate::host_registry::remote_chat_key(&host_id, &session_id);
+                    self.fm.record_live_error(&chat_key, message);
+                }
+            }
+        }
+        true
     }
 
     pub(crate) fn toggle_remote_access(&mut self, cx: &mut Context<Self>) {
@@ -578,6 +945,130 @@ impl ArcPiShell {
         };
         self.fm.toast = Some(ToastNotice {
             message,
+            can_undo: false,
+        });
+        self.sync_remote_access();
+        cx.notify();
+    }
+
+    pub(crate) fn pair_remote_peer_from_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(raw) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            self.fm.toast = Some(ToastNotice {
+                message: "剪贴板为空，请先复制对端 ArcPi 的配对链接（arcpi://pair#…）".to_owned(),
+                can_undo: false,
+            });
+            cx.notify();
+            return;
+        };
+        let link = raw.trim().to_owned();
+        let result = self
+            .remote_peers
+            .as_mut()
+            .map(|manager| manager.pair_with_link(&link));
+        let message = match result {
+            Some(Ok(())) => "正在向远程主机发起加密配对，请在对端确认 6 位校验码…".to_owned(),
+            Some(Err(err)) => format!("配对链接无效：{}", err.message),
+            None => "远程主机客户端未装配".to_owned(),
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
+            can_undo: false,
+        });
+        self.sync_remote_access();
+        cx.notify();
+    }
+
+    pub(crate) fn connect_local_wsl_hostd(&mut self, cx: &mut Context<Self>) {
+        let distro = self.fm.wsl_selected_distro.clone().or_else(|| {
+            self.fm
+                .wsl_distros
+                .iter()
+                .find(|d| d.is_default)
+                .or_else(|| self.fm.wsl_distros.first())
+                .map(|d| d.name.clone())
+        });
+        let spaces: Vec<String> = self
+            .fm
+            .host_projects
+            .iter()
+            .filter(|p| !p.archived && p.host == crate::fm_state::HostKind::Wsl)
+            .filter_map(|p| {
+                let parsed = arcpi_contract::parse_wsl_unc_path(&p.path)?;
+                if let Some(ref target) = distro {
+                    if !parsed.distro.eq_ignore_ascii_case(target) {
+                        return None;
+                    }
+                }
+                Some(parsed.to_posix_path())
+            })
+            .collect();
+        let result = self
+            .remote_peers
+            .as_mut()
+            .map(|manager| manager.connect_local_wsl_hostd(distro, spaces));
+        let message = match result {
+            Some(Ok(())) => "正在 WSL 内启动 arcpi-hostd 并自动配对…".to_owned(),
+            Some(Err(err)) => format!("启动 WSL 宿主失败：{}", err.message),
+            None => "远程主机客户端未装配".to_owned(),
+        };
+        self.fm.toast = Some(ToastNotice {
+            message,
+            can_undo: false,
+        });
+        self.sync_remote_access();
+        cx.notify();
+    }
+
+    pub(crate) fn connect_remote_peer(&mut self, host_id: &str, cx: &mut Context<Self>) {
+        let result = self
+            .remote_peers
+            .as_mut()
+            .map(|manager| manager.connect_peer(host_id));
+        if let Some(Err(err)) = result {
+            self.fm.toast = Some(ToastNotice {
+                message: format!("连接远程主机失败：{}", err.message),
+                can_undo: false,
+            });
+        }
+        self.sync_remote_access();
+        cx.notify();
+    }
+
+    pub(crate) fn disconnect_remote_peer(&mut self, host_id: &str, cx: &mut Context<Self>) {
+        if let Some(manager) = self.remote_peers.as_mut() {
+            manager.disconnect_peer(host_id);
+        }
+        self.sync_remote_access();
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_remote_peer(&mut self, host_id: &str, cx: &mut Context<Self>) {
+        let result = self
+            .remote_peers
+            .as_mut()
+            .map(|manager| manager.refresh_peer(host_id));
+        if let Some(Err(err)) = result {
+            self.fm.toast = Some(ToastNotice {
+                message: format!("刷新远程主机失败：{}", err.message),
+                can_undo: false,
+            });
+        }
+        self.sync_remote_access();
+        cx.notify();
+    }
+
+    pub(crate) fn remove_remote_peer(&mut self, host_id: &str, cx: &mut Context<Self>) {
+        if let Some(manager) = self.remote_peers.as_mut() {
+            manager.remove_peer(host_id);
+        }
+        if matches!(
+            &self.fm.sidebar_host_filter,
+            crate::host_registry::HostFilter::Remote(id) if id == host_id
+        ) {
+            self.fm.sidebar_host_filter = crate::host_registry::HostFilter::All;
+        }
+        self.fm.toast = Some(ToastNotice {
+            message: "已移除远程主机".to_owned(),
             can_undo: false,
         });
         self.sync_remote_access();

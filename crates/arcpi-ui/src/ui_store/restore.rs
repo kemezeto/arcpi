@@ -143,6 +143,7 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
         .collect();
 
     fm.wsl_agent_versions = loaded.ui.wsl_agent_versions.clone();
+    fm.persisted_remote_peers = loaded.ui.remote_peers.clone();
     fm.pinned_favorite_sessions = loaded.ui.pinned_favorite_sessions.clone();
     fm.sync_pinned_favorite_titles();
 

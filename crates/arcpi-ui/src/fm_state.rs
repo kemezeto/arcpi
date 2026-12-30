@@ -1627,6 +1627,8 @@ pub struct HostProject {
     pub show_archived_sessions: bool,
     /// 对应 SQLite `spaces.id`（仅此电脑真实目录项目）；`None` 为 UI 演示项目。
     pub db_space_id: Option<SpaceId>,
+    /// 所属远端主机 ID（ADR-028 D8：`None` 表示本机或 WSL，`Some(host_id)` 表示远端主机）。
+    pub remote_host_id: Option<String>,
     pub sessions: Vec<ProjectSession>,
 }
 mod settings_state;
@@ -1642,6 +1644,7 @@ pub struct FmState {
     pub sidebar_search_focused: bool,
     pub sidebar_search_selected: usize,
     pub sidebar_filter: crate::sidebar_model::SidebarFilter,
+    pub sidebar_host_filter: crate::host_registry::HostFilter,
     pub sidebar_nav_index: usize,
     pub sidebar_keyboard_active: bool,
     pub sidebar_sections: Vec<SidebarSectionConfig>,
@@ -1658,6 +1661,14 @@ pub struct FmState {
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     /// 正在执行 CLI 探测的 WSL 发行版名称集合。
     pub wsl_probing_distros: std::collections::HashSet<String>,
+    /// 已配对远端主机的持久化清单（ADR-028）。
+    pub persisted_remote_peers: Vec<arcpi_host::RemotePeerRecord>,
+    /// 已配对远端主机的实时连接快照（ADR-028）。
+    pub remote_peers: Vec<arcpi_host::RemotePeerView>,
+    /// 侧栏中已手动折叠的远端主机 `host_id` 集合。
+    pub collapsed_remote_peers: std::collections::HashSet<String>,
+    /// 新建远端会话时暂存首条待发送消息（键为 `host_id:space_id`）。
+    pub pending_remote_first_prompts: HashMap<String, String>,
     pub project_rank_seq: u64,
     pub tabs: Vec<PaneTab>,
     pub active_tab_idx: usize,
