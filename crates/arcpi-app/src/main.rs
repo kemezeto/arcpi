@@ -15,8 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use arcpi_contract::{AgentKind, AppResult, PermissionMode};
 use arcpi_core::AppCore;
 use arcpi_ui::{
-    default_key_bindings, list_agent_assets, list_lucide_assets, list_os_assets, load_agent_asset,
-    load_lucide_asset, load_os_asset, ArcPiShell,
+    default_key_bindings, list_agent_assets, list_brand_assets, list_lucide_assets, list_os_assets,
+    load_agent_asset, load_brand_asset, load_lucide_asset, load_os_asset, ArcPiShell,
 };
 use gpui::{
     prelude::*, px, size, App, AssetSource, Bounds, Result as GpuiResult, SharedString,
@@ -74,6 +74,7 @@ impl AssetSource for ArcPiAssetSource {
             _ => Ok(load_lucide_asset(path)
                 .or_else(|| load_agent_asset(path))
                 .or_else(|| load_os_asset(path))
+                .or_else(|| load_brand_asset(path))
                 .map(Cow::Borrowed)),
         }
     }
@@ -101,6 +102,9 @@ impl AssetSource for ArcPiAssetSource {
         }
         if path == "icons/os" || path == "icons/os/" {
             return Ok(list_os_assets().into_iter().map(Into::into).collect());
+        }
+        if path == "icons/brands" || path == "icons/brands/" {
+            return Ok(list_brand_assets().into_iter().map(Into::into).collect());
         }
         Ok(Vec::new())
     }
@@ -617,7 +621,7 @@ mod tests {
         let lucide_list = source
             .list("icons/lucide")
             .expect("lucide list should succeed");
-        assert_eq!(lucide_list.len(), 59);
+        assert_eq!(lucide_list.len(), 60);
         let os_list = source.list("icons/os").expect("os list should succeed");
         assert_eq!(os_list.len(), 2);
         let agent_list = source

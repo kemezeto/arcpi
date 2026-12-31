@@ -170,11 +170,7 @@ impl ArcPiShell {
             .active_project_path()
             .and_then(|path| arcpi_contract::wsl_target_for_path(&path));
         if let Some((distro, _)) = wsl_target {
-            let default_bin = match profile.kind {
-                AgentKind::Claude => "claude",
-                AgentKind::Codex => "codex",
-                AgentKind::Pi => "pi",
-            };
+            let default_bin = profile.kind.default_executable();
             let executable =
                 arcpi_contract::normalize_wsl_agent_executable(&profile.executable, default_bin);
             let req_id = format!("wsl-agent:{distro}:{default_bin}");
@@ -187,6 +183,35 @@ impl ArcPiShell {
         }
         self.ensure_runtime_poller(cx);
         cx.notify();
+    }
+
+    /// 一键启用内置 Agent 模板（默认 Manual 审批）并触发版本探测。
+    pub(crate) fn enable_builtin_agent(&mut self, kind: AgentKind, cx: &mut Context<Self>) {
+        let (name, executable) = crate::live_session::agent_default_profile(kind);
+        match self.core.create_profile(
+            kind,
+            name,
+            executable,
+            None,
+            PermissionMode::Manual,
+            Vec::new(),
+        ) {
+            Ok(profile) => {
+                self.fm.profiles = self.core.list_profiles(100).unwrap_or_default();
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("已启用 {name}（默认 Manual 审批），正在检测本机版本…"),
+                    can_undo: false,
+                });
+                self.probe_profile(profile.id, cx);
+            }
+            Err(err) => {
+                self.fm.toast = Some(ToastNotice {
+                    message: format!("启用 {name} 失败：{}", err.message),
+                    can_undo: false,
+                });
+                cx.notify();
+            }
+        }
     }
 
     pub(crate) fn handle_platform_events(

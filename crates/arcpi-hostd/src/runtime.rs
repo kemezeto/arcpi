@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use arcpi_adapters::{
-    pi::PiAdapter, AgentAdapter, ClaudeAdapter, CodexAdapter, ProcessSession, ProtocolCodec,
+    pi::PiAdapter, AcpAdapter, AgentAdapter, ClaudeAdapter, CodexAdapter, ProcessSession,
+    ProtocolCodec,
 };
 use arcpi_contract::{
     AgentCommand, AgentEventEnvelope, AgentKind, AppError, AppErrorCode, AppResult, SessionId,
@@ -26,6 +27,8 @@ impl HeadlessRuntime {
             AgentKind::Claude => Box::new(ClaudeAdapter::new()),
             AgentKind::Codex => Box::new(CodexAdapter::new()),
             AgentKind::Pi => Box::new(PiAdapter::new()),
+            other if other.is_acp() => Box::new(AcpAdapter::new(other)),
+            _ => Box::new(AcpAdapter::new(kind)),
         }
     }
 }

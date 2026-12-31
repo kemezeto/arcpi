@@ -16,14 +16,9 @@ impl ArcPiShell {
             return;
         };
         let old_label = thread.agent_label.clone();
-        let lower = old_label.to_ascii_lowercase();
-        let same_agent = match agent_key {
-            "Claude" => lower.contains("claude"),
-            "Codex" => lower.contains("codex"),
-            "Pi" => lower.contains("pi"),
-            _ => lower == agent_key.to_ascii_lowercase(),
-        };
-        if same_agent {
+        let old_kind = AgentKind::from_label(&old_label);
+        let kind = AgentKind::from_label(agent_key);
+        if old_kind == kind {
             return;
         }
         if thread.is_streaming {
@@ -41,11 +36,6 @@ impl ArcPiShell {
             });
             cx.notify();
             return;
-        };
-        let kind = match agent_key {
-            "Codex" => AgentKind::Codex,
-            "Pi" => AgentKind::Pi,
-            _ => AgentKind::Claude,
         };
         let mut target_profile = self
             .fm
@@ -141,12 +131,7 @@ impl ArcPiShell {
         for project in &mut self.fm.host_projects {
             for session in &mut project.sessions {
                 if session.db_session_id.as_ref() == Some(&session_id) {
-                    session.agent = match kind {
-                        AgentKind::Claude => "Claude Code",
-                        AgentKind::Codex => "Codex",
-                        AgentKind::Pi => "Pi",
-                    }
-                    .to_owned();
+                    session.agent = kind.display_label().to_owned();
                 }
             }
         }
@@ -229,33 +214,14 @@ impl ArcPiShell {
             .cloned()
             .unwrap_or_default();
         let thread = self.fm.chat_threads.get(tab_key);
+        let active_kind = thread
+            .map(|thread| AgentKind::from_label(&thread.agent_label))
+            .unwrap_or(AgentKind::Claude);
         let catalog = thread
             .map(|thread| thread.model_catalog.clone())
             .filter(|models| !models.is_empty())
-            .unwrap_or_else(|| {
-                let label = thread
-                    .map(|thread| thread.agent_label.to_ascii_lowercase())
-                    .unwrap_or_default();
-                if label.contains("codex") {
-                    self.fm.codex_models.clone()
-                } else if label.contains("pi") {
-                    self.fm.pi_models.clone()
-                } else {
-                    self.fm.claude_models.clone()
-                }
-            });
-        let agent_key = thread
-            .map(|thread| {
-                let lower = thread.agent_label.to_ascii_lowercase();
-                if lower.contains("codex") {
-                    "Codex"
-                } else if lower.contains("pi") {
-                    "Pi"
-                } else {
-                    "Claude"
-                }
-            })
-            .unwrap_or("Claude");
+            .unwrap_or_else(|| self.fm.models_for_agent(active_kind).to_vec());
+        let agent_key = active_kind.ui_key();
         let adjusted_effort = super::commands::adjusted_effort_for_model(
             &catalog,
             model_name,

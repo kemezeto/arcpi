@@ -5,11 +5,7 @@ use crate::models::AgentProfileRecord;
 use crate::services::{db_err, now_unix_ms, AppCore};
 
 fn parse_agent_kind(raw: &str) -> AgentKind {
-    match raw {
-        "codex" => AgentKind::Codex,
-        "pi" => AgentKind::Pi,
-        _ => AgentKind::Claude,
-    }
+    AgentKind::parse(raw).unwrap_or(AgentKind::Claude)
 }
 
 fn parse_permission_mode(raw: &str) -> PermissionMode {

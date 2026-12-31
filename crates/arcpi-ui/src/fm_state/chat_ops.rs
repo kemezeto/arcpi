@@ -66,9 +66,11 @@ impl FmState {
             claude_models: Vec::new(),
             codex_models: Vec::new(),
             pi_models: Vec::new(),
+            extra_agent_models: std::collections::BTreeMap::new(),
             claude_commands: Vec::new(),
             codex_commands: Vec::new(),
             pi_commands: Vec::new(),
+            extra_agent_commands: std::collections::BTreeMap::new(),
             pending_agent_handoff: HashMap::new(),
             approval_text_answers: HashMap::new(),
             model_menu_highlight: None,
@@ -842,12 +844,7 @@ impl FmState {
 
             let project = &mut self.host_projects[project_idx];
             for record in records {
-                let agent = match record.agent_kind {
-                    AgentKind::Claude => "Claude Code",
-                    AgentKind::Codex => "Codex",
-                    AgentKind::Pi => "Pi",
-                }
-                .to_owned();
+                let agent = record.agent_kind.display_label().to_owned();
                 let archived = record.archived_at.is_some();
                 let pinned = record.pin_state == PinState::Pinned;
                 if let Some(existing) = project
@@ -939,11 +936,158 @@ impl FmState {
         self.new_chat.focused = false;
         true
     }
+
+    /// 返回指定 Agent 的缓存模型目录（原生 3 家走旧字段，其余 ACP Agent 走 `extra_agent_models`）。
+    pub fn models_for_agent(&self, kind: AgentKind) -> &[arcpi_contract::AgentModelInfo] {
+        match kind {
+            AgentKind::Claude => &self.claude_models,
+            AgentKind::Codex => &self.codex_models,
+            AgentKind::Pi => &self.pi_models,
+            other => self
+                .extra_agent_models
+                .get(other.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+        }
+    }
+
+    /// 更新指定 Agent 的缓存模型目录。
+    pub fn set_models_for_agent(
+        &mut self,
+        kind: AgentKind,
+        models: Vec<arcpi_contract::AgentModelInfo>,
+    ) {
+        match kind {
+            AgentKind::Claude => self.claude_models = models,
+            AgentKind::Codex => self.codex_models = models,
+            AgentKind::Pi => self.pi_models = models,
+            other => {
+                self.extra_agent_models
+                    .insert(other.as_str().to_owned(), models);
+            }
+        }
+    }
+
+    /// 返回指定 Agent 的缓存斜杠命令目录。
+    pub fn commands_for_agent(&self, kind: AgentKind) -> &[arcpi_contract::AgentCommandInfo] {
+        match kind {
+            AgentKind::Claude => &self.claude_commands,
+            AgentKind::Codex => &self.codex_commands,
+            AgentKind::Pi => &self.pi_commands,
+            other => self
+                .extra_agent_commands
+                .get(other.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+        }
+    }
+
+    /// 更新指定 Agent 的缓存斜杠命令目录。
+    pub fn set_commands_for_agent(
+        &mut self,
+        kind: AgentKind,
+        commands: Vec<arcpi_contract::AgentCommandInfo>,
+    ) {
+        match kind {
+            AgentKind::Claude => self.claude_commands = commands,
+            AgentKind::Codex => self.codex_commands = commands,
+            AgentKind::Pi => self.pi_commands = commands,
+            other => {
+                self.extra_agent_commands
+                    .insert(other.as_str().to_owned(), commands);
+            }
+        }
+    }
+
+    /// Kettu 风格动态 Agent 侧轨列表：固定核心 3 家 + 已配置模板的 ACP Agent + 当前活跃 Agent（去重）。
+    pub fn visible_agent_kinds(&self, active_kind: AgentKind) -> Vec<AgentKind> {
+        let mut out: Vec<AgentKind> = AgentKind::CORE_KINDS.to_vec();
+        for kind in AgentKind::ALL {
+            if out.contains(&kind) {
+                continue;
+            }
+            let configured = self.profiles.iter().any(|p| p.kind == kind);
+            if configured || kind == active_kind {
+                out.push(kind);
+            }
+        }
+        out
+    }
+
+    /// 以指定 `AgentKind` 预填充打开新增模板编辑器（供「+ 自定义 ACP Agent」等入口使用）。
+    pub fn open_profile_editor_for_kind(&mut self, kind: AgentKind) {
+        let mut name = TextFieldState::new("模板名称");
+        let mut executable = TextFieldState::new("可执行文件（如 gemini / goose）");
+        let model = TextFieldState::new("默认模型（可选）");
+        let extra_args = TextFieldState::new(if kind == AgentKind::Acp {
+            "启动参数（例如 acp 或 --acp）"
+        } else {
+            "附加参数（空格分隔，可选）"
+        });
+        if kind != AgentKind::Acp {
+            name.set_value(kind.display_label().to_owned());
+            executable.set_value(kind.default_executable().to_owned());
+        }
+        self.overlay = Some(FmOverlay::ProfileEditorModal(Box::new(
+            ProfileEditorState {
+                profile_id: None,
+                kind,
+                name,
+                executable,
+                model,
+                extra_args,
+                permission_mode: PermissionMode::Manual,
+                focus: 0,
+                error: None,
+            },
+        )));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_agent_kinds_includes_core_configured_and_active_without_duplicates() {
+        let mut state = FmState::new();
+        assert_eq!(
+            state.visible_agent_kinds(AgentKind::Claude),
+            vec![AgentKind::Claude, AgentKind::Codex, AgentKind::Pi]
+        );
+        // Unconfigured active ACP kind is shown temporarily.
+        assert_eq!(
+            state.visible_agent_kinds(AgentKind::Gemini),
+            vec![
+                AgentKind::Claude,
+                AgentKind::Codex,
+                AgentKind::Pi,
+                AgentKind::Gemini
+            ]
+        );
+        state.profiles.push(AgentProfileRecord {
+            id: arcpi_contract::ProfileId::from_raw("p-oc"),
+            kind: AgentKind::OpenCode,
+            name: "OpenCode".to_owned(),
+            executable: "opencode".to_owned(),
+            default_model: None,
+            permission_mode: PermissionMode::Manual,
+            extra_args: vec![],
+            detected_version: None,
+            last_verified_at: None,
+            created_at: 0,
+            updated_at: 0,
+        });
+        assert_eq!(
+            state.visible_agent_kinds(AgentKind::OpenCode),
+            vec![
+                AgentKind::Claude,
+                AgentKind::Codex,
+                AgentKind::Pi,
+                AgentKind::OpenCode
+            ]
+        );
+    }
 
     #[test]
     fn accept_prompt_suggestion_expands_and_guards_state() {

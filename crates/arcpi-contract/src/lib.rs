@@ -1,9 +1,12 @@
 pub mod agent;
 pub mod command;
+pub mod connectors;
 pub mod error;
 pub mod event;
 pub mod extensions;
 pub mod ids;
+pub mod mcp_registry;
+pub mod oauth;
 pub mod status;
 pub mod terminal;
 pub mod wsl;
@@ -14,6 +17,11 @@ pub use agent::{
     InstallDepKind, InstallShellKind, MIN_CLAUDE_VERSION, MIN_CODEX_VERSION, MIN_PI_VERSION,
 };
 pub use command::{AgentAttachment, AgentCommand, PermissionMode, StreamingBehavior};
+pub use connectors::{
+    build_managed_mcp_from_connector, curated_connector_by_id, filter_connectors,
+    find_matching_managed_mcp, ConnectorAuthKind, ConnectorCategory, ConnectorFilterKind,
+    ConnectorInputSpec, ConnectorTransportPreset, McpConnectorPreset, CURATED_MCP_CONNECTORS,
+};
 pub use error::{AppError, AppErrorCode, AppResult};
 pub use event::{
     AgentCommandInfo, AgentEvent, AgentEventEnvelope, AgentModelInfo, ApprovalKind, ApprovalOption,
@@ -26,6 +34,11 @@ pub use extensions::{
     McpTransport, ProjectMcpDecision, ProjectMcpItem, ProjectMcpReport, SkillOverview,
 };
 pub use ids::{AgentKind, ApprovalId, MessageId, ProfileId, SessionId, SpaceId, ToolCallId};
+pub use mcp_registry::{
+    build_managed_mcp_from_registry, find_matching_managed_for_registry, RegistryInputSpec,
+    RegistryMcpEntry, RegistrySearchResult,
+};
+pub use oauth::{McpOAuthState, McpOAuthUpdateEvent};
 pub use status::{ApprovalDecision, PinState, SessionStatus, ToolCallStatus};
 pub use terminal::{
     TerminalBlock, TerminalColor, TerminalCursorShape, TerminalGraphicsEvent, TerminalHistoryLine,

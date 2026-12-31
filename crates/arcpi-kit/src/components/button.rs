@@ -17,7 +17,7 @@ pub fn os_icon(brand: crate::icons::OsBrandIcon, size_px: f32) -> impl IntoEleme
     gpui::img(brand.asset_path()).size(px(size_px)).flex_none()
 }
 
-/// 返回 Agent 对应的品牌强调色（Codex/ChatGPT 蓝色，Pi 与三色像素图蓝色一致）。
+/// 返回 Agent 对应的品牌强调色（注意先匹配 copilot 再按词界匹配 pi，防止误命中）。
 pub fn agent_brand_color(agent: &str, palette: &FmPalette) -> Rgba {
     let lower = agent.to_ascii_lowercase();
     if lower.contains("claude") {
@@ -28,17 +28,97 @@ pub fn agent_brand_color(agent: &str, palette: &FmPalette) -> Rgba {
         } else {
             gpui::rgb(0x2563EB)
         }
-    } else if lower.contains("pi") {
+    } else if lower.contains("gemini") {
+        gpui::rgb(0x4285F4)
+    } else if lower.contains("opencode") || lower.contains("open code") {
+        gpui::rgb(0x10B981)
+    } else if lower.contains("copilot") {
+        gpui::rgb(0x8B5CF6)
+    } else if lower.contains("qwen") {
+        gpui::rgb(0x6366F1)
+    } else if lower.contains("kimi") {
+        gpui::rgb(0x06B6D4)
+    } else if lower.contains("cursor") {
+        gpui::rgb(0xF59E0B)
+    } else if lower.contains("codebuddy") {
+        gpui::rgb(0x0EA5E9)
+    } else if lower.contains("trae") {
+        gpui::rgb(0xEC4899)
+    } else if lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| tok == "acp")
+    {
+        gpui::rgb(0x64748B)
+    } else if lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| tok == "pi")
+    {
         gpui::rgb(0x4D9ABF)
     } else {
         palette.text_muted()
     }
 }
 
-/// 渲染 Agent 原版品牌图标（Pi 使用三色像素原图，其余使用矢量图着色）。
-pub fn agent_icon(agent: &str, size_px: f32, palette: &FmPalette) -> gpui::AnyElement {
+fn acp_monogram(agent: &str) -> Option<&'static str> {
     let lower = agent.to_ascii_lowercase();
-    if lower.contains("pi") {
+    if lower.contains("gemini") {
+        Some("G")
+    } else if lower.contains("opencode") || lower.contains("open code") {
+        Some("OC")
+    } else if lower.contains("copilot") {
+        Some("CP")
+    } else if lower.contains("qwen") {
+        Some("QW")
+    } else if lower.contains("kimi") {
+        Some("KM")
+    } else if lower.contains("cursor") {
+        Some("CU")
+    } else if lower.contains("codebuddy") {
+        Some("CB")
+    } else if lower.contains("trae") {
+        Some("TR")
+    } else if lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| tok == "acp")
+    {
+        Some("AC")
+    } else {
+        None
+    }
+}
+
+/// 渲染 Agent 原版品牌图标（Pi 使用三色像素原图，Claude/Codex 使用矢量图着色，ACP 系列使用紧凑品牌徽章）。
+pub fn agent_icon(agent: &str, size_px: f32, palette: &FmPalette) -> gpui::AnyElement {
+    let color = agent_brand_color(agent, palette);
+    if let Some(mono) = acp_monogram(agent) {
+        let badge_sz = size_px.max(14.0);
+        let font_sz = (badge_sz * 0.48).clamp(8.0, 11.0);
+        let bg = Rgba {
+            a: if palette.is_dark { 0.22 } else { 0.14 },
+            ..color
+        };
+        let border = Rgba { a: 0.36, ..color };
+        return div()
+            .size(px(badge_sz))
+            .rounded(px((badge_sz * 0.28).max(3.5)))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .text_size(px(font_sz))
+            .font_weight(crate::theme::FW_STRONG)
+            .text_color(color)
+            .child(mono)
+            .into_any_element();
+    }
+    let lower = agent.to_ascii_lowercase();
+    if lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| tok == "pi")
+    {
         gpui::img(crate::icons::AGENT_PI_COLOR_PATH)
             .size(px(size_px))
             .flex_none()
@@ -48,7 +128,7 @@ pub fn agent_icon(agent: &str, size_px: f32, palette: &FmPalette) -> gpui::AnyEl
             .path(crate::icons::agent_icon_path(agent))
             .size(px(size_px))
             .flex_none()
-            .text_color(agent_brand_color(agent, palette))
+            .text_color(color)
             .into_any_element()
     }
 }

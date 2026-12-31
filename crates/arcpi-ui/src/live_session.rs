@@ -2,9 +2,11 @@
 
 use std::collections::HashMap;
 
+#[cfg(test)]
+use arcpi_contract::AgentKind;
 use arcpi_contract::{
-    AgentKind, AppError, AppErrorCode, AppResult, ApprovalKind, MessageId, SessionId,
-    SessionStatus, ToolCallStatus,
+    AppError, AppErrorCode, AppResult, ApprovalKind, MessageId, SessionId, SessionStatus,
+    ToolCallStatus,
 };
 use arcpi_core::{AppCore, MessageRecord, ToolCallRecord};
 
@@ -257,11 +259,7 @@ pub fn restore_thread_from_core(
         })
         .collect();
 
-    let agent_label = match session.agent_kind {
-        AgentKind::Claude => "Claude Code",
-        AgentKind::Codex => "Codex",
-        AgentKind::Pi => "Pi",
-    };
+    let agent_label = session.agent_kind.display_label();
     let mut thread = ChatThread {
         agent_label: agent_label.to_owned(),
         items,

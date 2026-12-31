@@ -398,11 +398,16 @@ pub struct PersistedUiState {
     #[serde(default)]
     pub pi_models: Vec<arcpi_contract::AgentModelInfo>,
     #[serde(default)]
+    pub extra_agent_models: std::collections::BTreeMap<String, Vec<arcpi_contract::AgentModelInfo>>,
+    #[serde(default)]
     pub claude_commands: Vec<arcpi_contract::AgentCommandInfo>,
     #[serde(default)]
     pub codex_commands: Vec<arcpi_contract::AgentCommandInfo>,
     #[serde(default)]
     pub pi_commands: Vec<arcpi_contract::AgentCommandInfo>,
+    #[serde(default)]
+    pub extra_agent_commands:
+        std::collections::BTreeMap<String, Vec<arcpi_contract::AgentCommandInfo>>,
     #[serde(default)]
     pub sidebar_sections: Vec<PersistedSidebarSection>,
     #[serde(default)]
@@ -481,9 +486,11 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
         claude_models: fm.claude_models.clone(),
         codex_models: fm.codex_models.clone(),
         pi_models: fm.pi_models.clone(),
+        extra_agent_models: fm.extra_agent_models.clone(),
         claude_commands: fm.claude_commands.clone(),
         codex_commands: fm.codex_commands.clone(),
         pi_commands: fm.pi_commands.clone(),
+        extra_agent_commands: fm.extra_agent_commands.clone(),
         sidebar_sections: fm
             .sidebar_sections
             .iter()
@@ -1593,9 +1600,16 @@ mod tests {
             display_name: "Pi Fast".to_owned(),
             ..Default::default()
         };
+        let gemini_entry = arcpi_contract::AgentModelInfo {
+            value: "gemini-2.5-pro".to_owned(),
+            display_name: "Gemini 2.5 Pro".to_owned(),
+            ..Default::default()
+        };
         fm.claude_models = vec![claude_entry.clone()];
         fm.codex_models = vec![codex_entry.clone()];
         fm.pi_models = vec![pi_entry.clone()];
+        fm.extra_agent_models
+            .insert("gemini".to_owned(), vec![gemini_entry.clone()]);
 
         let ui = snapshot_ui_state(&fm, 240.0);
         let layout = build_layout_record(&fm, 240.0);
@@ -1607,6 +1621,10 @@ mod tests {
         assert_eq!(restored.claude_models, vec![claude_entry.clone()]);
         assert_eq!(restored.codex_models, vec![codex_entry]);
         assert_eq!(restored.pi_models, vec![pi_entry]);
+        assert_eq!(
+            restored.models_for_agent(arcpi_contract::AgentKind::Gemini),
+            std::slice::from_ref(&gemini_entry)
+        );
 
         let mut thread = crate::fm_state::ChatThread::sample_for("hi");
         thread.agent_label = "Claude Code".to_owned();

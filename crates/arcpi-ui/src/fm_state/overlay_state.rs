@@ -113,6 +113,7 @@ pub enum FmOverlay {
     },
     ProfileEditorModal(Box<ProfileEditorState>),
     McpEditorModal(Box<crate::extensions_state::McpEditorModalState>),
+    McpConnectorInstallModal(Box<crate::extensions_state::ConnectorInstallModalState>),
     McpImportJsonModal(crate::extensions_state::McpImportJsonModalState),
     NewSkillModal(crate::extensions_state::NewSkillModalState),
     AgentInstallModal(AgentInstallModalState),

@@ -23,11 +23,7 @@ struct AssistantDraft {
 
 /// 按 Agent 类型返回默认模板名称与可执行文件。
 pub fn agent_default_profile(kind: AgentKind) -> (&'static str, &'static str) {
-    match kind {
-        AgentKind::Claude => ("Claude Code", "claude"),
-        AgentKind::Codex => ("Codex", "codex"),
-        AgentKind::Pi => ("Pi", "pi"),
-    }
+    (kind.display_label(), kind.default_executable())
 }
 
 /// 复用或创建 Space 与指定类型 Agent Profile（供会话启动与侧栏项目添加共用）。
@@ -332,11 +328,7 @@ impl ClaudeLiveStore {
                         session.status,
                         SessionStatus::Running | SessionStatus::WaitingApproval
                     );
-                    let agent_label = match session.agent_kind {
-                        AgentKind::Claude => "Claude Code",
-                        AgentKind::Codex => "Codex",
-                        AgentKind::Pi => "Pi",
-                    };
+                    let agent_label = session.agent_kind.display_label();
                     if session.status != SessionStatus::Error && (mid_turn || has_error) {
                         let message = if !raw_err.is_empty() {
                             raw_err.chars().take(300).collect::<String>()

@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use arcpi_adapters::{
-    pi::PiAdapter, AgentAdapter, ClaudeAdapter, CodexAdapter, ProcessSession, ProtocolCodec,
-    PtyTerminalSession, TerminalSession,
+    pi::PiAdapter, AcpAdapter, AgentAdapter, ClaudeAdapter, CodexAdapter, ProcessSession,
+    ProtocolCodec, PtyTerminalSession, TerminalSession,
 };
 use arcpi_contract::{
     AgentCommand, AgentEventEnvelope, AgentKind, AppError, AppErrorCode, AppResult, SessionId,
@@ -156,6 +156,10 @@ pub struct ProcessRuntimeBridge {
     probe_rx: std::sync::mpsc::Receiver<(String, AppResult<String>)>,
     mcp_probe_tx: std::sync::mpsc::Sender<arcpi_contract::McpProbeResult>,
     mcp_probe_rx: std::sync::mpsc::Receiver<arcpi_contract::McpProbeResult>,
+    mcp_registry_tx: std::sync::mpsc::Sender<arcpi_contract::RegistrySearchResult>,
+    mcp_registry_rx: std::sync::mpsc::Receiver<arcpi_contract::RegistrySearchResult>,
+    mcp_oauth_rx: std::sync::mpsc::Receiver<arcpi_contract::McpOAuthUpdateEvent>,
+    mcp_oauth_proxy: Option<arcpi_adapters::McpOAuthProxyService>,
     wsl_tx: std::sync::mpsc::Sender<AppResult<Vec<arcpi_contract::WslDistroInfo>>>,
     wsl_rx: std::sync::mpsc::Receiver<AppResult<Vec<arcpi_contract::WslDistroInfo>>>,
     wsl_dir_tx: std::sync::mpsc::Sender<AppResult<arcpi_contract::WslDirListing>>,
@@ -170,6 +174,31 @@ impl Default for ProcessRuntimeBridge {
     fn default() -> Self {
         let (probe_tx, probe_rx) = std::sync::mpsc::channel();
         let (mcp_probe_tx, mcp_probe_rx) = std::sync::mpsc::channel();
+        let (mcp_registry_tx, mcp_registry_rx) = std::sync::mpsc::channel();
+        let (mcp_oauth_tx, mcp_oauth_rx) = std::sync::mpsc::channel();
+        let store_path = arcpi_core::default_extensions_root().join("oauth-store.json");
+        let protect: arcpi_adapters::ProtectFn = std::sync::Arc::new(|bytes| {
+            crate::platform::dpapi_protect(bytes).map_err(|e| e.message)
+        });
+        let unprotect: arcpi_adapters::UnprotectFn = std::sync::Arc::new(|bytes| {
+            crate::platform::dpapi_unprotect(bytes).map_err(|e| e.message)
+        });
+        let opener: arcpi_adapters::OpenBrowserFn = std::sync::Arc::new(|url| {
+            crate::platform::platform_open_url(url).map_err(|e| e.message)
+        });
+        let mcp_oauth_proxy = match arcpi_adapters::McpOAuthProxyService::start(
+            store_path,
+            protect,
+            unprotect,
+            opener,
+            mcp_oauth_tx,
+        ) {
+            Ok(svc) => Some(svc),
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to start local MCP OAuth proxy");
+                None
+            }
+        };
         let (wsl_tx, wsl_rx) = std::sync::mpsc::channel();
         let (wsl_dir_tx, wsl_dir_rx) = std::sync::mpsc::channel();
         let (transcript_tx, transcript_rx) = std::sync::mpsc::channel();
@@ -180,6 +209,10 @@ impl Default for ProcessRuntimeBridge {
             probe_rx,
             mcp_probe_tx,
             mcp_probe_rx,
+            mcp_registry_tx,
+            mcp_registry_rx,
+            mcp_oauth_rx,
+            mcp_oauth_proxy,
             wsl_tx,
             wsl_rx,
             wsl_dir_tx,
@@ -202,6 +235,8 @@ impl ProcessRuntimeBridge {
             AgentKind::Claude => Box::new(ClaudeAdapter::new()),
             AgentKind::Codex => Box::new(CodexAdapter::new()),
             AgentKind::Pi => Box::new(PiAdapter::new()),
+            other if other.is_acp() => Box::new(AcpAdapter::new(other)),
+            _ => Box::new(AcpAdapter::new(kind)),
         }
     }
 
@@ -344,6 +379,82 @@ impl SessionRuntime for ProcessRuntimeBridge {
 
     fn take_mcp_probe_results(&mut self) -> Vec<arcpi_contract::McpProbeResult> {
         self.mcp_probe_rx.try_iter().collect()
+    }
+
+    fn search_mcp_registry_async(&mut self, query: &str) {
+        let query = query.to_owned();
+        let tx = self.mcp_registry_tx.clone();
+        std::thread::spawn(move || {
+            let cache_dir = arcpi_core::default_extensions_root();
+            let res = arcpi_adapters::search_mcp_registry(
+                &query,
+                &cache_dir,
+                std::time::Duration::from_secs(12),
+            );
+            let _ = tx.send(res);
+        });
+    }
+
+    fn take_mcp_registry_results(&mut self) -> Vec<arcpi_contract::RegistrySearchResult> {
+        self.mcp_registry_rx.try_iter().collect()
+    }
+
+    fn mcp_oauth_sync_servers(&mut self, servers: &[arcpi_contract::ManagedMcpServer]) {
+        if let Some(proxy) = &self.mcp_oauth_proxy {
+            proxy.register_servers(servers);
+        }
+    }
+
+    fn mcp_oauth_statuses(
+        &self,
+    ) -> std::collections::HashMap<String, arcpi_contract::McpOAuthState> {
+        self.mcp_oauth_proxy
+            .as_ref()
+            .map(arcpi_adapters::McpOAuthProxyService::status_snapshot)
+            .unwrap_or_default()
+    }
+
+    fn mcp_proxy_overrides(
+        &self,
+    ) -> std::collections::BTreeMap<String, arcpi_contract::McpTransport> {
+        self.mcp_oauth_proxy
+            .as_ref()
+            .map(arcpi_adapters::McpOAuthProxyService::proxy_transport_overrides)
+            .unwrap_or_default()
+    }
+
+    fn mcp_oauth_connect_async(
+        &mut self,
+        server_id: &str,
+        title: &str,
+        url: &str,
+        headers: std::collections::BTreeMap<String, String>,
+    ) {
+        if let Some(proxy) = &self.mcp_oauth_proxy {
+            proxy.start_connect(server_id, title, url, headers);
+        }
+    }
+
+    fn mcp_oauth_reopen_browser(&mut self, server_id: &str) {
+        if let Some(proxy) = &self.mcp_oauth_proxy {
+            let _ = proxy.reopen_browser(server_id);
+        }
+    }
+
+    fn mcp_oauth_cancel(&mut self, server_id: &str) {
+        if let Some(proxy) = &self.mcp_oauth_proxy {
+            proxy.cancel_connect(server_id);
+        }
+    }
+
+    fn mcp_oauth_disconnect(&mut self, server_id: &str) {
+        if let Some(proxy) = &self.mcp_oauth_proxy {
+            proxy.disconnect(server_id);
+        }
+    }
+
+    fn take_mcp_oauth_updates(&mut self) -> Vec<arcpi_contract::McpOAuthUpdateEvent> {
+        self.mcp_oauth_rx.try_iter().collect()
     }
 
     fn terminal_start(&mut self, terminal_id: &str, cwd: Option<&str>) -> AppResult<()> {

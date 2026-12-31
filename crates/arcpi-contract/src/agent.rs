@@ -29,10 +29,37 @@ pub struct AgentCapabilities {
 impl AgentKind {
     /// 从 UI 显示标签/键解析 Agent 类型（未知值回退 Claude）。
     pub fn from_label(label: &str) -> Self {
-        let lower = label.to_lowercase();
+        if let Some(kind) = Self::parse(label) {
+            return kind;
+        }
+        let lower = label.to_ascii_lowercase();
         if lower.contains("codex") {
             Self::Codex
-        } else if lower.contains("pi") {
+        } else if lower.contains("gemini") {
+            Self::Gemini
+        } else if lower.contains("opencode") || lower.contains("open code") {
+            Self::OpenCode
+        } else if lower.contains("copilot") {
+            Self::Copilot
+        } else if lower.contains("qwen") {
+            Self::Qwen
+        } else if lower.contains("kimi") {
+            Self::Kimi
+        } else if lower.contains("cursor") {
+            Self::Cursor
+        } else if lower.contains("codebuddy") {
+            Self::Codebuddy
+        } else if lower.contains("trae") {
+            Self::Trae
+        } else if lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| tok == "acp")
+        {
+            Self::Acp
+        } else if lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| tok == "pi")
+        {
             Self::Pi
         } else {
             Self::Claude
@@ -44,6 +71,15 @@ impl AgentKind {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
             Self::Pi => "Pi",
+            Self::Gemini => "Gemini CLI",
+            Self::OpenCode => "OpenCode",
+            Self::Copilot => "GitHub Copilot",
+            Self::Qwen => "Qwen Code",
+            Self::Kimi => "Kimi Code",
+            Self::Cursor => "Cursor",
+            Self::Codebuddy => "Codebuddy Code",
+            Self::Trae => "TRAE CLI",
+            Self::Acp => "自定义 ACP",
         }
     }
 
@@ -79,6 +115,24 @@ impl AgentKind {
                 supports_native_fork: true,
                 image_transport: ImageTransport::Base64,
             },
+            Self::Gemini
+            | Self::OpenCode
+            | Self::Copilot
+            | Self::Qwen
+            | Self::Kimi
+            | Self::Cursor
+            | Self::Codebuddy
+            | Self::Trae
+            | Self::Acp => AgentCapabilities {
+                supports_effort: true,
+                supports_fast_mode: false,
+                supports_ultracode: false,
+                supports_permission_switch: true,
+                supports_subagent_events: false,
+                supports_subagent_stop: false,
+                supports_native_fork: false,
+                image_transport: ImageTransport::Base64,
+            },
         }
     }
 }
@@ -87,12 +141,21 @@ pub const MIN_CLAUDE_VERSION: &str = "2.1.332";
 pub const MIN_CODEX_VERSION: &str = "0.180.0";
 pub const MIN_PI_VERSION: &str = "1.11.0";
 
-/// 各家 CLI 的实测支持基准版本（对应 ADR-015 / ADR-016）。
+/// 各家 CLI 的实测支持基准版本（对应 ADR-015 / ADR-016；ACP 类不设硬性版本下限）。
 pub fn minimum_supported_version(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => MIN_CLAUDE_VERSION,
         AgentKind::Codex => MIN_CODEX_VERSION,
         AgentKind::Pi => MIN_PI_VERSION,
+        AgentKind::Gemini
+        | AgentKind::OpenCode
+        | AgentKind::Copilot
+        | AgentKind::Qwen
+        | AgentKind::Kimi
+        | AgentKind::Cursor
+        | AgentKind::Codebuddy
+        | AgentKind::Trae
+        | AgentKind::Acp => "0.0.0",
     }
 }
 
@@ -316,6 +379,208 @@ const PI_WSL_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
     deps: &[InstallDepKind::WslNpm],
 }];
 
+const GEMINI_WIN_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "npm",
+    label: "npm 全局安装",
+    recommended: true,
+    command: "npm install -g @google/gemini-cli",
+    shell: InstallShellKind::PowerShell,
+    target_hint: "%APPDATA%\\npm",
+    deps: &[InstallDepKind::Node, InstallDepKind::Npm],
+}];
+
+const GEMINI_WSL_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "wsl-npm",
+    label: "npm 全局安装",
+    recommended: true,
+    command: "npm install -g @google/gemini-cli",
+    shell: InstallShellKind::WslSh,
+    target_hint: "WSL npm 全局目录",
+    deps: &[InstallDepKind::WslNpm],
+}];
+
+const OPENCODE_WIN_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "npm",
+    label: "npm 全局安装",
+    recommended: true,
+    command: "npm install -g @opencode/cli",
+    shell: InstallShellKind::PowerShell,
+    target_hint: "%APPDATA%\\npm",
+    deps: &[InstallDepKind::Node, InstallDepKind::Npm],
+}];
+
+const OPENCODE_WSL_ROUTES: &[AgentInstallRoute] = &[
+    AgentInstallRoute {
+        id: "wsl-script",
+        label: "官方 Shell 脚本",
+        recommended: true,
+        command: "curl -fsSL https://opencode.ai/v2/install | bash",
+        shell: InstallShellKind::WslSh,
+        target_hint: "~/.opencode/bin/opencode",
+        deps: &[InstallDepKind::WslCurl],
+    },
+    AgentInstallRoute {
+        id: "wsl-npm",
+        label: "npm 全局安装",
+        recommended: false,
+        command: "npm install -g @opencode/cli",
+        shell: InstallShellKind::WslSh,
+        target_hint: "WSL npm 全局目录",
+        deps: &[InstallDepKind::WslNpm],
+    },
+];
+
+const COPILOT_WIN_ROUTES: &[AgentInstallRoute] = &[
+    AgentInstallRoute {
+        id: "winget",
+        label: "WinGet 包管理器",
+        recommended: true,
+        command: "winget install GitHub.Copilot",
+        shell: InstallShellKind::PowerShell,
+        target_hint: "WinGet 管理目录",
+        deps: &[InstallDepKind::WinGet],
+    },
+    AgentInstallRoute {
+        id: "npm",
+        label: "npm 全局安装",
+        recommended: false,
+        command: "npm install -g @github/copilot",
+        shell: InstallShellKind::PowerShell,
+        target_hint: "%APPDATA%\\npm",
+        deps: &[InstallDepKind::Node, InstallDepKind::Npm],
+    },
+];
+
+const COPILOT_WSL_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "wsl-npm",
+    label: "npm 全局安装",
+    recommended: true,
+    command: "npm install -g @github/copilot",
+    shell: InstallShellKind::WslSh,
+    target_hint: "WSL npm 全局目录",
+    deps: &[InstallDepKind::WslNpm],
+}];
+
+const QWEN_WIN_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "npm",
+    label: "npm 全局安装",
+    recommended: true,
+    command: "npm install -g @qwen-code/qwen-code",
+    shell: InstallShellKind::PowerShell,
+    target_hint: "%APPDATA%\\npm",
+    deps: &[InstallDepKind::Node, InstallDepKind::Npm],
+}];
+
+const QWEN_WSL_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "wsl-npm",
+    label: "npm 全局安装",
+    recommended: true,
+    command: "npm install -g @qwen-code/qwen-code",
+    shell: InstallShellKind::WslSh,
+    target_hint: "WSL npm 全局目录",
+    deps: &[InstallDepKind::WslNpm],
+}];
+
+const KIMI_WIN_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "npm",
+    label: "npm 全局安装",
+    recommended: true,
+    command: "npm install -g @moonshot-ai/kimi-code",
+    shell: InstallShellKind::PowerShell,
+    target_hint: "%APPDATA%\\npm",
+    deps: &[InstallDepKind::Node, InstallDepKind::Npm],
+}];
+
+const KIMI_WSL_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "wsl-npm",
+    label: "npm 全局安装",
+    recommended: true,
+    command: "npm install -g @moonshot-ai/kimi-code",
+    shell: InstallShellKind::WslSh,
+    target_hint: "WSL npm 全局目录",
+    deps: &[InstallDepKind::WslNpm],
+}];
+
+const CURSOR_WIN_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "ps-script",
+    label: "官方 PowerShell 脚本",
+    recommended: true,
+    command: "irm 'https://cursor.com/install?win32=true' | iex",
+    shell: InstallShellKind::PowerShell,
+    target_hint: "%LOCALAPPDATA%\\cursor-agent",
+    deps: &[InstallDepKind::PowerShell],
+}];
+
+const CURSOR_WSL_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "wsl-script",
+    label: "官方 Shell 脚本",
+    recommended: true,
+    command: "curl -fsSL https://cursor.com/install | bash",
+    shell: InstallShellKind::WslSh,
+    target_hint: "~/.local/bin/cursor-agent",
+    deps: &[InstallDepKind::WslCurl],
+}];
+
+const CODEBUDDY_WIN_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "npm",
+    label: "npm 全局安装",
+    recommended: true,
+    command: "npm install -g @tencent-ai/codebuddy-code",
+    shell: InstallShellKind::PowerShell,
+    target_hint: "%APPDATA%\\npm",
+    deps: &[InstallDepKind::Node, InstallDepKind::Npm],
+}];
+
+const CODEBUDDY_WSL_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "wsl-npm",
+    label: "npm 全局安装",
+    recommended: true,
+    command: "npm install -g @tencent-ai/codebuddy-code",
+    shell: InstallShellKind::WslSh,
+    target_hint: "WSL npm 全局目录",
+    deps: &[InstallDepKind::WslNpm],
+}];
+
+const TRAE_WIN_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "ps-script",
+    label: "官方 PowerShell 脚本",
+    recommended: true,
+    command: "irm https://trae.cn/trae-cli/install.ps1 | iex",
+    shell: InstallShellKind::PowerShell,
+    target_hint: "%LOCALAPPDATA%\\Programs\\TraeCLI\\bin",
+    deps: &[InstallDepKind::PowerShell],
+}];
+
+const TRAE_WSL_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "wsl-script",
+    label: "官方 Shell 脚本",
+    recommended: true,
+    command: "curl -fsSL https://trae.cn/trae-cli/install.sh | sh",
+    shell: InstallShellKind::WslSh,
+    target_hint: "~/.local/bin/traecli",
+    deps: &[InstallDepKind::WslCurl],
+}];
+
+const ACP_CUSTOM_WIN_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "custom",
+    label: "自定义 ACP CLI",
+    recommended: true,
+    command: "acp-agent --acp",
+    shell: InstallShellKind::PowerShell,
+    target_hint: "在模板中填写实际可执行文件与参数",
+    deps: &[],
+}];
+
+const ACP_CUSTOM_WSL_ROUTES: &[AgentInstallRoute] = &[AgentInstallRoute {
+    id: "wsl-custom",
+    label: "自定义 ACP CLI",
+    recommended: true,
+    command: "acp-agent --acp",
+    shell: InstallShellKind::WslSh,
+    target_hint: "在模板中填写 WSL 内可执行文件与参数",
+    deps: &[],
+}];
+
 /// 返回指定 Agent 与环境的静态白名单安装引导信息。
 pub const fn agent_install_guide(kind: AgentKind, env: AgentInstallEnv) -> AgentInstallGuide {
     match (kind, env) {
@@ -367,6 +632,150 @@ pub const fn agent_install_guide(kind: AgentKind, env: AgentInstallEnv) -> Agent
             note: Some("Pi 官方安装脚本包含终端交互提问，推荐使用 npm 全局安装。"),
             routes: PI_WSL_ROUTES,
         },
+        (AgentKind::Gemini, AgentInstallEnv::Windows) => AgentInstallGuide {
+            kind: AgentKind::Gemini,
+            summary: "Google Gemini CLI，通过 ACP 协议接入（gemini --acp）",
+            login_command: "gemini",
+            docs_url: "https://geminicli.com/docs/get-started/installation/",
+            note: Some("需要 Node.js >= 22；安装后运行 gemini 完成登录。"),
+            routes: GEMINI_WIN_ROUTES,
+        },
+        (AgentKind::Gemini, AgentInstallEnv::Wsl) => AgentInstallGuide {
+            kind: AgentKind::Gemini,
+            summary: "Google Gemini CLI，在目标 WSL 发行版内通过 ACP 运行",
+            login_command: "gemini",
+            docs_url: "https://geminicli.com/docs/get-started/installation/",
+            note: Some("需要 Node.js >= 22；安装后在 WSL 终端运行 gemini 完成登录。"),
+            routes: GEMINI_WSL_ROUTES,
+        },
+        (AgentKind::OpenCode, AgentInstallEnv::Windows) => AgentInstallGuide {
+            kind: AgentKind::OpenCode,
+            summary: "OpenCode CLI，通过 ACP 协议接入（opencode acp）",
+            login_command: "opencode",
+            docs_url: "https://opencode.ai/v2/docs/",
+            note: None,
+            routes: OPENCODE_WIN_ROUTES,
+        },
+        (AgentKind::OpenCode, AgentInstallEnv::Wsl) => AgentInstallGuide {
+            kind: AgentKind::OpenCode,
+            summary: "OpenCode CLI，在目标 WSL 发行版内通过 ACP 运行",
+            login_command: "opencode",
+            docs_url: "https://opencode.ai/v2/docs/",
+            note: None,
+            routes: OPENCODE_WSL_ROUTES,
+        },
+        (AgentKind::Copilot, AgentInstallEnv::Windows) => AgentInstallGuide {
+            kind: AgentKind::Copilot,
+            summary: "GitHub Copilot CLI，通过 ACP 协议接入（copilot --acp）",
+            login_command: "copilot",
+            docs_url: "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli",
+            note: Some("使用 npm 安装时需要 Node.js >= 22。"),
+            routes: COPILOT_WIN_ROUTES,
+        },
+        (AgentKind::Copilot, AgentInstallEnv::Wsl) => AgentInstallGuide {
+            kind: AgentKind::Copilot,
+            summary: "GitHub Copilot CLI，在目标 WSL 发行版内通过 ACP 运行",
+            login_command: "copilot",
+            docs_url: "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli",
+            note: Some("需要 Node.js >= 22；安装后在 WSL 终端运行 copilot 完成登录。"),
+            routes: COPILOT_WSL_ROUTES,
+        },
+        (AgentKind::Qwen, AgentInstallEnv::Windows) => AgentInstallGuide {
+            kind: AgentKind::Qwen,
+            summary: "Qwen Code CLI，通过 ACP 协议接入（qwen --acp）",
+            login_command: "qwen",
+            docs_url: "https://qwenlm.github.io/qwen-code-docs/en/users/overview/",
+            note: Some("需要 Node.js >= 22。"),
+            routes: QWEN_WIN_ROUTES,
+        },
+        (AgentKind::Qwen, AgentInstallEnv::Wsl) => AgentInstallGuide {
+            kind: AgentKind::Qwen,
+            summary: "Qwen Code CLI，在目标 WSL 发行版内通过 ACP 运行",
+            login_command: "qwen",
+            docs_url: "https://qwenlm.github.io/qwen-code-docs/en/users/overview/",
+            note: Some("需要 Node.js >= 22。"),
+            routes: QWEN_WSL_ROUTES,
+        },
+        (AgentKind::Kimi, AgentInstallEnv::Windows) => AgentInstallGuide {
+            kind: AgentKind::Kimi,
+            summary: "Kimi Code CLI，通过 ACP 协议接入（kimi acp）",
+            login_command: "kimi",
+            docs_url: "https://moonshotai.github.io/kimi-code/en/guides/getting-started",
+            note: Some("需要 Node.js >= 22.19.0。"),
+            routes: KIMI_WIN_ROUTES,
+        },
+        (AgentKind::Kimi, AgentInstallEnv::Wsl) => AgentInstallGuide {
+            kind: AgentKind::Kimi,
+            summary: "Kimi Code CLI，在目标 WSL 发行版内通过 ACP 运行",
+            login_command: "kimi",
+            docs_url: "https://moonshotai.github.io/kimi-code/en/guides/getting-started",
+            note: Some("需要 Node.js >= 22.19.0。"),
+            routes: KIMI_WSL_ROUTES,
+        },
+        (AgentKind::Cursor, AgentInstallEnv::Windows) => AgentInstallGuide {
+            kind: AgentKind::Cursor,
+            summary: "Cursor CLI，通过 ACP 协议接入（cursor-agent acp）",
+            login_command: "cursor-agent login",
+            docs_url: "https://cursor.com/docs/cli/acp",
+            note: None,
+            routes: CURSOR_WIN_ROUTES,
+        },
+        (AgentKind::Cursor, AgentInstallEnv::Wsl) => AgentInstallGuide {
+            kind: AgentKind::Cursor,
+            summary: "Cursor CLI，在目标 WSL 发行版内通过 ACP 运行",
+            login_command: "cursor-agent login",
+            docs_url: "https://cursor.com/docs/cli/acp",
+            note: None,
+            routes: CURSOR_WSL_ROUTES,
+        },
+        (AgentKind::Codebuddy, AgentInstallEnv::Windows) => AgentInstallGuide {
+            kind: AgentKind::Codebuddy,
+            summary: "Codebuddy Code CLI，通过 ACP 协议接入（codebuddy --acp）",
+            login_command: "codebuddy",
+            docs_url: "https://cnb.cool/codebuddy/codebuddy-code",
+            note: None,
+            routes: CODEBUDDY_WIN_ROUTES,
+        },
+        (AgentKind::Codebuddy, AgentInstallEnv::Wsl) => AgentInstallGuide {
+            kind: AgentKind::Codebuddy,
+            summary: "Codebuddy Code CLI，在目标 WSL 发行版内通过 ACP 运行",
+            login_command: "codebuddy",
+            docs_url: "https://cnb.cool/codebuddy/codebuddy-code",
+            note: None,
+            routes: CODEBUDDY_WSL_ROUTES,
+        },
+        (AgentKind::Trae, AgentInstallEnv::Windows) => AgentInstallGuide {
+            kind: AgentKind::Trae,
+            summary: "TRAE CLI，通过 ACP 协议接入（traecli acp serve）",
+            login_command: "traecli login",
+            docs_url: "https://docs.trae.cn/cli_agent-client-protocol",
+            note: None,
+            routes: TRAE_WIN_ROUTES,
+        },
+        (AgentKind::Trae, AgentInstallEnv::Wsl) => AgentInstallGuide {
+            kind: AgentKind::Trae,
+            summary: "TRAE CLI，在目标 WSL 发行版内通过 ACP 运行",
+            login_command: "traecli login",
+            docs_url: "https://docs.trae.cn/cli_agent-client-protocol",
+            note: None,
+            routes: TRAE_WSL_ROUTES,
+        },
+        (AgentKind::Acp, AgentInstallEnv::Windows) => AgentInstallGuide {
+            kind: AgentKind::Acp,
+            summary: "接入任意实现 ACP（JSON-RPC 2.0 over stdio）协议的 CLI Agent",
+            login_command: "acp-agent",
+            docs_url: "https://agentclientprotocol.com/",
+            note: Some("请在「设置 → 智能体 → + 自定义 ACP Agent」中填写实际可执行文件与启动参数（例如 goose + acp）。"),
+            routes: ACP_CUSTOM_WIN_ROUTES,
+        },
+        (AgentKind::Acp, AgentInstallEnv::Wsl) => AgentInstallGuide {
+            kind: AgentKind::Acp,
+            summary: "在目标 WSL 发行版内接入任意实现 ACP 协议的 CLI Agent",
+            login_command: "acp-agent",
+            docs_url: "https://agentclientprotocol.com/",
+            note: Some("请在模板中填写 WSL 内可执行文件与启动参数。"),
+            routes: ACP_CUSTOM_WSL_ROUTES,
+        },
     }
 }
 
@@ -376,7 +785,7 @@ mod tests {
 
     #[test]
     fn install_guides_provide_safe_whitelisted_routes_for_all_agents_and_envs() {
-        for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::Pi] {
+        for kind in AgentKind::ALL {
             for env in [AgentInstallEnv::Windows, AgentInstallEnv::Wsl] {
                 let guide = agent_install_guide(kind, env);
                 assert_eq!(guide.kind, kind);
@@ -426,6 +835,20 @@ mod tests {
         assert!(pi.supports_effort && pi.supports_permission_switch);
         assert!(!pi.supports_fast_mode && !pi.supports_ultracode);
         assert_eq!(pi.image_transport, ImageTransport::Base64);
+
+        for kind in AgentKind::ACP_PRESET_KINDS
+            .into_iter()
+            .chain(std::iter::once(AgentKind::Acp))
+        {
+            assert!(kind.is_acp());
+            let caps = kind.capabilities();
+            assert!(caps.supports_permission_switch);
+            assert!(!caps.supports_fast_mode && !caps.supports_ultracode);
+            assert_eq!(kind.protocol_badge(), "ACP");
+            assert_eq!(AgentKind::parse(kind.as_str()), Some(kind));
+            assert_eq!(AgentKind::parse(kind.ui_key()), Some(kind));
+            assert_eq!(AgentKind::parse(kind.display_label()), Some(kind));
+        }
     }
 
     #[test]
@@ -452,13 +875,45 @@ mod tests {
         assert!(version_compat_warning(AgentKind::Pi, "1.10.9").is_some());
         assert!(version_compat_warning(AgentKind::Pi, "1.11.0").is_none());
         assert!(version_compat_warning(AgentKind::Pi, "dev-build").is_none());
+        assert!(version_compat_warning(AgentKind::Gemini, "0.1.0").is_none());
     }
 
     #[test]
-    fn from_label_maps_agent_tabs_and_unknown_labels() {
+    fn from_label_maps_agent_tabs_and_avoids_copilot_pi_collision() {
         assert_eq!(AgentKind::from_label("Claude Code"), AgentKind::Claude);
         assert_eq!(AgentKind::from_label("Codex"), AgentKind::Codex);
         assert_eq!(AgentKind::from_label("Pi"), AgentKind::Pi);
+        assert_eq!(AgentKind::from_label("GitHub Copilot"), AgentKind::Copilot);
+        assert_eq!(AgentKind::from_label("copilot"), AgentKind::Copilot);
+        assert_eq!(AgentKind::from_label("Gemini CLI"), AgentKind::Gemini);
+        assert_eq!(AgentKind::from_label("OpenCode"), AgentKind::OpenCode);
+        assert_eq!(AgentKind::from_label("Qwen Code"), AgentKind::Qwen);
+        assert_eq!(AgentKind::from_label("Kimi Code"), AgentKind::Kimi);
+        assert_eq!(AgentKind::from_label("Cursor"), AgentKind::Cursor);
+        assert_eq!(
+            AgentKind::from_label("Codebuddy Code"),
+            AgentKind::Codebuddy
+        );
+        assert_eq!(AgentKind::from_label("TRAE CLI"), AgentKind::Trae);
+        assert_eq!(AgentKind::from_label("自定义 ACP"), AgentKind::Acp);
+        assert_eq!(AgentKind::from_label("My Custom ACP Agent"), AgentKind::Acp);
         assert_eq!(AgentKind::from_label("unknown"), AgentKind::Claude);
+        // Ensure "api" does not trigger Pi.
+        assert_eq!(AgentKind::from_label("api-helper"), AgentKind::Claude);
+    }
+
+    #[test]
+    fn default_acp_args_match_kettu_cli_conventions() {
+        assert_eq!(AgentKind::Gemini.default_acp_args(), &["--acp"]);
+        assert_eq!(AgentKind::OpenCode.default_acp_args(), &["acp"]);
+        assert_eq!(AgentKind::Copilot.default_acp_args(), &["--acp"]);
+        assert_eq!(AgentKind::Qwen.default_acp_args(), &["--acp"]);
+        assert_eq!(AgentKind::Kimi.default_acp_args(), &["acp"]);
+        assert_eq!(AgentKind::Cursor.default_acp_args(), &["acp"]);
+        assert_eq!(AgentKind::Codebuddy.default_acp_args(), &["--acp"]);
+        assert_eq!(AgentKind::Trae.default_acp_args(), &["acp", "serve"]);
+        assert!(AgentKind::Acp.default_acp_args().is_empty());
+        assert_eq!(AgentKind::Cursor.default_executable(), "cursor-agent");
+        assert_eq!(AgentKind::Trae.default_executable(), "traecli");
     }
 }

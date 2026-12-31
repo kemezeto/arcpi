@@ -68,11 +68,7 @@ fn section_title(title: &'static str, palette: &FmPalette) -> impl IntoElement {
 }
 
 fn agent_kind_label(kind: arcpi_contract::AgentKind) -> &'static str {
-    match kind {
-        arcpi_contract::AgentKind::Claude => "Claude Code",
-        arcpi_contract::AgentKind::Codex => "Codex",
-        arcpi_contract::AgentKind::Pi => "Pi",
-    }
+    kind.display_label()
 }
 
 /// 主页：真实项目（本机 + WSL）、真实 WSL 状态与 Agent 模板概览。
@@ -668,11 +664,7 @@ pub fn render_bot_place_view(
                 .child(icon(
                     LucideIcon::Bot,
                     20.0,
-                    match profile.kind {
-                        arcpi_contract::AgentKind::Claude => palette.signal(),
-                        arcpi_contract::AgentKind::Codex => palette.diff_unique(),
-                        arcpi_contract::AgentKind::Pi => palette.success,
-                    },
+                    crate::components::agent_brand_color(profile.kind.display_label(), palette),
                 ))
                 .child(
                     div()

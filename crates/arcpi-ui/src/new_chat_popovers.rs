@@ -306,15 +306,7 @@ pub(crate) fn render_profile_menu(
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
     use arcpi_contract::AgentKind;
-    let active_agent = fm.new_chat.agent.clone();
-    let lower = active_agent.to_ascii_lowercase();
-    let kind = if lower.contains("codex") {
-        AgentKind::Codex
-    } else if lower.contains("pi") {
-        AgentKind::Pi
-    } else {
-        AgentKind::Claude
-    };
+    let kind = AgentKind::from_label(&fm.new_chat.agent);
     let profiles: Vec<_> = fm
         .profiles
         .iter()
@@ -370,11 +362,8 @@ pub(crate) fn render_profile_menu(
                 if let Some(model) = default_model.clone() {
                     this.fm.new_chat.model_name = model;
                 } else {
-                    let cached = match this.fm.new_chat.agent.as_str() {
-                        "Codex" => &this.fm.codex_models,
-                        "Pi" => &this.fm.pi_models,
-                        _ => &this.fm.claude_models,
-                    };
+                    let kind = AgentKind::from_label(&this.fm.new_chat.agent);
+                    let cached = this.fm.models_for_agent(kind);
                     this.fm.new_chat.model_name = cached
                         .first()
                         .map(|model| model.value.clone())
@@ -400,16 +389,27 @@ pub(crate) fn render_profile_menu(
 
 /// 双栏 Agent 与模型切换弹窗（基于 `arcpi-kit` 的 `model_picker_card` 封装）。
 fn fallback_default_model(agent: &str) -> Vec<arcpi_contract::AgentModelInfo> {
-    let description = match agent {
-        "Codex" => "使用 Codex CLI 默认模型（会话启动后加载实时模型列表）",
-        "Pi" => "使用 Pi 当前配置的默认模型（会话启动后加载实时模型列表）",
-        _ => "使用 CLI 默认模型",
+    let kind = arcpi_contract::AgentKind::from_label(agent);
+    let description = match kind {
+        arcpi_contract::AgentKind::Codex => {
+            "使用 Codex CLI 默认模型（会话启动后加载实时模型列表）".to_owned()
+        }
+        arcpi_contract::AgentKind::Pi => {
+            "使用 Pi 当前配置的默认模型（会话启动后加载实时模型列表）".to_owned()
+        }
+        other if other.is_acp() => {
+            format!(
+                "使用 {} 默认模型（ACP 会话启动后自动加载可用模型）",
+                other.display_label()
+            )
+        }
+        _ => "使用 CLI 默认模型".to_owned(),
     };
     vec![arcpi_contract::AgentModelInfo {
         value: "default".to_owned(),
         resolved_model: None,
         display_name: "Default".to_owned(),
-        description: description.to_owned(),
+        description,
         supports_effort: false,
         supported_effort_levels: Vec::new(),
         supports_fast_mode: false,
@@ -608,13 +608,11 @@ pub(crate) fn model_menu_metrics(viewport_width: f32, available_height: f32) -> 
 
 pub(super) fn thread_agent_key(thread: Option<&crate::fm_state::ChatThread>) -> String {
     thread
-        .map(
-            |thread| match thread.agent_label.to_ascii_lowercase().as_str() {
-                s if s.contains("codex") => "Codex".to_owned(),
-                s if s.contains("pi") => "Pi".to_owned(),
-                _ => "Claude".to_owned(),
-            },
-        )
+        .map(|thread| {
+            arcpi_contract::AgentKind::from_label(&thread.agent_label)
+                .ui_key()
+                .to_owned()
+        })
         .unwrap_or_else(|| "Claude".to_owned())
 }
 
@@ -624,41 +622,17 @@ pub(super) fn resolve_menu_catalog(
     in_active_chat: bool,
     active_thread: Option<&crate::fm_state::ChatThread>,
 ) -> Vec<arcpi_contract::AgentModelInfo> {
-    let mut catalog: Vec<arcpi_contract::AgentModelInfo> = match agent {
-        "Claude" => {
-            if in_active_chat {
-                active_thread
-                    .map(|thread| thread.model_catalog.clone())
-                    .filter(|models| !models.is_empty())
-                    .unwrap_or_else(|| fm.claude_models.clone())
-            } else {
-                fm.claude_models.clone()
-            }
-        }
-        "Codex" => {
-            if in_active_chat {
-                active_thread
-                    .map(|thread| thread.model_catalog.clone())
-                    .filter(|models| !models.is_empty())
-                    .unwrap_or_else(|| fm.codex_models.clone())
-            } else {
-                fm.codex_models.clone()
-            }
-        }
-        "Pi" => {
-            if in_active_chat {
-                active_thread
-                    .map(|thread| thread.model_catalog.clone())
-                    .filter(|models| !models.is_empty())
-                    .unwrap_or_else(|| fm.pi_models.clone())
-            } else {
-                fm.pi_models.clone()
-            }
-        }
-        _ => Vec::new(),
+    let kind = arcpi_contract::AgentKind::from_label(agent);
+    let mut catalog: Vec<arcpi_contract::AgentModelInfo> = if in_active_chat {
+        active_thread
+            .map(|thread| thread.model_catalog.clone())
+            .filter(|models| !models.is_empty())
+            .unwrap_or_else(|| fm.models_for_agent(kind).to_vec())
+    } else {
+        fm.models_for_agent(kind).to_vec()
     };
     if catalog.is_empty() {
-        catalog = if agent == "Claude" {
+        catalog = if kind == arcpi_contract::AgentKind::Claude {
             fallback_claude_models()
         } else {
             fallback_default_model(agent)

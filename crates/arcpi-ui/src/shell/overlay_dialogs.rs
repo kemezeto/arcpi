@@ -10,11 +10,7 @@ impl ArcPiShell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let kind_label = match state.kind {
-            AgentKind::Claude => "Claude Code",
-            AgentKind::Codex => "Codex",
-            AgentKind::Pi => "Pi",
-        };
+        let kind_label = state.kind.display_label();
         let permission_label = match state.permission_mode {
             PermissionMode::Manual => "手动审批",
             PermissionMode::AcceptEdits => "自动接受编辑",
@@ -54,11 +50,34 @@ impl ArcPiShell {
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(FmOverlay::ProfileEditorModal(state)) = &mut this.fm.overlay
                             {
-                                state.kind = match state.kind {
-                                    AgentKind::Claude => AgentKind::Codex,
-                                    AgentKind::Codex => AgentKind::Pi,
-                                    AgentKind::Pi => AgentKind::Claude,
-                                };
+                                let prev = state.kind;
+                                let idx = AgentKind::ALL
+                                    .iter()
+                                    .position(|k| *k == prev)
+                                    .unwrap_or(0);
+                                let next = AgentKind::ALL[(idx + 1) % AgentKind::ALL.len()];
+                                state.kind = next;
+                                // 新增模板且名称/可执行文件尚未自定义时随类型联动填充默认值。
+                                if state.profile_id.is_none() {
+                                    let name_cur = state.name.value.trim();
+                                    if name_cur.is_empty() || name_cur == prev.display_label() {
+                                        if next == AgentKind::Acp {
+                                            state.name.set_value("");
+                                        } else {
+                                            state.name.set_value(next.display_label().to_owned());
+                                        }
+                                    }
+                                    let exe_cur = state.executable.value.trim();
+                                    if exe_cur.is_empty() || exe_cur == prev.default_executable() {
+                                        if next == AgentKind::Acp {
+                                            state.executable.set_value("");
+                                        } else {
+                                            state
+                                                .executable
+                                                .set_value(next.default_executable().to_owned());
+                                        }
+                                    }
+                                }
                             }
                             cx.notify();
                         })),
@@ -116,13 +135,25 @@ impl ArcPiShell {
             ))
             .child(profile_field_row(
                 3,
-                "附加参数（空格分隔，可选）",
+                if state.kind == AgentKind::Acp {
+                    "启动参数（例如 acp 或 --acp）"
+                } else {
+                    "附加参数（空格分隔，可选）"
+                },
                 &state.extra_args,
                 state.focus,
                 palette,
                 window,
                 cx,
             ))
+            .when(state.kind == AgentKind::Acp, |el| {
+                el.child(
+                    div()
+                        .text_size(px(FS_12))
+                        .text_color(palette.text_subtle())
+                        .child("自定义 ACP 提示：填写任意支持 stdio JSON-RPC 2.0 ACP 协议的 CLI（如 goose + acp）。"),
+                )
+            })
             .when_some(state.error.clone(), |el, msg| {
                 el.child(
                     div()

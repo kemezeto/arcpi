@@ -528,11 +528,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn sample_profile(id: &str, kind: AgentKind, version: Option<&str>) -> AgentProfileRecord {
-        let name = match kind {
-            AgentKind::Claude => "claude",
-            AgentKind::Codex => "codex",
-            AgentKind::Pi => "pi",
-        };
+        let name = kind.as_str();
         AgentProfileRecord {
             id: ProfileId::from_raw(id),
             kind,

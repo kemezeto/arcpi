@@ -318,6 +318,8 @@ impl ArcPiShell {
                         }
                         let probe_results = shell.runtime.take_probe_results();
                         let mcp_probe_results = shell.runtime.take_mcp_probe_results();
+                        let mcp_registry_results = shell.runtime.take_mcp_registry_results();
+                        let mcp_oauth_updates = shell.runtime.take_mcp_oauth_updates();
                         let mut probe_updated = false;
                         if !mcp_probe_results.is_empty() {
                             for res in mcp_probe_results {
@@ -335,6 +337,57 @@ impl ArcPiShell {
                                     .insert(res.server_id.clone(), res);
                             }
                             probe_updated = true;
+                        }
+                        if !mcp_registry_results.is_empty() {
+                            for res in mcp_registry_results {
+                                let ext = &mut shell.fm.settings.extensions;
+                                if res.query.eq_ignore_ascii_case(ext.registry_last_query.trim()) {
+                                    ext.registry_loading = false;
+                                    ext.registry_results = res.items;
+                                    ext.registry_from_cache = res.from_cache;
+                                    ext.registry_error = res.error;
+                                    probe_updated = true;
+                                }
+                            }
+                        }
+                        if !mcp_oauth_updates.is_empty() {
+                            let mut need_sync = false;
+                            for ev in mcp_oauth_updates {
+                                let toast_msg = match &ev.state {
+                                    arcpi_contract::McpOAuthState::Connected { is_open: true, .. } => {
+                                        Some("目标 MCP 免密可用，无需 OAuth 登录".to_owned())
+                                    }
+                                    arcpi_contract::McpOAuthState::Connected {
+                                        is_open: false, ..
+                                    } => Some("OAuth 授权成功，已切换为本地安全代理".to_owned()),
+                                    arcpi_contract::McpOAuthState::Error { message } => {
+                                        Some(format!("OAuth 登录失败：{message}"))
+                                    }
+                                    arcpi_contract::McpOAuthState::NeedsReconnect { reason } => {
+                                        Some(format!("MCP 需要重新授权：{reason}"))
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(msg) = toast_msg {
+                                    shell.fm.toast = Some(ToastNotice {
+                                        message: msg,
+                                        can_undo: false,
+                                    });
+                                }
+                                if ev.sync_needed {
+                                    need_sync = true;
+                                }
+                                shell
+                                    .fm
+                                    .settings
+                                    .extensions
+                                    .mcp_oauth_states
+                                    .insert(ev.server_id, ev.state);
+                                probe_updated = true;
+                            }
+                            if need_sync {
+                                shell.sync_mcp_agents_with_proxy(cx);
+                            }
                         }
                         if let Some(wsl_res) = shell.runtime.take_wsl_distro_results() {
                             shell.fm.wsl_distros_loading = false;

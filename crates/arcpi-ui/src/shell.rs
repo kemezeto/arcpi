@@ -237,18 +237,10 @@ fn agent_kind_from_label(agent: &str) -> AgentKind {
     AgentKind::from_label(agent)
 }
 fn agent_executable_default(kind: AgentKind) -> &'static str {
-    match kind {
-        AgentKind::Claude => "claude",
-        AgentKind::Codex => "codex",
-        AgentKind::Pi => "pi",
-    }
+    kind.default_executable()
 }
 fn agent_display_label(kind: AgentKind) -> &'static str {
-    match kind {
-        AgentKind::Claude => "Claude",
-        AgentKind::Codex => "Codex",
-        AgentKind::Pi => "Pi",
-    }
+    kind.ui_key()
 }
 
 /// 1:1 复刻 Arke 设计系统与「框架 + 圆角纸面」布局壳（保留用户定制的标题栏精简与侧栏命名）。
@@ -928,6 +920,9 @@ impl ArcPiShell {
             Some(FmOverlay::McpEditorModal(state)) => {
                 state.focus = idx.min(state.field_count().saturating_sub(1));
             }
+            Some(FmOverlay::McpConnectorInstallModal(state)) => {
+                state.focus = idx.min(state.field_count().saturating_sub(1));
+            }
             Some(FmOverlay::NewSkillModal(state)) => state.focus = idx.min(1),
             _ => {}
         }
@@ -1347,6 +1342,7 @@ impl ArcPiShell {
                 })
             }
             Some(FmOverlay::McpEditorModal(state)) => return Some(state.active_field()),
+            Some(FmOverlay::McpConnectorInstallModal(state)) => return Some(state.active_field()),
             Some(FmOverlay::McpImportJsonModal(state)) => return Some(&state.json_input),
             Some(FmOverlay::NewSkillModal(state)) => return Some(state.active_field()),
             Some(FmOverlay::NewChatProjectMenu) if self.fm.new_chat.project_search_focused => {
@@ -1376,6 +1372,14 @@ impl ArcPiShell {
         }
         if self.fm.settings_open && self.fm.settings.search_focused {
             return Some(&self.fm.settings.search);
+        }
+        if !self.fm.settings_open
+            && self.fm.active_tab().path == "拓展"
+            && self.fm.settings.extensions.active_tab
+                == crate::extensions_state::ExtensionsSubTab::Connectors
+            && self.fm.settings.extensions.connector_search_focused
+        {
+            return Some(&self.fm.settings.extensions.connector_search);
         }
         if self.fm.search_focused {
             return Some(&self.fm.search_query);
@@ -1444,6 +1448,7 @@ impl ArcPiShell {
                     | FmOverlay::NewFolderModal { .. }
                     | FmOverlay::ProfileEditorModal(_)
                     | FmOverlay::McpEditorModal(_)
+                    | FmOverlay::McpConnectorInstallModal(_)
                     | FmOverlay::McpImportJsonModal(_)
                     | FmOverlay::NewSkillModal(_)
                     | FmOverlay::ApprovalTextInput { .. }
@@ -1465,6 +1470,7 @@ impl ArcPiShell {
                     _ => &mut state.extra_args,
                 }),
                 Some(FmOverlay::McpEditorModal(state)) => Some(state.active_field_mut()),
+                Some(FmOverlay::McpConnectorInstallModal(state)) => Some(state.active_field_mut()),
                 Some(FmOverlay::McpImportJsonModal(state)) => Some(&mut state.json_input),
                 Some(FmOverlay::NewSkillModal(state)) => Some(state.active_field_mut()),
                 _ => None,
@@ -1504,6 +1510,14 @@ impl ArcPiShell {
         }
         if self.fm.settings_open && self.fm.settings.search_focused {
             return Some(&mut self.fm.settings.search);
+        }
+        if !self.fm.settings_open
+            && self.fm.active_tab().path == "拓展"
+            && self.fm.settings.extensions.active_tab
+                == crate::extensions_state::ExtensionsSubTab::Connectors
+            && self.fm.settings.extensions.connector_search_focused
+        {
+            return Some(&mut self.fm.settings.extensions.connector_search);
         }
         if self.fm.search_focused {
             return Some(&mut self.fm.search_query);

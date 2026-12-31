@@ -518,9 +518,9 @@ impl ArcPiShell {
                 path,
                 entries,
                 selected,
-                focused,
-                is_secondary,
+                (focused, is_secondary),
                 palette,
+                window,
                 cx,
             ))
             .when(!is_usage_page && !is_extensions_page, |el| {
@@ -1167,9 +1167,9 @@ impl ArcPiShell {
         path: &str,
         entries: &[MockEntry],
         selected: Option<&str>,
-        focused: bool,
-        is_secondary: bool,
+        (focused, is_secondary): (bool, bool),
         palette: FmPalette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let prefs = self.fm.prefs_for(path);
@@ -1561,7 +1561,9 @@ impl ArcPiShell {
                         .overflow_y_scroll()
                         .p(px(S_24))
                         .child(div().w_full().max_w(px(1080.0)).mx_auto().child(
-                            crate::extensions_page::render_extensions_page(&self.fm, &palette, cx),
+                            crate::extensions_page::render_extensions_page(
+                                &self.fm, &palette, window, cx,
+                            ),
                         )),
                 )
             })

@@ -15,6 +15,7 @@ pub mod code_architecture;
 pub mod composer_extras;
 pub(crate) mod composer_tray;
 pub mod decision_card;
+pub(crate) mod extensions_connectors;
 pub(crate) mod extensions_page;
 pub mod extensions_state;
 pub mod file_changes_view;
@@ -43,6 +44,7 @@ pub mod remote_ui;
 pub mod right_panel;
 pub mod runtime;
 pub mod session_find;
+pub mod settings_agents_ui;
 pub mod settings_extras;
 pub(crate) mod settings_general;
 pub(crate) mod settings_host_scope;
@@ -69,8 +71,9 @@ pub mod workspace_places;
 pub mod wsl_browser_ui;
 
 pub use icons::{
-    agent_icon_path, list_agent_assets, list_lucide_assets, list_os_assets, load_agent_asset,
-    load_lucide_asset, load_os_asset, lucide, LucideIcon, OsBrandIcon,
+    agent_icon_path, list_agent_assets, list_brand_assets, list_lucide_assets, list_os_assets,
+    load_agent_asset, load_brand_asset, load_lucide_asset, load_os_asset, lucide,
+    ConnectorBrandIcon, LucideIcon, OsBrandIcon,
 };
 pub use runtime::{
     NoopRuntime, PlatformEvent, PlatformSettings, SessionRuntime, SystemNotification,

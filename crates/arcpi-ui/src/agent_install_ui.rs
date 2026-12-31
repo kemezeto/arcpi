@@ -38,6 +38,15 @@ fn agent_short_desc(kind: AgentKind) -> &'static str {
         AgentKind::Claude => "Anthropic 官方 · 流式思考 / 工具审批 / 子 Agent",
         AgentKind::Codex => "OpenAI 官方 · app-server 协议 / 实时模型切换",
         AgentKind::Pi => "轻量可扩展 · RPC 协议直连 / 多模型配置",
+        AgentKind::Gemini => "Google Gemini CLI · ACP 协议（gemini --acp）",
+        AgentKind::OpenCode => "OpenCode CLI · ACP 协议（opencode acp）",
+        AgentKind::Copilot => "GitHub Copilot CLI · ACP 协议（copilot --acp）",
+        AgentKind::Qwen => "Qwen Code CLI · ACP 协议（qwen --acp）",
+        AgentKind::Kimi => "Kimi Code CLI · ACP 协议（kimi acp）",
+        AgentKind::Cursor => "Cursor CLI · ACP 协议（cursor-agent acp）",
+        AgentKind::Codebuddy => "Codebuddy Code CLI · ACP 协议（codebuddy --acp）",
+        AgentKind::Trae => "TRAE CLI · ACP 协议（traecli acp serve）",
+        AgentKind::Acp => "自定义 ACP CLI · stdio JSON-RPC 2.0 协议",
     }
 }
 

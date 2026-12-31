@@ -287,6 +287,99 @@ pub fn list_os_assets() -> Vec<&'static str> {
     vec![OS_WINDOWS_PATH, OS_LINUX_PATH]
 }
 
+/// 连接器精选品牌图标（Simple Icons CC0-1.0，18 个单色 + 2 个多色）。
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ConnectorBrandIcon {
+    Atlassian,
+    Chrome,
+    Cloudflare,
+    Figma,
+    Firebase,
+    Github,
+    Gitlab,
+    Linear,
+    Miro,
+    Mongodb,
+    Notion,
+    Playwright,
+    Posthog,
+    Prisma,
+    Sentry,
+    Stripe,
+    Supabase,
+    Todoist,
+    Vercel,
+    Webflow,
+}
+
+macro_rules! define_brand_icons {
+    ($( $variant:ident => $file:literal ),+ $(,)?) => {
+        impl ConnectorBrandIcon {
+            pub const ALL: &'static [Self] = &[
+                $( Self::$variant, )+
+            ];
+
+            pub fn from_key(key: &str) -> Option<Self> {
+                match key {
+                    $( $file => Some(Self::$variant), )+
+                    _ => None,
+                }
+            }
+
+            pub const fn asset_path(self) -> &'static str {
+                match self {
+                    $( Self::$variant => concat!("icons/brands/", $file, ".svg"), )+
+                }
+            }
+
+            pub const fn svg_bytes(self) -> &'static [u8] {
+                match self {
+                    $( Self::$variant => include_bytes!(concat!("../../../assets/icons/brands/", $file, ".svg")), )+
+                }
+            }
+
+            /// 返回是否为多色品牌图标（须使用 GPUI `img()` 渲染以保留原色）。
+            pub const fn is_multicolor(self) -> bool {
+                matches!(self, Self::Chrome | Self::Figma)
+            }
+        }
+
+        pub fn load_brand_asset(path: &str) -> Option<&'static [u8]> {
+            match path {
+                $( concat!("icons/brands/", $file, ".svg") => Some(ConnectorBrandIcon::$variant.svg_bytes()), )+
+                _ => None,
+            }
+        }
+
+        pub fn list_brand_assets() -> Vec<&'static str> {
+            ConnectorBrandIcon::ALL.iter().map(|i| i.asset_path()).collect()
+        }
+    };
+}
+
+define_brand_icons! {
+    Atlassian => "atlassian",
+    Chrome => "chrome",
+    Cloudflare => "cloudflare",
+    Figma => "figma",
+    Firebase => "firebase",
+    Github => "github",
+    Gitlab => "gitlab",
+    Linear => "linear",
+    Miro => "miro",
+    Mongodb => "mongodb",
+    Notion => "notion",
+    Playwright => "playwright",
+    Posthog => "posthog",
+    Prisma => "prisma",
+    Sentry => "sentry",
+    Stripe => "stripe",
+    Supabase => "supabase",
+    Todoist => "todoist",
+    Vercel => "vercel",
+    Webflow => "webflow",
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,6 +451,45 @@ mod tests {
             .expect("valid utf-8");
         assert!(linux.contains("<svg") && linux.contains("linearGradient"));
         assert!(load_os_asset("icons/os/unknown.svg").is_none());
+    }
+
+    #[test]
+    fn connector_brand_icons_resolve_and_are_valid_svgs() {
+        assert_eq!(list_brand_assets().len(), 20);
+        assert_eq!(
+            ConnectorBrandIcon::from_key("github"),
+            Some(ConnectorBrandIcon::Github)
+        );
+        assert!(ConnectorBrandIcon::from_key("unknown-brand").is_none());
+        assert!(ConnectorBrandIcon::Chrome.is_multicolor());
+        assert!(ConnectorBrandIcon::Figma.is_multicolor());
+        assert!(!ConnectorBrandIcon::Github.is_multicolor());
+
+        for brand in ConnectorBrandIcon::ALL {
+            let path = brand.asset_path();
+            let bytes = load_brand_asset(path).expect("brand icon must resolve");
+            let svg = std::str::from_utf8(bytes).expect("brand svg must be valid utf-8");
+            assert!(svg.contains("<svg") && svg.contains("</svg>"), "{path}");
+            match brand {
+                ConnectorBrandIcon::Chrome => {
+                    for hex in ["#34A853", "#FBBC05", "#EA4335", "#4285F4"] {
+                        assert!(svg.contains(hex), "chrome.svg missing {hex}");
+                    }
+                }
+                ConnectorBrandIcon::Figma => {
+                    for hex in ["#1ABCFE", "#0ACF83", "#FF7262", "#F24E1E", "#A259FF"] {
+                        assert!(svg.contains(hex), "figma.svg missing {hex}");
+                    }
+                }
+                _ => {
+                    assert!(
+                        svg.contains("fill=\"currentColor\""),
+                        "{path} must use currentColor"
+                    );
+                }
+            }
+        }
+        assert!(load_brand_asset("icons/brands/missing.svg").is_none());
     }
 
     #[test]

@@ -67,6 +67,66 @@ pub trait SessionRuntime: Send {
         Vec::new()
     }
 
+    /// 异步在线搜索官方 MCP Registry（优先命中 24h 本地缓存）。
+    fn search_mcp_registry_async(&mut self, query: &str) {
+        let _ = query;
+    }
+
+    /// 收集已完成异步搜索的官方 MCP Registry 结果。
+    fn take_mcp_registry_results(&mut self) -> Vec<arcpi_contract::RegistrySearchResult> {
+        Vec::new()
+    }
+
+    /// 同步托管 MCP 列表到本地 OAuth 代理路由表。
+    fn mcp_oauth_sync_servers(&mut self, servers: &[arcpi_contract::ManagedMcpServer]) {
+        let _ = servers;
+    }
+
+    /// 获取当前所有托管 MCP 服务的脱敏 OAuth 连接状态快照。
+    fn mcp_oauth_statuses(
+        &self,
+    ) -> std::collections::HashMap<String, arcpi_contract::McpOAuthState> {
+        std::collections::HashMap::new()
+    }
+
+    /// 获取已连接 OAuth 服务的本地代理覆盖映射（`server_id -> loopback Http`）。
+    fn mcp_proxy_overrides(
+        &self,
+    ) -> std::collections::BTreeMap<String, arcpi_contract::McpTransport> {
+        std::collections::BTreeMap::new()
+    }
+
+    /// 发起后台 OAuth 2.1（PKCE + DCR + Loopback）授权登录。
+    fn mcp_oauth_connect_async(
+        &mut self,
+        server_id: &str,
+        title: &str,
+        url: &str,
+        headers: std::collections::BTreeMap<String, String>,
+    ) {
+        let _ = (server_id, title, url, headers);
+    }
+
+    /// 在系统默认浏览器中重新打开指定活跃登录会话的授权链接。
+    fn mcp_oauth_reopen_browser(&mut self, server_id: &str) {
+        let _ = server_id;
+    }
+
+    /// 取消指定服务的活跃 OAuth 登录会话。
+    fn mcp_oauth_cancel(&mut self, server_id: &str) {
+        let _ = server_id;
+    }
+
+    /// 断开指定服务的 OAuth 连接并删除 DPAPI 加密令牌。
+    fn mcp_oauth_disconnect(&mut self, server_id: &str) {
+        let _ = server_id;
+    }
+
+    /// 收集后台 OAuth 状态变更事件。
+    fn take_mcp_oauth_updates(&mut self) -> Vec<arcpi_contract::McpOAuthUpdateEvent> {
+        Vec::new()
+    }
+
     /// 右侧拓展栏终端：启动、写入、读取与停止均通过运行时代理子进程（P3）。
     fn terminal_start(&mut self, terminal_id: &str, cwd: Option<&str>) -> AppResult<()> {
         let _ = (terminal_id, cwd);

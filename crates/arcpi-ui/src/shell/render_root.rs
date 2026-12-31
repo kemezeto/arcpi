@@ -511,6 +511,10 @@ impl Render for ArcPiShell {
                                 | FmOverlay::ConfirmSessionAction { .. }
                                 | FmOverlay::ConfirmGitAction { .. }
                                 | FmOverlay::ProfileEditorModal(_)
+                                | FmOverlay::McpEditorModal(_)
+                                | FmOverlay::McpConnectorInstallModal(_)
+                                | FmOverlay::McpImportJsonModal(_)
+                                | FmOverlay::NewSkillModal(_)
                         )
                     );
                     if !modal_overlay && this.active_text_field().is_some() {
@@ -527,6 +531,7 @@ impl Render for ArcPiShell {
                             this.fm.new_chat.focused = false;
                             this.fm.search_focused = false;
                             this.fm.settings.search_focused = false;
+                            this.fm.settings.extensions.connector_search_focused = false;
                             this.fm.sidebar_search_focused = false;
                             this.fm.new_chat.project_search_focused = false;
                             this.fm.right_terminal_focused = false;
@@ -555,6 +560,11 @@ impl Render for ArcPiShell {
             .on_action(cx.listener(|this, _: &FocusSearch, _, cx| {
                 if this.fm.settings_open {
                     this.fm.settings.search_focused = true;
+                } else if this.fm.active_tab().path == "拓展"
+                    && this.fm.settings.extensions.active_tab
+                        == crate::extensions_state::ExtensionsSubTab::Connectors
+                {
+                    this.fm.settings.extensions.connector_search_focused = true;
                 } else if this.fm.active_tab().kind == TabKind::Workspace
                     && this.fm.active_tab().agent.is_some()
                 {

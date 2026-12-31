@@ -11,7 +11,7 @@ use gpui_component::Sizable as _;
 use crate::components::{
     agent_brand_color, agent_icon, icon, model_switcher_row, ModelSwitcherModel,
 };
-use crate::fm_state::{EffortLevel, FmState, SettingsCategory, AGENT_TABS};
+use crate::fm_state::{EffortLevel, FmState, SettingsCategory};
 use crate::icons::LucideIcon;
 use crate::shell::ArcPiShell;
 use crate::theme::{
@@ -124,11 +124,8 @@ pub(crate) fn render_model_menu(
         fm.new_chat.ultracode
     };
 
-    let active_agent_title = AGENT_TABS
-        .iter()
-        .find(|(k, _)| *k == active_agent)
-        .map(|(_, t)| *t)
-        .unwrap_or("Claude Code");
+    let active_kind = arcpi_contract::AgentKind::from_label(&active_agent);
+    let active_agent_title = active_kind.display_label();
     let active_accent = agent_brand_color(&active_agent, palette);
 
     let selected_label = selected_info
@@ -141,17 +138,20 @@ pub(crate) fn render_model_menu(
     };
     let show_filter = should_show_model_filter(catalog.len(), &fm.model_menu_query);
 
-    let rail_tabs: Vec<AnyElement> = AGENT_TABS
+    let visible_kinds = fm.visible_agent_kinds(active_kind);
+    let rail_scrollable = visible_kinds.len() > 6;
+    let rail_tabs: Vec<AnyElement> = visible_kinds
         .into_iter()
-        .map(|(agent_key, agent_title)| {
-            let is_active = active_agent == agent_key;
+        .map(|kind| {
+            let agent_key = kind.ui_key();
+            let agent_title = kind.display_label();
+            let is_active = active_kind == kind;
             let color = agent_brand_color(agent_key, palette);
-            let catalog_values: Vec<String> = match agent_key {
-                "Claude" => fm.claude_models.iter().map(|m| m.value.clone()).collect(),
-                "Codex" => fm.codex_models.iter().map(|m| m.value.clone()).collect(),
-                "Pi" => fm.pi_models.iter().map(|m| m.value.clone()).collect(),
-                _ => Vec::new(),
-            };
+            let catalog_values: Vec<String> = fm
+                .models_for_agent(kind)
+                .iter()
+                .map(|m| m.value.clone())
+                .collect();
             let default_model = catalog_values
                 .iter()
                 .find(|value| value.eq_ignore_ascii_case("default"))
@@ -552,7 +552,11 @@ pub(crate) fn render_model_menu(
                 .justify_between()
                 .child(
                     div()
+                        .id("nc-agent-rail-scroll")
                         .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .when(rail_scrollable, |el| el.overflow_y_scroll())
                         .flex()
                         .flex_col()
                         .items_center()

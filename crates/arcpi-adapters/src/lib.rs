@@ -1,20 +1,35 @@
+pub mod acp;
 pub mod attachments;
 pub mod claude;
 pub mod claude_transcript;
 pub mod codex;
 mod common;
 mod job;
+pub mod mcp_oauth;
 pub mod mcp_probe;
+pub mod mcp_proxy;
+pub mod mcp_registry;
 pub mod pi;
 pub mod probe;
 pub mod process;
 pub mod pty;
 pub mod terminal;
+pub mod winhttp_client;
 pub mod wsl;
 
+pub use acp::AcpAdapter;
 pub use claude::ClaudeAdapter;
 pub use codex::CodexAdapter;
+pub use mcp_oauth::{
+    build_authorize_url, discover_oauth, generate_pkce_pair, generate_random_token_b64url,
+    OAuthStoredSignIn, OAuthTokenStore, ProtectFn, UnprotectFn,
+};
 pub use mcp_probe::probe_mcp_server;
+pub use mcp_proxy::{McpOAuthProxyService, OpenBrowserFn};
+pub use mcp_registry::{
+    parse_mcp_registry_search_response, search_mcp_registry, MCP_REGISTRY_SERVERS_URL,
+    REGISTRY_CACHE_TTL_MS,
+};
 pub use probe::probe_executable_version;
 pub use process::ProcessSession;
 pub use pty::PtyTerminalSession;

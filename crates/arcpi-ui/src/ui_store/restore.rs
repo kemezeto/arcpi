@@ -83,9 +83,11 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
     fm.claude_models = loaded.ui.claude_models.clone();
     fm.codex_models = loaded.ui.codex_models.clone();
     fm.pi_models = loaded.ui.pi_models.clone();
+    fm.extra_agent_models = loaded.ui.extra_agent_models.clone();
     fm.claude_commands = loaded.ui.claude_commands.clone();
     fm.codex_commands = loaded.ui.codex_commands.clone();
     fm.pi_commands = loaded.ui.pi_commands.clone();
+    fm.extra_agent_commands = loaded.ui.extra_agent_commands.clone();
     fm.show_hidden = loaded.ui.show_hidden;
     if loaded.ui.composer_height > 0.0 {
         fm.composer_height = loaded.ui.composer_height.clamp(48.0, 420.0);
@@ -207,30 +209,35 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
     fm.sync_pinned_favorite_titles();
 
     for thread in fm.chat_threads.values_mut() {
+        let kind = arcpi_contract::AgentKind::from_label(&thread.agent_label);
         if thread.model_catalog.is_empty() {
-            let lower = thread.agent_label.to_ascii_lowercase();
-            let cached = if lower.contains("codex") {
-                &fm.codex_models
-            } else if lower.contains("pi") {
-                &fm.pi_models
-            } else {
-                &fm.claude_models
+            let cached: &[arcpi_contract::AgentModelInfo] = match kind {
+                arcpi_contract::AgentKind::Claude => &fm.claude_models,
+                arcpi_contract::AgentKind::Codex => &fm.codex_models,
+                arcpi_contract::AgentKind::Pi => &fm.pi_models,
+                other => fm
+                    .extra_agent_models
+                    .get(other.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
             };
             if !cached.is_empty() {
-                thread.model_catalog = cached.clone();
+                thread.model_catalog = cached.to_vec();
             }
         }
         if thread.commands.is_empty() {
-            let lower = thread.agent_label.to_ascii_lowercase();
-            let cached = if lower.contains("codex") {
-                &fm.codex_commands
-            } else if lower.contains("pi") {
-                &fm.pi_commands
-            } else {
-                &fm.claude_commands
+            let cached: &[arcpi_contract::AgentCommandInfo] = match kind {
+                arcpi_contract::AgentKind::Claude => &fm.claude_commands,
+                arcpi_contract::AgentKind::Codex => &fm.codex_commands,
+                arcpi_contract::AgentKind::Pi => &fm.pi_commands,
+                other => fm
+                    .extra_agent_commands
+                    .get(other.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
             };
             if !cached.is_empty() {
-                thread.commands = cached.clone();
+                thread.commands = cached.to_vec();
             }
         }
     }

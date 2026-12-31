@@ -473,8 +473,8 @@ pub fn render_settings_page(
                                             usage_state,
                                             active_cat,
                                             &resolved_scope,
-                                            theme,
-                                            &palette,
+                                            (theme, &palette),
+                                            window,
                                             cx,
                                         )),
                                 ),
@@ -537,8 +537,8 @@ fn render_category_body(
     usage_state: &crate::usage_dashboard::UsageDashboardState,
     cat: SettingsCategory,
     host_scope: &crate::fm_state::SettingsHostScope,
-    theme: ArkeTheme,
-    palette: &FmPalette,
+    (theme, palette): (ArkeTheme, &FmPalette),
+    window: &Window,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
     if cat.is_host_scoped() && *host_scope != crate::fm_state::SettingsHostScope::Local {
@@ -1106,60 +1106,14 @@ fn render_category_body(
             crate::settings_remote_ui::render_remote_settings(fm, palette, cx)
         }
         SettingsCategory::Extensions => {
-            crate::extensions_page::render_extensions_page(fm, palette, cx)
+            crate::extensions_page::render_extensions_page(fm, palette, window, cx)
         }
         SettingsCategory::Agents => div()
             .flex()
             .flex_col()
             .gap(px(S_20))
-            .child(settings_group_card(
-                Some("已支持的编码 Agent"),
-                [
-                    ("Claude Code", "stream-json 结构化协议 · 默认 Manual 审批"),
-                    ("Codex", "app-server --stdio JSON-RPC 2.0"),
-                    ("Pi", "--mode rpc JSONL 协议"),
-                ]
-                .into_iter()
-                .map(|(name, desc)| {
-                    div()
-                        .w_full()
-                        .min_h(px(64.0))
-                        .px(px(S_16))
-                        .py(px(S_12))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(S_16))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(S_12))
-                                .child(crate::components::agent_icon(name, 18.0, palette))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(S_2))
-                                        .child(
-                                            div()
-                                                .text_size(px(FS_14))
-                                                .text_color(palette.text())
-                                                .child(name),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(FS_12))
-                                                .text_color(palette.text_subtle())
-                                                .child(desc),
-                                        ),
-                                ),
-                        )
-                        .child(keycap("CLI", palette))
-                        .into_any_element()
-                })
-                .collect(),
-                palette,
+            .child(crate::settings_agents_ui::render_supported_agents_catalog(
+                fm, palette, cx,
             ))
             .child(profiles_card(fm, palette, cx))
             .into_any_element(),
@@ -1357,7 +1311,6 @@ fn info_module_card(
 }
 /// 展示并管理自 SQLite `agent_profiles` 恢复的真实 Agent 模板（新增 / 编辑 / 检测 / 删除）。
 fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>) -> AnyElement {
-    use arcpi_contract::AgentKind;
     let active_wsl_distro = fm
         .active_project_path()
         .and_then(|path| arcpi_contract::wsl_target_for_path(&path))
@@ -1367,11 +1320,7 @@ fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>
         .profiles
         .iter()
         .map(|profile| {
-            let kind_label = match profile.kind {
-                AgentKind::Claude => "Claude Code",
-                AgentKind::Codex => "Codex",
-                AgentKind::Pi => "Pi",
-            };
+            let kind_label = profile.kind.display_label();
             let missing_version = profile.detected_version.is_none();
             let version = profile
                 .detected_version
@@ -1532,6 +1481,21 @@ fn profiles_card(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShell>
                         if !this.fm.probing_all_profiles {
                             this.probe_all_profiles(cx);
                         }
+                    })),
+                )
+                .child(
+                    button(
+                        "profile-add-acp",
+                        "自定义 ACP Agent",
+                        Some(LucideIcon::Plus),
+                        ButtonVariant::Standard,
+                        ButtonSize::Small,
+                        palette,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.fm
+                            .open_profile_editor_for_kind(arcpi_contract::AgentKind::Acp);
+                        cx.notify();
                     })),
                 )
                 .child(

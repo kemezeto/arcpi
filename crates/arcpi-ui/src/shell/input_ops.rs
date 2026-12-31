@@ -98,6 +98,7 @@ impl ArcPiShell {
             self.fm.overlay = Some(FmOverlay::SidebarSearchPopup);
             self.fm.menu_anchor = Some((120.0, 40.0));
             self.fm.settings.search_focused = false;
+            self.fm.settings.extensions.connector_search_focused = false;
             self.fm.search_focused = false;
             self.fm.chat_reply_focused = false;
             self.fm.new_chat.focused = false;
@@ -265,6 +266,7 @@ impl ArcPiShell {
             && !self.fm.chat_reply_focused
             && !self.fm.new_chat.focused
             && !self.fm.settings.search_focused
+            && !self.fm.settings.extensions.connector_search_focused
             && !self.fm.search_focused
             && !self.fm.path_input_focused
             && !self.fm.right_terminal_focused
@@ -1304,6 +1306,46 @@ impl ArcPiShell {
             } else {
                 Self::handle_text_key(
                     &mut self.fm.settings.search,
+                    key,
+                    shift,
+                    ctrl,
+                    alt,
+                    window,
+                    cx,
+                );
+            }
+            cx.notify();
+            return;
+        }
+
+        if !self.fm.settings_open
+            && self.fm.active_tab().path == "拓展"
+            && self.fm.settings.extensions.active_tab
+                == crate::extensions_state::ExtensionsSubTab::Connectors
+            && self.fm.settings.extensions.connector_search_focused
+        {
+            if key == "escape" {
+                self.fm.settings.extensions.connector_search_focused = false;
+                self.fm.settings.extensions.connector_search.clear();
+            } else if key == "enter" {
+                self.fm.settings.extensions.connector_search_focused = false;
+                if self
+                    .fm
+                    .settings
+                    .extensions
+                    .connector_search
+                    .value
+                    .trim()
+                    .chars()
+                    .count()
+                    >= 3
+                {
+                    self.search_mcp_registry_now(cx);
+                    return;
+                }
+            } else {
+                Self::handle_text_key(
+                    &mut self.fm.settings.extensions.connector_search,
                     key,
                     shift,
                     ctrl,

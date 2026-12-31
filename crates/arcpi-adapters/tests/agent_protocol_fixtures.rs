@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use arcpi_adapters::pi::PiAdapter;
-use arcpi_adapters::{AgentAdapter, ClaudeAdapter, CodexAdapter, ProcessSession, ProtocolCodec};
+use arcpi_adapters::{
+    AcpAdapter, AgentAdapter, ClaudeAdapter, CodexAdapter, ProcessSession, ProtocolCodec,
+};
 use arcpi_contract::{
     AgentCommand, AgentEvent, AgentKind, AppResult, ApprovalKind, PermissionMode, SessionId,
 };
@@ -326,4 +328,93 @@ fn fake_pi_cli_runs_prompt_and_emits_tool_approval_and_settled() {
     assert!(events
         .iter()
         .any(|e| matches!(e, AgentEvent::TurnCompleted { .. })));
+}
+
+#[test]
+fn acp_full_turn_fixture_replays_handshake_updates_usage_and_error() {
+    let mut adapter = AcpAdapter::new(AgentKind::OpenCode);
+    let session_id = SessionId::from_raw("acp-fixture-session");
+    let start = start_cmd(&session_id, "opencode");
+
+    let init_frames = adapter.encode_command(&start).expect("encode init");
+    assert_eq!(init_frames.len(), 1);
+    assert!(init_frames[0].contains(r#""method":"initialize""#));
+
+    // initialize response -> session/new
+    let _ = adapter.parse_line(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#);
+    let session_frames = adapter.take_pending_frames();
+    assert_eq!(session_frames.len(), 1);
+    assert!(session_frames[0].contains(r#""method":"session/new""#));
+
+    // session/new response -> SessionStarted
+    let mut events = adapter.parse_line(
+        r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"acp-ext-99","models":{"currentModelId":"oc-pro","availableModels":[{"modelId":"oc-pro","name":"OC Pro"}]}}}"#,
+    );
+    let prompt_frames = adapter
+        .encode_command(&AgentCommand::SendUserMessage {
+            session_id: session_id.clone(),
+            client_msg_id: "m-1".to_owned(),
+            text: "检查状态".to_owned(),
+            streaming_behavior: None,
+            attachments: Vec::new(),
+        })
+        .expect("encode prompt");
+    assert_eq!(prompt_frames.len(), 1);
+    assert!(prompt_frames[0].contains(r#""method":"session/prompt""#));
+
+    let transcript = [
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-ext-99","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"先分析"}}}}"#,
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-ext-99","update":{"sessionUpdate":"tool_call","toolCallId":"tc-9","title":"Shell","kind":"execute","rawInput":{"cmd":"git status"}}}}"#,
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-ext-99","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-9","status":"completed","content":[{"type":"content","content":{"type":"text","text":"clean"}}]}}}"#,
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-ext-99","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"工作区干净"}}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":120,"outputTokens":45}}}"#,
+    ];
+    for line in transcript {
+        events.extend(adapter.parse_line(line));
+    }
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::SessionStarted { external_session_id, model: Some(m) }
+            if external_session_id == "acp-ext-99" && m == "oc-pro"
+    )));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::ThinkingDelta { text } if text == "先分析")));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolCallStarted { call_id, name, .. } if call_id == "tc-9" && name == "Shell"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolCallFinished { call_id, output_text, is_error: false, .. }
+            if call_id == "tc-9" && output_text == "clean"
+    )));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::MessageDelta { text } if text == "工作区干净")));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::TurnCompleted { usage: Some(u) }
+            if u.input_tokens == Some(120) && u.output_tokens == Some(45)
+    )));
+
+    // Next turn returns JSON-RPC error -> TurnFailed.
+    let err_prompt = adapter
+        .encode_command(&AgentCommand::SendUserMessage {
+            session_id,
+            client_msg_id: "m-2".to_owned(),
+            text: "trigger error".to_owned(),
+            streaming_behavior: None,
+            attachments: Vec::new(),
+        })
+        .expect("encode second prompt");
+    assert_eq!(err_prompt.len(), 1);
+    let err_events = adapter.parse_line(
+        r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32000,"message":"Auth required"}}"#,
+    );
+    assert!(matches!(
+        err_events.as_slice(),
+        [AgentEvent::TurnFailed { reason }] if reason.contains("Auth required") && reason.contains("-32000")
+    ));
 }

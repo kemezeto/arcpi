@@ -714,18 +714,12 @@ impl FmState {
             self.telemetry_snapshots.insert(key.to_owned(), tel);
         }
         if let Some((agent_key, models)) = cached_models {
-            match agent_key.as_str() {
-                "codex" => self.codex_models = models,
-                "pi" => self.pi_models = models,
-                _ => self.claude_models = models,
-            }
+            let kind = AgentKind::from_label(&agent_key);
+            self.set_models_for_agent(kind, models);
         }
         if let Some((agent_key, commands)) = cached_commands {
-            match agent_key.as_str() {
-                "codex" => self.codex_commands = commands,
-                "pi" => self.pi_commands = commands,
-                _ => self.claude_commands = commands,
-            }
+            let kind = AgentKind::from_label(&agent_key);
+            self.set_commands_for_agent(kind, commands);
         }
     }
 
@@ -975,29 +969,35 @@ impl FmState {
             thread.launch_fork_session = snapshot.fork_session;
         }
         if thread.model_catalog.is_empty() {
-            let lower = thread.agent_label.to_ascii_lowercase();
-            let cached = if lower.contains("codex") {
-                &self.codex_models
-            } else if lower.contains("pi") {
-                &self.pi_models
-            } else {
-                &self.claude_models
+            let kind = AgentKind::from_label(&thread.agent_label);
+            let cached: &[arcpi_contract::AgentModelInfo] = match kind {
+                AgentKind::Claude => &self.claude_models,
+                AgentKind::Codex => &self.codex_models,
+                AgentKind::Pi => &self.pi_models,
+                other => self
+                    .extra_agent_models
+                    .get(other.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
             };
             if !cached.is_empty() {
-                thread.model_catalog = cached.clone();
+                thread.model_catalog = cached.to_vec();
             }
         }
         if thread.commands.is_empty() {
-            let lower = thread.agent_label.to_ascii_lowercase();
-            let cached = if lower.contains("codex") {
-                &self.codex_commands
-            } else if lower.contains("pi") {
-                &self.pi_commands
-            } else {
-                &self.claude_commands
+            let kind = AgentKind::from_label(&thread.agent_label);
+            let cached: &[arcpi_contract::AgentCommandInfo] = match kind {
+                AgentKind::Claude => &self.claude_commands,
+                AgentKind::Codex => &self.codex_commands,
+                AgentKind::Pi => &self.pi_commands,
+                other => self
+                    .extra_agent_commands
+                    .get(other.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
             };
             if !cached.is_empty() {
-                thread.commands = cached.clone();
+                thread.commands = cached.to_vec();
             }
         }
     }

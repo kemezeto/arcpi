@@ -437,6 +437,17 @@ pub fn set_agent_mcp_sync(
     agent: ExtensionAgentTarget,
     enabled: bool,
 ) -> AppResult<AgentMcpSyncStatus> {
+    set_agent_mcp_sync_with_overrides(ext_root, home_dir, agent, enabled, &BTreeMap::new())
+}
+
+/// 切换指定 Agent 的 MCP 受管同步开关，并应用本地 OAuth 代理传输覆盖映射。
+pub fn set_agent_mcp_sync_with_overrides(
+    ext_root: &Path,
+    home_dir: &Path,
+    agent: ExtensionAgentTarget,
+    enabled: bool,
+    overrides: &BTreeMap<String, McpTransport>,
+) -> AppResult<AgentMcpSyncStatus> {
     let lib = load_library(ext_root)?;
     let mut ledger = load_ledger(ext_root)?;
     let status = sync_single_agent(
@@ -445,6 +456,7 @@ pub fn set_agent_mcp_sync(
         agent,
         enabled,
         &lib.servers,
+        overrides,
         &mut ledger,
     );
     save_ledger(ext_root, &ledger)?;
@@ -456,13 +468,30 @@ pub fn sync_all_enabled_mcp_agents(
     ext_root: &Path,
     home_dir: &Path,
 ) -> AppResult<Vec<AgentMcpSyncStatus>> {
+    sync_all_enabled_mcp_agents_with_overrides(ext_root, home_dir, &BTreeMap::new())
+}
+
+/// 重新同步所有已开启 MCP 同步的 Agent，并应用本地 OAuth 代理传输覆盖映射。
+pub fn sync_all_enabled_mcp_agents_with_overrides(
+    ext_root: &Path,
+    home_dir: &Path,
+    overrides: &BTreeMap<String, McpTransport>,
+) -> AppResult<Vec<AgentMcpSyncStatus>> {
     let lib = load_library(ext_root)?;
     let mut ledger = load_ledger(ext_root)?;
     let mut statuses = Vec::new();
     for agent in ExtensionAgentTarget::ALL {
         let enabled = ledger.agents.get(agent.as_key()).is_some_and(|e| e.enabled);
         if enabled {
-            let st = sync_single_agent(ext_root, home_dir, agent, true, &lib.servers, &mut ledger);
+            let st = sync_single_agent(
+                ext_root,
+                home_dir,
+                agent,
+                true,
+                &lib.servers,
+                overrides,
+                &mut ledger,
+            );
             statuses.push(st);
         }
     }
@@ -476,11 +505,23 @@ fn sync_single_agent(
     agent: ExtensionAgentTarget,
     enabled: bool,
     servers: &[ManagedMcpServer],
+    overrides: &BTreeMap<String, McpTransport>,
     ledger: &mut McpSyncLedgerFile,
 ) -> AgentMcpSyncStatus {
     let (cfg_path, format) = agent_mcp_config_path(home_dir, agent);
     let agent_ledger = ledger.agents.entry(agent.as_key().to_owned()).or_default();
     agent_ledger.enabled = enabled;
+
+    let effective_servers: Vec<ManagedMcpServer> = servers
+        .iter()
+        .map(|s| match overrides.get(&s.id) {
+            Some(ov) => ManagedMcpServer {
+                transport: ov.clone(),
+                ..s.clone()
+            },
+            None => s.clone(),
+        })
+        .collect();
 
     let result = apply_agent_mcp_sync(
         ext_root,
@@ -488,7 +529,7 @@ fn sync_single_agent(
         &cfg_path,
         format,
         enabled,
-        servers,
+        &effective_servers,
         agent_ledger,
     );
     match result {
@@ -608,4 +649,68 @@ fn apply_agent_mcp_sync(
     agent_ledger.entries = next_entries;
     agent_ledger.skipped_conflicts = skipped_conflicts;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_with_overrides_writes_proxy_url_and_reverts_when_cleared() {
+        let base = std::env::temp_dir().join(format!("arcpi-mcp-override-test-{}", now_unix_ms()));
+        let ext_root = base.join("ext");
+        let home_dir = base.join("home");
+        fs::create_dir_all(&home_dir).unwrap();
+
+        let saved = upsert_managed_mcp(
+            &ext_root,
+            ManagedMcpServer {
+                id: String::new(),
+                name: "notion".to_owned(),
+                enabled: true,
+                transport: McpTransport::Http {
+                    url: "https://mcp.notion.com/mcp".to_owned(),
+                    headers: BTreeMap::new(),
+                },
+                scope: McpTargetScope::All,
+                source_label: None,
+                updated_at_ms: 0,
+            },
+        )
+        .unwrap();
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            saved.id.clone(),
+            McpTransport::Http {
+                url: format!("http://127.0.0.1:45678/mcp/{}", saved.id),
+                headers: BTreeMap::from([(
+                    "Authorization".to_owned(),
+                    "Bearer local-proxy-tok".to_owned(),
+                )]),
+            },
+        );
+
+        let st = set_agent_mcp_sync_with_overrides(
+            &ext_root,
+            &home_dir,
+            ExtensionAgentTarget::Claude,
+            true,
+            &overrides,
+        )
+        .unwrap();
+        assert!(st.last_error.is_none());
+        let written = fs::read_to_string(&st.config_path).unwrap();
+        assert!(written.contains("http://127.0.0.1:45678/mcp/"));
+        assert!(written.contains("local-proxy-tok"));
+        assert!(!written.contains("https://mcp.notion.com/mcp"));
+
+        // Clear override -> restores direct URL
+        sync_all_enabled_mcp_agents_with_overrides(&ext_root, &home_dir, &BTreeMap::new()).unwrap();
+        let reverted = fs::read_to_string(&st.config_path).unwrap();
+        assert!(reverted.contains("https://mcp.notion.com/mcp"));
+        assert!(!reverted.contains("local-proxy-tok"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

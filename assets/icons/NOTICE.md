@@ -41,3 +41,11 @@
   - `codex.svg` ← `openai-chatgpt/default.svg`（ChatGPT 经典花瓣徽标，翡翠绿 `#10A37F`）
   - `pi.svg` ← `pi/default.svg`（彩色紫罗兰：浅色 `#7C3AED` / 暗色 `#A78BFA`）
 - **说明**：保留 `fill="currentColor"` 以确保高 DPI 矢量渲染与亮/暗主题对比度清晰，商标归各自权利人所有。
+
+## 5. 连接器品牌图标（`assets/icons/brands/`，20 个）
+
+- **来源**：Simple Icons — https://simpleicons.org （**CC0-1.0**）
+- **文件清单**（18 个单色 `currentColor` + 2 个多色 `img()` 渲染）：
+  - 单色：`atlassian`, `cloudflare`, `firebase`, `github`, `gitlab`, `linear`, `miro`, `mongodb`, `notion`, `playwright`, `posthog`, `prisma`, `sentry`, `stripe`, `supabase`, `todoist`, `vercel`, `webflow`
+  - 多色：`chrome`、`figma`
+- **说明**：仅用于「拓展 → 连接器」目录中对应官方 MCP 服务识别；商标归各自权利人所有。

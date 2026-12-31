@@ -2,9 +2,10 @@
 
 use arcpi_contract::{
     redact_secret_value, DiscoveredMcpServer, DiscoveredSkill, ManagedMcpServer, ManagedSkill,
-    McpProbeResult, McpTransport, ProjectMcpDecision, ProjectMcpItem, ProjectMcpReport,
+    McpOAuthState, McpProbeResult, McpTransport, ProjectMcpDecision, ProjectMcpItem,
+    ProjectMcpReport,
 };
-use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
+use gpui::{div, prelude::*, px, AnyElement, Context, SharedString, Window};
 use gpui_component::alert::Alert;
 use gpui_component::tag::Tag;
 use gpui_component::Sizable as _;
@@ -30,6 +31,7 @@ const CARD_RADIUS: f32 = 12.0;
 pub(crate) fn render_extensions_page(
     fm: &FmState,
     palette: &FmPalette,
+    window: &Window,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
     let ext = &fm.settings.extensions;
@@ -119,6 +121,13 @@ pub(crate) fn render_extensions_page(
         let sub_bar = render_sub_tab_and_actions(active_tab, palette, cx);
         let tab_body = match active_tab {
             ExtensionsSubTab::Mcp => render_mcp_body(fm, palette, cx),
+            ExtensionsSubTab::Connectors => crate::extensions_connectors::render_connectors_body(
+                fm,
+                f32::from(window.viewport_size().width),
+                palette,
+                window,
+                cx,
+            ),
             ExtensionsSubTab::Skills => render_skills_body(fm, palette, cx),
         };
         div()
@@ -180,6 +189,19 @@ fn render_sub_tab_and_actions(
                     this.open_mcp_editor_modal(None, cx);
                 })),
             ),
+        ExtensionsSubTab::Connectors => div().flex().items_center().gap(px(S_8)).child(
+            button(
+                "ext-conn-manual-add",
+                "手动新增 MCP",
+                Some(LucideIcon::Plus),
+                ButtonVariant::Primary,
+                ButtonSize::Small,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_mcp_editor_modal(None, cx);
+            })),
+        ),
         ExtensionsSubTab::Skills => div()
             .flex()
             .items_center()
@@ -231,6 +253,21 @@ fn render_sub_tab_and_actions(
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.fm.settings.extensions.active_tab = ExtensionsSubTab::Mcp;
+                        this.fm.settings.extensions.connector_search_focused = false;
+                        this.fm.settings.extensions.confirm_delete = None;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    segment_item(
+                        "ext-tab-connectors",
+                        Some(LucideIcon::Globe),
+                        Some(ExtensionsSubTab::Connectors.label()),
+                        active_tab == ExtensionsSubTab::Connectors,
+                        palette,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.fm.settings.extensions.active_tab = ExtensionsSubTab::Connectors;
                         this.fm.settings.extensions.confirm_delete = None;
                         cx.notify();
                     })),
@@ -245,6 +282,7 @@ fn render_sub_tab_and_actions(
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.fm.settings.extensions.active_tab = ExtensionsSubTab::Skills;
+                        this.fm.settings.extensions.connector_search_focused = false;
                         this.fm.settings.extensions.confirm_delete = None;
                         cx.notify();
                     })),
@@ -431,7 +469,18 @@ fn render_mcp_body(fm: &FmState, palette: &FmPalette, cx: &mut Context<ArcPiShel
                 let armed = confirm_delete.as_ref() == Some(&(true, srv.id.clone()));
                 let is_probing = ext_ui.probing_mcp_ids.contains(&srv.id);
                 let probe_res = ext_ui.mcp_probe_results.get(&srv.id);
-                render_managed_mcp_card(srv, armed, is_probing, probe_res, palette, cx)
+                let oauth_state = ext_ui
+                    .mcp_oauth_states
+                    .get(&srv.id)
+                    .unwrap_or(&McpOAuthState::Disconnected);
+                render_managed_mcp_card(
+                    srv,
+                    (armed, is_probing),
+                    probe_res,
+                    oauth_state,
+                    palette,
+                    cx,
+                )
             })
             .collect();
         render_two_col_grid(cards)
@@ -675,9 +724,9 @@ fn render_project_mcp_row(
 
 fn render_managed_mcp_card(
     srv: &ManagedMcpServer,
-    armed_delete: bool,
-    is_probing: bool,
+    (armed_delete, is_probing): (bool, bool),
     probe_res: Option<&McpProbeResult>,
+    oauth_state: &McpOAuthState,
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
@@ -686,6 +735,11 @@ fn render_managed_mcp_card(
     let id_del = srv.id.clone();
     let srv_edit = srv.clone();
     let srv_probe = srv.clone();
+    let srv_oauth = srv.clone();
+    let id_reopen = srv.id.clone();
+    let id_cancel = srv.id.clone();
+    let id_disconnect = srv.id.clone();
+    let is_http = matches!(srv.transport, McpTransport::Http { .. });
     let next_scope = cycle_target_scope(&srv.scope);
     let enabled = srv.enabled;
     let secret_summary = summarize_secret_keys(&srv.transport);
@@ -693,6 +747,113 @@ fn render_managed_mcp_card(
     if let Some(sec) = secret_summary {
         detail.push_str(&format!(" · {sec}"));
     }
+
+    let oauth_banner = if is_http && !matches!(oauth_state, McpOAuthState::Disconnected) {
+        let (color, text) = match oauth_state {
+            McpOAuthState::Connected { is_open: true, .. } => {
+                (palette.success, "免密可用（Agent 直连）".to_owned())
+            }
+            McpOAuthState::Connected { is_open: false, .. } => (
+                palette.success,
+                "OAuth 已连接 · 本地安全代理（令牌不写入 Agent 配置）".to_owned(),
+            ),
+            McpOAuthState::Authorizing { .. } => {
+                (palette.warning, "等待浏览器完成 OAuth 授权…".to_owned())
+            }
+            McpOAuthState::NeedsReconnect { reason } => {
+                (palette.warning, format!("需重新授权：{reason}"))
+            }
+            McpOAuthState::Error { message } => (palette.danger, format!("OAuth 失败：{message}")),
+            McpOAuthState::Disconnected => (palette.text_subtle(), String::new()),
+        };
+        Some(
+            div()
+                .px(px(S_8))
+                .py(px(S_4))
+                .rounded(px(R_8))
+                .bg(palette.wash())
+                .text_size(px(FS_11))
+                .text_color(color)
+                .truncate()
+                .child(text),
+        )
+    } else {
+        None
+    };
+
+    let oauth_actions: Option<AnyElement> = if is_http {
+        match oauth_state {
+            McpOAuthState::Authorizing { .. } => Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S_4))
+                    .child(
+                        button(
+                            SharedString::from(format!("ext-mcp-oauth-reopen-{}", srv.id)),
+                            "重开浏览器",
+                            Some(LucideIcon::Globe),
+                            ButtonVariant::Standard,
+                            ButtonSize::Small,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.reopen_mcp_oauth_browser(&id_reopen, cx);
+                        })),
+                    )
+                    .child(
+                        button(
+                            SharedString::from(format!("ext-mcp-oauth-cancel-{}", srv.id)),
+                            "取消",
+                            None,
+                            ButtonVariant::Subtle,
+                            ButtonSize::Small,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.cancel_mcp_oauth_login(&id_cancel, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            ),
+            McpOAuthState::Connected { .. } => Some(
+                button(
+                    SharedString::from(format!("ext-mcp-oauth-disc-{}", srv.id)),
+                    "断开 OAuth",
+                    Some(LucideIcon::X),
+                    ButtonVariant::Subtle,
+                    ButtonSize::Small,
+                    palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.disconnect_mcp_oauth(&id_disconnect, cx);
+                }))
+                .into_any_element(),
+            ),
+            McpOAuthState::Disconnected
+            | McpOAuthState::NeedsReconnect { .. }
+            | McpOAuthState::Error { .. } => Some(
+                button(
+                    SharedString::from(format!("ext-mcp-oauth-login-{}", srv.id)),
+                    if matches!(oauth_state, McpOAuthState::NeedsReconnect { .. }) {
+                        "重新授权"
+                    } else {
+                        "OAuth 登录"
+                    },
+                    Some(LucideIcon::Shield),
+                    ButtonVariant::Standard,
+                    ButtonSize::Small,
+                    palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.start_mcp_oauth_login(&srv_oauth, cx);
+                }))
+                .into_any_element(),
+            ),
+        }
+    } else {
+        None
+    };
 
     let probe_banner = probe_res.map(|res| {
         let (color, text) = if res.ok {
@@ -834,6 +995,7 @@ fn render_managed_mcp_card(
                         .truncate()
                         .child(detail),
                 )
+                .when_some(oauth_banner, |el, banner| el.child(banner))
                 .when_some(probe_banner, |el, banner| el.child(banner)),
         )
         .child(
@@ -864,6 +1026,7 @@ fn render_managed_mcp_card(
                         .flex()
                         .items_center()
                         .gap(px(S_4))
+                        .when_some(oauth_actions, |el, act| el.child(act))
                         .child(
                             button(
                                 SharedString::from(format!("ext-mcp-probe-{}", srv.id)),

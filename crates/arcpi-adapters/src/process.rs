@@ -283,11 +283,7 @@ impl ProcessSession {
         let (raw_exec, args) = codec.build_spawn_args(start_cmd)?;
         let spawn_env = codec.spawn_env();
         let (executable, mut command) = if let Some((distro, posix_cwd)) = wsl_target {
-            let default_bin = match kind {
-                AgentKind::Claude => "claude",
-                AgentKind::Codex => "codex",
-                AgentKind::Pi => "pi",
-            };
+            let default_bin = kind.default_executable();
             let wsl_bin = crate::wsl::normalize_wsl_agent_executable(&raw_exec, default_bin);
             let wsl_exe = crate::wsl::resolve_wsl_executable();
             let wsl_args =

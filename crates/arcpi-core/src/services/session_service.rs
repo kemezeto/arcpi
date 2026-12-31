@@ -19,11 +19,7 @@ fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
         id: SessionId::from_raw(row.get::<_, String>(0)?),
         space_id: SpaceId::from_raw(row.get::<_, String>(1)?),
         profile_id: ProfileId::from_raw(row.get::<_, String>(2)?),
-        agent_kind: match kind_raw.as_str() {
-            "codex" => AgentKind::Codex,
-            "pi" => AgentKind::Pi,
-            _ => AgentKind::Claude,
-        },
+        agent_kind: AgentKind::parse(&kind_raw).unwrap_or(AgentKind::Claude),
         external_session_id: row.get(4)?,
         title: row.get(5)?,
         cwd: row.get(6)?,
@@ -66,11 +62,7 @@ impl AppCore {
                 |row| row.get(0),
             )
             .map_err(|e| db_err("查询关联 AgentProfile 失败", e))?;
-        let agent_kind = match agent_kind_raw.as_str() {
-            "codex" => AgentKind::Codex,
-            "pi" => AgentKind::Pi,
-            _ => AgentKind::Claude,
-        };
+        let agent_kind = AgentKind::parse(&agent_kind_raw).unwrap_or(AgentKind::Claude);
 
         let now = now_unix_ms();
         let record = SessionRecord {

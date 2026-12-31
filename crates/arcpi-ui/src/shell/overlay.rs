@@ -159,6 +159,9 @@ impl ArcPiShell {
             FmOverlay::McpEditorModal(state) => {
                 self.render_mcp_editor_modal(state, &palette, window, cx)
             }
+            FmOverlay::McpConnectorInstallModal(state) => {
+                self.render_connector_install_modal(state, &palette, window, cx)
+            }
             FmOverlay::McpImportJsonModal(state) => {
                 self.render_mcp_import_json_modal(state, &palette, window, cx)
             }

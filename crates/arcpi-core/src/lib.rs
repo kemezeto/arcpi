@@ -31,8 +31,9 @@ pub use services::mcp_config_io::{
 };
 pub use services::mcp_service::{
     default_extensions_root, default_home_dir, delete_managed_mcp, import_discovered_mcp,
-    import_mcp_from_json, load_mcp_overview, set_agent_mcp_sync, set_managed_mcp_enabled,
-    set_managed_mcp_scope, sync_all_enabled_mcp_agents, upsert_managed_mcp, validate_mcp_server,
+    import_mcp_from_json, load_mcp_overview, set_agent_mcp_sync, set_agent_mcp_sync_with_overrides,
+    set_managed_mcp_enabled, set_managed_mcp_scope, sync_all_enabled_mcp_agents,
+    sync_all_enabled_mcp_agents_with_overrides, upsert_managed_mcp, validate_mcp_server,
 };
 pub use services::project_mcp_service::{
     load_project_mcp_report, normalize_project_folder_key, reset_project_mcp_decisions,

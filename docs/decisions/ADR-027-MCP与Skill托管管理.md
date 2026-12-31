@@ -35,3 +35,18 @@ ArcPi 目前仅通过聊天 `/mcp`、`/skills` 斜杠命令透传给 Agent，缺
 - 无外网拉取新依赖，`Cargo.lock` 仅在显式引用处绑定既有版本。
 - 不修改 `V001__init.sql` / `V002__remote.sql`、`checks/` 与 CI 配置。
 - Phase 2（MCP 实时连接探活 `tools/list`、项目 `.mcp.json` 弹窗审批、GitHub/zip 远端 Skill 拉取、WSL 目录同步）将在后续 ADR 单独评估。
+
+## Phase 2b：内置 MCP 连接器目录（2026-12-31）
+
+参考 Kettu 市场连接器体验，在独立「拓展」页新增 **连接器** 子标签（`MCP 服务 | 连接器 | Skills`），提供低门槛一键接入入口：
+
+1. **零 IO 纯契约目录**：在 `arcpi-contract::connectors` 内置 40 个高频官方 MCP 连接器（覆盖开发、云服务、设计、文档与数据、网页、效率工具 6 大分类），全部为静态预设，不新增第三方依赖（P5/P7）。
+2. **真实元信息**：不伪造云端市场连接/安装次数；卡片底栏展示发布者、官方标记与真实认证/传输方式（远程 HTTP · OAuth / 免密 / Key / 本地桌面 HTTP / 本地 stdio）。
+3. **闭环接入与安全脱敏**：
+   - 未添加卡片按传输类型显示绿色「连接」（HTTP）或琥珀色「安装」（stdio）；已托管服务显示「已添加」并支持直达编辑弹窗。
+   - 点击弹出轻量安装/连接向导（`McpConnectorInstallModal`），自动去重默认服务名、校验必填参数、为 `Authorization` 自动补全 `Bearer ` 前缀（兼容 `${ENV_VAR}` 引用避免明文落盘），确认后直接复用 `arcpi-core` 托管库写入、多 Agent 同步与可选即时探活。
+4. **品牌图标与官方 MCP Registry 在线搜索（Phase 2）**：
+   - 在 `assets/icons/brands/` 内嵌 **20** 个 Simple Icons（**CC0-1.0**）品牌图标（18 个单色 `currentColor` + `chrome`/`figma` 2 个多色通过 GPUI `img()` 渲染原色），其余连接器回退品牌色首字母徽章。
+   - 在 `arcpi-contract::mcp_registry` 实现 `/v0.1/servers` 零 IO 纯解析器（优先 `streamable-http`/`sse`，回退 `npm`/`pypi` stdio，过滤下架与非法条目）。
+   - 在 `arcpi-adapters::mcp_registry` 通过系统 `curl.exe`（数组传参 + `CREATE_NO_WINDOW`，零新增 crate）查询官方 MCP Registry，并在 `%LOCALAPPDATA%\ArcPi\extensions\mcp-registry-cache.json` 维护 **24 小时 LRU 本地缓存**（上限 50 条），离线或请求失败时自动降级展示过期缓存。
+   - 后续边界：ArcPi 自托管 OAuth（PKCE / Device Flow + DPAPI 令牌）与本地 MCP HTTP 代理仍需另开 ADR 评估。
