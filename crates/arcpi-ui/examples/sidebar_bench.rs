@@ -29,8 +29,8 @@ use arcpi_ui::host_registry::{
 };
 use arcpi_ui::pinned_favorites::PinnedFavoriteSession;
 use arcpi_ui::sidebar_model::{
-    navigation_items, project_status_summary, project_visible, search_results, session_matches,
-    session_status, SidebarFilter, SidebarNavItem,
+    navigation_item_at, project_status_summary, project_visible, search_results,
+    session_key_matches, session_matches, session_status_for, SidebarFilter, SidebarNavItem,
 };
 
 // ---------------------------------------------------------------------------
@@ -340,6 +340,11 @@ fn sidebar_render_prep(fm: &FmState, keyboard_active: bool) -> usize {
     let mut rows = 0usize;
     let search_query = "";
     let filter = SidebarFilter::All;
+    let keyboard_selected = if keyboard_active {
+        navigation_item_at(fm, fm.sidebar_nav_index)
+    } else {
+        None
+    };
 
     // 「常用」区块
     let fav_expanded = fm
@@ -377,12 +382,7 @@ fn sidebar_render_prep(fm: &FmState, keyboard_active: bool) -> usize {
         if !host_section_visible(&fm.sidebar_host_filter, host) {
             continue;
         }
-        let keyboard_selected = if keyboard_active {
-            navigation_items(fm).get(fm.sidebar_nav_index).cloned()
-        } else {
-            None
-        };
-        let projects: Vec<HostProject> = fm
+        let projects: Vec<&HostProject> = fm
             .visible_host_projects(host)
             .into_iter()
             .filter(|project| {
@@ -391,7 +391,7 @@ fn sidebar_render_prep(fm: &FmState, keyboard_active: bool) -> usize {
             })
             .collect();
         rows += 1; // 主机行
-        let active_key = fm.active_tab().chat_key().to_owned();
+        let active_key = fm.active_tab().chat_key();
         for proj in &projects {
             rows += 1; // 项目行
             let summary = project_status_summary(fm, proj);
@@ -405,7 +405,7 @@ fn sidebar_render_prep(fm: &FmState, keyboard_active: bool) -> usize {
                 continue;
             }
             let show_all = search_query.is_empty() && filter == SidebarFilter::All;
-            let sessions: Vec<ProjectSession> = FmState::visible_sessions_for(proj)
+            let sessions: Vec<&ProjectSession> = FmState::visible_sessions_for(proj)
                 .into_iter()
                 .filter(|session| {
                     show_all || session_matches(fm, proj, session, search_query, filter)
@@ -415,10 +415,13 @@ fn sidebar_render_prep(fm: &FmState, keyboard_active: bool) -> usize {
                 rows += 1; // 空态行
             }
             for sess in &sessions {
-                let target =
-                    FmState::session_chat_key(&proj.name, &sess.title, sess.db_session_id.as_ref());
-                let _is_active = active_key == target;
-                let status = session_status(fm, &target);
+                let _is_active = session_key_matches(
+                    &proj.name,
+                    &sess.title,
+                    sess.db_session_id.as_ref(),
+                    active_key,
+                );
+                let status = session_status_for(fm, proj, sess);
                 let _ = status.any();
                 let _ = keyboard_selected.as_ref()
                     == Some(&SidebarNavItem::Session {
@@ -437,22 +440,16 @@ fn sidebar_render_prep(fm: &FmState, keyboard_active: bool) -> usize {
         .filter(|peer| remote_peer_section_visible(&fm.sidebar_host_filter, peer))
     {
         let expanded = !fm.collapsed_remote_peers.contains(&peer.record.host_id);
-        let keyboard_selected = if keyboard_active {
-            navigation_items(fm).get(fm.sidebar_nav_index).cloned()
-        } else {
-            None
-        };
-        let _ = keyboard_selected;
         rows += 1; // 远端主机行
         if !expanded {
             continue;
         }
-        let projects: Vec<HostProject> = fm
+        let projects: Vec<&HostProject> = fm
             .visible_remote_host_projects(&peer.record.host_id)
             .into_iter()
             .filter(|project| project_visible(fm, project, search_query, filter))
             .collect();
-        let active_key = fm.active_tab().chat_key().to_owned();
+        let active_key = fm.active_tab().chat_key();
         for proj in &projects {
             rows += 1;
             let summary = project_status_summary(fm, proj);
@@ -462,10 +459,13 @@ fn sidebar_render_prep(fm: &FmState, keyboard_active: bool) -> usize {
             }
             let sessions = FmState::visible_sessions_for(proj);
             for sess in &sessions {
-                let target =
-                    FmState::session_chat_key(&proj.name, &sess.title, sess.db_session_id.as_ref());
-                let _is_active = active_key == target;
-                let status = session_status(fm, &target);
+                let _is_active = session_key_matches(
+                    &proj.name,
+                    &sess.title,
+                    sess.db_session_id.as_ref(),
+                    active_key,
+                );
+                let status = session_status_for(fm, proj, sess);
                 let _ = status.any();
                 rows += 1;
             }

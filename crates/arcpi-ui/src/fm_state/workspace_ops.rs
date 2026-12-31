@@ -519,12 +519,11 @@ impl FmState {
         }
     }
 
-    pub fn visible_host_projects(&self, host: HostKind) -> Vec<HostProject> {
-        let mut items: Vec<HostProject> = self
+    pub fn visible_host_projects(&self, host: HostKind) -> Vec<&HostProject> {
+        let mut items: Vec<&HostProject> = self
             .host_projects
             .iter()
             .filter(|p| p.remote_host_id.is_none() && p.host == host && !p.archived)
-            .cloned()
             .collect();
         let mode = self.host_sort_mode(host);
         items.sort_by(|a, b| {
@@ -540,12 +539,11 @@ impl FmState {
         items
     }
 
-    pub fn visible_remote_host_projects(&self, host_id: &str) -> Vec<HostProject> {
-        let mut items: Vec<HostProject> = self
+    pub fn visible_remote_host_projects<'a>(&'a self, host_id: &str) -> Vec<&'a HostProject> {
+        let mut items: Vec<&HostProject> = self
             .host_projects
             .iter()
             .filter(|p| p.remote_host_id.as_deref() == Some(host_id) && !p.archived)
-            .cloned()
             .collect();
         items.sort_by(|a, b| {
             let pin_ord = b.pinned_local.cmp(&a.pinned_local);
@@ -557,11 +555,10 @@ impl FmState {
         items
     }
 
-    pub fn global_pinned_projects(&self) -> Vec<HostProject> {
+    pub fn global_pinned_projects(&self) -> Vec<&HostProject> {
         self.host_projects
             .iter()
             .filter(|p| p.pinned_global && !p.archived)
-            .cloned()
             .collect()
     }
 
@@ -840,26 +837,43 @@ impl FmState {
         self.set_host_sort_mode(host, ProjectSortMode::Manual);
     }
 
-    pub fn visible_sessions_for(project: &HostProject) -> Vec<ProjectSession> {
-        let mut items: Vec<ProjectSession> = project
+    pub fn visible_sessions_for(project: &HostProject) -> Vec<&ProjectSession> {
+        let mut items: Vec<&ProjectSession> = project
             .sessions
             .iter()
             .filter(|s| project.show_archived_sessions || !s.archived)
-            .cloned()
             .collect();
-        items.sort_by(|a, b| {
-            let pin_ord = b.pinned.cmp(&a.pinned);
-            if pin_ord != std::cmp::Ordering::Equal {
-                return pin_ord;
+        match project.session_sort {
+            SessionSortMode::Name => {
+                // 预计算小写标题键，避免比较器内为每次比较分配两个 String。
+                let mut keyed: Vec<(String, &ProjectSession)> = items
+                    .into_iter()
+                    .map(|s| (s.title.to_lowercase(), s))
+                    .collect();
+                keyed.sort_by(|a, b| b.1.pinned.cmp(&a.1.pinned).then_with(|| a.0.cmp(&b.0)));
+                keyed.into_iter().map(|(_, s)| s).collect()
             }
-            match project.session_sort {
-                SessionSortMode::RecentActive => b.active_rank.cmp(&a.active_rank),
-                SessionSortMode::CreatedTime => b.created_rank.cmp(&a.created_rank),
-                SessionSortMode::Name => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
-                SessionSortMode::Custom => std::cmp::Ordering::Equal,
+            SessionSortMode::RecentActive => {
+                items.sort_by(|a, b| {
+                    b.pinned
+                        .cmp(&a.pinned)
+                        .then_with(|| b.active_rank.cmp(&a.active_rank))
+                });
+                items
             }
-        });
-        items
+            SessionSortMode::CreatedTime => {
+                items.sort_by(|a, b| {
+                    b.pinned
+                        .cmp(&a.pinned)
+                        .then_with(|| b.created_rank.cmp(&a.created_rank))
+                });
+                items
+            }
+            SessionSortMode::Custom => {
+                items.sort_by_key(|a| std::cmp::Reverse(a.pinned));
+                items
+            }
+        }
     }
 
     pub fn create_session_in_project(&mut self, project_id: u64, agent: &str) -> Option<u64> {

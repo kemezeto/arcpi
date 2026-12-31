@@ -1,6 +1,7 @@
 //! 左侧导航栏视图模型：会话/项目运行状态聚合、搜索与筛选匹配。
 
 use crate::fm_state::{FmState, HostKind, HostProject, ProjectSession, SidebarSectionId};
+use arcpi_contract::SessionId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SidebarFilter {
@@ -84,15 +85,36 @@ pub fn session_status(fm: &FmState, target_key: &str) -> SidebarStatus {
     }
 }
 
+/// 以借用键查询会话状态：有 `db_session_id` 时零分配，Mock 会话回退到 `项目名/标题`。
+pub fn session_status_for(
+    fm: &FmState,
+    project: &HostProject,
+    session: &ProjectSession,
+) -> SidebarStatus {
+    if let Some(id) = session.db_session_id.as_ref() {
+        return session_status(fm, id.as_str());
+    }
+    let target = FmState::session_chat_key(&project.name, &session.title, None);
+    session_status(fm, &target)
+}
+
+/// 会话线程键是否等于给定 `chat_key`（有 `db_session_id` 时零分配）。
+pub fn session_key_matches(
+    project_name: &str,
+    session_title: &str,
+    db_session_id: Option<&SessionId>,
+    chat_key: &str,
+) -> bool {
+    match db_session_id {
+        Some(id) => id.as_str() == chat_key,
+        None => format!("{project_name}/{session_title}") == chat_key,
+    }
+}
+
 pub fn project_status_summary(fm: &FmState, project: &HostProject) -> ProjectStatusSummary {
     let mut summary = ProjectStatusSummary::default();
     for session in &project.sessions {
-        let target = FmState::session_chat_key(
-            &project.name,
-            &session.title,
-            session.db_session_id.as_ref(),
-        );
-        let status = session_status(fm, &target);
+        let status = session_status_for(fm, project, session);
         if status.approval {
             summary.approval += 1;
         }
@@ -161,13 +183,31 @@ fn title_for_tab_key(fm: &FmState, tab_key: &str) -> Option<String> {
     None
 }
 
+/// 与 `field.to_ascii_lowercase().contains(needle)` 等价的零分配子串匹配。
+fn ascii_lowercase_contains(haystack: &str, needle: &str) -> bool {
+    let needle = needle.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    let haystack = haystack.as_bytes();
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    haystack.windows(needle.len()).any(|window| {
+        window
+            .iter()
+            .zip(needle)
+            .all(|(hay, needle)| hay.to_ascii_lowercase() == *needle)
+    })
+}
+
 fn query_matches(needle: &str, fields: &[&str]) -> bool {
     if needle.is_empty() {
         return true;
     }
     fields
         .iter()
-        .any(|field| field.to_ascii_lowercase().contains(needle))
+        .any(|field| ascii_lowercase_contains(field, needle))
 }
 
 pub fn project_matches_query(project: &HostProject, query: &str) -> bool {
@@ -181,12 +221,7 @@ pub fn session_matches(
     query: &str,
     filter: SidebarFilter,
 ) -> bool {
-    let target = FmState::session_chat_key(
-        &project.name,
-        &session.title,
-        session.db_session_id.as_ref(),
-    );
-    let status = session_status(fm, &target);
+    let status = session_status_for(fm, project, session);
     if !status.matches(filter) {
         return false;
     }
@@ -223,9 +258,19 @@ pub enum SidebarNavItem {
     Session { project_id: u64, session_id: u64 },
 }
 
-/// 按当前侧栏展开/搜索/筛选状态生成键盘可导航的扁平列表。
-pub fn navigation_items(fm: &FmState) -> Vec<SidebarNavItem> {
-    let mut items = Vec::new();
+/// 按导航顺序逐项访问；`visit` 返回 `Break(item)` 时立即停止并返回该项。
+fn walk_navigation_items(
+    fm: &FmState,
+    mut visit: impl FnMut(SidebarNavItem) -> std::ops::ControlFlow<SidebarNavItem>,
+) -> Option<SidebarNavItem> {
+    macro_rules! emit {
+        ($item:expr) => {{
+            match visit($item) {
+                std::ops::ControlFlow::Continue(()) => {}
+                std::ops::ControlFlow::Break(stop) => return Some(stop),
+            }
+        }};
+    }
     let section_visible = |id: SidebarSectionId| {
         fm.sidebar_sections
             .iter()
@@ -233,7 +278,7 @@ pub fn navigation_items(fm: &FmState) -> Vec<SidebarNavItem> {
             .is_some_and(|section| section.visible)
     };
     if section_visible(SidebarSectionId::Home) {
-        items.push(SidebarNavItem::Home);
+        emit!(SidebarNavItem::Home);
     }
     let query = String::new();
     let filter = SidebarFilter::All;
@@ -254,12 +299,12 @@ pub fn navigation_items(fm: &FmState) -> Vec<SidebarNavItem> {
         if !section.visible || !section.expanded {
             continue;
         }
-        items.push(SidebarNavItem::Host(host));
+        emit!(SidebarNavItem::Host(host));
         for project in fm.visible_host_projects(host) {
-            if !project_visible(fm, &project, &query, filter) {
+            if !project_visible(fm, project, &query, filter) {
                 continue;
             }
-            items.push(SidebarNavItem::Project {
+            emit!(SidebarNavItem::Project {
                 host,
                 project_id: project.id,
             });
@@ -267,10 +312,10 @@ pub fn navigation_items(fm: &FmState) -> Vec<SidebarNavItem> {
                 continue;
             }
             let show_all = (query.is_empty() && filter == SidebarFilter::All)
-                || (project_matches_query(&project, &query) && filter == SidebarFilter::All);
-            for session in FmState::visible_sessions_for(&project) {
-                if show_all || session_matches(fm, &project, &session, &query, filter) {
-                    items.push(SidebarNavItem::Session {
+                || (project_matches_query(project, &query) && filter == SidebarFilter::All);
+            for session in FmState::visible_sessions_for(project) {
+                if show_all || session_matches(fm, project, session, &query, filter) {
+                    emit!(SidebarNavItem::Session {
                         project_id: project.id,
                         session_id: session.id,
                     });
@@ -278,7 +323,29 @@ pub fn navigation_items(fm: &FmState) -> Vec<SidebarNavItem> {
             }
         }
     }
+    None
+}
+
+/// 按当前侧栏展开/搜索/筛选状态生成键盘可导航的扁平列表。
+pub fn navigation_items(fm: &FmState) -> Vec<SidebarNavItem> {
+    let mut items = Vec::new();
+    walk_navigation_items(fm, |item| {
+        items.push(item);
+        std::ops::ControlFlow::Continue(())
+    });
     items
+}
+
+/// 返回键盘导航列表中第 `index` 项，不构建整张列表。
+pub fn navigation_item_at(fm: &FmState, index: usize) -> Option<SidebarNavItem> {
+    let mut current = 0usize;
+    walk_navigation_items(fm, |item| {
+        if current == index {
+            return std::ops::ControlFlow::Break(item);
+        }
+        current += 1;
+        std::ops::ControlFlow::Continue(())
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,7 +360,7 @@ pub fn search_results(fm: &FmState, query: &str) -> Vec<SidebarSearchResult> {
     let mut out = Vec::new();
     for host in [HostKind::ThisPc, HostKind::Wsl] {
         for project in fm.visible_host_projects(host) {
-            let project_hit = project_matches_query(&project, &needle);
+            let project_hit = project_matches_query(project, &needle);
             if needle.is_empty() || project_hit {
                 out.push(SidebarSearchResult::Project {
                     host,
@@ -303,11 +370,11 @@ pub fn search_results(fm: &FmState, query: &str) -> Vec<SidebarSearchResult> {
                     continue;
                 }
             }
-            for session in FmState::visible_sessions_for(&project) {
+            for session in FmState::visible_sessions_for(project) {
                 if needle.is_empty() {
                     continue;
                 }
-                if session_matches(fm, &project, &session, &needle, SidebarFilter::All) {
+                if session_matches(fm, project, session, &needle, SidebarFilter::All) {
                     out.push(SidebarSearchResult::Session {
                         project_id: project.id,
                         session_id: session.id,
@@ -325,7 +392,320 @@ pub fn search_results(fm: &FmState, query: &str) -> Vec<SidebarSearchResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fm_state::{ChatThread, HostKind, ProjectSession};
+    use crate::fm_state::{
+        ChatThread, HostKind, ProjectSession, SessionSortMode, SidebarSectionConfig,
+    };
+
+    fn test_session(id: u64, title: &str, db_session_id: Option<SessionId>) -> ProjectSession {
+        ProjectSession {
+            id,
+            title: title.to_owned(),
+            agent: "Claude Code".to_owned(),
+            created_rank: id,
+            active_rank: id,
+            pinned: false,
+            archived: false,
+            db_session_id,
+        }
+    }
+
+    fn test_project(id: u64, host: HostKind, name: &str) -> HostProject {
+        HostProject {
+            id,
+            host,
+            name: name.to_owned(),
+            path: format!("C:\\{name}"),
+            updated_rank: id,
+            pinned_local: false,
+            pinned_global: false,
+            archived: false,
+            expanded: true,
+            session_sort: SessionSortMode::RecentActive,
+            show_archived_sessions: false,
+            db_space_id: None,
+            remote_host_id: None,
+            sessions: Vec::new(),
+        }
+    }
+
+    fn expanded_sections() -> Vec<SidebarSectionConfig> {
+        [
+            SidebarSectionId::Home,
+            SidebarSectionId::Favorites,
+            SidebarSectionId::Bot,
+            SidebarSectionId::ThisPc,
+            SidebarSectionId::Wsl,
+        ]
+        .into_iter()
+        .map(|id| SidebarSectionConfig {
+            id,
+            visible: true,
+            expanded: true,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn query_matching_matches_lowercase_reference_for_ascii_and_non_ascii() {
+        let mut fm = FmState::new();
+        fm.host_projects.clear();
+        let mut project = test_project(1, HostKind::ThisPc, "DemoApp");
+        project.path = "C:\\Work\\Login".to_owned();
+        let mut session = test_session(10, "修复 Login Bug", None);
+        session.agent = "Claude Code".to_owned();
+
+        let project_fields = [project.name.as_str(), project.path.as_str()];
+        for query in [
+            "",
+            "demo",
+            "DEMO",
+            "app",
+            "work",
+            "LOGIN",
+            "login",
+            "C:\\Work",
+            "修复",
+            "不存在",
+            "demoapp/extra",
+        ] {
+            let expected = query.is_empty()
+                || project_fields
+                    .iter()
+                    .any(|field| field.to_ascii_lowercase().contains(query));
+            assert_eq!(
+                project_matches_query(&project, query),
+                expected,
+                "project query {query:?}"
+            );
+        }
+
+        let session_fields = [
+            session.title.as_str(),
+            session.agent.as_str(),
+            project.name.as_str(),
+        ];
+        for query in [
+            "",
+            "登录",
+            "login",
+            "LOGIN",
+            "修复 login",
+            "claude",
+            "CLAUDE CODE",
+            "DemoApp",
+            "codex",
+        ] {
+            let expected = query.is_empty()
+                || session_fields
+                    .iter()
+                    .any(|field| field.to_ascii_lowercase().contains(query));
+            assert_eq!(
+                session_matches(&fm, &project, &session, query, SidebarFilter::All),
+                expected,
+                "session query {query:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn session_status_for_borrows_real_ids_and_falls_back_for_mock_sessions() {
+        let mut fm = FmState::new();
+        fm.host_projects.clear();
+        let real_id = SessionId::new_v7();
+        let mut project = test_project(1, HostKind::ThisPc, "demo");
+        let real_sess = test_session(10, "真实会话", Some(real_id.clone()));
+        let mock_sess = test_session(11, "模拟会话", None);
+        project.sessions = vec![real_sess.clone(), mock_sess.clone()];
+
+        let mut running = ChatThread::live_for("");
+        running.is_streaming = true;
+        fm.chat_threads.insert(real_id.as_str().to_owned(), running);
+        let mock_key = FmState::session_chat_key("demo", "模拟会话", None);
+        let mut error_thread = ChatThread::live_for("");
+        error_thread.is_streaming = false;
+        error_thread.is_live = true;
+        error_thread.last_error = Some("模拟错误".to_owned());
+        fm.chat_threads.insert(mock_key.clone(), error_thread);
+
+        assert!(session_status_for(&fm, &project, &real_sess).running);
+        assert!(session_status_for(&fm, &project, &mock_sess).error);
+        let summary = project_status_summary(&fm, &project);
+        assert_eq!(summary.running, 1);
+        assert_eq!(summary.error, 1);
+        assert_eq!(summary.approval, 0);
+
+        let real_key = real_id.as_str();
+        assert!(session_key_matches(
+            &project.name,
+            &real_sess.title,
+            real_sess.db_session_id.as_ref(),
+            real_key,
+        ));
+        assert!(!session_key_matches(
+            &project.name,
+            &real_sess.title,
+            real_sess.db_session_id.as_ref(),
+            &mock_key,
+        ));
+        assert!(session_key_matches(
+            &project.name,
+            &mock_sess.title,
+            mock_sess.db_session_id.as_ref(),
+            &mock_key,
+        ));
+        assert!(!session_key_matches(
+            &project.name,
+            &mock_sess.title,
+            mock_sess.db_session_id.as_ref(),
+            real_key,
+        ));
+        assert!(session_matches(
+            &fm,
+            &project,
+            &real_sess,
+            "",
+            SidebarFilter::Running
+        ));
+        assert!(session_matches(
+            &fm,
+            &project,
+            &mock_sess,
+            "",
+            SidebarFilter::Errors
+        ));
+    }
+
+    #[test]
+    fn search_results_keep_order_and_case_insensitive_matching() {
+        let mut fm = FmState::new();
+        fm.host_projects.clear();
+        let mut project = test_project(1, HostKind::ThisPc, "Alpha");
+        project.sessions = vec![
+            test_session(11, "Fix LOGIN flow", None),
+            test_session(12, "other", None),
+            test_session(13, "login again", None),
+        ];
+        let mut project2 = test_project(2, HostKind::ThisPc, "Beta");
+        project2.sessions = vec![test_session(21, "login in beta", None)];
+        fm.host_projects.push(project2);
+        fm.host_projects.push(project);
+
+        let empty = search_results(&fm, "   ");
+        assert_eq!(
+            empty,
+            vec![
+                SidebarSearchResult::Project {
+                    host: HostKind::ThisPc,
+                    project_id: 2,
+                },
+                SidebarSearchResult::Project {
+                    host: HostKind::ThisPc,
+                    project_id: 1,
+                },
+            ]
+        );
+        let results = search_results(&fm, "  LOGIN ");
+        assert_eq!(
+            results,
+            vec![
+                SidebarSearchResult::Session {
+                    project_id: 2,
+                    session_id: 21,
+                },
+                SidebarSearchResult::Session {
+                    project_id: 1,
+                    session_id: 13,
+                },
+                SidebarSearchResult::Session {
+                    project_id: 1,
+                    session_id: 11,
+                },
+            ]
+        );
+        assert_eq!(
+            search_results(&fm, "beta"),
+            vec![
+                SidebarSearchResult::Project {
+                    host: HostKind::ThisPc,
+                    project_id: 2,
+                },
+                SidebarSearchResult::Session {
+                    project_id: 2,
+                    session_id: 21,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn navigation_item_at_matches_full_navigation_list() {
+        let mut fm = FmState::new();
+        fm.host_projects.clear();
+        fm.sidebar_sections = expanded_sections();
+        let mut p1 = test_project(1, HostKind::ThisPc, "p1");
+        p1.sessions = vec![test_session(11, "a", None), test_session(12, "b", None)];
+        let mut p2 = test_project(2, HostKind::ThisPc, "p2");
+        p2.expanded = false;
+        fm.host_projects.push(p1);
+        fm.host_projects.push(p2);
+
+        let items = navigation_items(&fm);
+        assert_eq!(
+            items,
+            vec![
+                SidebarNavItem::Home,
+                SidebarNavItem::Host(HostKind::ThisPc),
+                SidebarNavItem::Project {
+                    host: HostKind::ThisPc,
+                    project_id: 1,
+                },
+                SidebarNavItem::Session {
+                    project_id: 1,
+                    session_id: 12,
+                },
+                SidebarNavItem::Session {
+                    project_id: 1,
+                    session_id: 11,
+                },
+                SidebarNavItem::Project {
+                    host: HostKind::ThisPc,
+                    project_id: 2,
+                },
+            ]
+        );
+        for (idx, item) in items.iter().enumerate() {
+            assert_eq!(navigation_item_at(&fm, idx).as_ref(), Some(item));
+        }
+        assert_eq!(navigation_item_at(&fm, items.len()), None);
+        assert_eq!(navigation_item_at(&fm, items.len() + 10), None);
+    }
+
+    #[test]
+    fn visible_sessions_for_name_sort_is_case_insensitive_and_skips_archived() {
+        let mut project = test_project(1, HostKind::ThisPc, "p");
+        project.session_sort = SessionSortMode::Name;
+        project.sessions = vec![
+            test_session(1, "beta", None),
+            test_session(2, "Alpha", None),
+            test_session(3, "alpha", None),
+            test_session(4, "Archived A", None),
+        ];
+        project.sessions[3].archived = true;
+
+        let ids = |items: Vec<&ProjectSession>| -> Vec<u64> {
+            items.into_iter().map(|session| session.id).collect()
+        };
+        assert_eq!(ids(FmState::visible_sessions_for(&project)), vec![2, 3, 1]);
+
+        project.sessions[0].pinned = true;
+        assert_eq!(ids(FmState::visible_sessions_for(&project)), vec![1, 2, 3]);
+
+        project.show_archived_sessions = true;
+        assert_eq!(
+            ids(FmState::visible_sessions_for(&project)),
+            vec![1, 2, 3, 4]
+        );
+    }
 
     #[test]
     fn status_and_search_filters_work() {
