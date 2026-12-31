@@ -204,14 +204,42 @@ const AGENT_CODEX_SVG: &[u8] = include_bytes!("../../../assets/icons/agents/code
 const AGENT_PI_SVG: &[u8] = include_bytes!("../../../assets/icons/agents/pi.svg");
 const AGENT_PI_COLOR_SVG: &[u8] = include_bytes!("../../../assets/icons/agents/pi-color.svg");
 
+/// ASCII 大小写不敏感的子串匹配（无堆分配，等价于先 `to_ascii_lowercase` 再 `contains`）。
+pub(crate) fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let needle = needle.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+/// 按非 ASCII 字母数字分隔后的 token 是否大小写不敏感地等于 `token`。
+pub(crate) fn has_ascii_token(haystack: &str, token: &str) -> bool {
+    haystack
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| part.eq_ignore_ascii_case(token))
+}
+
 /// 根据 Agent 名称返回对应品牌图标的资源路径。
 pub fn agent_icon_path(agent: &str) -> &'static str {
-    let lower = agent.to_lowercase();
-    if lower.contains("claude") {
+    // 非 ASCII 名称保留原 Unicode 小写化语义；ASCII 名称走无分配快速路径。
+    let lower = if agent.is_ascii() {
+        None
+    } else {
+        Some(agent.to_lowercase())
+    };
+    let contains = |needle: &str| match lower.as_deref() {
+        Some(lower) => lower.contains(needle),
+        None => contains_ascii_ignore_case(agent, needle),
+    };
+    if contains("claude") {
         AGENT_CLAUDE_PATH
-    } else if lower.contains("codex") || lower.contains("openai") {
+    } else if contains("codex") || contains("openai") {
         AGENT_CODEX_PATH
-    } else if lower.contains("pi") {
+    } else if contains("pi") {
         AGENT_PI_PATH
     } else {
         LucideIcon::Bot.asset_path()
@@ -517,6 +545,10 @@ mod tests {
         assert_eq!(agent_icon_path("Codex"), AGENT_CODEX_PATH);
         assert_eq!(agent_icon_path("Pi"), AGENT_PI_PATH);
         assert_eq!(agent_icon_path("Unknown"), LucideIcon::Bot.asset_path());
+        assert_eq!(agent_icon_path("CLAUDE CODE"), AGENT_CLAUDE_PATH);
+        assert_eq!(agent_icon_path("OpenAI GPT"), AGENT_CODEX_PATH);
+        assert_eq!(agent_icon_path("SPIDER"), AGENT_PI_PATH);
+        assert_eq!(agent_icon_path("中文代理"), LucideIcon::Bot.asset_path());
 
         for path in list_agent_assets() {
             let bytes = load_agent_asset(path).expect("agent icon must resolve");

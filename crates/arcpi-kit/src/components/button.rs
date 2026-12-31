@@ -19,40 +19,34 @@ pub fn os_icon(brand: crate::icons::OsBrandIcon, size_px: f32) -> impl IntoEleme
 
 /// 返回 Agent 对应的品牌强调色（注意先匹配 copilot 再按词界匹配 pi，防止误命中）。
 pub fn agent_brand_color(agent: &str, palette: &FmPalette) -> Rgba {
-    let lower = agent.to_ascii_lowercase();
-    if lower.contains("claude") {
+    use crate::icons::{contains_ascii_ignore_case as contains, has_ascii_token};
+    if contains(agent, "claude") {
         gpui::rgb(0xD97757)
-    } else if lower.contains("codex") || lower.contains("openai") || lower.contains("chatgpt") {
+    } else if contains(agent, "codex") || contains(agent, "openai") || contains(agent, "chatgpt") {
         if palette.is_dark {
             gpui::rgb(0x3B82F6)
         } else {
             gpui::rgb(0x2563EB)
         }
-    } else if lower.contains("gemini") {
+    } else if contains(agent, "gemini") {
         gpui::rgb(0x4285F4)
-    } else if lower.contains("opencode") || lower.contains("open code") {
+    } else if contains(agent, "opencode") || contains(agent, "open code") {
         gpui::rgb(0x10B981)
-    } else if lower.contains("copilot") {
+    } else if contains(agent, "copilot") {
         gpui::rgb(0x8B5CF6)
-    } else if lower.contains("qwen") {
+    } else if contains(agent, "qwen") {
         gpui::rgb(0x6366F1)
-    } else if lower.contains("kimi") {
+    } else if contains(agent, "kimi") {
         gpui::rgb(0x06B6D4)
-    } else if lower.contains("cursor") {
+    } else if contains(agent, "cursor") {
         gpui::rgb(0xF59E0B)
-    } else if lower.contains("codebuddy") {
+    } else if contains(agent, "codebuddy") {
         gpui::rgb(0x0EA5E9)
-    } else if lower.contains("trae") {
+    } else if contains(agent, "trae") {
         gpui::rgb(0xEC4899)
-    } else if lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|tok| tok == "acp")
-    {
+    } else if has_ascii_token(agent, "acp") {
         gpui::rgb(0x64748B)
-    } else if lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|tok| tok == "pi")
-    {
+    } else if has_ascii_token(agent, "pi") {
         gpui::rgb(0x4D9ABF)
     } else {
         palette.text_muted()
@@ -60,31 +54,32 @@ pub fn agent_brand_color(agent: &str, palette: &FmPalette) -> Rgba {
 }
 
 fn acp_monogram(agent: &str) -> Option<&'static str> {
-    let lower = agent.to_ascii_lowercase();
-    if lower.contains("gemini") {
+    use crate::icons::{contains_ascii_ignore_case as contains, has_ascii_token};
+    if contains(agent, "gemini") {
         Some("G")
-    } else if lower.contains("opencode") || lower.contains("open code") {
+    } else if contains(agent, "opencode") || contains(agent, "open code") {
         Some("OC")
-    } else if lower.contains("copilot") {
+    } else if contains(agent, "copilot") {
         Some("CP")
-    } else if lower.contains("qwen") {
+    } else if contains(agent, "qwen") {
         Some("QW")
-    } else if lower.contains("kimi") {
+    } else if contains(agent, "kimi") {
         Some("KM")
-    } else if lower.contains("cursor") {
+    } else if contains(agent, "cursor") {
         Some("CU")
-    } else if lower.contains("codebuddy") {
+    } else if contains(agent, "codebuddy") {
         Some("CB")
-    } else if lower.contains("trae") {
+    } else if contains(agent, "trae") {
         Some("TR")
-    } else if lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|tok| tok == "acp")
-    {
+    } else if has_ascii_token(agent, "acp") {
         Some("AC")
     } else {
         None
     }
+}
+
+fn is_pi_agent(agent: &str) -> bool {
+    crate::icons::has_ascii_token(agent, "pi")
 }
 
 /// 渲染 Agent 原版品牌图标（Pi 使用三色像素原图，Claude/Codex 使用矢量图着色，ACP 系列使用紧凑品牌徽章）。
@@ -114,11 +109,7 @@ pub fn agent_icon(agent: &str, size_px: f32, palette: &FmPalette) -> gpui::AnyEl
             .child(mono)
             .into_any_element();
     }
-    let lower = agent.to_ascii_lowercase();
-    if lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|tok| tok == "pi")
-    {
+    if is_pi_agent(agent) {
         gpui::img(crate::icons::AGENT_PI_COLOR_PATH)
             .size(px(size_px))
             .flex_none()
@@ -418,4 +409,108 @@ fn icon_button_with_label(
         .hover(move |s| s.bg(hover_bg).text_color(text_hi))
         .active(move |s| s.bg(active_bg))
         .child(icon(glyph, icon_sz, icon_fg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::ArkeTheme;
+
+    fn dark_palette() -> FmPalette {
+        FmPalette::for_arke_theme(ArkeTheme::Dark)
+    }
+
+    #[test]
+    fn agent_brand_color_matches_case_insensitively_without_allocation_behavior_change() {
+        let palette = dark_palette();
+        assert_eq!(
+            agent_brand_color("CLAUDE Code", &palette),
+            gpui::rgb(0xD97757)
+        );
+        assert_eq!(agent_brand_color("OpenCode", &palette), gpui::rgb(0x10B981));
+        assert_eq!(
+            agent_brand_color("Open Code CLI", &palette),
+            gpui::rgb(0x10B981)
+        );
+        assert_eq!(
+            agent_brand_color("GitHub Copilot", &palette),
+            gpui::rgb(0x8B5CF6)
+        );
+        assert_eq!(
+            agent_brand_color("my-acp-agent", &palette),
+            gpui::rgb(0x64748B)
+        );
+        assert_eq!(agent_brand_color("Pi", &palette), gpui::rgb(0x4D9ABF));
+        assert_eq!(agent_brand_color("pi-cli", &palette), gpui::rgb(0x4D9ABF));
+        assert_eq!(
+            agent_brand_color("Gemini CLI", &palette),
+            gpui::rgb(0x4285F4)
+        );
+        assert_eq!(agent_brand_color("CODEX", &palette), gpui::rgb(0x3B82F6));
+        // 非 token 的 "pi" 子串不应命中 pi 分支。
+        assert_eq!(agent_brand_color("spider", &palette), palette.text_muted());
+        // 非 ASCII 名称仍按原规则不命中并回退。
+        assert_eq!(
+            agent_brand_color("未知代理", &palette),
+            palette.text_muted()
+        );
+        assert_eq!(
+            agent_brand_color("Claude 中文", &palette),
+            gpui::rgb(0xD97757)
+        );
+    }
+
+    #[test]
+    fn acp_monogram_preserves_alias_priority_without_lowercasing() {
+        assert_eq!(acp_monogram("Gemini CLI"), Some("G"));
+        assert_eq!(acp_monogram("GEMINI"), Some("G"));
+        assert_eq!(acp_monogram("OpenCode"), Some("OC"));
+        assert_eq!(acp_monogram("Open Code"), Some("OC"));
+        assert_eq!(acp_monogram("GitHub Copilot"), Some("CP"));
+        assert_eq!(acp_monogram("Qwen Code"), Some("QW"));
+        assert_eq!(acp_monogram("Kimi"), Some("KM"));
+        assert_eq!(acp_monogram("Cursor"), Some("CU"));
+        assert_eq!(acp_monogram("CodeBuddy"), Some("CB"));
+        assert_eq!(acp_monogram("Trae"), Some("TR"));
+        assert_eq!(acp_monogram("acp"), Some("AC"));
+        assert_eq!(acp_monogram("my-acp-agent"), Some("AC"));
+        assert_eq!(acp_monogram("Claude Code"), None);
+        assert_eq!(acp_monogram("spider"), None);
+        assert_eq!(acp_monogram("未知代理"), None);
+    }
+
+    #[test]
+    fn pi_agent_detection_uses_ascii_word_boundaries() {
+        assert!(is_pi_agent("Pi"));
+        assert!(is_pi_agent("pi-cli"));
+        assert!(is_pi_agent("PI"));
+        assert!(!is_pi_agent("spider"));
+        assert!(!is_pi_agent("unknown"));
+    }
+
+    #[test]
+    fn is_pi_agent_matches_legacy_lowercase_split_rules() {
+        let cases = [
+            "Pi",
+            "pi",
+            "PI",
+            "pi-cli",
+            "my pi agent",
+            "spider",
+            "openai",
+            "pi_2",
+            "πpi",
+            "中文pi",
+            "codex",
+            "",
+            "pip",
+        ];
+        for case in cases {
+            let legacy = case
+                .to_ascii_lowercase()
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|tok| tok == "pi");
+            assert_eq!(is_pi_agent(case), legacy, "agent={case:?}");
+        }
+    }
 }
