@@ -2,10 +2,10 @@
 
 use super::*;
 use crate::components::animated_pulse_dot;
-use crate::fm_state::{HostProject, ProjectSession};
+use crate::fm_state::HostProject;
 use crate::sidebar_model::{
-    navigation_items, project_matches_query, project_status_summary, project_visible,
-    session_matches, session_status, SidebarFilter, SidebarNavItem,
+    navigation_item_at, project_matches_query, project_status_summary, project_visible,
+    session_key_matches, session_matches, session_status_for, SidebarFilter, SidebarNavItem,
 };
 use crate::theme::FS_11;
 
@@ -294,6 +294,11 @@ impl ArcPiShell {
         let hover_bg = palette.wash();
         let text_hi = palette.text();
         let list_w = (sidebar_w - S_12 - S_8).max(120.0);
+        let keyboard_selected = if self.fm.sidebar_keyboard_active {
+            navigation_item_at(&self.fm, self.fm.sidebar_nav_index)
+        } else {
+            None
+        };
 
         div()
             .relative()
@@ -329,11 +334,16 @@ impl ArcPiShell {
                             cx.notify();
                         }
                     }))
-                    .children(
-                        sections.iter().enumerate().map(|(i, sec)| {
-                            self.render_sidebar_section(i, sec, list_w, palette, cx)
-                        }),
-                    )
+                    .children(sections.iter().enumerate().map(|(i, sec)| {
+                        self.render_sidebar_section(
+                            i,
+                            sec,
+                            list_w,
+                            palette,
+                            keyboard_selected.as_ref(),
+                            cx,
+                        )
+                    }))
                     .children(
                         self.fm
                             .remote_peers
@@ -354,6 +364,7 @@ impl ArcPiShell {
                                     Some(peer),
                                     expanded,
                                     palette,
+                                    keyboard_selected.as_ref(),
                                     cx,
                                 )
                             }),
@@ -418,6 +429,7 @@ impl ArcPiShell {
         sec: &SidebarSectionConfig,
         list_w: f32,
         palette: FmPalette,
+        keyboard_selected: Option<&SidebarNavItem>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let cur = self.fm.current_path();
@@ -725,8 +737,8 @@ impl ArcPiShell {
                         for p in pinned_projects {
                             tiles.push(FavTileItem::Project(
                                 format!("fav-pin-{}", p.id),
-                                p.name,
-                                p.path,
+                                p.name.clone(),
+                                p.path.clone(),
                                 palette.signal(),
                             ));
                         }
@@ -840,8 +852,14 @@ impl ArcPiShell {
                     &self.fm.sidebar_host_filter,
                     HostKind::ThisPc,
                 ) {
-                    self.render_host_section(HostKind::ThisPc, sec.expanded, palette, cx)
-                        .into_any_element()
+                    self.render_host_section(
+                        HostKind::ThisPc,
+                        sec.expanded,
+                        palette,
+                        keyboard_selected,
+                        cx,
+                    )
+                    .into_any_element()
                 } else {
                     div().into_any_element()
                 }
@@ -859,8 +877,14 @@ impl ArcPiShell {
                         HostKind::Wsl,
                     )
                 {
-                    self.render_host_section(HostKind::Wsl, sec.expanded, palette, cx)
-                        .into_any_element()
+                    self.render_host_section(
+                        HostKind::Wsl,
+                        sec.expanded,
+                        palette,
+                        keyboard_selected,
+                        cx,
+                    )
+                    .into_any_element()
                 } else {
                     div().into_any_element()
                 }
@@ -873,9 +897,10 @@ impl ArcPiShell {
         host: HostKind,
         expanded: bool,
         palette: FmPalette,
+        keyboard_selected: Option<&SidebarNavItem>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        self.render_host_section_inner(host, None, expanded, palette, cx)
+        self.render_host_section_inner(host, None, expanded, palette, keyboard_selected, cx)
     }
 
     /// 统一主机区块渲染（ADR-028 D8）：本机、WSL 与远端主机 100% 共享同一套侧栏交互与视觉。
@@ -885,6 +910,7 @@ impl ArcPiShell {
         remote_peer: Option<&arcpi_host::RemotePeerView>,
         expanded: bool,
         palette: FmPalette,
+        keyboard_selected: Option<&SidebarNavItem>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let cur_path = self.fm.current_path();
@@ -912,14 +938,8 @@ impl ArcPiShell {
         let sort_mode = self.fm.host_sort_mode(host);
         let search_query = String::new();
         let sidebar_filter = SidebarFilter::All;
-        let keyboard_selected = if !is_remote && self.fm.sidebar_keyboard_active {
-            navigation_items(&self.fm)
-                .get(self.fm.sidebar_nav_index)
-                .cloned()
-        } else {
-            None
-        };
-        let projects: Vec<HostProject> = match remote_peer {
+        let keyboard_selected = if is_remote { None } else { keyboard_selected };
+        let projects: Vec<&HostProject> = match remote_peer {
             Some(peer) => self
                 .fm
                 .visible_remote_host_projects(&peer.record.host_id)
@@ -1189,7 +1209,7 @@ impl ArcPiShell {
                     let proj_id = proj.id;
                     let proj_name: SharedString = proj.name.clone().into();
                     let is_proj_active = cur_path == proj.path || cur_path == proj.name;
-                    let is_proj_keyboard = keyboard_selected.as_ref()
+                    let is_proj_keyboard = keyboard_selected
                         == Some(&SidebarNavItem::Project {
                             host,
                             project_id: proj_id,
@@ -1199,7 +1219,7 @@ impl ArcPiShell {
                         Some(FmOverlay::ProjectMenu { project_id, .. }) if project_id == proj_id
                     );
                     let row_group: SharedString = format!("proj-row-{proj_id}").into();
-                    let status_summary = project_status_summary(&self.fm, &proj);
+                    let status_summary = project_status_summary(&self.fm, proj);
                     let glide_key = format!("sidebar-proj-{proj_id}");
                     let glide_probe = self.sidebar_probe(&glide_key);
                     let glide_probe_draw = glide_probe.clone();
@@ -1506,16 +1526,16 @@ impl ArcPiShell {
                         .when(proj.expanded, |el| {
                             let show_all_sessions = (search_query.is_empty()
                                 && sidebar_filter == SidebarFilter::All)
-                                || (project_matches_query(&proj, &search_query)
+                                || (project_matches_query(proj, &search_query)
                                     && sidebar_filter == SidebarFilter::All);
-                            let sessions: Vec<ProjectSession> =
-                                FmState::visible_sessions_for(&proj)
+                            let sessions: Vec<&crate::fm_state::ProjectSession> =
+                                FmState::visible_sessions_for(proj)
                                     .into_iter()
                                     .filter(|session| {
                                         show_all_sessions
                                             || session_matches(
                                                 &self.fm,
-                                                &proj,
+                                                proj,
                                                 session,
                                                 &search_query,
                                                 sidebar_filter,
@@ -1570,15 +1590,15 @@ impl ArcPiShell {
                             })
                             .children(sessions.into_iter().map(|sess| {
                                 let sess_id = sess.id;
-                                let target = FmState::session_chat_key(
-                                    &proj.name,
-                                    &sess.title,
-                                    sess.db_session_id.as_ref(),
-                                );
                                 let is_sess_active = !self.fm.settings_open
-                                    && self.fm.active_tab().chat_key() == target;
-                                let status = session_status(&self.fm, &target);
-                                let is_sess_keyboard = keyboard_selected.as_ref()
+                                    && session_key_matches(
+                                        &proj.name,
+                                        &sess.title,
+                                        sess.db_session_id.as_ref(),
+                                        self.fm.active_tab().chat_key(),
+                                    );
+                                let status = session_status_for(&self.fm, proj, sess);
+                                let is_sess_keyboard = keyboard_selected
                                     == Some(&SidebarNavItem::Session {
                                         project_id: proj_id,
                                         session_id: sess_id,
