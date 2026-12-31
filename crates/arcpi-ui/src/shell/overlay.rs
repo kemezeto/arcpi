@@ -168,6 +168,9 @@ impl ArcPiShell {
             FmOverlay::AgentInstallModal(state) => {
                 crate::agent_install_ui::render_agent_install_modal(&self.fm, state, &palette, cx)
             }
+            FmOverlay::OnboardingWelcome { step } => crate::onboarding_ui::render_welcome_modal(
+                &self.fm, *step, self.theme, &palette, cx,
+            ),
             FmOverlay::ConfirmSessionAction {
                 project_id,
                 session_id,
@@ -1817,6 +1820,10 @@ impl ArcPiShell {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
+                        if matches!(this.fm.overlay, Some(FmOverlay::OnboardingWelcome { .. })) {
+                            this.fm.onboarding.welcome_completed = true;
+                            this.persist_ui_state_if_dirty();
+                        }
                         this.fm.overlay = None;
                         this.fm.menu_anchor = None;
                         cx.notify();

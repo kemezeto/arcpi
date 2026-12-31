@@ -15,6 +15,7 @@ impl ArcPiShell {
         tab: ExtensionsSubTab,
         cx: &mut Context<Self>,
     ) {
+        self.fm.onboarding.explored_extensions_or_remote = true;
         self.fm.navigate_current("拓展");
         self.fm.settings.extensions.active_tab = tab;
         self.fm.settings.extensions.confirm_delete = None;

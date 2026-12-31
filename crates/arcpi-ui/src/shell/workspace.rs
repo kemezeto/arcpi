@@ -1528,12 +1528,15 @@ impl ArcPiShell {
                 }
             })
             .when(is_home, |el| {
+                let onboarding_card =
+                    crate::onboarding_ui::render_home_checklist_card(&self.fm, &palette, cx);
                 el.child(crate::workspace_places::render_home_view(
                     id_prefix,
                     &home_projects,
                     &recent_sessions,
                     &profiles,
                     &distros,
+                    onboarding_card,
                     &palette,
                     on_nav_home.clone(),
                     on_home_session.clone(),

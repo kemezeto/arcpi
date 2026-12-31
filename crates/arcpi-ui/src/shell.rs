@@ -687,6 +687,17 @@ impl ArcPiShell {
         self.set_arke_theme(next, cx);
     }
 
+    /// 重新打开新用户 3 步欢迎向导并恢复主页快速上手清单。
+    pub(crate) fn reopen_onboarding(&mut self, cx: &mut Context<Self>) {
+        self.fm.onboarding.welcome_completed = false;
+        self.fm.onboarding.checklist_dismissed = false;
+        self.fm.settings_open = false;
+        self.fm.menu_anchor = None;
+        self.fm.overlay = Some(FmOverlay::OnboardingWelcome { step: 0 });
+        self.persist_ui_state_if_dirty();
+        cx.notify();
+    }
+
     pub(crate) fn respond_to_approval(
         &mut self,
         tab_key: &str,
@@ -1284,6 +1295,7 @@ impl ArcPiShell {
         self.fm.aux_panel = if self.fm.aux_panel == target {
             AuxiliaryPanel::None
         } else {
+            self.fm.onboarding.explored_model_or_panel = true;
             target
         };
         cx.notify();

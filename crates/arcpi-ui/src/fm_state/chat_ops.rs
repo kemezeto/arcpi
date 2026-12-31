@@ -80,6 +80,7 @@ impl FmState {
             slash_menu_selected: 0,
             slash_menu_dismissed_start: None,
             pinned_favorite_sessions: Vec::new(),
+            onboarding: crate::onboarding_ui::OnboardingState::default(),
             project_rank_seq: 400,
             tabs,
             active_tab_idx: 0,

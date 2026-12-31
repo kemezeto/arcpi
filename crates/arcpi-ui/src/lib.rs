@@ -34,6 +34,7 @@ pub mod markdown_view;
 pub mod math_view;
 pub mod new_chat_page;
 pub mod new_chat_popovers;
+pub mod onboarding_ui;
 pub mod pinned_favorites;
 pub mod plan_progress;
 pub mod prompt_queue;

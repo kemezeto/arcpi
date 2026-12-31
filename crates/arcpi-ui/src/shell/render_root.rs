@@ -194,15 +194,17 @@ impl Render for ArcPiShell {
             let trace_anim = self.tick_trace_animations(&key, window);
             let (nav_active_idx, count, nav_hover_tick, _nav_open) = self.fm.chat_nav_metrics(&key);
             let active_tick = nav_active_idx.min(count.saturating_sub(1));
-            let target_wave = nav_hover_tick
-                .map(|t| t.min(count.saturating_sub(1)))
-                .unwrap_or(active_tick) as f32;
+            if let Some(t) = nav_hover_tick {
+                let target_wave = t.min(count.saturating_sub(1)) as f32;
+                self.nav_wave_spring.set_target(target_wave);
+            } else if self.outline_rail.spread.value < 0.02 {
+                self.nav_wave_spring.snap_to(active_tick as f32);
+            }
             let target_open = if count > 0 && self.outline_rail.card_visible {
                 1.0
             } else {
                 0.0
             };
-            self.nav_wave_spring.set_target(target_wave);
             self.nav_open_spring.set_target(target_open);
             self.outline_rail.tick_scroll(window);
             (

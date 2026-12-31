@@ -22,6 +22,10 @@ impl ArcPiShell {
         fm.restore_sessions_from_core(&core);
         let restored_ui = ui_store::restore_ui_state(&core, &mut fm);
         ui_store::finalize_startup_tabs(&mut fm);
+        crate::onboarding_ui::apply_veteran_skip_if_needed(&mut fm);
+        if crate::onboarding_ui::should_auto_open_welcome(&fm) {
+            fm.overlay = Some(FmOverlay::OnboardingWelcome { step: 0 });
+        }
         let sidebar_width = restored_ui
             .sidebar_width
             .unwrap_or(SIDEBAR_W)

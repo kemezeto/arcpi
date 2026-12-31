@@ -83,6 +83,7 @@ pub fn render_home_view(
     recent_sessions: &[HomeRecentSession],
     profiles: &[AgentProfileRecord],
     wsl_distros: &[arcpi_contract::WslDistroInfo],
+    onboarding_card: Option<AnyElement>,
     palette: &FmPalette,
     on_navigate: impl Fn(String, &mut Window, &mut gpui::App) + 'static + Clone,
     on_open_session: impl Fn(u64, u64, &mut Window, &mut gpui::App) + 'static + Clone,
@@ -264,6 +265,7 @@ pub fn render_home_view(
             "ArcPi 工作台首页 · 快速进入真实项目、WSL 与 Agent 模板",
             palette,
         ))
+        .when_some(onboarding_card, |el, card| el.child(card))
         .child(
             div()
                 .flex()

@@ -286,6 +286,11 @@ pub fn render_settings_page(
                                             .hover(|s| s.bg(palette.wash()))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.fm.settings.active = cat;
+                                                if cat == SettingsCategory::Remote {
+                                                    this.fm
+                                                        .onboarding
+                                                        .explored_extensions_or_remote = true;
+                                                }
                                                 if cat == SettingsCategory::Storage
                                                     && this.fm.settings.storage_scan.is_none()
                                                 {
@@ -393,6 +398,10 @@ pub fn render_settings_page(
                                             this.fm.settings.active = cat;
                                             this.fm.settings.confirm_reset_all = false;
                                             this.fm.settings.confirm_delete_archived = None;
+                                            if cat == SettingsCategory::Remote {
+                                                this.fm.onboarding.explored_extensions_or_remote =
+                                                    true;
+                                            }
                                             if cat == SettingsCategory::Storage
                                                 && this.fm.settings.storage_scan.is_none()
                                             {
@@ -1047,6 +1056,24 @@ fn render_category_body(
                         false,
                         palette,
                         keycap("rusqlite 0.32", palette),
+                    ),
+                    setting_row(
+                        LucideIcon::Star,
+                        "新手引导",
+                        None,
+                        false,
+                        palette,
+                        button(
+                            "st-about-reopen-onboarding",
+                            "重新打开",
+                            None,
+                            ButtonVariant::Standard,
+                            ButtonSize::Small,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reopen_onboarding(cx);
+                        })),
                     ),
                 ],
                 palette,

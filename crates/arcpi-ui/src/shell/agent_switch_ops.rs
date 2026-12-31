@@ -205,6 +205,7 @@ impl ArcPiShell {
             self.fm.new_chat.model_explicit = true;
             self.fm.new_chat.effort =
                 crate::new_chat_popovers::clamp_effort_to_info(info, self.fm.new_chat.effort);
+            self.fm.onboarding.explored_model_or_panel = true;
             self.persist_ui_state_if_dirty();
         }
         self.fm.overlay = None;
@@ -265,6 +266,7 @@ impl ArcPiShell {
             snap.effort = adjusted_effort.clone();
         }
         self.fm.set_session_launch_snapshot(tab_key, snap);
+        self.fm.onboarding.explored_model_or_panel = true;
         self.fm.new_chat.agent = agent_key.to_owned();
         self.fm.new_chat.model_name = model_name.to_owned();
         self.fm.new_chat.model_explicit = !model_name.eq_ignore_ascii_case("default");

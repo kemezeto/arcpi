@@ -79,6 +79,7 @@ pub fn restore_ui_state(core: &AppCore, fm: &mut FmState) -> RestoredUi {
     }
     fm.sidebar_collapsed = loaded.layout.sidebar_collapsed;
     fm.floating_ball_pos = loaded.ui.floating_ball_pos;
+    fm.onboarding = loaded.ui.onboarding.clone();
     fm.claude_models = loaded.ui.claude_models.clone();
     fm.codex_models = loaded.ui.codex_models.clone();
     fm.pi_models = loaded.ui.pi_models.clone();

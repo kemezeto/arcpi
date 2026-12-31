@@ -676,6 +676,10 @@ impl ArcPiShell {
                 );
                 return;
             }
+            PaletteTarget::Command("open_onboarding") => {
+                self.reopen_onboarding(cx);
+                return;
+            }
             PaletteTarget::Command("new_worktree_chat") => {
                 let Some(repo_str) = self.fm.active_project_path() else {
                     self.fm.toast = Some(ToastNotice {

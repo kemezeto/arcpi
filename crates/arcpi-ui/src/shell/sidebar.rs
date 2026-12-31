@@ -539,6 +539,7 @@ impl ArcPiShell {
                                 el.hover(move |s| s.text_color(text_hi))
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
+                                this.fm.onboarding.explored_extensions_or_remote = true;
                                 this.fm.navigate_current("拓展");
                                 if !this.fm.settings.extensions.loaded {
                                     this.refresh_extensions_overview(cx);

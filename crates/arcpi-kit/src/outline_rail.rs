@@ -21,6 +21,7 @@ pub const LIST_CLOSE_DELAY: Duration = Duration::from_millis(220);
 
 pub const REST_PITCH: f32 = 8.0;
 pub const OPEN_PITCH: f32 = 13.0;
+pub const TICK_PITCH: f32 = 10.0;
 pub const LIST_ROW_H: f32 = 32.0;
 
 /// 将大纲条目标题折叠为干净单行（消除换行/制表/多余空白导致的垂直溢出重叠）。
@@ -189,7 +190,19 @@ pub fn dash_offset(index: usize, dashes: usize, anchor: Option<usize>) -> f32 {
     }
 }
 
-/// 计算单根刻度线连续平滑长度（按双密度 + 连续高斯鱼眼曲线插值，零阶梯跳变）。
+/// 将连续的消息域波峰中心映射到刻度桶坐标系，确保分桶长对话的鱼眼波峰与鼠标严格对齐。
+pub fn dash_wave_center(wave_msg_center: f32, total_msgs: usize, dashes: usize) -> f32 {
+    if total_msgs == 0 || dashes == 0 {
+        return 0.0;
+    }
+    if total_msgs <= dashes {
+        wave_msg_center.clamp(0.0, (dashes - 1) as f32)
+    } else {
+        ((wave_msg_center / total_msgs as f32) * dashes as f32).clamp(0.0, (dashes - 1) as f32)
+    }
+}
+
+/// 计算单根刻度线连续平滑长度（按双密度 + 连续高斯鱼眼曲线插值，静息时无残留鼓包）。
 pub fn dash_length(
     density: RailDensity,
     spread_t: f32,
@@ -209,7 +222,7 @@ pub fn dash_length(
     };
     if let Some(d) = distance {
         let wave = fisheye_weight(d, 1.8);
-        base + (peak - base) * wave * (0.45 + 0.55 * s)
+        base + (peak - base) * wave * s
     } else {
         base
     }
@@ -315,8 +328,8 @@ pub fn render_outline_rail<V: OutlineRailHost>(
     let spread_strength = props.spread_t.clamp(0.0, 1.0);
     let show_card = props.open_t > 0.01;
     let rail_w = density.rail_width();
-    let pitch = REST_PITCH + (OPEN_PITCH - REST_PITCH) * spread_strength;
-    let rail_h = (dashes as f32 * pitch + 20.0).max(28.0);
+    let wave_dash = dash_wave_center(props.wave_center, total_msgs, dashes);
+    let rail_h = (dashes as f32 * TICK_PITCH + 16.0).max(28.0);
     let scope = props.scope.to_owned();
     let scope_ruler_hov = scope.clone();
     let scope_card_hov = scope.clone();
@@ -362,7 +375,7 @@ pub fn render_outline_rail<V: OutlineRailHost>(
                 }))
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .children((0..dashes).map(|i| {
-                    let dist = (i as f32 - props.wave_center).abs();
+                    let dist = (i as f32 - wave_dash).abs();
                     let wave = fisheye_weight(dist, 1.8);
                     let is_active = i == active_dash;
                     let is_hover = hover_dash == Some(i);
@@ -381,15 +394,16 @@ pub fn render_outline_rail<V: OutlineRailHost>(
                     let h = 1.2
                         + 1.15 * wave * spread_strength
                         + if is_active || has_hit { 0.55 } else { 0.0 };
-                    let bar_color = if is_hover || is_active || wave > 0.78 {
-                        palette.text()
-                    } else if has_hit {
-                        palette.signal()
-                    } else if wave > 0.35 && spread_strength > 0.1 {
-                        palette.text_muted()
-                    } else {
-                        palette.line_strong()
-                    };
+                    let bar_color =
+                        if is_active || (spread_strength > 0.08 && (is_hover || wave > 0.78)) {
+                            palette.text()
+                        } else if has_hit {
+                            palette.signal()
+                        } else if spread_strength > 0.1 && wave > 0.35 {
+                            palette.text_muted()
+                        } else {
+                            palette.line_strong()
+                        };
                     let target_idx = props
                         .items
                         .get(mapped_turn)
@@ -400,7 +414,7 @@ pub fn render_outline_rail<V: OutlineRailHost>(
                     div()
                         .id(SharedString::from(format!("kit-outline-tick-{i}")))
                         .w_full()
-                        .h(px(pitch.max(6.0)))
+                        .h(px(TICK_PITCH))
                         .flex()
                         .items_center()
                         .cursor_pointer()
@@ -496,6 +510,7 @@ pub fn render_outline_rail<V: OutlineRailHost>(
                         .children(props.items.into_iter().enumerate().map(|(idx, item)| {
                             let is_current = idx == active_msg;
                             let highlighted = hover_turn.unwrap_or(active_msg) == idx;
+                            let scope_row_hov = scope.clone();
                             let scope_pick = scope.clone();
                             let row_top = S_6 + idx as f32 * (LIST_ROW_H + S_2);
                             let glide_key = format!("kit-outline-row-{idx}");
@@ -520,6 +535,7 @@ pub fn render_outline_rail<V: OutlineRailHost>(
                                 .on_hover(cx.listener(
                                     move |this: &mut V, hovered: &bool, _, cx| {
                                         if *hovered {
+                                            this.on_outline_hover(&scope_row_hov, Some(idx), true);
                                             let state = this.outline_state_mut();
                                             state.hover_seq = state.hover_seq.wrapping_add(1);
                                             state.card_visible = true;
@@ -601,6 +617,16 @@ mod tests {
         );
         assert_eq!(dash_length(RailDensity::Full, 0.0, None, true), 14.0);
         assert_eq!(dash_length(RailDensity::Compact, 0.0, None, true), 11.0);
+        // 静息态（spread_t = 0.0）不允许有任何鱼眼鼓包残留
+        assert_eq!(dash_length(RailDensity::Full, 0.0, Some(0.0), false), 8.0);
+        assert_eq!(
+            dash_length(RailDensity::Compact, 0.0, Some(0.0), false),
+            6.0
+        );
+        // 消息域波峰中心正确映射到刻度桶域
+        assert_eq!(dash_wave_center(3.0, 5, 5), 3.0);
+        assert!((dash_wave_center(50.0, 100, 20) - 10.0).abs() < 1e-4);
+        assert!((dash_wave_center(120.0, 100, 20) - 19.0).abs() < 1e-4);
     }
 
     #[test]

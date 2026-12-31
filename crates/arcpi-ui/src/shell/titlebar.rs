@@ -431,6 +431,7 @@ impl ArcPiShell {
                             .into_any_element(),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
+                            this.fm.onboarding.explored_extensions_or_remote = true;
                             this.fm.navigate_current("拓展");
                             if !this.fm.settings.extensions.loaded {
                                 this.refresh_extensions_overview(cx);

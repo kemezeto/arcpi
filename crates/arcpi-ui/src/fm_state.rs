@@ -1776,6 +1776,8 @@ pub struct FmState {
     pub slash_menu_dismissed_start: Option<usize>,
     /// 固定到左侧栏「常用」区块的会话标签页（随 `ui_state` 持久化）。
     pub pinned_favorite_sessions: Vec<crate::pinned_favorites::PinnedFavoriteSession>,
+    /// 新用户引导与快速上手清单进度（随 `ui_state` 持久化）。
+    pub onboarding: crate::onboarding_ui::OnboardingState,
 }
 #[derive(Clone)]
 struct CachedDir {

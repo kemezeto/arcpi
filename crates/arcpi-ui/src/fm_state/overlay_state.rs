@@ -84,6 +84,9 @@ pub enum FmOverlay {
         input: TextFieldState,
         selected: usize,
     },
+    OnboardingWelcome {
+        step: u8,
+    },
     QuickPreview {
         entry: MockEntry,
         preview: Option<String>,

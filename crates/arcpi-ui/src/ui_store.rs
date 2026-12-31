@@ -444,6 +444,8 @@ pub struct PersistedUiState {
     pub pinned_favorite_sessions: Vec<crate::pinned_favorites::PinnedFavoriteSession>,
     #[serde(default)]
     pub floating_ball_pos: Option<(f32, f32)>,
+    #[serde(default)]
+    pub onboarding: crate::onboarding_ui::OnboardingState,
 }
 
 pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
@@ -611,6 +613,7 @@ pub fn snapshot_ui_state(fm: &FmState, sidebar_width: f32) -> PersistedUiState {
         remote_peers: fm.persisted_remote_peers.clone(),
         pinned_favorite_sessions: fm.pinned_favorite_sessions.clone(),
         floating_ball_pos: fm.floating_ball_pos,
+        onboarding: fm.onboarding.clone(),
     }
 }
 
@@ -1636,6 +1639,12 @@ mod tests {
         fm.wsl_sort = ProjectSortMode::Recent;
         fm.show_hidden = true;
         fm.composer_height = 160.0;
+        fm.onboarding = crate::onboarding_ui::OnboardingState {
+            welcome_completed: true,
+            checklist_dismissed: false,
+            explored_model_or_panel: true,
+            explored_extensions_or_remote: false,
+        };
         let cmd = arcpi_contract::AgentCommandInfo {
             name: "review".to_owned(),
             description: "Review changes".to_owned(),
@@ -1674,6 +1683,7 @@ mod tests {
         assert_eq!(restored.wsl_sort, ProjectSortMode::Recent);
         assert!(restored.show_hidden);
         assert!((restored.composer_height - 160.0).abs() < 0.01);
+        assert_eq!(restored.onboarding, fm.onboarding);
         assert_eq!(restored.claude_commands, vec![cmd.clone()]);
 
         let mut thread = crate::fm_state::ChatThread::sample_for("hi");

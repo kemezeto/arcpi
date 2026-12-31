@@ -116,6 +116,17 @@ impl ArcPiShell {
             return;
         }
 
+        if matches!(self.fm.overlay, Some(FmOverlay::OnboardingWelcome { .. })) {
+            if key == "escape" {
+                self.fm.onboarding.welcome_completed = true;
+                self.fm.overlay = None;
+                self.fm.menu_anchor = None;
+                self.persist_ui_state_if_dirty();
+                cx.notify();
+            }
+            return;
+        }
+
         if matches!(self.fm.overlay, Some(FmOverlay::SidebarSearchPopup)) {
             let results =
                 crate::sidebar_model::search_results(&self.fm, &self.fm.sidebar_search.value);
