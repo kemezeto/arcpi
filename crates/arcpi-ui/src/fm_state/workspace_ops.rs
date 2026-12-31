@@ -608,32 +608,114 @@ impl FmState {
             return None;
         }
         let agent = tab.agent.clone()?;
-        let chat_key = tab.chat_key().to_owned();
+        let chat_key = tab.chat_key();
+        // 直接借用对话线程中的会话 ID，避免每标签额外克隆一次 `SessionId`。
         let db_session_id = self
-            .active_thread_db_session(&chat_key)
-            .map(|id| id.as_str().to_owned());
-        let project_name = self
-            .host_projects
-            .iter()
-            .find(|p| {
-                p.sessions.iter().any(|s| {
-                    (db_session_id.is_some()
-                        && s.db_session_id.as_ref().map(|id| id.as_str())
-                            == db_session_id.as_deref())
-                        || Self::session_chat_key(&p.name, &s.title, s.db_session_id.as_ref())
-                            == chat_key
+            .chat_threads
+            .get(chat_key)
+            .and_then(|t| t.db_session_id.as_ref());
+        let target_db_session_id = db_session_id.map(SessionId::as_str);
+        let path_prefix = tab.path.split('/').next();
+        // 常见路径：标签 path 首段即所属项目名，只需扫描该项目内的会话；
+        // 若未命中（项目重命名、远端键等）再回退到全量按原顺序扫描。
+        let named_project_match = path_prefix.and_then(|prefix| {
+            self.host_projects
+                .iter()
+                .find(|p| p.name == prefix)
+                .filter(|p| {
+                    p.sessions.iter().any(|s| {
+                        Self::project_session_matches_chat(
+                            &p.name,
+                            &s.title,
+                            s.db_session_id.as_ref(),
+                            target_db_session_id,
+                            chat_key,
+                        )
+                    })
                 })
+                .map(|p| p.name.clone())
+        });
+        let project_name = named_project_match
+            .or_else(|| {
+                self.host_projects
+                    .iter()
+                    .find(|p| {
+                        p.sessions.iter().any(|s| {
+                            Self::project_session_matches_chat(
+                                &p.name,
+                                &s.title,
+                                s.db_session_id.as_ref(),
+                                target_db_session_id,
+                                chat_key,
+                            )
+                        })
+                    })
+                    .map(|p| p.name.clone())
             })
-            .map(|p| p.name.clone())
-            .or_else(|| tab.path.split('/').next().map(str::to_owned))
+            .or_else(|| path_prefix.map(str::to_owned))
             .unwrap_or_default();
         Some(crate::pinned_favorites::PinnedFavoriteSession {
-            chat_key,
+            chat_key: chat_key.to_owned(),
             title: tab.display_title(),
             agent,
             project_name,
-            db_session_id,
+            db_session_id: db_session_id.map(|id| id.as_str().to_owned()),
         })
+    }
+
+    /// 会话是否命中对话线程键：语义等价于原
+    /// `db_session_id 命中 || session_chat_key(项目名, 标题, 会话 ID) == chat_key`，
+    /// 但不为每个被扫描的会话分配临时 `String`。
+    fn project_session_matches_chat(
+        project_name: &str,
+        session_title: &str,
+        session_db_session_id: Option<&SessionId>,
+        target_db_session_id: Option<&str>,
+        chat_key: &str,
+    ) -> bool {
+        match session_db_session_id {
+            Some(session_id) => {
+                let session_id = session_id.as_str();
+                // 真实会话标签中 chat_key 通常就是 db_session_id 字符串，此时两个条件等价，只比较一次。
+                if target_db_session_id == Some(chat_key) {
+                    Self::fast_str_eq(session_id, chat_key)
+                } else {
+                    target_db_session_id.is_some_and(|target| Self::fast_str_eq(session_id, target))
+                        || Self::fast_str_eq(session_id, chat_key)
+                }
+            }
+            None => {
+                // 条件一要求会话带 db_session_id，None 分支只可能靠条件二命中；
+                // 等价于 `format!("{project_name}/{session_title}") == chat_key`。
+                let name = project_name.as_bytes();
+                let title = session_title.as_bytes();
+                let key = chat_key.as_bytes();
+                key.len() == name.len().saturating_add(1).saturating_add(title.len())
+                    && key.starts_with(name)
+                    && key.get(name.len()) == Some(&b'/')
+                    && key.get(name.len() + 1..) == Some(title)
+            }
+        }
+    }
+
+    /// 字符串相等快速路径：先比长度与末尾字节，避免对同一前缀的会话 ID 反复调用 `memcmp`。
+    fn fast_str_eq(a: &str, b: &str) -> bool {
+        let a = a.as_bytes();
+        let b = b.as_bytes();
+        let len = a.len();
+        if len != b.len() {
+            return false;
+        }
+        if len == 0 {
+            return true;
+        }
+        if a[len - 1] != b[len - 1] {
+            return false;
+        }
+        if len > 1 && a[len - 2] != b[len - 2] {
+            return false;
+        }
+        a == b
     }
 
     /// 关闭除 `keep_idx` 外的所有顶部标签页。
@@ -2013,5 +2095,276 @@ mod tests {
             });
         assert!(state.rename_session(pid, sid_mock, "最终标题B".to_owned()));
         assert_eq!(state.pinned_favorite_sessions[3].title, "最终标题B");
+    }
+
+    fn test_project(id: u64, name: &str, path: &str, sessions: Vec<ProjectSession>) -> HostProject {
+        HostProject {
+            id,
+            host: HostKind::ThisPc,
+            name: name.to_owned(),
+            path: path.to_owned(),
+            updated_rank: id,
+            pinned_local: false,
+            pinned_global: false,
+            archived: false,
+            expanded: true,
+            session_sort: SessionSortMode::RecentActive,
+            show_archived_sessions: false,
+            db_space_id: None,
+            remote_host_id: None,
+            sessions,
+        }
+    }
+
+    fn test_session(id: u64, title: &str, agent: &str, db: Option<&str>) -> ProjectSession {
+        ProjectSession {
+            id,
+            title: title.to_owned(),
+            agent: agent.to_owned(),
+            created_rank: id,
+            active_rank: id,
+            pinned: false,
+            archived: false,
+            db_session_id: db.map(SessionId::from_raw),
+        }
+    }
+
+    #[test]
+    fn pinned_session_for_tab_resolves_all_matching_paths_without_per_session_allocation() {
+        let mut state = FmState::new();
+        state.host_projects.clear();
+        state.tabs.clear();
+        state.chat_threads.clear();
+        state.host_projects.push(test_project(
+            1,
+            "alpha",
+            r"D:\work\alpha",
+            vec![
+                test_session(1, "旧A", "Claude", Some("sid-100")),
+                test_session(2, "Mock 会话", "Codex", None),
+            ],
+        ));
+        state.host_projects.push(test_project(
+            2,
+            "beta",
+            r"D:\work\beta",
+            vec![test_session(3, "后置", "Pi", Some("sid-200"))],
+        ));
+        state.host_projects.push(test_project(
+            3,
+            "new-name",
+            r"D:\work\new-name",
+            vec![test_session(4, "t", "Claude", None)],
+        ));
+        state.host_projects.push(test_project(
+            4,
+            "team/app",
+            "/home/team/app",
+            vec![test_session(5, "s1", "Gemini CLI", None)],
+        ));
+
+        let mut thread = ChatThread::sample_for("后置");
+        thread.db_session_id = Some(SessionId::from_raw("sid-200"));
+        state.chat_threads.insert("sid-200".to_owned(), thread);
+
+        state.tabs.push(
+            // 真实 SessionId 标签：无 chat_threads 记录，靠会话表 db_session_id 匹配。
+            PaneTab::new_session(10, "alpha", "旧A", "Claude Code").with_thread_key("sid-100"),
+        );
+        state.tabs.push(
+            // 真实 SessionId 标签：有 chat_threads 记录，返回 db_session_id。
+            PaneTab::new_session(11, "beta", "后置", "Pi").with_thread_key("sid-200"),
+        );
+        state.tabs.push(
+            // Mock `项目名/标题` 键：会话无 db_session_id，走无分配字符串匹配。
+            PaneTab::new_session(12, "alpha", "Mock 会话", "Codex"),
+        );
+        state.tabs.push(
+            // 远端标签：无任何会话命中，回退到 path 首段。
+            PaneTab::new_session(13, "ghost", "远端", "Codex")
+                .with_thread_key("remote:host-1:sess-remote"),
+        );
+        state.tabs.push(
+            // 项目重命名后 path 前缀与项目名不一致：回退 path 首段（保持原语义）。
+            PaneTab::new_session(14, "old-name", "t", "Claude"),
+        );
+        state.tabs.push(
+            // 项目名本身含 `/`：原 `format!` 与无分配匹配结果一致。
+            PaneTab::new_session(15, "team/app", "s1", "Gemini CLI"),
+        );
+        state.tabs.push(PaneTab::new_settings(16));
+        state.tabs.push(PaneTab::new_chat(17));
+        state.tabs.push(PaneTab::new(18, r"D:\work\alpha"));
+        state.tabs.push(
+            // path 首段撞名一个不含该会话的项目：仍按原语义返回真正命中会话的项目。
+            PaneTab::new_session(19, "alpha", "别处会话", "Codex").with_thread_key("sid-200"),
+        );
+
+        let fav0 = state.pinned_session_for_tab(0).expect("real session tab");
+        assert_eq!(fav0.chat_key, "sid-100");
+        assert_eq!(fav0.title, "旧A");
+        assert_eq!(fav0.agent, "Claude Code");
+        assert_eq!(fav0.project_name, "alpha");
+        assert_eq!(fav0.db_session_id, None);
+
+        let fav1 = state
+            .pinned_session_for_tab(1)
+            .expect("threaded session tab");
+        assert_eq!(fav1.chat_key, "sid-200");
+        assert_eq!(fav1.title, "后置");
+        assert_eq!(fav1.agent, "Pi");
+        assert_eq!(fav1.project_name, "beta");
+        assert_eq!(fav1.db_session_id.as_deref(), Some("sid-200"));
+
+        let fav2 = state.pinned_session_for_tab(2).expect("mock session tab");
+        assert_eq!(fav2.chat_key, "alpha/Mock 会话");
+        assert_eq!(fav2.title, "Mock 会话");
+        assert_eq!(fav2.project_name, "alpha");
+        assert_eq!(fav2.db_session_id, None);
+
+        let fav3 = state
+            .pinned_session_for_tab(3)
+            .expect("remote tab falls back to path prefix");
+        assert_eq!(fav3.chat_key, "remote:host-1:sess-remote");
+        assert_eq!(fav3.project_name, "ghost");
+        assert_eq!(fav3.db_session_id, None);
+
+        let fav4 = state
+            .pinned_session_for_tab(4)
+            .expect("renamed project fallback");
+        assert_eq!(fav4.chat_key, "old-name/t");
+        assert_eq!(fav4.project_name, "old-name");
+
+        let fav5 = state.pinned_session_for_tab(5).expect("slash project name");
+        assert_eq!(fav5.chat_key, "team/app/s1");
+        assert_eq!(fav5.project_name, "team/app");
+
+        let fav6 = state
+            .pinned_session_for_tab(9)
+            .expect("named project without match falls back to full scan");
+        assert_eq!(fav6.chat_key, "sid-200");
+        assert_eq!(fav6.project_name, "beta");
+
+        assert!(state.pinned_session_for_tab(6).is_none());
+        assert!(state.pinned_session_for_tab(7).is_none());
+        assert!(state.pinned_session_for_tab(8).is_none());
+        assert!(state.pinned_session_for_tab(10).is_none());
+    }
+
+    #[test]
+    fn pinned_session_for_tab_matches_legacy_condition_over_shared_fixture() {
+        // 与原实现（逐会话 session_chat_key 分配后比较）逐项比对，防止语义漂移。
+        let legacy_match = |project_name: &str,
+                            session_title: &str,
+                            session_db: Option<&SessionId>,
+                            target_db: Option<&str>,
+                            chat_key: &str| {
+            (target_db.is_some() && session_db.map(|id| id.as_str()) == target_db)
+                || FmState::session_chat_key(project_name, session_title, session_db) == chat_key
+        };
+        struct Case {
+            project: &'static str,
+            title: &'static str,
+            db: Option<&'static str>,
+            target: Option<&'static str>,
+            key: &'static str,
+        }
+        let cases = [
+            Case {
+                project: "alpha",
+                title: "旧A",
+                db: Some("sid-100"),
+                target: Some("sid-100"),
+                key: "sid-100",
+            },
+            Case {
+                project: "alpha",
+                title: "旧A",
+                db: Some("sid-100"),
+                target: None,
+                key: "sid-100",
+            },
+            Case {
+                project: "alpha",
+                title: "旧A",
+                db: Some("sid-101"),
+                target: Some("sid-100"),
+                key: "sid-100",
+            },
+            Case {
+                project: "alpha",
+                title: "旧A",
+                db: Some("sid-101"),
+                target: Some("sid-100"),
+                key: "other",
+            },
+            Case {
+                project: "alpha",
+                title: "Mock",
+                db: None,
+                target: Some("sid-100"),
+                key: "alpha/Mock",
+            },
+            Case {
+                project: "alpha",
+                title: "Mock",
+                db: None,
+                target: None,
+                key: "alpha/Mock",
+            },
+            Case {
+                project: "alpha",
+                title: "Mock",
+                db: None,
+                target: None,
+                key: "alpha/Mock2",
+            },
+            Case {
+                project: "team/app",
+                title: "s1",
+                db: None,
+                target: None,
+                key: "team/app/s1",
+            },
+            Case {
+                project: "alpha",
+                title: "",
+                db: None,
+                target: None,
+                key: "alpha/",
+            },
+            Case {
+                project: "alpha",
+                title: "x",
+                db: Some("sid-1"),
+                target: Some("sid-2"),
+                key: "sid-1",
+            },
+        ];
+        for case in cases {
+            let db_id = case.db.map(SessionId::from_raw);
+            assert_eq!(
+                FmState::project_session_matches_chat(
+                    case.project,
+                    case.title,
+                    db_id.as_ref(),
+                    case.target,
+                    case.key
+                ),
+                legacy_match(
+                    case.project,
+                    case.title,
+                    db_id.as_ref(),
+                    case.target,
+                    case.key
+                ),
+                "project={} title={} db={:?} target={:?} key={}",
+                case.project,
+                case.title,
+                case.db,
+                case.target,
+                case.key
+            );
+        }
     }
 }
