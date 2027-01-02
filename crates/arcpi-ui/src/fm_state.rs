@@ -1799,6 +1799,7 @@ impl Default for FmState {
 
 mod chat_events;
 mod chat_ops;
+mod dir_cache_ops;
 
 mod popover;
 pub(crate) mod workspace_ops;

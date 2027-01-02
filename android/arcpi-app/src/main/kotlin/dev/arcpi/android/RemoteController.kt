@@ -2,11 +2,14 @@ package dev.arcpi.android
 
 import android.content.Context
 import android.os.Build
+import dev.arcpi.kit.FileReadResponse
 import dev.arcpi.kit.HostClient
 import dev.arcpi.kit.HostClientState
 import dev.arcpi.kit.MessageSummary
 import dev.arcpi.kit.PairingPayload
 import dev.arcpi.kit.PendingApprovalSummary
+import dev.arcpi.kit.ProfileSummary
+import dev.arcpi.kit.RemoteFileEntry
 import dev.arcpi.kit.ServerFrame
 import dev.arcpi.kit.SessionSummary
 import dev.arcpi.kit.SpaceSummary
@@ -29,6 +32,7 @@ data class RemoteUiState(
     val pairedHost: PairedHostRecord? = null,
     val connectionState: HostClientState = HostClientState.Disconnected,
     val spaces: List<SpaceSummary> = emptyList(),
+    val profiles: List<ProfileSummary> = emptyList(),
     val sessions: List<SessionSummary> = emptyList(),
     val activeSessionId: String? = null,
     val messages: List<MessageSummary> = emptyList(),
@@ -37,6 +41,14 @@ data class RemoteUiState(
     val pendingCountBySession: Map<String, Int> = emptyMap(),
     val streamText: String = "",
     val streamThinking: String = "",
+    val browsingSpace: SpaceSummary? = null,
+    val filePath: String = "",
+    val fileHistory: List<String> = emptyList(),
+    val fileEntries: List<RemoteFileEntry> = emptyList(),
+    val fileTruncated: Boolean = false,
+    val fileLoading: Boolean = false,
+    val fileError: String? = null,
+    val filePreview: FileReadResponse? = null,
     val busy: Boolean = false,
     val toast: String? = null,
     val error: String? = null,
@@ -45,8 +57,12 @@ data class RemoteUiState(
 
 class RemoteController(context: Context) {
     private val store = RemoteStore(context.applicationContext)
+    private val notifier = RemoteNotifier(context.applicationContext)
     private val deviceKeys = store.loadOrCreateDeviceKeys()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    @Volatile
+    private var appInForeground: Boolean = true
 
     private var client: HostClient? = null
     private var stateJob: Job? = null
@@ -61,6 +77,16 @@ class RemoteController(context: Context) {
         _uiState.value.pairedHost?.let { host ->
             connectPaired(host)
         }
+    }
+
+    fun setAppInForeground(foreground: Boolean) {
+        appInForeground = foreground
+    }
+
+    fun openSessionFromNotification(sessionId: String) {
+        if (sessionId.isBlank() || _uiState.value.pairedHost == null) return
+        closeFileBrowser()
+        openSession(sessionId)
     }
 
     fun clearToast() {
@@ -161,6 +187,8 @@ class RemoteController(context: Context) {
         val ev = env["event"]?.jsonObject ?: return
         val type = ev["type"]?.jsonPrimitive?.content ?: return
         val isCurrent = sid == _uiState.value.activeSessionId
+        val shouldNotify = !appInForeground || !isCurrent
+        val sessionTitle = _uiState.value.sessions.find { it.id == sid }?.title?.ifBlank { "远程会话" } ?: "远程会话"
 
         when (type) {
             "message_delta" -> {
@@ -184,6 +212,9 @@ class RemoteController(context: Context) {
                         toast = if (isCurrent) st.toast else "有新的权限审批等待确认",
                     )
                 }
+                if (shouldNotify) {
+                    notifier.notifyApproval(sid, sessionTitle)
+                }
                 if (isCurrent) loadSession(sid)
             }
             "approval_cancelled" -> {
@@ -198,6 +229,16 @@ class RemoteController(context: Context) {
                 }
             }
             "tool_call_started", "tool_call_finished", "turn_completed", "turn_failed", "process_exited" -> {
+                if (shouldNotify) {
+                    when (type) {
+                        "turn_completed" -> notifier.notifyTurnCompleted(sid, sessionTitle)
+                        "turn_failed", "process_exited" -> {
+                            val reason = ev["reason"]?.jsonPrimitive?.content
+                                ?: ev["message"]?.jsonPrimitive?.content
+                            notifier.notifyTurnError(sid, sessionTitle, reason)
+                        }
+                    }
+                }
                 if (isCurrent) {
                     if (type == "turn_completed" || type == "turn_failed" || type == "process_exited") {
                         _uiState.update { it.copy(streamText = "", streamThinking = "") }
@@ -216,7 +257,15 @@ class RemoteController(context: Context) {
             try {
                 val spaces = c.listSpaces()
                 val sessions = c.listSessions()
-                _uiState.update { it.copy(spaces = spaces, sessions = sessions, error = null) }
+                val profiles = runCatching { c.listProfiles() }.getOrDefault(emptyList())
+                _uiState.update {
+                    it.copy(
+                        spaces = spaces,
+                        sessions = sessions,
+                        profiles = profiles,
+                        error = null,
+                    )
+                }
                 _uiState.value.activeSessionId?.let { loadSession(it) }
             } catch (err: Exception) {
                 _uiState.update { it.copy(toast = "刷新失败：${err.message}") }
@@ -284,7 +333,12 @@ class RemoteController(context: Context) {
         }
     }
 
-    fun createSession(space: SpaceSummary, kind: String, title: String) {
+    fun createSession(
+        space: SpaceSummary,
+        kind: String,
+        title: String,
+        profileId: String? = null,
+    ) {
         val c = client ?: return
         scope.launch {
             try {
@@ -293,12 +347,132 @@ class RemoteController(context: Context) {
                     kind = kind,
                     projectName = space.name.ifBlank { "ArcPi" },
                     title = title.trim().ifBlank { "新会话" },
+                    profileId = profileId,
                 )
                 _uiState.update { it.copy(sessions = listOf(created) + it.sessions) }
                 openSession(created.id)
             } catch (err: Exception) {
                 _uiState.update { it.copy(toast = "创建失败：${err.message}") }
             }
+        }
+    }
+
+    fun openFileBrowser(space: SpaceSummary) {
+        _uiState.update {
+            it.copy(
+                browsingSpace = space,
+                filePath = space.rootPath,
+                fileHistory = emptyList(),
+                fileEntries = emptyList(),
+                fileTruncated = false,
+                fileLoading = true,
+                fileError = null,
+                filePreview = null,
+            )
+        }
+        loadFileDir(space = space, targetPath = null, pushHistoryFrom = null)
+    }
+
+    fun openFileDir(path: String) {
+        val space = _uiState.value.browsingSpace ?: return
+        val current = _uiState.value.filePath
+        loadFileDir(space = space, targetPath = path, pushHistoryFrom = current.takeIf { it.isNotBlank() && it != path })
+    }
+
+    fun navigateFilesUp() {
+        val space = _uiState.value.browsingSpace ?: return
+        val history = _uiState.value.fileHistory
+        if (history.isEmpty()) return
+        val prev = history.last()
+        _uiState.update { it.copy(fileHistory = history.dropLast(1)) }
+        loadFileDir(space = space, targetPath = prev, pushHistoryFrom = null)
+    }
+
+    fun refreshFileDir() {
+        val space = _uiState.value.browsingSpace ?: return
+        val current = _uiState.value.filePath.takeIf { it.isNotBlank() }
+        loadFileDir(space = space, targetPath = current, pushHistoryFrom = null)
+    }
+
+    private fun loadFileDir(space: SpaceSummary, targetPath: String?, pushHistoryFrom: String?) {
+        val c = client ?: run {
+            _uiState.update { it.copy(fileLoading = false, fileError = "尚未连接到电脑") }
+            return
+        }
+        _uiState.update { st ->
+            val nextHistory = if (pushHistoryFrom != null) st.fileHistory + pushHistoryFrom else st.fileHistory
+            st.copy(fileHistory = nextHistory, fileLoading = true, fileError = null)
+        }
+        scope.launch {
+            try {
+                val res = c.listFiles(spaceId = space.id, path = targetPath)
+                if (_uiState.value.browsingSpace?.id == space.id) {
+                    _uiState.update {
+                        it.copy(
+                            filePath = res.path,
+                            fileEntries = res.entries,
+                            fileTruncated = res.truncated,
+                            fileLoading = false,
+                            fileError = null,
+                        )
+                    }
+                }
+            } catch (err: Exception) {
+                if (_uiState.value.browsingSpace?.id == space.id) {
+                    _uiState.update {
+                        it.copy(
+                            fileLoading = false,
+                            fileError = err.message ?: "读取目录失败",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun openFilePreview(entry: RemoteFileEntry) {
+        if (entry.isDir) {
+            openFileDir(entry.path)
+            return
+        }
+        val space = _uiState.value.browsingSpace ?: return
+        val c = client ?: return
+        _uiState.update { it.copy(fileLoading = true, fileError = null) }
+        scope.launch {
+            try {
+                val preview = c.readFile(spaceId = space.id, path = entry.path)
+                if (_uiState.value.browsingSpace?.id == space.id) {
+                    _uiState.update { it.copy(fileLoading = false, filePreview = preview) }
+                }
+            } catch (err: Exception) {
+                if (_uiState.value.browsingSpace?.id == space.id) {
+                    _uiState.update {
+                        it.copy(
+                            fileLoading = false,
+                            toast = "无法预览：${err.message ?: "读取失败"}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun closeFilePreview() {
+        _uiState.update { it.copy(filePreview = null) }
+    }
+
+    fun closeFileBrowser() {
+        _uiState.update {
+            it.copy(
+                browsingSpace = null,
+                filePath = "",
+                fileHistory = emptyList(),
+                fileEntries = emptyList(),
+                fileTruncated = false,
+                fileLoading = false,
+                fileError = null,
+                filePreview = null,
+            )
         }
     }
 

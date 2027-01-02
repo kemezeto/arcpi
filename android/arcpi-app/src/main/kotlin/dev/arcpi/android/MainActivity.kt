@@ -1,12 +1,18 @@
 package dev.arcpi.android
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,9 +67,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.arcpi.kit.FileReadResponse
 import dev.arcpi.kit.HostClientState
 import dev.arcpi.kit.MessageSummary
 import dev.arcpi.kit.PendingApprovalSummary
+import dev.arcpi.kit.ProfileSummary
+import dev.arcpi.kit.RemoteFileEntry
 import dev.arcpi.kit.SessionSummary
 import dev.arcpi.kit.SpaceSummary
 import dev.arcpi.kit.ToolCallSummary
@@ -81,10 +90,13 @@ private val ArcPiMuted = Color(0xFFA1A1AA)
 class MainActivity : ComponentActivity() {
     private lateinit var controller: RemoteController
     private val incomingLink = mutableStateOf("")
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         controller = RemoteController(this)
+        requestNotificationPermissionIfNeeded()
         handleIntent(intent)
         setContent {
             ArcPiTheme {
@@ -93,15 +105,40 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        controller.setAppInForeground(true)
+    }
+
+    override fun onStop() {
+        controller.setAppInForeground(false)
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIntent(intent)
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     private fun handleIntent(intent: Intent?) {
         val data = intent?.dataString
         if (!data.isNullOrBlank() && data.contains("pair")) {
             incomingLink.value = data
+        }
+        val sessionId = intent?.getStringExtra(RemoteNotifier.EXTRA_SESSION_ID)
+        if (!sessionId.isNullOrBlank()) {
+            controller.openSessionFromNotification(sessionId)
         }
     }
 
@@ -158,11 +195,21 @@ private fun ArcPiAppRoot(controller: RemoteController, deepLink: String) {
                     initialLink = deepLink,
                     onPair = controller::startPairing,
                 )
+                state.browsingSpace != null -> FileBrowserScreen(
+                    state = state,
+                    onBack = controller::closeFileBrowser,
+                    onUp = controller::navigateFilesUp,
+                    onRefresh = controller::refreshFileDir,
+                    onSwitchSpace = controller::openFileBrowser,
+                    onOpenEntry = controller::openFilePreview,
+                    onClosePreview = controller::closeFilePreview,
+                )
                 state.activeSessionId == null -> SessionInboxScreen(
                     state = state,
                     onRefresh = controller::refreshAll,
                     onOpenSession = controller::openSession,
                     onCreateSession = controller::createSession,
+                    onOpenFiles = controller::openFileBrowser,
                     onUnpair = { controller.unpair("已解除配对") },
                 )
                 else -> ConversationScreen(
@@ -285,10 +332,12 @@ private fun SessionInboxScreen(
     state: RemoteUiState,
     onRefresh: () -> Unit,
     onOpenSession: (String) -> Unit,
-    onCreateSession: (SpaceSummary, String, String) -> Unit,
+    onCreateSession: (SpaceSummary, String, String, String?) -> Unit,
+    onOpenFiles: (SpaceSummary) -> Unit,
     onUnpair: () -> Unit,
 ) {
     var showCreate by remember { mutableStateOf(false) }
+    var showPickSpace by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf(false) }
     val totalPending = state.pendingCountBySession.values.sum()
 
@@ -346,7 +395,19 @@ private fun SessionInboxScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("会话列表（${state.sessions.size}）", color = ArcPiMuted, fontSize = 13.sp)
-            Button(onClick = { showCreate = true }) { Text("+ 新建会话", fontSize = 12.sp) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        when (state.spaces.size) {
+                            0 -> Unit
+                            1 -> onOpenFiles(state.spaces.first())
+                            else -> showPickSpace = true
+                        }
+                    },
+                    enabled = state.spaces.isNotEmpty(),
+                ) { Text("文件", fontSize = 12.sp) }
+                Button(onClick = { showCreate = true }) { Text("+ 新建会话", fontSize = 12.sp) }
+            }
         }
 
         if (state.sessions.isEmpty()) {
@@ -370,10 +431,41 @@ private fun SessionInboxScreen(
     if (showCreate) {
         CreateSessionDialog(
             spaces = state.spaces,
+            profiles = state.profiles,
             onDismiss = { showCreate = false },
-            onCreate = { space, kind, title ->
+            onCreate = { space, kind, title, profileId ->
                 showCreate = false
-                onCreateSession(space, kind, title)
+                onCreateSession(space, kind, title, profileId)
+            },
+        )
+    }
+
+    if (showPickSpace) {
+        AlertDialog(
+            onDismissRequest = { showPickSpace = false },
+            title = { Text("选择要浏览的项目") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    state.spaces.forEach { sp ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                showPickSpace = false
+                                onOpenFiles(sp)
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = ArcPiOverlay,
+                            border = BorderStroke(1.dp, ArcPiLine),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(sp.name.ifBlank { sp.rootPath }, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(sp.rootPath, fontSize = 11.sp, color = ArcPiMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPickSpace = false }) { Text("关闭") }
             },
         )
     }
@@ -671,26 +763,45 @@ private fun ApprovalCardView(
     }
 }
 
+private val FallbackAgents = listOf(
+    "claude" to "Claude",
+    "codex" to "Codex",
+    "pi" to "Pi",
+    "gemini" to "Gemini",
+    "opencode" to "OpenCode",
+    "copilot" to "Copilot",
+    "qwen" to "Qwen",
+    "kimi" to "Kimi",
+    "cursor" to "Cursor",
+    "codebuddy" to "Codebuddy",
+    "trae" to "Trae",
+)
+
 @Composable
 private fun CreateSessionDialog(
     spaces: List<SpaceSummary>,
+    profiles: List<ProfileSummary>,
     onDismiss: () -> Unit,
-    onCreate: (SpaceSummary, String, String) -> Unit,
+    onCreate: (SpaceSummary, String, String, String?) -> Unit,
 ) {
     var selectedSpace by remember { mutableStateOf(spaces.firstOrNull()) }
-    var agentKind by remember { mutableStateOf("claude") }
+    var selectedProfile by remember(profiles) { mutableStateOf(profiles.firstOrNull()) }
+    var agentKind by remember(profiles) { mutableStateOf(profiles.firstOrNull()?.kind ?: "claude") }
     var title by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("新建远程会话") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 if (spaces.isEmpty()) {
                     Text("电脑端尚未打开任何项目目录。", color = ArcPiMuted, fontSize = 13.sp)
                 } else {
                     Text("选择项目", fontSize = 12.sp, color = ArcPiMuted)
-                    spaces.take(5).forEach { sp ->
+                    spaces.take(8).forEach { sp ->
                         val active = sp.id == selectedSpace?.id
                         Surface(
                             modifier = Modifier.fillMaxWidth().clickable { selectedSpace = sp },
@@ -708,14 +819,57 @@ private fun CreateSessionDialog(
                         }
                     }
                     Text("选择 Agent", fontSize = 12.sp, color = ArcPiMuted)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("claude" to "Claude", "codex" to "Codex", "pi" to "Pi").forEach { (k, label) ->
-                            val active = agentKind == k
-                            OutlinedButton(
-                                onClick = { agentKind = k },
-                                border = BorderStroke(1.dp, if (active) ArcPiAccent else ArcPiLine),
-                            ) {
-                                Text(label, color = if (active) ArcPiAccent else ArcPiMuted, fontSize = 12.sp)
+                    if (profiles.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            profiles.forEach { profile ->
+                                val active = selectedProfile?.id == profile.id
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        selectedProfile = profile
+                                        agentKind = profile.kind
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (active) ArcPiAccent.copy(alpha = 0.16f) else ArcPiOverlay,
+                                    border = BorderStroke(1.dp, if (active) ArcPiAccent else ArcPiLine),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                profile.name.ifBlank { profile.kind },
+                                                fontSize = 13.sp,
+                                                color = if (active) ArcPiAccent else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                listOfNotNull(profile.kind, profile.detectedVersion).joinToString(" · "),
+                                                fontSize = 11.sp,
+                                                color = ArcPiMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            FallbackAgents.forEach { (k, label) ->
+                                val active = agentKind == k
+                                OutlinedButton(
+                                    onClick = { agentKind = k },
+                                    border = BorderStroke(1.dp, if (active) ArcPiAccent else ArcPiLine),
+                                ) {
+                                    Text(label, color = if (active) ArcPiAccent else ArcPiMuted, fontSize = 12.sp)
+                                }
                             }
                         }
                     }
@@ -731,7 +885,7 @@ private fun CreateSessionDialog(
         },
         confirmButton = {
             Button(
-                onClick = { selectedSpace?.let { onCreate(it, agentKind, title) } },
+                onClick = { selectedSpace?.let { onCreate(it, agentKind, title, selectedProfile?.id) } },
                 enabled = selectedSpace != null,
             ) { Text("创建") }
         },
@@ -739,6 +893,187 @@ private fun CreateSessionDialog(
             TextButton(onClick = onDismiss) { Text("取消") }
         },
     )
+}
+
+@Composable
+private fun FileBrowserScreen(
+    state: RemoteUiState,
+    onBack: () -> Unit,
+    onUp: () -> Unit,
+    onRefresh: () -> Unit,
+    onSwitchSpace: (SpaceSummary) -> Unit,
+    onOpenEntry: (RemoteFileEntry) -> Unit,
+    onClosePreview: () -> Unit,
+) {
+    val activeSpace = state.browsingSpace
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(ArcPiSurface)
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            TextButton(onClick = onBack) { Text("‹ 返回") }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    activeSpace?.name?.ifBlank { "项目文件" } ?: "项目文件",
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    state.filePath.ifBlank { activeSpace?.rootPath.orEmpty() },
+                    fontSize = 11.sp,
+                    color = ArcPiMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(onClick = onUp, enabled = state.fileHistory.isNotEmpty()) { Text("上级", fontSize = 12.sp) }
+            TextButton(onClick = onRefresh) { Text("刷新", fontSize = 12.sp) }
+        }
+        HorizontalDivider(color = ArcPiLine)
+
+        if (state.spaces.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                state.spaces.forEach { sp ->
+                    val selected = sp.id == activeSpace?.id
+                    OutlinedButton(
+                        onClick = { if (!selected) onSwitchSpace(sp) },
+                        border = BorderStroke(1.dp, if (selected) ArcPiAccent else ArcPiLine),
+                    ) {
+                        Text(
+                            sp.name.ifBlank { sp.rootPath },
+                            color = if (selected) ArcPiAccent else ArcPiMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+
+        when {
+            state.fileLoading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("正在读取远端文件…", color = ArcPiMuted, fontSize = 13.sp)
+            }
+            state.fileError != null -> Box(
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(state.fileError, color = ArcPiErr, fontSize = 13.sp)
+            }
+            state.fileEntries.isEmpty() -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("目录为空", color = ArcPiMuted, fontSize = 13.sp)
+            }
+            else -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                if (state.fileTruncated) {
+                    item(key = "truncated") {
+                        Text(
+                            "条目过多，仅展示前 ${state.fileEntries.size} 项（只读）",
+                            fontSize = 11.sp,
+                            color = ArcPiWarn,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
+                }
+                items(state.fileEntries, key = { it.path }) { entry ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth().clickable { onOpenEntry(entry) },
+                        colors = CardDefaults.cardColors(containerColor = ArcPiSurface),
+                        border = BorderStroke(1.dp, ArcPiLine),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(if (entry.isDir) "📁" else "📄", fontSize = 15.sp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(entry.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    if (entry.isDir) "目录" else formatBytes(entry.sizeBytes),
+                                    fontSize = 11.sp,
+                                    color = ArcPiMuted,
+                                )
+                            }
+                            if (entry.isDir) {
+                                Text("›", color = ArcPiMuted, fontSize = 16.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    state.filePreview?.let { preview ->
+        FilePreviewDialog(preview = preview, onDismiss = onClosePreview)
+    }
+}
+
+@Composable
+private fun FilePreviewDialog(preview: FileReadResponse, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(
+                    preview.path.substringAfterLast('/').substringAfterLast('\\').ifBlank { preview.path },
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text("只读 · ${formatBytes(preview.sizeBytes)}", fontSize = 11.sp, color = ArcPiMuted)
+            }
+        },
+        text = {
+            Surface(
+                color = ArcPiBg,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, ArcPiLine),
+                modifier = Modifier.fillMaxWidth().height(360.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                        .padding(10.dp),
+                ) {
+                    Text(
+                        preview.content.ifEmpty { "（空文件）" },
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes < 1024 -> "${bytes} B"
+    bytes < 1024 * 1024 -> String.format("%.1f KB", bytes / 1024.0)
+    else -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
 }
 
 private fun statusText(status: String): String = when (status) {

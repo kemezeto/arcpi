@@ -6,19 +6,46 @@ plugins {
 
 android {
     namespace = "dev.arcpi.android"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "dev.arcpi.android"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        val storePath = System.getenv("ARCPI_ANDROID_KEYSTORE")?.takeIf { it.isNotBlank() }
+        val storePassword = System.getenv("ARCPI_ANDROID_KEYSTORE_PASSWORD")
+        val keyAlias = System.getenv("ARCPI_ANDROID_KEY_ALIAS")
+        val keyPassword = System.getenv("ARCPI_ANDROID_KEY_PASSWORD")
+        if (
+            storePath != null &&
+            file(storePath).exists() &&
+            !storePassword.isNullOrBlank() &&
+            !keyAlias.isNullOrBlank() &&
+            !keyPassword.isNullOrBlank()
+        ) {
+            create("release") {
+                storeFile = file(storePath)
+                this.storePassword = storePassword
+                this.keyAlias = keyAlias
+                this.keyPassword = keyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
         debug {
             isMinifyEnabled = false

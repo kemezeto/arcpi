@@ -12,8 +12,8 @@ pub const PROTOCOL_VERSION: u16 = 1;
 /// 仍可协商的最低协议版本。
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 
-/// 当前宿主声明的可选能力（P0 尚未实现可选能力）。
-pub const SUPPORTED_FEATURES: &[&str] = &[];
+/// 当前宿主声明的可选能力（与 `host.info` 的 `capabilities` 字段保持一致）。
+pub const SUPPORTED_FEATURES: &[&str] = &["since_seq", "files_ro", "profiles_list"];
 
 /// 建议客户端发送保活 `Ping` 的间隔（毫秒）。
 pub const KEEPALIVE_INTERVAL_MS: u64 = 20_000;

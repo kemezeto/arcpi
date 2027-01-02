@@ -900,3 +900,61 @@ fn relay_forwards_noise_pairing_and_reconnect_blindly() {
         "expected Relay activity: {activities:?}"
     );
 }
+
+#[test]
+fn ac_host_info_and_welcome_negotiate_supported_capabilities() {
+    let host_keys = ChannelKeyPair::generate().expect("host keys");
+    let dev_keys = ChannelKeyPair::generate().expect("dev keys");
+    let mut devices = DeviceRegistry::new();
+    devices
+        .register(dev_keys.public_key(), "Cap Test", 1)
+        .expect("register");
+    let server = RemoteServer::start(RemoteServerConfig {
+        bind_addr: "127.0.0.1:0".parse().expect("addr"),
+        host_keys: host_keys.clone(),
+        host_name: "Cap Host".to_owned(),
+        host_version: "0.1.0".to_owned(),
+        direct_addresses: Vec::new(),
+        devices,
+        pairing: PairingRegistry::new(),
+        pairing_policy: Arc::new(RejectAllPairing),
+        host_handler: Arc::new(TestHost {
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }),
+        event_hub: Arc::new(EventHub::new()),
+        device_change_hook: None,
+        max_connections: 4,
+        handshake_timeout: Duration::from_secs(5),
+        relay_url: None,
+        relay_access_key: None,
+    })
+    .expect("start server");
+
+    let handshake = build_paired_initiator(&dev_keys, host_keys.public_key()).expect("initiator");
+    let (mut client, _) =
+        connect_and_handshake(server.local_addr(), handshake).expect("connect paired");
+    let mut h = hello("Cap Client");
+    h.features = vec![
+        "profiles_list".to_owned(),
+        "unknown_future_feat".to_owned(),
+        "since_seq".to_owned(),
+    ];
+    client
+        .send_frame(&ClientFrame::Hello(h))
+        .expect("send hello");
+    let welcome = match client.read_frame().expect("welcome frame") {
+        Some(ServerFrame::Welcome(w)) => w,
+        other => panic!("期望 welcome，收到 {other:?}"),
+    };
+    assert_eq!(welcome.features, vec!["since_seq", "profiles_list"]);
+
+    let info = client.request("host.info", Value::Null).expect("host.info");
+    assert!(info.ok);
+    let result = info.result.expect("host.info result");
+    assert_eq!(result["hostname"], "Cap Host");
+    assert_eq!(result["app_version"], "0.1.0");
+    assert_eq!(result["capabilities"]["since_seq"], true);
+    assert_eq!(result["capabilities"]["files_ro"], true);
+    assert_eq!(result["capabilities"]["profiles_list"], true);
+    assert_eq!(result["capabilities"]["data_lane"], false);
+}

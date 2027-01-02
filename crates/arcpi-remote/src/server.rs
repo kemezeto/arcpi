@@ -1357,11 +1357,20 @@ fn handle_request(state: &SharedState, request: &RpcRequest, protocol_version: u
         "host.ping" => Ok(json!({ "pong": true })),
         "host.info" => Ok(json!({
             "name": state.host_name,
+            "hostname": state.host_name,
             "version": state.host_version,
+            "app_version": state.host_version,
             "protocol_version": protocol_version,
             "host_id": URL_SAFE_NO_PAD.encode(state.host_keys.public_key()),
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
+            "features": SUPPORTED_FEATURES,
+            "capabilities": {
+                "since_seq": true,
+                "files_ro": true,
+                "profiles_list": true,
+                "data_lane": false,
+            },
         })),
         method => state
             .host_handler

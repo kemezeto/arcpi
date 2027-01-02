@@ -29,7 +29,7 @@
 ### Kitty 内联图片
 - 复用 `arcpi-pty` 既有 Kitty APC 解析（分块上传、`f=24/32/100`、文件/临时文件、`o=z` 压缩、`a=t/T/p/d`、全部删除语义）。
 - 新增契约事件 `TerminalGraphicsEvent` / 图片放置与删除结构，由适配器转发给 runtime/UI。
-- `crates/arcpi-ui/src/right_panel/terminal_images.rs`：RGB/RGBA/PNG 解码、zlib 解压、1600 最大边长缩放、16 MiB 位图 LRU 淘汰、放置列表排序、删除操作；`terminal_canvas.rs` 用 GPUI `paint_image` 绘制 `z<0`（文字下）与 `z>=0`（文字上）图片，支持源裁剪与占格缩放。
+- `crates/arcpi-ui/src/right_panel/terminal_images.rs`：RGB/RGBA/PNG 解码、zlib 解压、1600 最大边长缩放、缩小绘制按需缩略图缓存（`render_for_size`，两阶段 LRU 优先释放缩略图再淘汰整图，计入 16 MiB 总预算）、放置列表排序、删除操作；`terminal_canvas.rs` 用 GPUI `paint_image` 绘制 `z<0`（文字下）与 `z>=0`（文字上）图片，支持源裁剪与占格缩放。
 - 停止/重启终端时清理图片缓存与 F8 导航状态；程序状态为 `Blocked/Error` 时标签状态点显示危险色（优先于运行态信号色）。
 - 回滚缓冲推进时通过 `prune_history` 淘汰已完全滚出历史顶部的图片放置（`rows == 0` 按 1 行边界处理），释放无引用位图；`resolve_image_placement_display` 统一处理折叠块内隐藏、跨折叠条截断、底部补行图片映射及顶部滚出裁剪，并补充专项边界单测。
 
@@ -56,7 +56,8 @@
 ## 未改 / 待后续开发
 
 ### 终端本体
-- [ ] **Kitty 图片收尾**：已支持历史放置清理 `prune_history`；尚未支持动画帧与缩略图缓存（当前仅保留单帧原图并做 LRU 总字节限制）。
+- [x] **Kitty 缩略图缓存**：已实现 `TermImage::render_for_size` 按目标物理像素懒缓存缩略图，并在 `evict_lru` 优先释放缩略图再淘汰整图（对齐 Winc）。
+- [ ] **Kitty 动画帧**：尚未支持 `a=f`/`a=a` 动画帧（需 `arcpi-pty` 协议扩展）。
 
 ### 明确不做（Winc IDE 集成）
 - `.winc/run.json` / 运行任务

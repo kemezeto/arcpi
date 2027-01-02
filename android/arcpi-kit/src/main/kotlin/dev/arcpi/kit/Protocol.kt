@@ -24,8 +24,8 @@ const val KEEPALIVE_INTERVAL_MS: Long = 20_000
 /** 服务端空闲连接超时（毫秒）。 */
 const val CONNECTION_IDLE_TIMEOUT_MS: Long = 90_000
 
-/** 当前宿主声明的可选能力（P1 尚未实现可选能力）。 */
-val SUPPORTED_FEATURES: List<String> = emptyList()
+/** 当前宿主/客户端声明的可选能力（与 Rust `SUPPORTED_FEATURES` 对齐）。 */
+val SUPPORTED_FEATURES: List<String> = listOf("since_seq", "files_ro", "profiles_list")
 
 /** 通道内 JSON 编解码配置：`type` 判别字段、忽略未知字段、省略空值。 */
 val ArcPiJson: Json = Json {

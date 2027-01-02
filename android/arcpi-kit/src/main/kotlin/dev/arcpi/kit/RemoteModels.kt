@@ -66,6 +66,44 @@ data class SessionsListResponse(
     val sessions: List<SessionSummary> = emptyList(),
 )
 
+@Serializable
+data class ProfileSummary(
+    val id: String,
+    val kind: String = "claude",
+    val name: String = "",
+    @SerialName("default_model") val defaultModel: String? = null,
+    @SerialName("permission_mode") val permissionMode: String = "manual",
+    @SerialName("detected_version") val detectedVersion: String? = null,
+)
+
+@Serializable
+data class ProfilesListResponse(
+    val profiles: List<ProfileSummary> = emptyList(),
+)
+
+@Serializable
+data class RemoteFileEntry(
+    val name: String,
+    val path: String,
+    @SerialName("is_dir") val isDir: Boolean = false,
+    @SerialName("size_bytes") val sizeBytes: Long = 0,
+    @SerialName("modified_at_ms") val modifiedAtMs: Long? = null,
+)
+
+@Serializable
+data class FilesListResponse(
+    val path: String = "",
+    val entries: List<RemoteFileEntry> = emptyList(),
+    val truncated: Boolean = false,
+)
+
+@Serializable
+data class FileReadResponse(
+    val path: String = "",
+    val content: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0,
+)
+
 /** Host 连接状态。 */
 sealed class HostClientState {
     data object Disconnected : HostClientState()

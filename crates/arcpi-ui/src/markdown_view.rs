@@ -7,10 +7,11 @@
 //! - 支持嵌套列表、Markdown 表格、带语言标头与真实「复制」按钮及横向滚动的代码块；
 //! - `【本次遵守】`/`【证据】`/`【待确认】` 降噪为细分割线后的紧凑无框脚注区，不抢正文视觉。
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui::{
     canvas, div, prelude::*, px, rgb, AnyElement, ClipboardItem, Context, FontStyle, FontWeight,
@@ -641,7 +642,7 @@ fn code_highlight_style(kind: u8, palette: &FmPalette) -> HighlightStyle {
     }
 }
 
-type HighlightKinds = Vec<(Range<usize>, u8)>;
+type HighlightKinds = Arc<[(Range<usize>, u8)]>;
 type HighlightCache = Mutex<HashMap<u64, HighlightKinds>>;
 
 fn highlight_cache() -> &'static HighlightCache {
@@ -765,19 +766,19 @@ fn compute_code_highlight_kinds(lang: &str, code: &str) -> Vec<(Range<usize>, u8
     spans
 }
 
-fn cached_code_highlight_kinds(lang: &str, code: &str) -> Vec<(Range<usize>, u8)> {
+fn cached_code_highlight_kinds(lang: &str, code: &str) -> HighlightKinds {
     let key = hash_highlight_input(lang, code);
     if let Ok(cache) = highlight_cache().lock() {
         if let Some(found) = cache.get(&key) {
-            return found.clone();
+            return Arc::clone(found);
         }
     }
-    let spans = compute_code_highlight_kinds(lang, code);
+    let spans: HighlightKinds = Arc::from(compute_code_highlight_kinds(lang, code));
     if let Ok(mut cache) = highlight_cache().lock() {
         if cache.len() >= 512 {
             cache.clear();
         }
-        cache.insert(key, spans.clone());
+        cache.insert(key, Arc::clone(&spans));
     }
     spans
 }
@@ -789,8 +790,8 @@ pub(crate) fn code_highlight_spans(
     palette: &FmPalette,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     cached_code_highlight_kinds(lang, code)
-        .into_iter()
-        .map(|(range, kind)| (range, code_highlight_style(kind, palette)))
+        .iter()
+        .map(|(range, kind)| (range.clone(), code_highlight_style(*kind, palette)))
         .collect()
 }
 
@@ -1041,8 +1042,8 @@ pub fn render_assistant_plain(
     root.into_any_element()
 }
 
-fn markdown_cache() -> &'static Mutex<HashMap<u64, Vec<MdBlock>>> {
-    static CACHE: OnceLock<Mutex<HashMap<u64, Vec<MdBlock>>>> = OnceLock::new();
+fn markdown_cache() -> &'static Mutex<HashMap<u64, Arc<[MdBlock]>>> {
+    static CACHE: OnceLock<Mutex<HashMap<u64, Arc<[MdBlock]>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -1056,19 +1057,19 @@ fn hash_markdown_parts(parts: &[(bool, String)]) -> u64 {
     hasher.finish()
 }
 
-fn cached_markdown_blocks(parts: &[(bool, String)]) -> Vec<MdBlock> {
+fn cached_markdown_blocks(parts: &[(bool, String)]) -> Arc<[MdBlock]> {
     let key = hash_markdown_parts(parts);
     if let Ok(cache) = markdown_cache().lock() {
         if let Some(found) = cache.get(&key) {
-            return found.clone();
+            return Arc::clone(found);
         }
     }
-    let blocks = parse_markdown_blocks(parts);
+    let blocks: Arc<[MdBlock]> = Arc::from(parse_markdown_blocks(parts));
     if let Ok(mut cache) = markdown_cache().lock() {
         if cache.len() >= 400 {
             cache.clear();
         }
-        cache.insert(key, blocks.clone());
+        cache.insert(key, Arc::clone(&blocks));
     }
     blocks
 }
@@ -1110,13 +1111,13 @@ pub fn render_assistant_markdown(
 
     let mut container = div().w_full().min_w_0().flex().flex_col();
 
-    for (bi, block) in blocks.into_iter().enumerate() {
+    for (bi, block) in blocks.iter().enumerate() {
         let is_first = bi == 0;
         let is_last = bi + 1 == total_blocks;
         let bottom_gap = if is_last {
             0.0
         } else {
-            match &block {
+            match block {
                 MdBlock::Heading { .. } => 6.0,
                 MdBlock::Paragraph { .. } => 11.0,
                 MdBlock::List(_) => 10.0,
@@ -1147,7 +1148,7 @@ pub fn render_assistant_markdown(
                     .child(selectable_text_block(
                         fm,
                         &format!("{id_prefix}-h{bi}"),
-                        &text,
+                        text,
                         sz,
                         lh,
                         heading_fg,
@@ -1166,7 +1167,7 @@ pub fn render_assistant_markdown(
                 .child(selectable_text_block(
                     fm,
                     &format!("{id_prefix}-p{bi}"),
-                    &text,
+                    text,
                     FS_14,
                     22.5,
                     body_fg,
@@ -1181,9 +1182,9 @@ pub fn render_assistant_markdown(
                 .flex()
                 .flex_col()
                 .gap(px(5.0))
-                .children(items.into_iter().enumerate().map(|(li, entry)| {
+                .children(items.iter().enumerate().map(|(li, entry)| {
                     let indent = 6.0 + f32::from(entry.depth) * 18.0;
-                    let marker = match entry.kind {
+                    let marker = match &entry.kind {
                         ListItemKind::Bullet => {
                             let dot = div().size(px(4.5)).rounded_full();
                             let dot = if entry.depth == 0 {
@@ -1248,7 +1249,7 @@ pub fn render_assistant_markdown(
                         .child(selectable_text_block(
                             fm,
                             &format!("{id_prefix}-q{bi}"),
-                            &text,
+                            text,
                             FS_14,
                             22.0,
                             palette.text_muted(),
@@ -1290,7 +1291,7 @@ pub fn render_assistant_markdown(
                                     .items_center()
                                     .justify_center()
                                     .py(px(2.0))
-                                    .child(crate::math_view::render_math_block(&tex, palette)),
+                                    .child(crate::math_view::render_math_block(tex, palette)),
                             )
                             .child(
                                 div()
@@ -1333,16 +1334,16 @@ pub fn render_assistant_markdown(
                 let is_copied = prefs.copied_id.as_deref() == Some(copy_key.as_str());
                 let scroll_id = SharedString::from(format!("{id_prefix}-code-{bi}"));
                 let lang_label = if lang.is_empty() {
-                    "code".to_owned()
+                    "code"
                 } else {
-                    lang
+                    lang.as_str()
                 };
                 let line_count = code.lines().count();
                 let collapsed = prefs.code_collapse && line_count > 24;
-                let display_code = if collapsed {
-                    code.lines().take(24).collect::<Vec<_>>().join("\n")
+                let display_code: Cow<'_, str> = if collapsed {
+                    Cow::Owned(code.lines().take(24).collect::<Vec<_>>().join("\n"))
                 } else {
-                    code.clone()
+                    Cow::Borrowed(code.as_str())
                 };
                 let code_fs = (FS_13 * prefs.font_scale).round();
                 let code_lh = (20.0 * prefs.font_scale).round();
@@ -1378,7 +1379,7 @@ pub fn render_assistant_markdown(
                                             .mono_font()
                                             .text_size(px(FS_12))
                                             .text_color(palette.text_subtle())
-                                            .child(lang_label.clone()),
+                                            .child(lang_label.to_owned()),
                                     )
                                     .child(
                                         div()
@@ -1430,7 +1431,7 @@ pub fn render_assistant_markdown(
                                     .text_size(px(code_fs))
                                     .line_height(px(code_lh))
                                     .text_color(palette.text())
-                                    .child(code_styled_text(&display_code, &lang_label, palette)),
+                                    .child(code_styled_text(&display_code, lang_label, palette)),
                             )
                             .when(collapsed, |el| {
                                 el.child(
@@ -1470,7 +1471,7 @@ pub fn render_assistant_markdown(
                                 .rounded_t(px(R_8 - 1.0))
                                 .bg(palette.wash())
                                 .flex()
-                                .children(headers.into_iter().map(|h| {
+                                .children(headers.iter().map(|h| {
                                     div()
                                         .flex_1()
                                         .min_w_0()
@@ -1479,16 +1480,16 @@ pub fn render_assistant_markdown(
                                         .text_size(px(FS_13))
                                         .font_weight(FW_STRONG)
                                         .text_color(heading_fg)
-                                        .child(build_styled_text(&h, palette))
+                                        .child(build_styled_text(h, palette))
                                 })),
                         )
-                        .children(rows.into_iter().map(|row| {
+                        .children(rows.iter().map(|row| {
                             div()
                                 .w_full()
                                 .border_t_1()
                                 .border_color(palette.line())
                                 .flex()
-                                .children(row.into_iter().map(|cell| {
+                                .children(row.iter().map(|cell| {
                                     div()
                                         .flex_1()
                                         .min_w_0()
@@ -1497,7 +1498,7 @@ pub fn render_assistant_markdown(
                                         .text_size(px(FS_13))
                                         .line_height(px(20.0))
                                         .text_color(body_fg)
-                                        .child(build_styled_text(&cell, palette))
+                                        .child(build_styled_text(cell, palette))
                                 }))
                         })),
                 )
@@ -1519,8 +1520,8 @@ pub fn render_assistant_markdown(
                 .flex()
                 .flex_col()
                 .gap(px(S_4))
-                .children(rows.into_iter().map(|(tag, body)| {
-                    let tag_fg = footer_tag_color(&tag, palette);
+                .children(rows.iter().map(|(tag, body)| {
+                    let tag_fg = footer_tag_color(tag, palette);
                     div()
                         .w_full()
                         .min_w_0()
@@ -1535,7 +1536,7 @@ pub fn render_assistant_markdown(
                                 .line_height(px(19.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(tag_fg)
-                                .child(tag),
+                                .child(tag.clone()),
                         )
                         .child(
                             div()
@@ -1544,7 +1545,7 @@ pub fn render_assistant_markdown(
                                 .text_size(px(FS_12))
                                 .line_height(px(19.0))
                                 .text_color(palette.text_subtle())
-                                .child(build_styled_text(&body, palette)),
+                                .child(build_styled_text(body, palette)),
                         )
                 }))
                 .into_any_element(),
@@ -1719,5 +1720,17 @@ mod tests {
             .any(|s| s.starts_with('"') && s.ends_with('"')));
         assert!(slices.iter().any(|s| s.starts_with("//")));
         assert!(slices.contains(&"42"));
+    }
+
+    #[test]
+    fn markdown_and_highlight_caches_share_arc_without_deep_clone() {
+        let parts = vec![(false, "hello **arc** cache".to_owned())];
+        let a = cached_markdown_blocks(&parts);
+        let b = cached_markdown_blocks(&parts);
+        assert!(Arc::ptr_eq(&a, &b));
+
+        let ha = cached_code_highlight_kinds("rust", "let cached_arc = 1;");
+        let hb = cached_code_highlight_kinds("rust", "let cached_arc = 1;");
+        assert!(Arc::ptr_eq(&ha, &hb));
     }
 }

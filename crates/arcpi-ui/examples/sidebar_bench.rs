@@ -101,6 +101,16 @@ fn approval_fixture(idx: usize) -> PendingApproval {
     }
 }
 
+struct ProjectSpec<'a> {
+    pid: u64,
+    host: HostKind,
+    remote_host_id: Option<&'a str>,
+    name: String,
+    path: String,
+    per_project: usize,
+    archived_extra: usize,
+}
+
 struct DatasetBuilder {
     fm: FmState,
     projects_expanded: bool,
@@ -154,23 +164,23 @@ impl DatasetBuilder {
         }
     }
 
-    fn push_project(
-        &mut self,
-        pid: u64,
-        host: HostKind,
-        remote_host_id: Option<&str>,
-        name: String,
-        path: String,
-        per_project: usize,
-        archived_extra: usize,
-    ) {
+    fn push_project(&mut self, spec: ProjectSpec<'_>) {
+        let ProjectSpec {
+            pid,
+            host,
+            remote_host_id,
+            name,
+            path,
+            per_project,
+            archived_extra,
+        } = spec;
         let mut sessions = Vec::with_capacity(per_project + archived_extra);
         for si in 0..per_project {
             let sid = self.next_session_id;
             self.next_session_id += 1;
             let title = format!("会话 {pid:04}-{si:02}");
             let agent = AGENTS[(self.g + si) % AGENTS.len()].to_owned();
-            let db_session_id = if self.g % 5 != 0 {
+            let db_session_id = if !self.g.is_multiple_of(5) {
                 Some(SessionId::new_v7())
             } else {
                 None
@@ -192,7 +202,7 @@ impl DatasetBuilder {
                 }
                 self.fm.chat_threads.insert(key.clone(), thread);
             }
-            if matches!(self.g, 101 | 102 | 103) {
+            if matches!(self.g, 101..=103) {
                 self.favorites.push(PinnedFavoriteSession {
                     chat_key: key.clone(),
                     title: title.clone(),
@@ -211,7 +221,7 @@ impl DatasetBuilder {
                 agent,
                 created_rank: self.g as u64,
                 active_rank: ((self.g * 37) % 5000) as u64,
-                pinned: si % 10 == 0,
+                pinned: si.is_multiple_of(10),
                 archived: false,
                 db_session_id,
             });
@@ -293,39 +303,39 @@ fn build_dataset(projects_expanded: bool) -> FmState {
     let mut builder = DatasetBuilder::new(projects_expanded);
     for pi in 0..PC_PROJECTS {
         let pid = 1000 + pi as u64;
-        builder.push_project(
+        builder.push_project(ProjectSpec {
             pid,
-            HostKind::ThisPc,
-            None,
-            format!("project-{pi:02}"),
-            format!("D:\\work\\project-{pi:02}"),
-            PC_SESSIONS_PER_PROJECT,
-            ARCHIVED_PER_PC_PROJECT,
-        );
+            host: HostKind::ThisPc,
+            remote_host_id: None,
+            name: format!("project-{pi:02}"),
+            path: format!("D:\\work\\project-{pi:02}"),
+            per_project: PC_SESSIONS_PER_PROJECT,
+            archived_extra: ARCHIVED_PER_PC_PROJECT,
+        });
     }
     for pi in 0..WSL_PROJECTS {
         let pid = 1100 + pi as u64;
-        builder.push_project(
+        builder.push_project(ProjectSpec {
             pid,
-            HostKind::Wsl,
-            None,
-            format!("wsl-project-{pi:02}"),
-            format!("\\\\wsl$\\Ubuntu\\home\\dev\\project-{pi:02}"),
-            WSL_SESSIONS_PER_PROJECT,
-            0,
-        );
+            host: HostKind::Wsl,
+            remote_host_id: None,
+            name: format!("wsl-project-{pi:02}"),
+            path: format!("\\\\wsl$\\Ubuntu\\home\\dev\\project-{pi:02}"),
+            per_project: WSL_SESSIONS_PER_PROJECT,
+            archived_extra: 0,
+        });
     }
     for pi in 0..REMOTE_PROJECTS {
         let pid = 1200 + pi as u64;
-        builder.push_project(
+        builder.push_project(ProjectSpec {
             pid,
-            HostKind::ThisPc,
-            Some(REMOTE_HOST_ID),
-            format!("remote-project-{pi:02}"),
-            format!("/home/dev/remote-{pi:02}"),
-            REMOTE_SESSIONS_PER_PROJECT,
-            0,
-        );
+            host: HostKind::ThisPc,
+            remote_host_id: Some(REMOTE_HOST_ID),
+            name: format!("remote-project-{pi:02}"),
+            path: format!("/home/dev/remote-{pi:02}"),
+            per_project: REMOTE_SESSIONS_PER_PROJECT,
+            archived_extra: 0,
+        });
     }
     builder.finish()
 }
@@ -338,7 +348,7 @@ fn build_dataset(projects_expanded: bool) -> FmState {
 /// 返回本次准备产生的行数（防止编译器消除计算）。
 fn sidebar_render_prep(fm: &FmState, keyboard_active: bool) -> usize {
     let mut rows = 0usize;
-    let search_query = "";
+    let search_query = std::hint::black_box("");
     let filter = SidebarFilter::All;
     let keyboard_selected = if keyboard_active {
         navigation_item_at(fm, fm.sidebar_nav_index)

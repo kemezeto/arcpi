@@ -990,11 +990,14 @@ fn draw_terminal_images(
         let full_x = x - sx as f32 * draw_w / sw as f32;
         let full_y = y - sy as f32 * draw_h / sh as f32;
         let image_bounds = cell_bounds(origin, full_x, full_y, full_w, full_h);
+        let phys_w = (full_w * scale).round().max(1.0) as u32;
+        let phys_h = (full_h * scale).round().max(1.0) as u32;
+        let render_img = img.render_for_size(phys_w, phys_h);
         let _ = window.paint_image(
             visible,
             image_bounds,
             Corners::default(),
-            img.render.clone(),
+            render_img,
             0,
             false,
         );

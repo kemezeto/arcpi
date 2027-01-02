@@ -245,22 +245,40 @@ fn short_project_name(cwd: &str) -> String {
     trimmed.to_owned()
 }
 
-/// 扫描单个 Claude Code `.jsonl` 会话日志（按 `message.id` 去重，保留最大 `output_tokens`）。
-pub fn parse_claude_log_file(path: &Path, out: &mut Vec<UsageRecord>) {
+fn for_each_jsonl_line(path: &Path, mut on_line: impl FnMut(&str)) {
     let Ok(file) = File::open(path) else {
         return;
     };
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut buf = Vec::with_capacity(8 * 1024);
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let line = String::from_utf8_lossy(&buf);
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                if !trimmed.is_empty() {
+                    on_line(trimmed);
+                }
+            }
+        }
+    }
+}
+
+/// 扫描单个 Claude Code `.jsonl` 会话日志（按 `message.id` 去重，保留最大 `output_tokens`）。
+pub fn parse_claude_log_file(path: &Path, out: &mut Vec<UsageRecord>) {
     let fallback_ms = file_mtime_ms(path);
     let mut by_msg_id: HashMap<String, UsageRecord> = HashMap::new();
     let mut anonymous: Vec<UsageRecord> = Vec::new();
     let mut last_cwd = String::new();
 
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
+    for_each_jsonl_line(path, |line| {
         if !line.contains("\"usage\"") {
-            continue;
+            return;
         }
-        let Ok(val) = serde_json::from_str::<Value>(&line) else {
-            continue;
+        let Ok(val) = serde_json::from_str::<Value>(line) else {
+            return;
         };
         if let Some(cwd) = val.get("cwd").and_then(Value::as_str) {
             if !cwd.trim().is_empty() {
@@ -268,13 +286,13 @@ pub fn parse_claude_log_file(path: &Path, out: &mut Vec<UsageRecord>) {
             }
         }
         if val.get("type").and_then(Value::as_str) != Some("assistant") {
-            continue;
+            return;
         }
         let Some(msg) = val.get("message") else {
-            continue;
+            return;
         };
         let Some(usage) = msg.get("usage") else {
-            continue;
+            return;
         };
         let input_tokens = usage
             .get("input_tokens")
@@ -297,7 +315,7 @@ pub fn parse_claude_log_file(path: &Path, out: &mut Vec<UsageRecord>) {
             && cache_read_tokens == 0
             && cache_write_tokens == 0
         {
-            continue;
+            return;
         }
         let timestamp_ms = val
             .get("timestamp")
@@ -335,30 +353,27 @@ pub fn parse_claude_log_file(path: &Path, out: &mut Vec<UsageRecord>) {
         } else {
             anonymous.push(rec);
         }
-    }
+    });
     out.extend(by_msg_id.into_values());
     out.extend(anonymous);
 }
 
 /// 扫描单个 Codex rollout `.jsonl` 日志（按累计高水位计算每次请求增量）。
 pub fn parse_codex_log_file(path: &Path, out: &mut Vec<UsageRecord>) {
-    let Ok(file) = File::open(path) else {
-        return;
-    };
     let fallback_ms = file_mtime_ms(path);
     let mut cwd = String::new();
     let mut model = String::new();
     let mut prev_total: Option<(u64, u64, u64, u64)> = None;
 
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
+    for_each_jsonl_line(path, |line| {
         if !(line.contains("session_meta")
             || line.contains("turn_context")
             || line.contains("token_count"))
         {
-            continue;
+            return;
         }
-        let Ok(val) = serde_json::from_str::<Value>(&line) else {
-            continue;
+        let Ok(val) = serde_json::from_str::<Value>(line) else {
+            return;
         };
         let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
         let payload = val.get("payload");
@@ -389,13 +404,13 @@ pub fn parse_codex_log_file(path: &Path, out: &mut Vec<UsageRecord>) {
             }
             "event_msg" => {
                 let Some(p) = payload else {
-                    continue;
+                    return;
                 };
                 if p.get("type").and_then(Value::as_str) != Some("token_count") {
-                    continue;
+                    return;
                 }
                 let Some(info) = p.get("info") else {
-                    continue;
+                    return;
                 };
                 let parse_tuple = |obj: &Value| -> (u64, u64, u64, u64) {
                     let raw_in = obj.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
@@ -431,10 +446,10 @@ pub fn parse_codex_log_file(path: &Path, out: &mut Vec<UsageRecord>) {
                 } else if let Some(last_obj) = info.get("last_token_usage") {
                     parse_tuple(last_obj)
                 } else {
-                    continue;
+                    return;
                 };
                 if delta == (0, 0, 0, 0) {
-                    continue;
+                    return;
                 }
                 let timestamp_ms = val
                     .get("timestamp")
@@ -455,27 +470,24 @@ pub fn parse_codex_log_file(path: &Path, out: &mut Vec<UsageRecord>) {
             }
             _ => {}
         }
-    }
+    });
 }
 
 /// 扫描单个 Pi `.jsonl` 会话日志。
 pub fn parse_pi_log_file(path: &Path, out: &mut Vec<UsageRecord>) {
-    let Ok(file) = File::open(path) else {
-        return;
-    };
     let fallback_ms = file_mtime_ms(path);
     let mut cwd = String::new();
     let mut model = String::new();
 
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
+    for_each_jsonl_line(path, |line| {
         if !(line.contains("\"session\"")
             || line.contains("\"usage\"")
             || line.contains("\"model\""))
         {
-            continue;
+            return;
         }
-        let Ok(val) = serde_json::from_str::<Value>(&line) else {
-            continue;
+        let Ok(val) = serde_json::from_str::<Value>(line) else {
+            return;
         };
         if val.get("type").and_then(Value::as_str) == Some("session") {
             if let Some(c) = val.get("cwd").and_then(Value::as_str) {
@@ -484,7 +496,7 @@ pub fn parse_pi_log_file(path: &Path, out: &mut Vec<UsageRecord>) {
             if let Some(m) = val.get("model").and_then(Value::as_str) {
                 model = m.to_owned();
             }
-            continue;
+            return;
         }
         if let Some(m) = val
             .get("modelId")
@@ -500,7 +512,7 @@ pub fn parse_pi_log_file(path: &Path, out: &mut Vec<UsageRecord>) {
             .and_then(|m| m.get("usage"))
             .or_else(|| val.get("usage"));
         let Some(u) = usage else {
-            continue;
+            return;
         };
         let input_tokens = u
             .get("input")
@@ -527,7 +539,7 @@ pub fn parse_pi_log_file(path: &Path, out: &mut Vec<UsageRecord>) {
             && cache_read_tokens == 0
             && cache_write_tokens == 0
         {
-            continue;
+            return;
         }
         let msg_model = msg
             .and_then(|m| m.get("model"))
@@ -552,7 +564,7 @@ pub fn parse_pi_log_file(path: &Path, out: &mut Vec<UsageRecord>) {
             cache_read_tokens,
             cache_write_tokens,
         });
-    }
+    });
 }
 
 fn collect_home_dirs(wsl_distros: &[String]) -> Vec<PathBuf> {
@@ -740,5 +752,33 @@ mod tests {
             estimate_record_cost_usd("custom-local-llm", 10_000, 5_000, 0, 0);
         assert!(unknown.is_none());
         assert_eq!(saved_unknown, 0.0);
+    }
+
+    #[test]
+    fn usage_log_parser_skips_invalid_utf8_line_and_reads_following_records() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "arcpi-usage-utf8-test-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("create temp dir");
+        let file = root.join("claude_bad_utf8.jsonl");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"\xff\xfe bad utf8 line\n");
+        bytes.extend_from_slice(
+            br#"{"type":"assistant","cwd":"E:\\proj","timestamp":"2026-12-26T03:00:00Z","message":{"id":"m1","model":"claude-sonnet-4","usage":{"input_tokens":100,"output_tokens":20}}}"#,
+        );
+        bytes.push(b'\n');
+        fs::write(&file, &bytes).expect("write mixed utf8");
+
+        let mut recs = Vec::new();
+        parse_claude_log_file(&file, &mut recs);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].input_tokens, 100);
+        assert_eq!(recs[0].output_tokens, 20);
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -152,6 +152,7 @@ class HostClient(
                     protocolMax = PROTOCOL_VERSION,
                     client = ClientInfo(name = "ArcPi Android", version = "0.1.0", platform = "android"),
                     deviceName = deviceName,
+                    features = SUPPORTED_FEATURES,
                 ),
             )
             val welcome = when (val first = readServerFrame(input, noiseTransport)) {
@@ -260,6 +261,43 @@ class HostClient(
         return ArcPiJson.decodeFromJsonElement(SpacesListResponse.serializer(), res).spaces
     }
 
+    suspend fun listProfiles(limit: Int = 100): List<ProfileSummary> {
+        val res = request("profiles.list", buildJsonObject { put("limit", limit) })
+        return ArcPiJson.decodeFromJsonElement(ProfilesListResponse.serializer(), res).profiles
+    }
+
+    suspend fun listFiles(
+        spaceId: String,
+        path: String? = null,
+        limit: Int = 200,
+    ): FilesListResponse {
+        val params = buildJsonObject {
+            put("space_id", spaceId)
+            if (!path.isNullOrBlank()) {
+                put("path", path)
+            }
+            put("limit", limit)
+        }
+        val res = request("files.list", params)
+        return ArcPiJson.decodeFromJsonElement(FilesListResponse.serializer(), res)
+    }
+
+    suspend fun readFile(
+        spaceId: String,
+        path: String,
+        maxBytes: Int = 65_536,
+    ): FileReadResponse {
+        val res = request(
+            "files.read",
+            buildJsonObject {
+                put("space_id", spaceId)
+                put("path", path)
+                put("max_bytes", maxBytes)
+            },
+        )
+        return ArcPiJson.decodeFromJsonElement(FileReadResponse.serializer(), res)
+    }
+
     suspend fun listSessions(limit: Int = 100, archived: Boolean = false): List<SessionSummary> {
         val res = request(
             "sessions.list",
@@ -281,6 +319,7 @@ class HostClient(
         kind: String,
         projectName: String,
         title: String,
+        profileId: String? = null,
     ): SessionSummary {
         val res = request(
             "sessions.create",
@@ -289,6 +328,9 @@ class HostClient(
                 put("kind", kind)
                 put("project_name", projectName)
                 put("title", title)
+                if (!profileId.isNullOrBlank()) {
+                    put("profile_id", profileId)
+                }
             },
         )
         return ArcPiJson.decodeFromJsonElement(SessionSummary.serializer(), res)

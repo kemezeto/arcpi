@@ -3,6 +3,7 @@
 //! 对齐 Winc `app/terminal/images.rs` 的主要行为：直接/压缩传输、RGB/RGBA/PNG 解码、
 //! 16 MiB 位图上限与 LRU 淘汰、按 `z` 排序的放置列表以及各类删除操作。
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
@@ -21,12 +22,18 @@ const MAX_INFLATED_BYTES: u64 = 64 << 20;
 /// 解码后保留的最大边长（像素）。
 const MAX_EDGE: u32 = 1600;
 
+type ScaledThumb = ((u32, u32), Arc<RenderImage>);
+
 /// 解码后缓存的终端图片。
 #[derive(Clone)]
 pub(crate) struct TermImage {
     pub render: Arc<RenderImage>,
+    /// 与 `render` 一致的 BGRA8 像素缓冲，供缩略图缩放复用，避免重新解压 PNG/zlib。
+    bgra: image::RgbaImage,
     /// 原始图片像素宽高（解码时可能已按 [`MAX_EDGE`] 等比缩小）。
     pub original: (u32, u32),
+    /// 缩小绘制时按目标物理像素尺寸懒缓存的一份缩略图。
+    scaled: RefCell<Option<ScaledThumb>>,
     used: u64,
 }
 
@@ -35,6 +42,7 @@ impl std::fmt::Debug for TermImage {
         f.debug_struct("TermImage")
             .field("original", &self.original)
             .field("bytes", &self.byte_len())
+            .field("scaled_bytes", &self.scaled_bytes())
             .finish()
     }
 }
@@ -45,6 +53,46 @@ impl TermImage {
         (size.width.0.max(0) as usize)
             .saturating_mul(size.height.0.max(0) as usize)
             .saturating_mul(4)
+    }
+
+    fn scaled_bytes(&self) -> usize {
+        self.scaled.borrow().as_ref().map_or(0, |((w, h), _)| {
+            (*w as usize).saturating_mul(*h as usize).saturating_mul(4)
+        })
+    }
+
+    fn drop_scaled(&self) -> usize {
+        let freed = self.scaled_bytes();
+        *self.scaled.borrow_mut() = None;
+        freed
+    }
+
+    #[cfg(test)]
+    fn total_bytes(&self) -> usize {
+        self.byte_len().saturating_add(self.scaled_bytes())
+    }
+
+    /// 返回适配物理像素尺寸 `(phys_w, phys_h)` 的位图；两边都不大于原图时按需缓存一份缩略图。
+    pub(crate) fn render_for_size(&self, phys_w: u32, phys_h: u32) -> Arc<RenderImage> {
+        let (w, h) = self.bgra.dimensions();
+        if phys_w == 0 || phys_h == 0 || (phys_w, phys_h) == (w, h) || phys_w > w || phys_h > h {
+            return self.render.clone();
+        }
+        let mut slot = self.scaled.borrow_mut();
+        if let Some((cached_size, cached_img)) = slot.as_ref() {
+            if *cached_size == (phys_w, phys_h) {
+                return cached_img.clone();
+            }
+        }
+        let resized = image::imageops::resize(
+            &self.bgra,
+            phys_w,
+            phys_h,
+            image::imageops::FilterType::Triangle,
+        );
+        let render = Arc::new(RenderImage::new(vec![image::Frame::new(resized)]));
+        *slot = Some(((phys_w, phys_h), render.clone()));
+        render
     }
 }
 
@@ -167,10 +215,10 @@ impl TerminalImages {
                 data,
                 placement,
             } => {
-                if let Some((render, original)) =
+                if let Some((render, bgra, original)) =
                     decode_image(format, compressed, width, height, &data)
                 {
-                    self.insert_image(id, render, original);
+                    self.insert_image(id, render, bgra, original);
                     if let Some(placement) = placement {
                         self.insert_placement(placement);
                     }
@@ -202,11 +250,19 @@ impl TerminalImages {
         self.clock
     }
 
-    fn insert_image(&mut self, id: u32, render: Arc<RenderImage>, original: (u32, u32)) {
+    fn insert_image(
+        &mut self,
+        id: u32,
+        render: Arc<RenderImage>,
+        bgra: image::RgbaImage,
+        original: (u32, u32),
+    ) {
         let used = self.tick();
         let image = TermImage {
             render,
+            bgra,
             original,
+            scaled: RefCell::new(None),
             used,
         };
         let added = image.byte_len();
@@ -215,6 +271,11 @@ impl TerminalImages {
         }
         self.bytes = self.bytes.saturating_add(added);
         self.evict_lru(id);
+    }
+
+    fn total_bytes(&self) -> usize {
+        let scaled_total: usize = self.images.values().map(TermImage::scaled_bytes).sum();
+        self.bytes.saturating_add(scaled_total)
     }
 
     fn insert_placement(&mut self, placement: TerminalImagePlacement) {
@@ -328,7 +389,27 @@ impl TerminalImages {
     }
 
     fn evict_lru(&mut self, keep: u32) {
-        while self.bytes > MAX_TAB_IMAGE_BYTES && self.images.len() > 1 {
+        if self.total_bytes() <= MAX_TAB_IMAGE_BYTES {
+            return;
+        }
+        // 阶段 1：优先按最近使用顺序释放其他图片的缩略图缓存，尽量保留原图与放置。
+        let mut scaled_candidates: Vec<(u64, u32)> = self
+            .images
+            .iter()
+            .filter(|&(&id, img)| id != keep && img.scaled_bytes() > 0)
+            .map(|(&id, img)| (img.used, id))
+            .collect();
+        scaled_candidates.sort_by_key(|(used, _)| *used);
+        for (_, id) in scaled_candidates {
+            if self.total_bytes() <= MAX_TAB_IMAGE_BYTES {
+                return;
+            }
+            if let Some(img) = self.images.get(&id) {
+                let _ = img.drop_scaled();
+            }
+        }
+        // 阶段 2：若仍超预算，再按 LRU 淘汰最旧整图及其放置。
+        while self.total_bytes() > MAX_TAB_IMAGE_BYTES && self.images.len() > 1 {
             let Some((&oldest_id, _)) = self
                 .images
                 .iter()
@@ -377,7 +458,7 @@ fn decode_image(
     width: u32,
     height: u32,
     data: &[u8],
-) -> Option<(Arc<RenderImage>, (u32, u32))> {
+) -> Option<(Arc<RenderImage>, image::RgbaImage, (u32, u32))> {
     let inflated;
     let raw = if compressed {
         let mut decoder = flate2::read::ZlibDecoder::new(data);
@@ -429,10 +510,8 @@ fn decode_image(
         pixel.swap(0, 2);
     }
     let buffer = image::RgbaImage::from_raw(w, h, bytes)?;
-    Some((
-        Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])),
-        original,
-    ))
+    let render = Arc::new(RenderImage::new(vec![image::Frame::new(buffer.clone())]));
+    Some((render, buffer, original))
 }
 
 fn checked_image_len(width: u32, height: u32, channels: usize) -> Option<usize> {
@@ -663,5 +742,92 @@ mod tests {
         });
         assert!(images.is_empty());
         assert!(images.images.is_empty());
+    }
+
+    #[test]
+    fn scaled_thumbnail_caches_downscale_rebuilds_on_resize_and_skips_upscale() {
+        let mut images = TerminalImages::default();
+        let raw = vec![120u8; 8 * 8 * 4];
+        images.apply(TerminalGraphicsEvent::Transmit {
+            id: 1,
+            format: TerminalImageFormat::Rgba,
+            compressed: false,
+            width: 8,
+            height: 8,
+            data: raw,
+            placement: Some(TerminalImagePlacement {
+                image_id: 1,
+                line: 0,
+                cols: 2,
+                rows: 2,
+                ..Default::default()
+            }),
+        });
+        let img = images.images.get(&1).expect("image stored");
+        assert_eq!(img.scaled_bytes(), 0);
+        assert_eq!(img.total_bytes(), 8 * 8 * 4);
+
+        // 放大或等尺寸直接返回原图 Arc，不分配缩略图
+        let same = img.render_for_size(8, 8);
+        assert!(Arc::ptr_eq(&same, &img.render));
+        let larger = img.render_for_size(16, 16);
+        assert!(Arc::ptr_eq(&larger, &img.render));
+        assert_eq!(img.scaled_bytes(), 0);
+
+        // 缩小首次生成缓存，再次同尺寸命中同一 Arc
+        let thumb_a = img.render_for_size(4, 4);
+        assert!(!Arc::ptr_eq(&thumb_a, &img.render));
+        assert_eq!(thumb_a.size(0).width.0, 4);
+        assert_eq!(thumb_a.size(0).height.0, 4);
+        assert_eq!(img.scaled_bytes(), 4 * 4 * 4);
+        assert_eq!(img.total_bytes(), 8 * 8 * 4 + 4 * 4 * 4);
+        let thumb_b = img.render_for_size(4, 4);
+        assert!(Arc::ptr_eq(&thumb_a, &thumb_b));
+
+        // 换目标尺寸重建缓存
+        let thumb_c = img.render_for_size(2, 2);
+        assert!(!Arc::ptr_eq(&thumb_a, &thumb_c));
+        assert_eq!(img.scaled_bytes(), 2 * 2 * 4);
+
+        // drop_scaled 释放对应字节
+        assert_eq!(img.drop_scaled(), 2 * 2 * 4);
+        assert_eq!(img.scaled_bytes(), 0);
+    }
+
+    #[test]
+    fn evict_lru_drops_thumbnails_before_evicting_full_images() {
+        let mut images = TerminalImages::default();
+        // 插入 2 张 1600×1200 的图片，合计约 14.6 MiB（低于 16 MiB 原图上限）
+        let raw_1600 = vec![42u8; 1600 * 1200 * 4];
+        for id in [1u32, 2u32] {
+            images.apply(TerminalGraphicsEvent::Transmit {
+                id,
+                format: TerminalImageFormat::Rgba,
+                compressed: false,
+                width: 1600,
+                height: 1200,
+                data: raw_1600.clone(),
+                placement: Some(TerminalImagePlacement {
+                    image_id: id,
+                    line: u64::from(id),
+                    cols: 4,
+                    rows: 4,
+                    ..Default::default()
+                }),
+            });
+        }
+        // 为图片 1 生成 1000×750 缩略图（约 2.86 MiB），总内存超过 16 MiB 预算
+        {
+            let img1 = images.images.get(&1).expect("img 1");
+            let _ = img1.render_for_size(1000, 750);
+            assert!(img1.scaled_bytes() > 0);
+        }
+        assert!(images.total_bytes() > MAX_TAB_IMAGE_BYTES);
+
+        // 对新图 2 触发淘汰：阶段 1 应先释放图 1 的缩略图，保留两张原图不被误删
+        images.evict_lru(2);
+        assert_eq!(images.images.len(), 2);
+        assert_eq!(images.images.get(&1).expect("img 1").scaled_bytes(), 0);
+        assert!(images.total_bytes() <= MAX_TAB_IMAGE_BYTES);
     }
 }

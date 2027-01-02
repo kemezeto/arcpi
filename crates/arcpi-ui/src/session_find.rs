@@ -54,6 +54,24 @@ fn count_occurrences_ci(haystack: &str, needle_lower: &str) -> usize {
     if needle_lower.is_empty() {
         return 0;
     }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let hay = haystack.as_bytes();
+        let nb = needle_lower.as_bytes();
+        if nb.len() > hay.len() {
+            return 0;
+        }
+        let mut count = 0usize;
+        let mut start = 0usize;
+        while start + nb.len() <= hay.len() {
+            if hay[start..start + nb.len()].eq_ignore_ascii_case(nb) {
+                count += 1;
+                start += nb.len();
+            } else {
+                start += 1;
+            }
+        }
+        return count;
+    }
     let hay_lower = haystack.to_lowercase();
     let mut count = 0usize;
     let mut start = 0usize;
@@ -64,25 +82,33 @@ fn count_occurrences_ci(haystack: &str, needle_lower: &str) -> usize {
     count
 }
 
-fn message_searchable_text(item: &ChatMessageItem) -> String {
+fn count_matches_in_item(
+    item: &ChatMessageItem,
+    needle_lower: &str,
+    scratch: &mut String,
+) -> usize {
     match item {
-        ChatMessageItem::User { text, .. } => text.clone(),
+        ChatMessageItem::User { text, .. } => count_occurrences_ci(text, needle_lower),
         ChatMessageItem::Assistant { parts, .. } => {
-            let mut out = String::new();
-            for (_, seg) in parts {
-                out.push_str(seg);
+            if parts.len() == 1 {
+                return count_occurrences_ci(&parts[0].1, needle_lower);
             }
-            out
+            scratch.clear();
+            for (_, seg) in parts {
+                scratch.push_str(seg);
+            }
+            count_occurrences_ci(scratch, needle_lower)
         }
         ChatMessageItem::Trace(group) => {
-            let mut out = group.summary.clone();
+            scratch.clear();
+            scratch.push_str(&group.summary);
             for step in &group.steps {
-                out.push(' ');
-                out.push_str(&step.label);
-                out.push(' ');
-                out.push_str(&step.detail);
+                scratch.push(' ');
+                scratch.push_str(&step.label);
+                scratch.push(' ');
+                scratch.push_str(&step.detail);
             }
-            out
+            count_occurrences_ci(scratch, needle_lower)
         }
     }
 }
@@ -93,12 +119,12 @@ pub fn find_matches_in_thread(items: &[ChatMessageItem], query: &str) -> Vec<Fin
     if needle.is_empty() {
         return Vec::new();
     }
+    let mut scratch = String::new();
     items
         .iter()
         .enumerate()
         .filter_map(|(idx, item)| {
-            let text = message_searchable_text(item);
-            let count = count_occurrences_ci(&text, &needle);
+            let count = count_matches_in_item(item, &needle, &mut scratch);
             (count > 0).then_some(FindMatch {
                 item_idx: idx,
                 count,
@@ -113,6 +139,18 @@ pub fn hit_counts_by_nav_turn(nav_items: &[NavCheckpoint], matches: &[FindMatch]
         return Vec::new();
     }
     let mut hits = vec![0usize; nav_items.len()];
+    let is_sorted = nav_items
+        .windows(2)
+        .all(|pair| pair[0].item_idx <= pair[1].item_idx);
+    if is_sorted {
+        for m in matches {
+            let turn_idx = nav_items
+                .partition_point(|nav| nav.item_idx <= m.item_idx)
+                .saturating_sub(1);
+            hits[turn_idx] += m.count;
+        }
+        return hits;
+    }
     for m in matches {
         let mut turn_idx = 0usize;
         for (i, nav) in nav_items.iter().enumerate() {
@@ -294,5 +332,26 @@ mod tests {
 
         let hits = hit_counts_by_nav_turn(&nav, &matches);
         assert_eq!(hits, vec![3, 0]);
+    }
+
+    #[test]
+    fn ascii_non_overlapping_and_multi_part_assistant_and_unicode_work() {
+        let items = vec![
+            ChatMessageItem::User {
+                text: "aaaa Café".to_owned(),
+                source: "local".to_owned(),
+                timestamp: "10:00".to_owned(),
+            },
+            ChatMessageItem::Assistant {
+                parts: vec![(false, "hel".to_owned()), (true, "lo HELLO".to_owned())],
+                meta: String::new(),
+                changes: None,
+            },
+        ];
+        assert_eq!(find_matches_in_thread(&items, "aa")[0].count, 2);
+        assert_eq!(find_matches_in_thread(&items, "café").len(), 1);
+        let cross = find_matches_in_thread(&items, "hello");
+        assert_eq!(cross.len(), 1);
+        assert_eq!(cross[0].count, 2);
     }
 }

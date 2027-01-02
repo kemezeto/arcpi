@@ -517,24 +517,49 @@ fn word_boundary_ok(text: &str, start: usize, end: usize) -> bool {
     !before.is_some_and(is_word) && !after.is_some_and(is_word)
 }
 
+thread_local! {
+    static SEARCH_REGEX_CACHE: std::cell::RefCell<Option<(String, bool, Option<regex::Regex>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn with_cached_search_regex<R>(
+    query: &str,
+    case_sensitive: bool,
+    f: impl FnOnce(Option<&regex::Regex>) -> R,
+) -> R {
+    SEARCH_REGEX_CACHE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let hit = slot
+            .as_ref()
+            .is_some_and(|(q, cs, _)| q == query && *cs == case_sensitive);
+        if !hit {
+            let compiled = regex::RegexBuilder::new(query)
+                .case_insensitive(!case_sensitive)
+                .build()
+                .ok();
+            *slot = Some((query.to_owned(), case_sensitive, compiled));
+        }
+        let re = slot.as_ref().and_then(|(_, _, compiled)| compiled.as_ref());
+        f(re)
+    })
+}
+
 /// 当前查找是否处于无效正则状态。
 pub(crate) fn search_regex_invalid(query: &str, case_sensitive: bool, regex: bool) -> bool {
     if !regex {
         return false;
     }
     let raw = query.trim();
-    !raw.is_empty() && compile_search_regex(raw, case_sensitive).is_none()
+    !raw.is_empty() && with_cached_search_regex(raw, case_sensitive, |re| re.is_none())
 }
 
-fn compile_search_regex(query: &str, case_sensitive: bool) -> Option<regex::Regex> {
-    regex::RegexBuilder::new(query)
-        .case_insensitive(!case_sensitive)
-        .build()
-        .ok()
-}
-
-fn regex_line_ranges(re: &regex::Regex, line: &str, whole_word: bool) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
+fn regex_line_ranges(
+    re: &regex::Regex,
+    line: &str,
+    whole_word: bool,
+    out: &mut Vec<(usize, usize)>,
+) {
+    out.clear();
     for found in re.find_iter(line) {
         if found.start() == found.end() {
             continue;
@@ -543,7 +568,6 @@ fn regex_line_ranges(re: &regex::Regex, line: &str, whole_word: bool) -> Vec<(us
             out.push((found.start(), found.end()));
         }
     }
-    out
 }
 
 fn plain_line_ranges(
@@ -551,26 +575,60 @@ fn plain_line_ranges(
     needle: &str,
     needle_lower: Option<&str>,
     whole_word: bool,
-) -> Vec<(usize, usize)> {
-    let (hay, needle) = match needle_lower {
-        Some(lower) => (line.to_lowercase(), lower),
-        None => (line.to_owned(), needle),
-    };
-    let mut out = Vec::new();
+    out: &mut Vec<(usize, usize)>,
+) {
+    out.clear();
+    if let Some(lower) = needle_lower {
+        if line.is_ascii() && lower.is_ascii() {
+            let hay = line.as_bytes();
+            let nb = lower.as_bytes();
+            if nb.is_empty() || nb.len() > hay.len() {
+                return;
+            }
+            let mut offset = 0usize;
+            while offset + nb.len() <= hay.len() {
+                if hay[offset..offset + nb.len()].eq_ignore_ascii_case(nb) {
+                    let start = offset;
+                    let end = offset + nb.len();
+                    if !whole_word || word_boundary_ok(line, start, end) {
+                        out.push((start, end));
+                    }
+                    offset = end.max(offset + 1);
+                } else {
+                    offset += 1;
+                }
+            }
+            return;
+        }
+        let hay = line.to_lowercase();
+        let mut offset = 0usize;
+        while let Some(pos) = hay[offset..].find(lower) {
+            let start = offset + pos;
+            let end = start + lower.len();
+            let boundary_ok = !whole_word || word_boundary_ok(&hay, start, end);
+            if boundary_ok && start <= line.len() && end <= line.len() {
+                out.push((start, end));
+            }
+            offset = end.max(offset + 1);
+            if offset >= hay.len() {
+                break;
+            }
+        }
+        return;
+    }
+
     let mut offset = 0usize;
-    while let Some(pos) = hay[offset..].find(needle) {
+    while let Some(pos) = line[offset..].find(needle) {
         let start = offset + pos;
         let end = start + needle.len();
-        let boundary_ok = !whole_word || word_boundary_ok(&hay, start, end);
-        if boundary_ok && start <= line.len() && end <= line.len() {
+        if !whole_word || word_boundary_ok(line, start, end) {
             out.push((start, end));
         }
         offset = end.max(offset + 1);
-        if offset >= hay.len() {
+        if offset >= line.len() {
             break;
         }
     }
-    out
 }
 
 /// 在屏幕快照中搜索所有命中 `(row_idx, byte_range)`，支持大小写敏感、全字与正则。
@@ -585,12 +643,6 @@ pub(crate) fn find_search_matches(
     if raw.is_empty() {
         return Vec::new();
     }
-    let compiled = regex
-        .then(|| compile_search_regex(raw, case_sensitive))
-        .flatten();
-    if regex && compiled.is_none() {
-        return Vec::new();
-    }
     let needle = if case_sensitive {
         raw.to_owned()
     } else {
@@ -598,17 +650,34 @@ pub(crate) fn find_search_matches(
     };
     let lower = (!case_sensitive).then_some(needle.as_str());
     let mut matches = Vec::new();
-    for (row_idx, row) in snap.lines.iter().enumerate() {
-        let mut line = String::new();
-        for run in &row.runs {
-            line.push_str(&run.text);
-        }
-        let ranges = match &compiled {
-            Some(re) => regex_line_ranges(re, &line, whole_word),
-            None => plain_line_ranges(&line, &needle, lower, whole_word),
-        };
-        for (start, end) in ranges {
-            matches.push((row_idx, start..end));
+    let mut line = String::new();
+    let mut ranges = Vec::new();
+    if regex {
+        with_cached_search_regex(raw, case_sensitive, |compiled| {
+            let Some(re) = compiled else {
+                return;
+            };
+            for (row_idx, row) in snap.lines.iter().enumerate() {
+                line.clear();
+                for run in &row.runs {
+                    line.push_str(&run.text);
+                }
+                regex_line_ranges(re, &line, whole_word, &mut ranges);
+                for &(start, end) in &ranges {
+                    matches.push((row_idx, start..end));
+                }
+            }
+        });
+    } else {
+        for (row_idx, row) in snap.lines.iter().enumerate() {
+            line.clear();
+            for run in &row.runs {
+                line.push_str(&run.text);
+            }
+            plain_line_ranges(&line, &needle, lower, whole_word, &mut ranges);
+            for &(start, end) in &ranges {
+                matches.push((row_idx, start..end));
+            }
         }
     }
     matches
@@ -626,12 +695,6 @@ pub(crate) fn find_history_matches(
     if raw.is_empty() {
         return Vec::new();
     }
-    let compiled = regex
-        .then(|| compile_search_regex(raw, case_sensitive))
-        .flatten();
-    if regex && compiled.is_none() {
-        return Vec::new();
-    }
     let needle = if case_sensitive {
         raw.to_owned()
     } else {
@@ -639,17 +702,33 @@ pub(crate) fn find_history_matches(
     };
     let lower = (!case_sensitive).then_some(needle.as_str());
     let mut matches = Vec::new();
-    for (idx, line) in history.lines.iter().enumerate() {
-        let ranges = match &compiled {
-            Some(re) => regex_line_ranges(re, &line.text, whole_word),
-            None => plain_line_ranges(&line.text, &needle, lower, whole_word),
-        };
-        for (start, end) in ranges {
-            matches.push(TerminalSearchMatch {
-                line: history.start_line.saturating_add(idx as u64),
-                start,
-                end,
-            });
+    let mut ranges = Vec::new();
+    if regex {
+        with_cached_search_regex(raw, case_sensitive, |compiled| {
+            let Some(re) = compiled else {
+                return;
+            };
+            for (idx, line) in history.lines.iter().enumerate() {
+                regex_line_ranges(re, &line.text, whole_word, &mut ranges);
+                for &(start, end) in &ranges {
+                    matches.push(TerminalSearchMatch {
+                        line: history.start_line.saturating_add(idx as u64),
+                        start,
+                        end,
+                    });
+                }
+            }
+        });
+    } else {
+        for (idx, line) in history.lines.iter().enumerate() {
+            plain_line_ranges(&line.text, &needle, lower, whole_word, &mut ranges);
+            for &(start, end) in &ranges {
+                matches.push(TerminalSearchMatch {
+                    line: history.start_line.saturating_add(idx as u64),
+                    start,
+                    end,
+                });
+            }
         }
     }
     matches
@@ -1665,5 +1744,21 @@ mod tests {
         assert_eq!(found.0, 4);
         assert_eq!(found.2, TerminalLink::Url("https://example.com".to_owned()));
         assert!(find_osc8_link_span(&sample_snap(&["plain"]), 0, 0).is_none());
+    }
+
+    #[test]
+    fn search_fast_ascii_unicode_and_regex_cache_invalidation_work() {
+        let snap = sample_snap(&["Foo foo FOOBAR bar", "Café café"]);
+        // ASCII 大小写不敏感 + 全字
+        let whole = find_search_matches(&snap, "foo", false, true, false);
+        assert_eq!(whole, vec![(0, 0..3), (0, 4..7)]);
+        // Unicode 大小写不敏感
+        let uni = find_search_matches(&snap, "café", false, false, false);
+        assert_eq!(uni.len(), 2);
+        // 正则缓存切换 case_sensitive 必须重新编译
+        let re_ci = find_search_matches(&snap, r"foo\b", false, false, true);
+        assert_eq!(re_ci, vec![(0, 0..3), (0, 4..7)]);
+        let re_cs = find_search_matches(&snap, r"foo\b", true, false, true);
+        assert_eq!(re_cs, vec![(0, 4..7)]);
     }
 }
