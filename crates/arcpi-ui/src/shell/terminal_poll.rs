@@ -47,7 +47,24 @@ pub(crate) fn sync_terminal_search(
     runtime: &mut dyn SessionRuntime,
     term_id: &str,
 ) -> bool {
-    let query = tab.term_search.value.trim().to_owned();
+    let query = tab.term_search.value.trim();
+    if query.is_empty() {
+        if tab.term_search_history.is_some()
+            || !tab.term_search_matches.is_empty()
+            || !tab.term_history_key.is_empty()
+            || tab.term_search_invalid
+        {
+            tab.term_search_history = None;
+            tab.term_search_matches.clear();
+            tab.term_history_key.clear();
+            tab.term_search_match_idx = 0;
+            tab.term_search_invalid = false;
+            tab.term_search_snapshot_revision = 0;
+            return true;
+        }
+        return false;
+    }
+    let query = query.to_owned();
     let history_key = format!(
         "{query}\u{1}{}\u{1}{}\u{1}{}",
         tab.term_search_case_sensitive, tab.term_search_whole_word, tab.term_search_regex
@@ -61,22 +78,6 @@ pub(crate) fn sync_terminal_search(
     if tab.term_search_invalid != invalid {
         tab.term_search_invalid = invalid;
         updated = true;
-    }
-    if query.is_empty() {
-        if tab.term_search_history.is_some()
-            || !tab.term_search_matches.is_empty()
-            || !tab.term_history_key.is_empty()
-            || tab.term_search_invalid
-        {
-            tab.term_search_history = None;
-            tab.term_search_matches.clear();
-            tab.term_history_key.clear();
-            tab.term_search_match_idx = 0;
-            tab.term_search_invalid = false;
-            tab.term_search_snapshot_revision = 0;
-            updated = true;
-        }
-        return updated;
     }
     if invalid {
         if !tab.term_search_matches.is_empty() || tab.term_search_history.is_some() {

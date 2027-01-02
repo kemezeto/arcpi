@@ -142,29 +142,28 @@ fn estimate_changes_height(changes: &FileChangeSet) -> f32 {
     44.0 + changes.files.len() as f32 * 30.0 + expanded_lines as f32 * 22.0
 }
 
+fn estimate_single_display_height(item: &DisplayItem) -> f32 {
+    let body = match item {
+        DisplayItem::User { text, .. } => {
+            crate::chat_attachments::estimate_user_message_height(text)
+        }
+        DisplayItem::TraceOnly(group) => estimate_trace_height(group),
+        DisplayItem::AssistantTurn {
+            trace,
+            parts,
+            changes,
+            ..
+        } => {
+            let trace_h = trace.as_ref().map(estimate_trace_height).unwrap_or(0.0);
+            let changes_h = changes.as_ref().map(estimate_changes_height).unwrap_or(0.0);
+            trace_h + estimate_text_height(parts) + changes_h + 28.0
+        }
+    };
+    body + BLOCK_BOTTOM_GAP
+}
+
 pub(crate) fn estimate_display_heights(items: &[DisplayItem]) -> Vec<f32> {
-    items
-        .iter()
-        .map(|item| {
-            let body = match item {
-                DisplayItem::User { text, .. } => {
-                    crate::chat_attachments::estimate_user_message_height(text)
-                }
-                DisplayItem::TraceOnly(group) => estimate_trace_height(group),
-                DisplayItem::AssistantTurn {
-                    trace,
-                    parts,
-                    changes,
-                    ..
-                } => {
-                    let trace_h = trace.as_ref().map(estimate_trace_height).unwrap_or(0.0);
-                    let changes_h = changes.as_ref().map(estimate_changes_height).unwrap_or(0.0);
-                    trace_h + estimate_text_height(parts) + changes_h + 28.0
-                }
-            };
-            body + BLOCK_BOTTOM_GAP
-        })
-        .collect()
+    items.iter().map(estimate_single_display_height).collect()
 }
 
 /// 合并估算高度与真实测量高度，得到锚点校正/窗口计算使用的最终高度序列。
@@ -298,6 +297,7 @@ impl Fenwick {
 /// 线程级渲染缓存：显示块、索引映射与可增量更新的高度/前缀结构。
 pub struct ChatWindowIndex {
     pub revision: u64,
+    pub tail_revision: u64,
     pub display_items: Vec<DisplayItem>,
     pub item_to_display_idx: Vec<usize>,
     heights: Vec<f32>,
@@ -309,6 +309,7 @@ impl Default for ChatWindowIndex {
     fn default() -> Self {
         Self {
             revision: 0,
+            tail_revision: 0,
             display_items: Vec::new(),
             item_to_display_idx: Vec::new(),
             heights: Vec::new(),
@@ -319,21 +320,72 @@ impl Default for ChatWindowIndex {
 }
 
 impl ChatWindowIndex {
-    /// 线程版本变化时重建缓存；否则仅增量应用当前渲染窗口内的真实高度更新。
+    fn rebuild(&mut self, thread: &ChatThread, measured: &HashMap<usize, f32>) {
+        let (display_items, item_to_display_idx) = build_display_items(thread.items.clone());
+        let estimates = estimate_display_heights(&display_items);
+        let heights = effective_heights(&estimates, measured);
+        self.fenwick = Fenwick::build(&heights);
+        self.heights = heights;
+        self.display_items = display_items;
+        self.item_to_display_idx = item_to_display_idx;
+        self.revision = thread.view_revision;
+        self.tail_revision = thread.tail_revision;
+        self.last_window = 0..self.display_items.len();
+    }
+
+    /// 线程版本变化时重建缓存；末尾流式增量变化时 O(1) 就地更新尾项；否则仅增量应用当前窗口内的真实高度更新。
     pub fn sync(&mut self, thread: &ChatThread, measured: &HashMap<usize, f32>) {
         let needs_rebuild = self.revision != thread.view_revision
             || self.item_to_display_idx.len() != thread.items.len();
         if needs_rebuild {
-            let (display_items, item_to_display_idx) = build_display_items(thread.items.clone());
-            let estimates = estimate_display_heights(&display_items);
-            let heights = effective_heights(&estimates, measured);
-            self.fenwick = Fenwick::build(&heights);
-            self.heights = heights;
-            self.display_items = display_items;
-            self.item_to_display_idx = item_to_display_idx;
-            self.revision = thread.view_revision;
-            self.last_window = 0..self.display_items.len();
+            self.rebuild(thread, measured);
             return;
+        }
+        if self.tail_revision != thread.tail_revision {
+            let updated_in_place = match (self.display_items.last_mut(), thread.items.last()) {
+                (
+                    Some(DisplayItem::AssistantTurn {
+                        parts,
+                        meta,
+                        changes,
+                        ..
+                    }),
+                    Some(ChatMessageItem::Assistant {
+                        parts: new_parts,
+                        meta: new_meta,
+                        changes: new_changes,
+                    }),
+                ) => {
+                    parts.clone_from(new_parts);
+                    meta.clone_from(new_meta);
+                    changes.clone_from(new_changes);
+                    true
+                }
+                (Some(DisplayItem::TraceOnly(group)), Some(ChatMessageItem::Trace(new_group))) => {
+                    group.clone_from(new_group);
+                    true
+                }
+                _ => false,
+            };
+            if updated_in_place {
+                let last_idx = self.display_items.len() - 1;
+                let est = estimate_single_display_height(&self.display_items[last_idx]);
+                let new_h = measured
+                    .get(&last_idx)
+                    .copied()
+                    .filter(|h| *h >= 1.0)
+                    .unwrap_or(est)
+                    .max(1.0);
+                let old_h = self.heights[last_idx];
+                if (new_h - old_h).abs() > f32::EPSILON {
+                    self.heights[last_idx] = new_h;
+                    self.fenwick.add(last_idx, new_h - old_h);
+                }
+                self.tail_revision = thread.tail_revision;
+            } else {
+                self.rebuild(thread, measured);
+                return;
+            }
         }
         let start = self.last_window.start.min(self.heights.len());
         let end = self.last_window.end.min(self.heights.len());
@@ -588,6 +640,7 @@ mod tests {
         let fenwick = Fenwick::build(&heights);
         ChatWindowIndex {
             revision: 0,
+            tail_revision: 0,
             display_items: Vec::new(),
             item_to_display_idx: Vec::new(),
             heights,
@@ -648,5 +701,52 @@ mod tests {
         assert!(!short.windowed);
         assert_eq!((short.start, short.end), (0, 3));
         assert_eq!(target_offset_for_item(&heights, 2), Some(-150.0));
+    }
+
+    #[test]
+    fn sync_tail_only_updates_last_display_item_and_fenwick_in_place() {
+        let mut thread = ChatThread::live_for("hi");
+        thread.items.push(ChatMessageItem::Assistant {
+            parts: vec![(false, "第一段".to_owned())],
+            meta: "Claude Code · 流式生成中…".to_owned(),
+            changes: None,
+        });
+        thread.touch_view();
+
+        let mut incremental = ChatWindowIndex::default();
+        incremental.sync(&thread, &HashMap::new());
+        let old_total = incremental.total_height();
+
+        if let Some(ChatMessageItem::Assistant { parts, .. }) = thread.items.last_mut() {
+            parts[0].1.push_str(&"\n追加行".repeat(40));
+        }
+        thread.touch_tail();
+        incremental.sync(&thread, &HashMap::new());
+
+        let mut fresh = ChatWindowIndex::default();
+        fresh.sync(&thread, &HashMap::new());
+
+        assert!(incremental.total_height() > old_total);
+        assert_eq!(incremental.heights, fresh.heights);
+        assert!((incremental.total_height() - fresh.total_height()).abs() < 0.01);
+        assert_eq!(incremental.display_items.len(), fresh.display_items.len());
+        match (incremental.display_items.last(), fresh.display_items.last()) {
+            (
+                Some(DisplayItem::AssistantTurn {
+                    parts: a_parts,
+                    meta: a_meta,
+                    ..
+                }),
+                Some(DisplayItem::AssistantTurn {
+                    parts: b_parts,
+                    meta: b_meta,
+                    ..
+                }),
+            ) => {
+                assert_eq!(a_parts, b_parts);
+                assert_eq!(a_meta, b_meta);
+            }
+            _ => panic!("expected AssistantTurn at tail"),
+        }
     }
 }

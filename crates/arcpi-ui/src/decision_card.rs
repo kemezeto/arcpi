@@ -88,6 +88,10 @@ pub fn parse_decision_questions(details_json: &str) -> Vec<DecisionQuestion> {
         .collect()
 }
 
+pub(crate) fn decision_selection_key(tab_key: &str, external_request_id: &str) -> String {
+    format!("{tab_key}::{external_request_id}")
+}
+
 pub fn option_letter(idx: usize) -> char {
     let b = b'A' + (idx.min(25) as u8);
     b as char
@@ -158,7 +162,7 @@ pub fn render_decision_card(
         let selected_idx = selections.and_then(|sel| sel.get(&qi).copied());
         let options = question.options.iter().enumerate().map(|(oi, opt)| {
             let is_sel = selected_idx == Some(oi);
-            let sel_key = format!("{}::{}", tab_key, req.external_request_id);
+            let sel_key = decision_selection_key(tab_key, &req.external_request_id);
             let req_id_clear = req.external_request_id.clone();
             div()
                 .id(SharedString::from(format!(
@@ -288,6 +292,8 @@ pub fn render_decision_card(
                     if let Some(text) = existing.clone() {
                         input.set_value(text);
                     }
+                    this.fm.chat_reply_focused = false;
+                    this.fm.new_chat.focused = false;
                     this.fm.overlay = Some(FmOverlay::ApprovalTextInput {
                         tab_key: tab_key_text.clone(),
                         approval_id: req_id_text.clone(),
@@ -539,6 +545,18 @@ mod tests {
         assert_eq!(
             decision_feedback(&single, &HashMap::new(), &one_text).as_deref(),
             Some("pi-answer")
+        );
+    }
+
+    #[test]
+    fn decision_selection_key_is_scoped_by_tab_and_request() {
+        assert_eq!(
+            decision_selection_key("tab-alpha", "req-42"),
+            "tab-alpha::req-42"
+        );
+        assert_ne!(
+            decision_selection_key("tab-alpha", "req-42"),
+            decision_selection_key("tab-beta", "req-42")
         );
     }
 }

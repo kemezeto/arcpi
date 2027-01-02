@@ -474,7 +474,8 @@ impl FmState {
         let old_key = self.active_tab().chat_key().to_owned();
         let removed = self.tabs.remove(idx);
         let removed_id = removed.id;
-        self.chat_drafts.remove(removed.chat_key());
+        let removed_key = removed.chat_key().to_owned();
+        self.chat_drafts.remove(&removed_key);
         self.close_pane_tab(removed_id);
         if self.active_tab_idx >= self.tabs.len() {
             self.active_tab_idx = self.tabs.len() - 1;
@@ -488,6 +489,11 @@ impl FmState {
         }
         let active_idx = self.active_tab_idx;
         self.switch_chat_draft(Some(&old_key), active_idx);
+        if !self.tabs.iter().any(|t| t.chat_key() == removed_key) {
+            self.right_panels.remove(&removed_key);
+            self.chat_item_heights.borrow_mut().remove(&removed_key);
+            self.chat_view_caches.borrow_mut().remove(&removed_key);
+        }
         self.sync_settings_flag();
     }
 
@@ -703,13 +709,26 @@ impl FmState {
         if keep_idx >= self.tabs.len() || self.tabs.len() <= 1 {
             return;
         }
+        let old_key = self.active_tab().chat_key().to_owned();
         let kept = self.tabs.remove(keep_idx);
         let kept_id = kept.id;
+        let kept_key = kept.chat_key().to_owned();
+        let mut evicted_keys = Vec::with_capacity(self.tabs.len());
         for removed in self.tabs.drain(..) {
-            self.chat_drafts.remove(removed.chat_key());
+            let key = removed.chat_key().to_owned();
+            self.chat_drafts.remove(&key);
+            evicted_keys.push(key);
         }
         self.tabs.push(kept);
         self.active_tab_idx = 0;
+        self.switch_chat_draft(Some(&old_key), 0);
+        for key in evicted_keys {
+            if key != kept_key {
+                self.right_panels.remove(&key);
+                self.chat_item_heights.borrow_mut().remove(&key);
+                self.chat_view_caches.borrow_mut().remove(&key);
+            }
+        }
         self.clear_split();
         self.focused_secondary = false;
         self.last_chat_tab_id = Some(kept_id);
@@ -1632,5 +1651,48 @@ mod tests {
             legacy_project_name(&reversed, None, "team/app/s1").as_deref(),
             Some("team")
         );
+    }
+
+    #[test]
+    fn close_tab_and_close_other_tabs_evict_tab_caches() {
+        let mut state = FmState::new();
+        state.tabs.clear();
+        state
+            .tabs
+            .push(PaneTab::new_session(1, "arcpi", "one", "Claude").with_thread_key("k1"));
+        state
+            .tabs
+            .push(PaneTab::new_session(2, "arcpi", "two", "Codex").with_thread_key("k2"));
+        state
+            .tabs
+            .push(PaneTab::new_session(3, "arcpi", "three", "Pi").with_thread_key("k3"));
+        state.active_tab_idx = 0;
+
+        for key in ["k1", "k2", "k3"] {
+            state
+                .right_panels
+                .insert(key.to_owned(), RightPanelState::default());
+            state
+                .chat_item_heights
+                .borrow_mut()
+                .insert(key.to_owned(), Rc::new(RefCell::new(HashMap::new())));
+            state.chat_view_caches.borrow_mut().insert(
+                key.to_owned(),
+                Rc::new(RefCell::new(crate::chat_window::ChatWindowIndex::default())),
+            );
+        }
+
+        state.close_tab(1);
+        assert!(!state.right_panels.contains_key("k2"));
+        assert!(!state.chat_item_heights.borrow().contains_key("k2"));
+        assert!(!state.chat_view_caches.borrow().contains_key("k2"));
+        assert!(state.right_panels.contains_key("k1"));
+        assert!(state.right_panels.contains_key("k3"));
+
+        state.close_other_tabs(0);
+        assert!(state.right_panels.contains_key("k1"));
+        assert!(!state.right_panels.contains_key("k3"));
+        assert!(!state.chat_item_heights.borrow().contains_key("k3"));
+        assert!(!state.chat_view_caches.borrow().contains_key("k3"));
     }
 }

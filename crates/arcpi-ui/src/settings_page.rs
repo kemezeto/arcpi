@@ -67,7 +67,7 @@ pub fn render_settings_page(
     };
     let hover_bg = palette.wash();
     let text_hi = palette.text();
-    let show_nav_search = fm.settings.tab_strip_place == TabStripPlace::TitleBar;
+    let show_nav_search = true;
     let search_active = fm.settings.search_focused;
     let (glide_y, glide_h, glide_a) = glide;
     // 绝对定位滑块以滚动容器内边缘（padding 外沿）为原点：
@@ -501,6 +501,18 @@ fn render_page_header(
     } else {
         "重置此页".to_owned()
     };
+    let can_reset = matches!(
+        cat,
+        SettingsCategory::General
+            | SettingsCategory::Appearance
+            | SettingsCategory::Chat
+            | SettingsCategory::Notifications
+            | SettingsCategory::Browser
+            | SettingsCategory::Remote
+            | SettingsCategory::Memory
+            | SettingsCategory::Updates
+            | SettingsCategory::DevTools
+    );
     div()
         .w_full()
         .flex()
@@ -513,24 +525,26 @@ fn render_page_header(
                 .text_color(palette.text())
                 .child(cat.label()),
         )
-        .child(
-            button(
-                "settings-reset-page",
-                reset_label,
-                Some(LucideIcon::Undo2),
-                ButtonVariant::Subtle,
-                ButtonSize::Small,
-                palette,
+        .when(can_reset, |el| {
+            el.child(
+                button(
+                    "settings-reset-page",
+                    reset_label,
+                    Some(LucideIcon::Undo2),
+                    ButtonVariant::Subtle,
+                    ButtonSize::Small,
+                    palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.fm.settings.reset_category(cat);
+                    if cat == SettingsCategory::Remote {
+                        this.remote_apply_preferences(cx);
+                    } else {
+                        cx.notify();
+                    }
+                })),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.fm.settings.reset_category(cat);
-                if cat == SettingsCategory::Remote {
-                    this.remote_apply_preferences(cx);
-                } else {
-                    cx.notify();
-                }
-            })),
-        )
+        })
 }
 fn render_category_body(
     fm: &FmState,
@@ -1611,7 +1625,7 @@ pub(crate) fn setting_row_dyn(
     glyph: LucideIcon,
     title: SharedString,
     desc: Option<SharedString>,
-    _modified: bool,
+    modified: bool,
     palette: &FmPalette,
     control: impl IntoElement,
 ) -> AnyElement {
@@ -1625,6 +1639,18 @@ pub(crate) fn setting_row_dyn(
         .items_center()
         .justify_between()
         .gap(px(S_16))
+        .when(modified, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(S_12))
+                    .bottom(px(S_12))
+                    .w(px(2.0))
+                    .rounded_full()
+                    .bg(palette.signal()),
+            )
+        })
         .child(
             div()
                 .flex_1()

@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,7 +44,10 @@ class HostClient(
     private val _state = MutableStateFlow<HostClientState>(HostClientState.Disconnected)
     val state: StateFlow<HostClientState> = _state.asStateFlow()
 
-    private val _events = MutableSharedFlow<ServerFrame.Event>(extraBufferCapacity = 128)
+    private val _events = MutableSharedFlow<ServerFrame.Event>(
+        extraBufferCapacity = 128,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     val events: SharedFlow<ServerFrame.Event> = _events.asSharedFlow()
 
     private val nextRequestId = AtomicLong(1)
@@ -212,6 +216,7 @@ class HostClient(
                 try {
                     sendFrame(ClientFrame.Ping(nextPingSeq.getAndIncrement()))
                 } catch (_: Exception) {
+                    close()
                     break
                 }
             }

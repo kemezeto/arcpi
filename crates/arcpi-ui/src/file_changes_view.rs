@@ -1,4 +1,4 @@
-use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context, Rgba, SharedString};
+use gpui::{div, prelude::*, px, AnyElement, Context, Rgba, SharedString};
 
 use crate::components::{animated_chevron, badge, icon, BadgeTone};
 use crate::fm_state::{ChangedFileEntry, DiffLineKind, FileChangeSet};
@@ -36,49 +36,21 @@ pub(crate) fn split_dir_and_name(path: &str) -> (&str, &str) {
 
 fn file_chip_style(path: &str, palette: &FmPalette) -> (&'static str, Rgba, Rgba) {
     let lower = path.to_lowercase();
-    let dark = palette.is_dark;
+    let tint_a = if palette.is_dark { 0.13 } else { 0.08 };
     if lower.ends_with(".css") || lower.ends_with(".scss") {
-        (
-            "CSS",
-            if dark { rgb(0xa78bfa) } else { rgb(0x7c3aed) },
-            if dark {
-                rgba(0xa78bfa20)
-            } else {
-                rgba(0x7c3aed14)
-            },
-        )
+        let fg = palette.syntax_keyword();
+        ("CSS", fg, fg.alpha(tint_a))
     } else if lower.ends_with(".ts") || lower.ends_with(".tsx") {
-        (
-            "TS",
-            if dark { rgb(0x60a5fa) } else { rgb(0x2563eb) },
-            if dark {
-                rgba(0x60a5fa20)
-            } else {
-                rgba(0x2563eb14)
-            },
-        )
+        let fg = palette.inline_code();
+        ("TS", fg, fg.alpha(tint_a))
     } else if lower.ends_with(".vue") {
-        (
-            "VUE",
-            if dark { rgb(0x34d399) } else { rgb(0x059669) },
-            if dark {
-                rgba(0x34d39920)
-            } else {
-                rgba(0x05966914)
-            },
-        )
+        let fg = palette.diff_add_soft();
+        ("VUE", fg, fg.alpha(tint_a))
     } else if lower.ends_with(".rs") {
         ("RS", palette.signal(), palette.signal_wash())
     } else if lower.ends_with(".js") || lower.ends_with(".jsx") {
-        (
-            "JS",
-            if dark { rgb(0xfbbf24) } else { rgb(0xd97706) },
-            if dark {
-                rgba(0xfbbf2420)
-            } else {
-                rgba(0xd9770614)
-            },
-        )
+        let fg = palette.syntax_number();
+        ("JS", fg, fg.alpha(tint_a))
     } else {
         ("FILE", palette.text_muted(), palette.wash_strong())
     }
@@ -102,16 +74,9 @@ fn render_diff_drawer(
 ) -> impl IntoElement {
     let del_bg = palette.diff_remove_bg();
     let add_bg = palette.diff_add_bg();
-    let add_num = if palette.is_dark {
-        rgb(0x4ade80)
-    } else {
-        rgb(0x16a34a)
-    };
-    let del_num = if palette.is_dark {
-        rgb(0xf87171)
-    } else {
-        rgb(0xdc2626)
-    };
+    let add_num = palette.diff_add_fg();
+    let del_num = palette.diff_remove_fg();
+    let clear_bg: Rgba = palette.clear().into();
 
     let note_lines = usize::from(file.note.is_some());
     let est_h = (file.lines.len() as f32 * 23.0) + (note_lines as f32 * 22.0) + 12.0;
@@ -134,7 +99,7 @@ fn render_diff_drawer(
                     let (bg, num_color, sign) = match kind {
                         DiffLineKind::Removed => (del_bg, del_num, "-"),
                         DiffLineKind::Added => (add_bg, add_num, "+"),
-                        DiffLineKind::Context => (rgba(0x00000000), palette.text_subtle(), " "),
+                        DiffLineKind::Context => (clear_bg, palette.text_subtle(), " "),
                     };
                     div()
                         .w_full()
@@ -223,16 +188,8 @@ pub fn render_file_changes_card(
     let key_toggle_bottom = tab_key.to_owned();
     let key_view = tab_key.to_owned();
 
-    let count_accent = if palette.is_dark {
-        rgb(0x34d399)
-    } else {
-        rgb(0x059669)
-    };
-    let count_tint = if palette.is_dark {
-        rgba(0x34d39920)
-    } else {
-        rgba(0x05966914)
-    };
+    let count_accent = palette.diff_add_soft();
+    let count_tint = count_accent.alpha(if palette.is_dark { 0.13 } else { 0.08 });
 
     div()
         .w_full()

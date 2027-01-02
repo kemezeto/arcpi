@@ -1,5 +1,5 @@
 use gpui::{
-    canvas, div, point, prelude::*, px, rgb, AnyElement, Context, Hsla, PathBuilder, SharedString,
+    canvas, div, point, prelude::*, px, AnyElement, Context, Hsla, PathBuilder, SharedString,
     Window,
 };
 use gpui_component::alert::Alert;
@@ -43,7 +43,7 @@ pub(crate) fn render_git_menu(
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
     let tab_key = fm.active_tab().chat_key().to_owned();
-    let thread = fm.ensure_chat_thread(&tab_key);
+    let thread = fm.chat_thread_or_sample(&tab_key);
     let current = thread
         .git_branch
         .clone()
@@ -56,8 +56,9 @@ pub(crate) fn render_git_menu(
     let git_search_focused = thread.git_search_focused;
     let branches: Vec<(String, String)> = thread
         .git_branches
-        .into_iter()
+        .iter()
         .filter(|(name, _)| query.is_empty() || name.to_lowercase().contains(&query))
+        .cloned()
         .collect();
     let key_for_focus = tab_key.clone();
     let key_for_right = tab_key.clone();
@@ -365,7 +366,7 @@ struct SpeedBarPoint {
 /// 对话右下角「输出速度」统计弹窗（基于 `gpui-component` 的 `BarChart` / `Progress` / `Tag` / `Separator`）。
 pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement {
     let tab_key = fm.active_tab().chat_key().to_owned();
-    let thread = fm.ensure_chat_thread(&tab_key);
+    let thread = fm.chat_thread_or_sample(&tab_key);
     let tel = &thread.telemetry;
     let total_sec = tel.last_request_ms as f32 / 1000.0;
     let wait_sec = tel.last_first_token_ms.map(|ms| ms as f32 / 1000.0);
@@ -409,24 +410,10 @@ pub(crate) fn render_speed_menu(fm: &FmState, palette: &FmPalette) -> AnyElement
         thread.speed_bars.clone()
     };
 
-    let bar_soft: Hsla = if palette.is_dark {
-        rgb(0x3f546b)
-    } else {
-        rgb(0xc6d4e3)
-    }
-    .into();
-    let bar_strong: Hsla = if palette.is_dark {
-        rgb(0x60a5fa)
-    } else {
-        rgb(0x2f6090)
-    }
-    .into();
+    let bar_soft: Hsla = palette.inline_code().alpha(0.42).into();
+    let bar_strong: Hsla = palette.inline_code().into();
     let bar_empty: Hsla = palette.line_strong().into();
-    let amber = if palette.is_dark {
-        rgb(0xd49a4a)
-    } else {
-        rgb(0xb88435)
-    };
+    let amber = palette.warning;
     let line_hsla: Hsla = palette.line().into();
     let ref_line_color = palette.text_subtle();
 
@@ -835,7 +822,7 @@ pub(crate) fn render_context_menu(
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
     let tab_key = fm.active_tab().chat_key().to_owned();
-    let thread = fm.ensure_chat_thread(&tab_key);
+    let thread = fm.chat_thread_or_sample(&tab_key);
     let tel = &thread.telemetry;
     let agent = if thread.agent_label.trim().is_empty() {
         fm.new_chat.agent.as_str()
@@ -870,25 +857,25 @@ pub(crate) fn render_context_menu(
     let segments = [
         ContextSegment {
             label: "新增输入",
-            color: rgb(0x6c96be),
+            color: palette.inline_code(),
             share_pct: share_pct(tel.last_input_tokens),
             value_label: SharedString::from(fmt_tok(tel.last_input_tokens)),
         },
         ContextSegment {
             label: "缓存读取",
-            color: rgb(0x5fa89b),
+            color: palette.teal(),
             share_pct: share_pct(tel.last_cache_read),
             value_label: SharedString::from(fmt_tok(tel.last_cache_read)),
         },
         ContextSegment {
             label: "缓存写入",
-            color: rgb(0x9577bd),
+            color: palette.syntax_keyword(),
             share_pct: share_pct(tel.last_cache_creation),
             value_label: SharedString::from(fmt_tok(tel.last_cache_creation)),
         },
         ContextSegment {
             label: "本轮输出",
-            color: rgb(0xc97b63),
+            color: palette.agent_claude(),
             share_pct: share_pct(tel.last_output_tokens),
             value_label: SharedString::from(fmt_tok(tel.last_output_tokens)),
         },

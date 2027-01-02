@@ -408,7 +408,8 @@ impl ProtocolCodec for PiAdapter {
                             .unwrap_or("Tool")
                             .to_owned();
                         let input = call.get("arguments").cloned().unwrap_or(Value::Null);
-                        if call_id.is_empty() {
+                        if call_id.is_empty() || !self.started_tool_call_ids.insert(call_id.clone())
+                        {
                             Vec::new()
                         } else {
                             vec![AgentEvent::ToolCallStarted {
@@ -468,6 +469,9 @@ impl ProtocolCodec for PiAdapter {
                     .cloned()
                     .unwrap_or(Value::Null)
                     .to_string();
+                if call_id.is_empty() || !self.started_tool_call_ids.insert(call_id.clone()) {
+                    return Vec::new();
+                }
                 vec![AgentEvent::ToolCallStarted {
                     call_id,
                     name,
@@ -589,6 +593,7 @@ impl ProtocolCodec for PiAdapter {
                 }]
             }
             "agent_settled" => {
+                self.started_tool_call_ids.clear();
                 self.turn_aborted = val.get("aborted").and_then(Value::as_bool).unwrap_or(false);
                 // 以 agent_settled 作为整轮真正结束：再请求一次会话统计以换算单轮 usage。
                 match self.request_frame(

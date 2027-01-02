@@ -760,7 +760,7 @@ pub fn read_local_dir_with_limit(
     items.sort_by(|a, b| {
         b.is_dir
             .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| cmp_name_ignore_case(&a.name, &b.name))
     });
     let max_entries = max_entries.max(1);
     let truncated = items.len() > max_entries;
@@ -773,6 +773,32 @@ pub fn read_local_dir(dir: &std::path::Path) -> Result<Vec<LocalDirEntry>, Strin
     read_local_dir_limited(dir).map(|(items, _)| items)
 }
 
+fn cmp_name_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        return a
+            .bytes()
+            .map(|byte| byte.to_ascii_lowercase())
+            .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()));
+    }
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .cmp(b.chars().flat_map(char::to_lowercase))
+}
+
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        return haystack
+            .as_bytes()
+            .windows(nb.len())
+            .any(|w| w.eq_ignore_ascii_case(nb));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
 /// 按右侧文件面板的搜索、隐藏文件与排序设置生成可见条目。
 pub fn visible_right_panel_entries(tab: &RightPanelTab) -> Vec<LocalDirEntry> {
     let query = tab.file_search.value.trim().to_lowercase();
@@ -780,7 +806,7 @@ pub fn visible_right_panel_entries(tab: &RightPanelTab) -> Vec<LocalDirEntry> {
         .entries
         .iter()
         .filter(|entry| tab.show_hidden || !entry.hidden)
-        .filter(|entry| query.is_empty() || entry.name.to_lowercase().contains(&query))
+        .filter(|entry| contains_ignore_case(&entry.name, &query))
         .cloned()
         .collect();
     entries.sort_by(|a, b| {
@@ -789,7 +815,7 @@ pub fn visible_right_panel_entries(tab: &RightPanelTab) -> Vec<LocalDirEntry> {
             return dir_order;
         }
         let field_order = match tab.file_sort {
-            FileSortField::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            FileSortField::Name => cmp_name_ignore_case(&a.name, &b.name),
             FileSortField::Size => a.size_bytes.cmp(&b.size_bytes),
             FileSortField::Modified => a.modified_secs.cmp(&b.modified_secs),
         };
@@ -798,7 +824,7 @@ pub fn visible_right_panel_entries(tab: &RightPanelTab) -> Vec<LocalDirEntry> {
         } else {
             field_order
         };
-        field_order.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        field_order.then_with(|| cmp_name_ignore_case(&a.name, &b.name))
     });
     entries
 }
@@ -879,6 +905,27 @@ pub(crate) fn recursive_search_entries(
     limit: usize,
     out: &mut Vec<MockEntry>,
 ) {
+    let query_lower = query.to_lowercase();
+    recursive_search_entries_inner(
+        root,
+        &query_lower,
+        show_hidden,
+        folders_only,
+        depth,
+        limit,
+        out,
+    );
+}
+
+fn recursive_search_entries_inner(
+    root: &std::path::Path,
+    query_lower: &str,
+    show_hidden: bool,
+    folders_only: bool,
+    depth: usize,
+    limit: usize,
+    out: &mut Vec<MockEntry>,
+) {
     if depth > 3 || out.len() >= limit {
         return;
     }
@@ -903,7 +950,7 @@ pub(crate) fn recursive_search_entries(
         }
         let (modified, modified_rank) = format_modified_label(meta.modified().ok());
         let hidden = name.starts_with('.') || windows_hidden(Some(&meta));
-        if (name.to_lowercase().contains(&query.to_lowercase()))
+        if contains_ignore_case(&name, query_lower)
             && (!folders_only || is_dir)
             && (show_hidden || !hidden)
         {
@@ -936,9 +983,9 @@ pub(crate) fn recursive_search_entries(
             });
         }
         if is_dir {
-            recursive_search_entries(
+            recursive_search_entries_inner(
                 &path,
-                query,
+                query_lower,
                 show_hidden,
                 folders_only,
                 depth + 1,
@@ -1015,10 +1062,11 @@ pub(crate) fn real_entries_for_path_limited(path: &str) -> Result<(Vec<MockEntry
         .into_iter()
         .map(|local| {
             let entry_path = std::path::Path::new(&local.path);
-            let meta = std::fs::metadata(entry_path).ok();
-            let (modified, modified_rank) =
-                format_modified_label(meta.as_ref().and_then(|m| m.modified().ok()));
-            let hidden = local.name.starts_with('.') || windows_hidden(meta.as_ref());
+            let modified_time = local
+                .modified_secs
+                .map(|secs| UNIX_EPOCH + std::time::Duration::from_secs(secs));
+            let (modified, modified_rank) = format_modified_label(modified_time);
+            let hidden = local.hidden;
             let kind_label = if local.is_dir {
                 "文件夹".to_owned()
             } else {

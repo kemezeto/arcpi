@@ -663,6 +663,8 @@ pub struct ChatThread {
     pub items: Vec<ChatMessageItem>,
     /// 消息/展开状态版本号，渲染缓存据此重建。
     pub view_revision: u64,
+    /// 末尾流式追加版本号（仅最后一条 Trace/Assistant 文本增量变化时递增，渲染缓存可 O(1) 就地更新）。
+    pub tail_revision: u64,
     pub tok_per_sec: u32,
     pub context_pct: u8,
     pub context_used_label: String,
@@ -740,6 +742,10 @@ pub struct SessionLaunchSnapshot {
 impl ChatThread {
     pub fn touch_view(&mut self) {
         self.view_revision = self.view_revision.wrapping_add(1);
+    }
+
+    pub fn touch_tail(&mut self) {
+        self.tail_revision = self.tail_revision.wrapping_add(1);
     }
 
     pub fn sample_for(prompt: &str) -> Self {
@@ -887,6 +893,7 @@ impl ChatThread {
         Self {
             agent_label: "Claude Code".to_owned(),
             view_revision: 0,
+            tail_revision: 0,
             items: vec![
                 ChatMessageItem::User {
                     text: user_text,
@@ -1072,6 +1079,7 @@ impl ChatThread {
         let mut thread = Self {
             agent_label: "Claude Code".to_owned(),
             view_revision: 0,
+            tail_revision: 0,
             items: vec![ChatMessageItem::User {
                 text: user_text,
                 source: "本机".to_owned(),

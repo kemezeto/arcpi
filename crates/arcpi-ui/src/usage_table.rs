@@ -273,7 +273,9 @@ impl ArcPiShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let on_usage = self.fm.settings_open || self.fm.current_path() == "用量";
+        let on_usage = (self.fm.settings_open
+            && self.fm.settings.active == crate::fm_state::SettingsCategory::Usage)
+            || self.fm.current_path() == "用量";
         if !on_usage {
             return;
         }

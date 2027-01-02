@@ -10,6 +10,7 @@ pub(crate) struct DraggedRightPanelTab {
 
 struct RightPanelTabGhost {
     label: SharedString,
+    palette: FmPalette,
 }
 
 impl Render for RightPanelTabGhost {
@@ -18,25 +19,13 @@ impl Render for RightPanelTabGhost {
             .px(px(S_8))
             .py(px(S_4))
             .rounded(px(R_8))
-            .bg(palette_signal_fallback_bg())
+            .bg(self.palette.card())
             .border_1()
-            .border_color(palette_signal_fallback_border())
+            .border_color(self.palette.signal_line())
             .text_size(px(FS_12))
-            .text_color(palette_signal_fallback_fg())
+            .text_color(self.palette.text())
             .child(self.label.clone())
     }
-}
-
-fn palette_signal_fallback_bg() -> gpui::Rgba {
-    gpui::rgb(0x222326)
-}
-
-fn palette_signal_fallback_border() -> gpui::Rgba {
-    gpui::rgb(0xfb923c)
-}
-
-fn palette_signal_fallback_fg() -> gpui::Rgba {
-    gpui::rgb(0xcdd0d5)
 }
 
 fn close_running_terminal_notice(this: &mut ArcPiShell, stopped: usize) {
@@ -285,9 +274,10 @@ impl ArcPiShell {
                     .tooltip(move |_window, cx| {
                         crate::components::tooltip_view(cx, title_tip.clone(), palette_tip)
                     })
-                    .on_drag(drag_payload, |dragged, _, _, cx| {
+                    .on_drag(drag_payload, move |dragged, _, _, cx| {
                         cx.new(|_| RightPanelTabGhost {
                             label: dragged.title.clone(),
+                            palette: palette_tip,
                         })
                     })
                     .on_drop(

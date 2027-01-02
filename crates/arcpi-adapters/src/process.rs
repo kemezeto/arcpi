@@ -494,8 +494,19 @@ impl ProcessSession {
     }
 
     pub fn terminate(&mut self) {
+        if self.exit_status.is_some() {
+            return;
+        }
+        if let Ok(Some(status)) = self.child.try_wait() {
+            self.exit_status = Some(status.code());
+            return;
+        }
         if let Some(job) = self.job.as_mut() {
             job.terminate();
+            if let Ok(Some(status)) = self.child.try_wait() {
+                self.exit_status = Some(status.code());
+                return;
+            }
         }
         crate::wsl::kill_process_tree(&mut self.child);
     }

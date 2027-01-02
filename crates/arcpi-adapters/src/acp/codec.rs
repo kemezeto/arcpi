@@ -212,26 +212,7 @@ impl ProtocolCodec for AcpAdapter {
                     .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
                     .map(str::to_owned);
                 self.effort = next_effort.clone();
-                let (Some(session_id), Some(option_id), Some(value)) = (
-                    self.active_session_id.clone(),
-                    self.effort_option_id.clone(),
-                    next_effort,
-                ) else {
-                    return Ok(Vec::new());
-                };
-                let rpc_id = self.alloc_id();
-                self.pending_config_ids.insert(rpc_id, "effort".to_owned());
-                let frame = json!({
-                    "jsonrpc": "2.0",
-                    "id": rpc_id,
-                    "method": "session/set_config_option",
-                    "params": {
-                        "sessionId": session_id,
-                        "configId": option_id,
-                        "value": value
-                    }
-                });
-                Ok(vec![encode_json(&frame)?])
+                self.encode_set_effort(next_effort.as_deref())
             }
             AgentCommand::StopSession { .. } => {
                 self.active_session_id = None;
@@ -351,6 +332,29 @@ impl AcpAdapter {
         Ok(vec![encode_json(&frame)?])
     }
 
+    fn encode_set_effort(&mut self, effort: Option<&str>) -> AppResult<Vec<String>> {
+        let (Some(session_id), Some(option_id), Some(value)) = (
+            self.active_session_id.clone(),
+            self.effort_option_id.clone(),
+            effort,
+        ) else {
+            return Ok(Vec::new());
+        };
+        let rpc_id = self.alloc_id();
+        self.pending_config_ids.insert(rpc_id, "effort".to_owned());
+        let frame = json!({
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "method": "session/set_config_option",
+            "params": {
+                "sessionId": session_id,
+                "configId": option_id,
+                "value": value
+            }
+        });
+        Ok(vec![encode_json(&frame)?])
+    }
+
     fn encode_set_permission_mode(&mut self, mode: PermissionMode) -> AppResult<Vec<String>> {
         let Some(session_id) = self.active_session_id.clone() else {
             return Ok(Vec::new());
@@ -398,14 +402,20 @@ impl AcpAdapter {
         };
         if self.pending_init_id == Some(id) {
             self.pending_init_id = None;
-            return vec![AgentEvent::TurnFailed {
-                reason: format!("ACP 初始化失败: {formatted}"),
+            self.handshake_done = true;
+            self.pending_prompts.clear();
+            return vec![AgentEvent::ProcessExited {
+                exit_code: None,
+                stderr_summary: Some(format!("ACP 初始化失败: {formatted}")),
             }];
         }
         if self.pending_session_id == Some(id) {
             self.pending_session_id = None;
-            return vec![AgentEvent::TurnFailed {
-                reason: format!("ACP 会话创建失败: {formatted}"),
+            self.handshake_done = true;
+            self.pending_prompts.clear();
+            return vec![AgentEvent::ProcessExited {
+                exit_code: None,
+                stderr_summary: Some(format!("ACP 会话创建失败: {formatted}")),
             }];
         }
         if self.pending_prompt_id == Some(id) {
@@ -487,6 +497,20 @@ impl AcpAdapter {
                         for frame in frames {
                             self.outgoing_frames.push_back(frame);
                         }
+                    }
+                }
+            }
+            if let Some(desired_effort) = self.effort.clone() {
+                if let Ok(frames) = self.encode_set_effort(Some(&desired_effort)) {
+                    for frame in frames {
+                        self.outgoing_frames.push_back(frame);
+                    }
+                }
+            }
+            if self.permission_mode != PermissionMode::Manual {
+                if let Ok(frames) = self.encode_set_permission_mode(self.permission_mode) {
+                    for frame in frames {
+                        self.outgoing_frames.push_back(frame);
                     }
                 }
             }

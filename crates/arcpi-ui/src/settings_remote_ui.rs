@@ -277,7 +277,7 @@ pub(crate) fn render_remote_settings(
         let relay_for_copy = relay_web_url.clone();
         let link_for_copy = link.clone();
         let code = remote.pairing_code.clone().unwrap_or_default();
-        let qr = qr_matrix(&qr_content);
+        let qr = qr_matrix_cached(&qr_content);
         let tip_text = if relay_web_url.is_some() {
             "二维码已指向自托管中继，手机在 4G/5G/任意网络扫码即可加密连接（# 后的密钥不会发给中继）"
         } else if fm.settings.remote_allow_lan {
@@ -920,6 +920,25 @@ pub(crate) fn render_remote_settings(
     content
         .child(crate::settings_wsl_ui::render_wsl_settings(fm, palette, cx))
         .into_any_element()
+}
+
+type QrMatrix = (usize, Vec<bool>);
+
+fn qr_matrix_cached(link: &str) -> Option<QrMatrix> {
+    thread_local! {
+        static QR_CACHE: std::cell::RefCell<Option<(String, Option<QrMatrix>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    QR_CACHE.with(|cache| {
+        if let Some((cached_link, cached_matrix)) = cache.borrow().as_ref() {
+            if cached_link == link {
+                return cached_matrix.clone();
+            }
+        }
+        let matrix = qr_matrix(link);
+        *cache.borrow_mut() = Some((link.to_owned(), matrix.clone()));
+        matrix
+    })
 }
 
 fn qr_matrix(link: &str) -> Option<(usize, Vec<bool>)> {

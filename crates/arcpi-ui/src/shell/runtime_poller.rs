@@ -32,7 +32,6 @@ impl ArcPiShell {
                             .iter()
                             .any(|t| t.mode == RightPanelMode::Terminal && t.term_started);
                         let hydrating = !shell.transcript_hydrate_in_flight.is_empty();
-                        let active = streaming || terminal_active || hydrating;
                         (
                             if streaming {
                                 16
@@ -43,7 +42,7 @@ impl ArcPiShell {
                             } else {
                                 180
                             },
-                            active,
+                            streaming,
                         )
                     })
                     .unwrap_or((120, false));
@@ -247,13 +246,20 @@ impl ArcPiShell {
                                         if let Some(thread) =
                                             shell.fm.chat_threads.get_mut(&tab_key)
                                         {
+                                            let mut collapsed_any = false;
                                             for msg in &mut thread.items {
                                                 if let crate::fm_state::ChatMessageItem::Trace(
                                                     trace,
                                                 ) = msg
                                                 {
-                                                    trace.expanded = false;
+                                                    if trace.expanded {
+                                                        trace.expanded = false;
+                                                        collapsed_any = true;
+                                                    }
                                                 }
+                                            }
+                                            if collapsed_any {
+                                                thread.touch_view();
                                             }
                                         }
                                     }

@@ -1,6 +1,6 @@
 //! 通用会话计量弹窗组件：输出速度卡片与上下文占用卡片（零业务依赖）。
 
-use gpui::{canvas, div, point, prelude::*, px, rgb, AnyElement, PathBuilder, Rgba, SharedString};
+use gpui::{canvas, div, point, prelude::*, px, AnyElement, PathBuilder, Rgba, SharedString};
 
 use crate::components::circular_progress_ring;
 use crate::components::model_picker::popover_badge;
@@ -36,21 +36,9 @@ pub struct SpeedPopoverProps {
 
 /// 渲染「输出速度」统计弹窗（统一整体口径 + 12 槽柱状图 + 首字等待/生成拆分条 + 会话均速）。
 pub fn speed_popover_card(props: SpeedPopoverProps, palette: &FmPalette) -> AnyElement {
-    let bar_soft = if palette.is_dark {
-        rgb(0x3f546b)
-    } else {
-        rgb(0xc6d4e3)
-    };
-    let bar_strong = if palette.is_dark {
-        rgb(0x60a5fa)
-    } else {
-        rgb(0x2f6090)
-    };
-    let amber = if palette.is_dark {
-        rgb(0xd49a4a)
-    } else {
-        rgb(0xb88435)
-    };
+    let bar_strong = palette.diff_unique();
+    let bar_soft = bar_strong.alpha(0.32);
+    let amber = palette.warning;
     let ref_line_color = palette.text_subtle();
     let chart_h: f32 = 54.0;
     let slot_count = 12usize;

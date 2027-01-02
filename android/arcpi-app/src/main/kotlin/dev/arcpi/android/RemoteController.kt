@@ -18,12 +18,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -68,6 +70,11 @@ class RemoteController(context: Context) {
     private var stateJob: Job? = null
     private var eventJob: Job? = null
     private var reconnectJob: Job? = null
+    private var loadSessionJob: Job? = null
+    private var loadFileJob: Job? = null
+    private var seqSaveJob: Job? = null
+    @Volatile
+    private var latestSeq: Long = 0L
     private var reconnectAttempt: Int = 0
 
     private val _uiState = MutableStateFlow(RemoteUiState(pairedHost = store.loadPairedHost()))
@@ -150,6 +157,12 @@ class RemoteController(context: Context) {
         }
     }
 
+    fun reconnectNow() {
+        val host = _uiState.value.pairedHost ?: return
+        reconnectAttempt = 0
+        connectPaired(host)
+    }
+
     private fun scheduleReconnect() {
         if (_uiState.value.pairedHost == null) return
         reconnectJob?.cancel()
@@ -161,21 +174,48 @@ class RemoteController(context: Context) {
         }
     }
 
+    private fun persistSeqAsync(seq: Long, immediate: Boolean) {
+        if (seq <= latestSeq) return
+        latestSeq = seq
+        if (immediate) {
+            seqSaveJob?.cancel()
+            scope.launch(Dispatchers.IO) {
+                store.saveLastSeq(seq)
+            }
+            return
+        }
+        if (seqSaveJob?.isActive == true) return
+        seqSaveJob = scope.launch(Dispatchers.IO) {
+            delay(500L)
+            store.saveLastSeq(latestSeq)
+        }
+    }
+
     private fun attachClient(c: HostClient) {
         client = c
         stateJob = scope.launch {
             c.state.collect { st ->
                 _uiState.update { it.copy(connectionState = st) }
-                if (st is HostClientState.Error && st.message.contains("device_revoked")) {
-                    unpair("此设备已被电脑端撤销配对")
-                } else if (st is HostClientState.Disconnected && _uiState.value.pairedHost != null) {
-                    scheduleReconnect()
+                when {
+                    st is HostClientState.Error && st.message.contains("device_revoked") -> {
+                        unpair("此设备已被电脑端撤销配对")
+                    }
+                    st is HostClientState.Error && _uiState.value.pairedHost != null && !_uiState.value.busy -> {
+                        scheduleReconnect()
+                    }
+                    st is HostClientState.Disconnected && _uiState.value.pairedHost != null && !_uiState.value.busy -> {
+                        scheduleReconnect()
+                    }
                 }
             }
         }
         eventJob = scope.launch {
             c.events.collect { frame ->
-                store.saveLastSeq(frame.seq)
+                val isDelta = runCatching {
+                    val t = frame.envelope.jsonObject["event"]?.jsonObject?.get("type")?.jsonPrimitive?.content
+                    t == "message_delta" || t == "thinking_delta"
+                }.getOrDefault(false)
+                persistSeqAsync(frame.seq, immediate = !isDelta)
                 handleEventFrame(frame)
             }
         }
@@ -240,10 +280,8 @@ class RemoteController(context: Context) {
                     }
                 }
                 if (isCurrent) {
-                    if (type == "turn_completed" || type == "turn_failed" || type == "process_exited") {
-                        _uiState.update { it.copy(streamText = "", streamThinking = "") }
-                    }
-                    loadSession(sid)
+                    val isTerminal = type == "turn_completed" || type == "turn_failed" || type == "process_exited"
+                    loadSession(sid, clearStream = isTerminal)
                 } else {
                     refreshSessionsOnly()
                 }
@@ -252,6 +290,11 @@ class RemoteController(context: Context) {
     }
 
     fun refreshAll() {
+        val st = _uiState.value
+        if (st.pairedHost != null && (st.connectionState is HostClientState.Disconnected || st.connectionState is HostClientState.Error)) {
+            reconnectNow()
+            return
+        }
         val c = client ?: return
         scope.launch {
             try {
@@ -301,9 +344,10 @@ class RemoteController(context: Context) {
         refreshSessionsOnly()
     }
 
-    private fun loadSession(sessionId: String) {
+    private fun loadSession(sessionId: String, clearStream: Boolean = false) {
         val c = client ?: return
-        scope.launch {
+        loadSessionJob?.cancel()
+        loadSessionJob = scope.launch {
             try {
                 val snap = c.getSessionSnapshot(sessionId)
                 _uiState.update { st ->
@@ -316,18 +360,22 @@ class RemoteController(context: Context) {
                         if (list.any { it.id == snap.session.id }) list else listOf(snap.session) + list
                     }
                     if (st.activeSessionId == sessionId) {
+                        val shouldClearStream = clearStream || snap.session.status != "running"
                         st.copy(
                             sessions = updatedSessions,
                             messages = snap.messages,
                             toolCalls = snap.toolCalls,
                             approvals = snap.pendingApprovals,
                             pendingCountBySession = nextMap,
+                            streamText = if (shouldClearStream) "" else st.streamText,
+                            streamThinking = if (shouldClearStream) "" else st.streamThinking,
                         )
                     } else {
                         st.copy(sessions = updatedSessions, pendingCountBySession = nextMap)
                     }
                 }
             } catch (err: Exception) {
+                if (err is kotlinx.coroutines.CancellationException) throw err
                 _uiState.update { it.copy(toast = "加载会话失败：${err.message}") }
             }
         }
@@ -399,11 +447,12 @@ class RemoteController(context: Context) {
             _uiState.update { it.copy(fileLoading = false, fileError = "尚未连接到电脑") }
             return
         }
+        loadFileJob?.cancel()
         _uiState.update { st ->
             val nextHistory = if (pushHistoryFrom != null) st.fileHistory + pushHistoryFrom else st.fileHistory
             st.copy(fileHistory = nextHistory, fileLoading = true, fileError = null)
         }
-        scope.launch {
+        loadFileJob = scope.launch {
             try {
                 val res = c.listFiles(spaceId = space.id, path = targetPath)
                 if (_uiState.value.browsingSpace?.id == space.id) {
@@ -418,6 +467,7 @@ class RemoteController(context: Context) {
                     }
                 }
             } catch (err: Exception) {
+                if (err is kotlinx.coroutines.CancellationException) throw err
                 if (_uiState.value.browsingSpace?.id == space.id) {
                     _uiState.update {
                         it.copy(
@@ -437,14 +487,16 @@ class RemoteController(context: Context) {
         }
         val space = _uiState.value.browsingSpace ?: return
         val c = client ?: return
+        loadFileJob?.cancel()
         _uiState.update { it.copy(fileLoading = true, fileError = null) }
-        scope.launch {
+        loadFileJob = scope.launch {
             try {
                 val preview = c.readFile(spaceId = space.id, path = entry.path)
                 if (_uiState.value.browsingSpace?.id == space.id) {
                     _uiState.update { it.copy(fileLoading = false, filePreview = preview) }
                 }
             } catch (err: Exception) {
+                if (err is kotlinx.coroutines.CancellationException) throw err
                 if (_uiState.value.browsingSpace?.id == space.id) {
                     _uiState.update {
                         it.copy(
@@ -462,6 +514,7 @@ class RemoteController(context: Context) {
     }
 
     fun closeFileBrowser() {
+        loadFileJob?.cancel()
         _uiState.update {
             it.copy(
                 browsingSpace = null,
@@ -476,11 +529,15 @@ class RemoteController(context: Context) {
         }
     }
 
-    fun sendMessage(text: String) {
-        val c = client ?: return
+    fun sendMessage(text: String, onSent: () -> Unit = {}) {
+        val c = client
         val sid = _uiState.value.activeSessionId ?: return
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
+        if (c == null || _uiState.value.connectionState !is HostClientState.Connected) {
+            _uiState.update { it.copy(toast = "尚未连接到电脑，请等待重连后重试") }
+            return
+        }
         scope.launch {
             try {
                 c.sendMessage(sid, trimmed)
@@ -489,6 +546,7 @@ class RemoteController(context: Context) {
                     val nextSessions = st.sessions.map { if (it.id == sid) it.copy(status = "running") else it }
                     st.copy(messages = st.messages + fake, sessions = nextSessions)
                 }
+                withContext(Dispatchers.Main.immediate) { onSent() }
             } catch (err: Exception) {
                 _uiState.update { it.copy(toast = "发送失败：${err.message}") }
             }
@@ -551,6 +609,9 @@ class RemoteController(context: Context) {
     private fun resetClient() {
         stateJob?.cancel()
         eventJob?.cancel()
+        loadSessionJob?.cancel()
+        loadFileJob?.cancel()
+        seqSaveJob?.cancel()
         client?.close()
         client = null
     }
@@ -558,5 +619,6 @@ class RemoteController(context: Context) {
     fun dispose() {
         reconnectJob?.cancel()
         resetClient()
+        scope.cancel()
     }
 }

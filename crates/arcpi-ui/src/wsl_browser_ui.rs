@@ -397,7 +397,7 @@ pub(crate) fn render_wsl_folder_dialog(
                     .bg(if is_sel {
                         palette.signal_wash()
                     } else {
-                        gpui::rgba(0x00000000)
+                        palette.clear().into()
                     })
                     .flex()
                     .items_center()

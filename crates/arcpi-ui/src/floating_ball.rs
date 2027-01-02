@@ -33,8 +33,6 @@ const COMPLETION_RIPPLE_SPREAD: f32 = 22.0;
 /// 图标原始品牌色（外青绿弧 / 内暖金弧）、低饱和朱砂红与石块固定配色。
 const BRAND_OUTER_GREEN: u32 = 0x4E7B67;
 const BRAND_INNER_GOLD: u32 = 0xE8BD58;
-const BRAND_ERROR_CINNABAR: u32 = 0xD9534F;
-const BADGE_INK_DARK: u32 = 0x1E2421;
 const CORE_BASE_COLOR: u32 = 0xB4C6BA;
 const CORE_LIGHT_COLOR: u32 = 0xDFE7E1;
 const CORE_SHADOW_COLOR: u32 = 0x91A397;
@@ -796,7 +794,7 @@ impl Render for FloatingBallView {
         let completion_dwell = snapshot.completion_dwell_active(now);
         let outer_green = gpui::rgb(BRAND_OUTER_GREEN);
         let inner_gold = gpui::rgb(BRAND_INNER_GOLD);
-        let error_red = gpui::rgb(BRAND_ERROR_CINNABAR);
+        let error_red = palette.danger;
         let reduce = crate::motion::reduce_motion();
         let mode = resolve_ball_anim_mode(
             tone,
@@ -1094,8 +1092,8 @@ impl Render for FloatingBallView {
                 } else {
                     "!".to_owned()
                 },
-                bg: inner_gold,
-                fg: gpui::rgb(BADGE_INK_DARK),
+                bg: palette.warning,
+                fg: palette.on_accent,
             }),
             FloatingBallTone::Running => {
                 if snapshot.running_count > 1 {

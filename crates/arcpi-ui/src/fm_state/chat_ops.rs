@@ -580,6 +580,14 @@ impl FmState {
             .unwrap_or_else(|| ChatThread::sample_for("开始实现吧"))
     }
 
+    /// 按键借用已有会话线程，缺失时才构造样例线程（避免渲染热路径整结构体克隆）。
+    pub fn chat_thread_or_sample(&self, key: &str) -> std::borrow::Cow<'_, ChatThread> {
+        match self.chat_threads.get(key) {
+            Some(thread) => std::borrow::Cow::Borrowed(thread),
+            None => std::borrow::Cow::Owned(ChatThread::sample_for("开始实现吧")),
+        }
+    }
+
     /// 针对真实 Claude 会话创建标签页并写入首条用户消息（不填充 Mock 样例）。
     pub fn create_live_chat_session(
         &mut self,

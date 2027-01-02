@@ -14,7 +14,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui::{
-    canvas, div, prelude::*, px, rgb, AnyElement, ClipboardItem, Context, FontStyle, FontWeight,
+    canvas, div, prelude::*, px, AnyElement, ClipboardItem, Context, FontStyle, FontWeight,
     HighlightStyle, MouseButton, MouseDownEvent, Rgba, SharedString, StyledText,
 };
 
@@ -642,12 +642,46 @@ fn code_highlight_style(kind: u8, palette: &FmPalette) -> HighlightStyle {
     }
 }
 
+struct GenerationalCache<V> {
+    hot: HashMap<u64, V>,
+    cold: HashMap<u64, V>,
+    max_hot: usize,
+}
+
+impl<V> GenerationalCache<V> {
+    fn new(max_hot: usize) -> Self {
+        Self {
+            hot: HashMap::new(),
+            cold: HashMap::new(),
+            max_hot: max_hot.max(1),
+        }
+    }
+
+    fn get(&mut self, key: u64) -> Option<&V> {
+        if self.hot.contains_key(&key) {
+            return self.hot.get(&key);
+        }
+        let value = self.cold.remove(&key)?;
+        if self.hot.len() >= self.max_hot {
+            self.cold = std::mem::take(&mut self.hot);
+        }
+        Some(self.hot.entry(key).or_insert(value))
+    }
+
+    fn insert(&mut self, key: u64, value: V) {
+        if self.hot.len() >= self.max_hot && !self.hot.contains_key(&key) {
+            self.cold = std::mem::take(&mut self.hot);
+        }
+        self.hot.insert(key, value);
+    }
+}
+
 type HighlightKinds = Arc<[(Range<usize>, u8)]>;
-type HighlightCache = Mutex<HashMap<u64, HighlightKinds>>;
+type HighlightCache = Mutex<GenerationalCache<HighlightKinds>>;
 
 fn highlight_cache() -> &'static HighlightCache {
     static CACHE: OnceLock<HighlightCache> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    CACHE.get_or_init(|| Mutex::new(GenerationalCache::new(256)))
 }
 
 fn hash_highlight_input(lang: &str, code: &str) -> u64 {
@@ -768,16 +802,13 @@ fn compute_code_highlight_kinds(lang: &str, code: &str) -> Vec<(Range<usize>, u8
 
 fn cached_code_highlight_kinds(lang: &str, code: &str) -> HighlightKinds {
     let key = hash_highlight_input(lang, code);
-    if let Ok(cache) = highlight_cache().lock() {
-        if let Some(found) = cache.get(&key) {
+    if let Ok(mut cache) = highlight_cache().lock() {
+        if let Some(found) = cache.get(key) {
             return Arc::clone(found);
         }
     }
     let spans: HighlightKinds = Arc::from(compute_code_highlight_kinds(lang, code));
     if let Ok(mut cache) = highlight_cache().lock() {
-        if cache.len() >= 512 {
-            cache.clear();
-        }
         cache.insert(key, Arc::clone(&spans));
     }
     spans
@@ -835,12 +866,42 @@ fn inline_highlight(kind: InlineKind, palette: &FmPalette, selected: bool) -> Hi
     style
 }
 
-fn build_styled_text_selected(
-    raw: &str,
+type InlineSpans = Arc<(String, Vec<InlineRun>)>;
+type InlineSpansCache = Mutex<GenerationalCache<(Box<str>, InlineSpans)>>;
+
+fn inline_spans_cache() -> &'static InlineSpansCache {
+    static CACHE: OnceLock<InlineSpansCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(GenerationalCache::new(512)))
+}
+
+fn hash_inline_input(raw: &str) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    raw.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn cached_inline_spans(raw: &str) -> InlineSpans {
+    let key = hash_inline_input(raw);
+    if let Ok(mut cache) = inline_spans_cache().lock() {
+        if let Some((cached_raw, parsed)) = cache.get(key) {
+            if cached_raw.as_ref() == raw {
+                return Arc::clone(parsed);
+            }
+        }
+    }
+    let parsed: InlineSpans = Arc::new(parse_inline_spans(raw));
+    if let Ok(mut cache) = inline_spans_cache().lock() {
+        cache.insert(key, (raw.into(), Arc::clone(&parsed)));
+    }
+    parsed
+}
+
+fn build_styled_text_from_parsed(
+    plain: &str,
+    runs: &[InlineRun],
     palette: &FmPalette,
     selection: Option<Range<usize>>,
 ) -> StyledText {
-    let (plain, runs) = parse_inline_spans(raw);
     let selection = selection.and_then(|range| {
         let len = plain.len();
         let start = range.start.min(len);
@@ -848,10 +909,10 @@ fn build_styled_text_selected(
         (start < end).then_some(start..end)
     });
     if runs.is_empty() && selection.is_none() {
-        return StyledText::new(plain);
+        return StyledText::new(plain.to_owned());
     }
     let mut boundaries = vec![0usize, plain.len()];
-    for run in &runs {
+    for run in runs {
         boundaries.push(run.range.start);
         boundaries.push(run.range.end);
     }
@@ -888,10 +949,19 @@ fn build_styled_text_selected(
         highlights.push((start..end, style));
     }
     if highlights.is_empty() {
-        StyledText::new(plain)
+        StyledText::new(plain.to_owned())
     } else {
-        StyledText::new(plain).with_highlights(highlights)
+        StyledText::new(plain.to_owned()).with_highlights(highlights)
     }
+}
+
+fn build_styled_text_selected(
+    raw: &str,
+    palette: &FmPalette,
+    selection: Option<Range<usize>>,
+) -> StyledText {
+    let parsed = cached_inline_spans(raw);
+    build_styled_text_from_parsed(&parsed.0, &parsed.1, palette, selection)
 }
 
 fn build_styled_text(raw: &str, palette: &FmPalette) -> StyledText {
@@ -909,18 +979,18 @@ fn selectable_text_block(
     palette: &FmPalette,
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
-    let (plain, _) = parse_inline_spans(raw);
+    let parsed = cached_inline_spans(raw);
     let selection_range = fm
         .chat_text_selection
         .as_ref()
         .filter(|selection| selection.block_id == block_id)
         .map(ChatTextSelection::range);
-    let styled = build_styled_text_selected(raw, palette, selection_range);
+    let styled = build_styled_text_from_parsed(&parsed.0, &parsed.1, palette, selection_range);
     let probe = fm.text_block_probe(block_id);
     let probe_paint = probe.clone();
     let probe_down = probe;
     let id_down = block_id.to_owned();
-    let plain_down = plain;
+    let plain_down = parsed.0.clone();
     div()
         .relative()
         .w_full()
@@ -978,29 +1048,10 @@ fn selectable_text_block(
 }
 
 pub(crate) fn footer_tag_color(tag: &str, palette: &FmPalette) -> gpui::Rgba {
-    let dark = palette.is_dark;
     match tag {
-        "本次遵守" => {
-            if dark {
-                rgb(0x6ee7b7)
-            } else {
-                rgb(0x0f6b47)
-            }
-        }
-        "证据" => {
-            if dark {
-                rgb(0x7cc4fa)
-            } else {
-                rgb(0x1d5fa7)
-            }
-        }
-        "待确认" => {
-            if dark {
-                rgb(0xfbbf6b)
-            } else {
-                rgb(0x9a5b13)
-            }
-        }
+        "本次遵守" => palette.diff_add_soft(),
+        "证据" => palette.inline_code(),
+        "待确认" => palette.syntax_number(),
         _ => palette.text_subtle(),
     }
 }
@@ -1042,9 +1093,11 @@ pub fn render_assistant_plain(
     root.into_any_element()
 }
 
-fn markdown_cache() -> &'static Mutex<HashMap<u64, Arc<[MdBlock]>>> {
-    static CACHE: OnceLock<Mutex<HashMap<u64, Arc<[MdBlock]>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+type MarkdownCache = Mutex<GenerationalCache<Arc<[MdBlock]>>>;
+
+fn markdown_cache() -> &'static MarkdownCache {
+    static CACHE: OnceLock<MarkdownCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(GenerationalCache::new(200)))
 }
 
 fn hash_markdown_parts(parts: &[(bool, String)]) -> u64 {
@@ -1059,16 +1112,13 @@ fn hash_markdown_parts(parts: &[(bool, String)]) -> u64 {
 
 fn cached_markdown_blocks(parts: &[(bool, String)]) -> Arc<[MdBlock]> {
     let key = hash_markdown_parts(parts);
-    if let Ok(cache) = markdown_cache().lock() {
-        if let Some(found) = cache.get(&key) {
+    if let Ok(mut cache) = markdown_cache().lock() {
+        if let Some(found) = cache.get(key) {
             return Arc::clone(found);
         }
     }
     let blocks: Arc<[MdBlock]> = Arc::from(parse_markdown_blocks(parts));
     if let Ok(mut cache) = markdown_cache().lock() {
-        if cache.len() >= 400 {
-            cache.clear();
-        }
         cache.insert(key, Arc::clone(&blocks));
     }
     blocks
@@ -1732,5 +1782,25 @@ mod tests {
         let ha = cached_code_highlight_kinds("rust", "let cached_arc = 1;");
         let hb = cached_code_highlight_kinds("rust", "let cached_arc = 1;");
         assert!(Arc::ptr_eq(&ha, &hb));
+    }
+
+    #[test]
+    fn inline_spans_cache_reuses_arc_and_generational_cache_retains_hot_entries() {
+        let a = cached_inline_spans("hello `inline` **cache**");
+        let b = cached_inline_spans("hello `inline` **cache**");
+        assert!(Arc::ptr_eq(&a, &b));
+
+        let mut cache = GenerationalCache::new(2);
+        cache.insert(1, "one");
+        cache.insert(2, "two");
+        // 触发一代轮转，1 和 2 进入 cold，3 进入 hot。
+        cache.insert(3, "three");
+        // 访问 cold 中的 1 会将其提升回 hot。
+        assert_eq!(cache.get(1).copied(), Some("one"));
+        assert_eq!(cache.get(2).copied(), Some("two"));
+        // 再次轮转后刚访问的 1/2 仍保留。
+        cache.insert(4, "four");
+        assert_eq!(cache.get(1).copied(), Some("one"));
+        assert_eq!(cache.get(2).copied(), Some("two"));
     }
 }

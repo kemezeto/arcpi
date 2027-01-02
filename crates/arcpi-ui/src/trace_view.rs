@@ -1,4 +1,4 @@
-use gpui::{div, prelude::*, px, rgb, rgba, ClipboardItem, Context, Rgba, SharedString};
+use gpui::{div, prelude::*, px, ClipboardItem, Context, Rgba, SharedString};
 
 use crate::components::{animated_chevron, animated_pulse_dot, icon, icon_button, IconButtonSize};
 use crate::fm_state::{DiffLineKind, ToastNotice, TraceGroup, TraceKind, TraceStatus, TraceStep};
@@ -137,84 +137,42 @@ struct KindStyle {
 }
 
 fn kind_style(kind: TraceKind, palette: &FmPalette) -> KindStyle {
-    let dark = palette.is_dark;
+    let tint_a = if palette.is_dark { 0.13 } else { 0.08 };
     let (glyph, short_label, accent, tint) = match kind {
-        TraceKind::Thought => (
-            LucideIcon::Brain,
-            "思考",
-            if dark { rgb(0xa78bfa) } else { rgb(0x7c3aed) },
-            if dark {
-                rgba(0xa78bfa20)
-            } else {
-                rgba(0x7c3aed14)
-            },
-        ),
-        TraceKind::ReadFile => (
-            LucideIcon::FileText,
-            "读取",
-            if dark { rgb(0x60a5fa) } else { rgb(0x2563eb) },
-            if dark {
-                rgba(0x60a5fa20)
-            } else {
-                rgba(0x2563eb14)
-            },
-        ),
+        TraceKind::Thought => {
+            let c = palette.syntax_keyword();
+            (LucideIcon::Brain, "思考", c, c.alpha(tint_a))
+        }
+        TraceKind::ReadFile => {
+            let c = palette.inline_code();
+            (LucideIcon::FileText, "读取", c, c.alpha(tint_a))
+        }
         TraceKind::RunCommand => (
             LucideIcon::Terminal,
             "命令",
             palette.signal(),
             palette.signal_wash(),
         ),
-        TraceKind::EditFile => (
-            LucideIcon::Pencil,
-            "编辑",
-            if dark { rgb(0x34d399) } else { rgb(0x059669) },
-            if dark {
-                rgba(0x34d39920)
-            } else {
-                rgba(0x05966914)
-            },
-        ),
-        TraceKind::CallTool => (
-            LucideIcon::Wrench,
-            "工具",
-            if dark { rgb(0x38bdf8) } else { rgb(0x0284c7) },
-            if dark {
-                rgba(0x38bdf820)
-            } else {
-                rgba(0x0284c714)
-            },
-        ),
-        TraceKind::SearchFiles => (
-            LucideIcon::Search,
-            "搜索",
-            if dark { rgb(0xfbbf24) } else { rgb(0xd97706) },
-            if dark {
-                rgba(0xfbbf2420)
-            } else {
-                rgba(0xd9770614)
-            },
-        ),
-        TraceKind::WebFetch => (
-            LucideIcon::Globe,
-            "联网",
-            if dark { rgb(0x2dd4bf) } else { rgb(0x0d9488) },
-            if dark {
-                rgba(0x2dd4bf20)
-            } else {
-                rgba(0x0d948814)
-            },
-        ),
-        TraceKind::Subagent => (
-            LucideIcon::Bot,
-            "子 Agent",
-            if dark { rgb(0xf472b6) } else { rgb(0xdb2777) },
-            if dark {
-                rgba(0xf472b620)
-            } else {
-                rgba(0xdb277714)
-            },
-        ),
+        TraceKind::EditFile => {
+            let c = palette.diff_add_soft();
+            (LucideIcon::Pencil, "编辑", c, c.alpha(tint_a))
+        }
+        TraceKind::CallTool => {
+            let c = palette.cyan();
+            (LucideIcon::Wrench, "工具", c, c.alpha(tint_a))
+        }
+        TraceKind::SearchFiles => {
+            let c = palette.syntax_number();
+            (LucideIcon::Search, "搜索", c, c.alpha(tint_a))
+        }
+        TraceKind::WebFetch => {
+            let c = palette.teal();
+            (LucideIcon::Globe, "联网", c, c.alpha(tint_a))
+        }
+        TraceKind::Subagent => {
+            let c = palette.pink();
+            (LucideIcon::Bot, "子 Agent", c, c.alpha(tint_a))
+        }
     };
     KindStyle {
         glyph,
@@ -413,12 +371,8 @@ fn render_trace_step(
                                     .px(px(5.0))
                                     .py(px(1.0))
                                     .rounded(px(R_4))
-                                    .bg(rgba(0x22c55e1c))
-                                    .text_color(if palette.is_dark {
-                                        rgb(0x4ade80)
-                                    } else {
-                                        rgb(0x15803d)
-                                    })
+                                    .bg(palette.diff_add_fg().alpha(0.14))
+                                    .text_color(palette.diff_add_fg())
                                     .child(format!("+{}", step.additions)),
                             )
                             .child(
@@ -426,12 +380,8 @@ fn render_trace_step(
                                     .px(px(5.0))
                                     .py(px(1.0))
                                     .rounded(px(R_4))
-                                    .bg(rgba(0xef44441c))
-                                    .text_color(if palette.is_dark {
-                                        rgb(0xf87171)
-                                    } else {
-                                        rgb(0xb91c1c)
-                                    })
+                                    .bg(palette.diff_remove_fg().alpha(0.14))
+                                    .text_color(palette.diff_remove_fg())
                                     .child(format!("-{}", step.deletions)),
                             ),
                     )
@@ -832,16 +782,11 @@ fn render_trace_step(
                 })
                 .into_any_element(),
             TraceKind::EditFile => {
-                let del_bg = if palette.is_dark {
-                    rgba(0xef44441a)
-                } else {
-                    rgba(0xfee2e2b0)
-                };
-                let add_bg = if palette.is_dark {
-                    rgba(0x22c55e1a)
-                } else {
-                    rgba(0xdcfce7b0)
-                };
+                let del_bg = palette.diff_remove_bg();
+                let add_bg = palette.diff_add_bg();
+                let del_fg = palette.diff_remove_fg();
+                let add_fg = palette.diff_add_fg();
+                let clear_bg: Rgba = palette.clear().into();
                 div()
                     .w_full()
                     .py(px(S_4))
@@ -849,9 +794,9 @@ fn render_trace_step(
                     .flex_col()
                     .children(step.lines.iter().map(|(ln, text, kind)| {
                         let (bg, num_color, sign) = match kind {
-                            DiffLineKind::Removed => (del_bg, rgb(0xdc2626), "-"),
-                            DiffLineKind::Added => (add_bg, rgb(0x16a34a), "+"),
-                            DiffLineKind::Context => (rgba(0x00000000), palette.text_subtle(), " "),
+                            DiffLineKind::Removed => (del_bg, del_fg, "-"),
+                            DiffLineKind::Added => (add_bg, add_fg, "+"),
+                            DiffLineKind::Context => (clear_bg, palette.text_subtle(), " "),
                         };
                         div()
                             .w_full()
@@ -1095,6 +1040,7 @@ pub fn render_trace_group(
         TraceKind::CallTool,
         TraceKind::SearchFiles,
         TraceKind::WebFetch,
+        TraceKind::Subagent,
     ] {
         let n = group.steps.iter().filter(|s| s.kind == k).count();
         if n > 0 {

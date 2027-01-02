@@ -143,19 +143,27 @@ impl FmState {
             }
             return Vec::new();
         }
-        let base = self.cached_entries_for_display(path).unwrap_or_default();
-        let mut out: Vec<MockEntry> = base
-            .into_iter()
-            .filter(|entry| {
-                if !self.show_hidden && entry.hidden {
-                    return false;
-                }
-                if self.search_folders_only && !entry.is_dir {
-                    return false;
-                }
-                q.is_empty() || entry.name.to_lowercase().contains(&q)
+        let mut out: Vec<MockEntry> = self
+            .dir_cache
+            .borrow()
+            .get(path)
+            .map(|cached| {
+                cached
+                    .entries
+                    .iter()
+                    .filter(|entry| {
+                        if !self.show_hidden && entry.hidden {
+                            return false;
+                        }
+                        if self.search_folders_only && !entry.is_dir {
+                            return false;
+                        }
+                        contains_ignore_case(&entry.name, &q)
+                    })
+                    .cloned()
+                    .collect()
             })
-            .collect();
+            .unwrap_or_default();
         Self::sort_workspace_entries(&mut out, &prefs);
         out
     }
@@ -167,7 +175,7 @@ impl FmState {
                 return dir_ord;
             }
             let ord = match prefs.sort_field {
-                SortField::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SortField::Name => cmp_ignore_case(&a.name, &b.name),
                 SortField::Modified => a.modified_rank.cmp(&b.modified_rank),
                 SortField::Kind => a.kind_label.cmp(&b.kind_label),
                 SortField::Size => a.size_bytes.cmp(&b.size_bytes),
@@ -180,8 +188,10 @@ impl FmState {
     }
 
     pub fn hidden_count_for_display(&self, path: &str) -> usize {
-        self.cached_entries_for_display(path)
-            .map(|entries| entries.iter().filter(|e| e.hidden).count())
+        self.dir_cache
+            .borrow()
+            .get(path)
+            .map(|cached| cached.entries.iter().filter(|e| e.hidden).count())
             .unwrap_or(0)
     }
 
@@ -308,22 +318,7 @@ impl FmState {
                 400,
                 &mut found,
             );
-            found.sort_by(|a, b| {
-                let dir_ord = b.is_dir.cmp(&a.is_dir);
-                if dir_ord != std::cmp::Ordering::Equal {
-                    return dir_ord;
-                }
-                let ord = match prefs.sort_field {
-                    SortField::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                    SortField::Modified => a.modified_rank.cmp(&b.modified_rank),
-                    SortField::Kind => a.kind_label.cmp(&b.kind_label),
-                    SortField::Size => a.size_bytes.cmp(&b.size_bytes),
-                };
-                match prefs.sort_dir {
-                    SortDir::Asc => ord,
-                    SortDir::Desc => ord.reverse(),
-                }
-            });
+            Self::sort_workspace_entries(&mut found, &prefs);
             return found;
         }
         let base = self.cached_real_entries(path).unwrap_or_default();
@@ -344,7 +339,7 @@ impl FmState {
                 if self.search_folders_only && !e.is_dir {
                     return false;
                 }
-                if !q.is_empty() && !e.name.to_lowercase().contains(&q) {
+                if !q.is_empty() && !contains_ignore_case(&e.name, &q) {
                     return false;
                 }
                 true
@@ -352,23 +347,7 @@ impl FmState {
             .cloned()
             .collect();
 
-        out.sort_by(|a, b| {
-            // 目录始终优先（标准文件管理器行为）
-            let dir_ord = b.is_dir.cmp(&a.is_dir);
-            if dir_ord != std::cmp::Ordering::Equal {
-                return dir_ord;
-            }
-            let ord = match prefs.sort_field {
-                SortField::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                SortField::Modified => a.modified_rank.cmp(&b.modified_rank),
-                SortField::Kind => a.kind_label.cmp(&b.kind_label),
-                SortField::Size => a.size_bytes.cmp(&b.size_bytes),
-            };
-            match prefs.sort_dir {
-                SortDir::Asc => ord,
-                SortDir::Desc => ord.reverse(),
-            }
-        });
+        Self::sort_workspace_entries(&mut out, &prefs);
         out
     }
 
@@ -385,11 +364,10 @@ impl FmState {
             let tab = self.active_tab();
             (&tab.path, tab.selected.as_deref()?)
         };
-        self.cached_entries_for_display(path)
-            .or_else(|| self.cached_real_entries(path))
-            .unwrap_or_default()
-            .into_iter()
-            .find(|e| e.name == sel)
+        self.dir_cache
+            .borrow()
+            .get(path.as_str())
+            .and_then(|cached| cached.entries.iter().find(|e| e.name == sel).cloned())
     }
 
     /// 在真实当前目录下创建文件夹（仅本地存在的目录允许操作）。
@@ -553,10 +531,7 @@ pub(crate) fn mention_candidates_for_root(root: &str, query: &str, limit: usize)
     let needle = name_part.to_lowercase();
     let mut out: Vec<String> = entries
         .into_iter()
-        .filter(|entry| {
-            !entry.name.starts_with('.')
-                && (needle.is_empty() || entry.name.to_lowercase().contains(&needle))
-        })
+        .filter(|entry| !entry.name.starts_with('.') && contains_ignore_case(&entry.name, &needle))
         .map(|entry| {
             let mut rel = format!("{dir_part}{}", entry.name);
             if entry.is_dir {
@@ -608,7 +583,7 @@ impl FmState {
             let needle = cmd_q.trim().to_lowercase();
             return command_table
                 .into_iter()
-                .filter(|(_, label, _)| needle.is_empty() || label.to_lowercase().contains(&needle))
+                .filter(|(_, label, _)| contains_ignore_case(label, &needle))
                 .map(|(id, label, hint)| PaletteCandidate {
                     label: label.to_owned(),
                     hint,
@@ -741,6 +716,18 @@ impl FmState {
     }
 }
 
+fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        return a
+            .bytes()
+            .map(|byte| byte.to_ascii_lowercase())
+            .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()));
+    }
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .cmp(b.chars().flat_map(char::to_lowercase))
+}
+
 fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return true;
@@ -765,6 +752,24 @@ mod tests {
         assert!(contains_ignore_case("ArcPi Workspace", "pi work"));
         assert!(!contains_ignore_case("ArcPi", "missing"));
         assert!(contains_ignore_case("Café 会话", "café 会话"));
+    }
+
+    #[test]
+    fn cmp_ignore_case_matches_lowercase_ordering_for_ascii_and_unicode() {
+        let pairs = [
+            ("alpha", "Beta"),
+            ("ArcPi", "arcpi"),
+            ("README.md", "src"),
+            ("Café", "cafe"),
+            ("中文B", "中文a"),
+        ];
+        for (a, b) in pairs {
+            assert_eq!(
+                cmp_ignore_case(a, b),
+                a.to_lowercase().cmp(&b.to_lowercase()),
+                "pair ({a}, {b})"
+            );
+        }
     }
 
     #[test]

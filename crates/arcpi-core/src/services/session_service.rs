@@ -37,6 +37,31 @@ fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
     })
 }
 
+fn insert_session_row(conn: &rusqlite::Connection, record: &SessionRecord) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO sessions (id, space_id, profile_id, agent_kind, external_session_id, title, cwd, pin_state, status, unread, last_error, archived_at, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            record.id.as_str(),
+            record.space_id.as_str(),
+            record.profile_id.as_str(),
+            record.agent_kind.as_str(),
+            record.external_session_id,
+            record.title,
+            record.cwd,
+            record.pin_state.as_str(),
+            record.status.as_str(),
+            i64::from(record.unread),
+            record.last_error,
+            record.archived_at,
+            record.created_at,
+            record.updated_at,
+        ],
+    )
+    .map_err(|e| db_err("写入会话失败", e))?;
+    Ok(())
+}
+
 impl AppCore {
     pub fn create_session(
         &mut self,
@@ -82,29 +107,7 @@ impl AppCore {
             updated_at: now,
         };
 
-        self.conn
-            .execute(
-                "INSERT INTO sessions (id, space_id, profile_id, agent_kind, external_session_id, title, cwd, pin_state, status, unread, last_error, archived_at, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-                params![
-                    record.id.as_str(),
-                    record.space_id.as_str(),
-                    record.profile_id.as_str(),
-                    record.agent_kind.as_str(),
-                    record.external_session_id,
-                    record.title,
-                    record.cwd,
-                    record.pin_state.as_str(),
-                    record.status.as_str(),
-                    i64::from(record.unread),
-                    record.last_error,
-                    record.archived_at,
-                    record.created_at,
-                    record.updated_at,
-                ],
-            )
-            .map_err(|e| db_err("写入会话失败", e))?;
-
+        insert_session_row(&self.conn, &record)?;
         Ok(record)
     }
 
@@ -124,8 +127,24 @@ impl AppCore {
         let source = self
             .get_session(source_session_id)?
             .ok_or_else(|| AppError::new(AppErrorCode::SessionStatusInvalid, "源会话不存在"))?;
-        let target =
-            self.create_session(&source.space_id, &source.profile_id, title, &source.cwd)?;
+        let trimmed_cwd = source.cwd.trim();
+        let is_wsl_unc = arcpi_contract::wsl_target_for_path(trimmed_cwd).is_some();
+        if trimmed_cwd.is_empty() || (!is_wsl_unc && !Path::new(trimmed_cwd).is_dir()) {
+            return Err(AppError::new(
+                AppErrorCode::SessionCwdNotFound,
+                "工作目录不存在",
+            ));
+        }
+        let agent_kind_raw: String = self
+            .conn
+            .query_row(
+                "SELECT kind FROM agent_profiles WHERE id = ?1",
+                params![source.profile_id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| db_err("查询关联 AgentProfile 失败", e))?;
+        let agent_kind = AgentKind::parse(&agent_kind_raw).unwrap_or(AgentKind::Claude);
+
         let rows: Vec<(String, String, String, String)> = {
             let mut stmt = self
                 .conn
@@ -148,30 +167,58 @@ impl AppCore {
                 .map_err(|e| db_err("映射源会话消息失败", e))?
         };
 
-        let mut seq = 0i64;
-        let mut assistant_seen = 0usize;
-        for (role, content, thinking, status) in rows {
-            if role == "user" && assistant_seen >= max_assistant_messages {
-                break;
-            }
-            if role == "assistant" {
-                if assistant_seen >= max_assistant_messages {
-                    break;
-                }
-                assistant_seen += 1;
-            }
-            seq += 1;
-            let status = if role == "assistant" && status == "streaming" {
-                "interrupted".to_owned()
-            } else {
-                status
-            };
-            let now = now_unix_ms();
-            self.conn
-                .execute(
+        let now = now_unix_ms();
+        let target = SessionRecord {
+            id: SessionId::new_v7(),
+            space_id: source.space_id.clone(),
+            profile_id: source.profile_id.clone(),
+            agent_kind,
+            external_session_id: None,
+            title: title.trim().to_owned(),
+            cwd: trimmed_cwd.to_owned(),
+            pin_state: PinState::Today,
+            status: SessionStatus::Idle,
+            unread: false,
+            last_error: None,
+            archived_at: None,
+            created_at: now,
+            updated_at: now,
+        };
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| db_err("开启分叉会话事务失败", e))?;
+        insert_session_row(&tx, &target)?;
+
+        {
+            let mut insert_stmt = tx
+                .prepare(
                     "INSERT INTO messages (id, session_id, seq, role, content, thinking, status, client_msg_id, created_at, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9)",
-                    params![
+                )
+                .map_err(|e| db_err("准备复制分叉会话消息失败", e))?;
+            let mut seq = 0i64;
+            let mut assistant_seen = 0usize;
+            for (role, content, thinking, status) in rows {
+                if role == "user" && assistant_seen >= max_assistant_messages {
+                    break;
+                }
+                if role == "assistant" {
+                    if assistant_seen >= max_assistant_messages {
+                        break;
+                    }
+                    assistant_seen += 1;
+                }
+                seq += 1;
+                let status = if role == "assistant" && status == "streaming" {
+                    "interrupted".to_owned()
+                } else {
+                    status
+                };
+                let msg_now = now_unix_ms();
+                insert_stmt
+                    .execute(params![
                         MessageId::new_v7().as_str(),
                         target.id.as_str(),
                         seq,
@@ -179,12 +226,13 @@ impl AppCore {
                         content,
                         thinking,
                         status,
-                        now,
-                        now,
-                    ],
-                )
-                .map_err(|e| db_err("复制分叉会话消息失败", e))?;
+                        msg_now,
+                        msg_now,
+                    ])
+                    .map_err(|e| db_err("复制分叉会话消息失败", e))?;
+            }
         }
+        tx.commit().map_err(|e| db_err("提交分叉会话事务失败", e))?;
         Ok(target)
     }
 

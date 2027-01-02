@@ -1052,7 +1052,7 @@ pub(crate) fn paint_terminal_grid(
         search_regex,
     );
     let active_idx = search_active;
-    let normal_search_bg = gpui::rgb(0xf59e0b).alpha(0.32);
+    let normal_search_bg = palette.warning.alpha(0.32);
     let active_search_bg = palette.signal().alpha(0.55);
     let selection_bg = palette.selection();
     let selection = selection.map(normalize_selection).filter(|(a, b)| a != b);
@@ -1112,31 +1112,36 @@ pub(crate) fn paint_terminal_grid(
         }
 
         if !matches.is_empty() {
-            let text = row_text(row);
-            for (match_idx, (match_row, range)) in matches.iter().enumerate() {
-                if *match_row != row_idx {
-                    continue;
+            let start_idx = matches.partition_point(|(r, _)| *r < row_idx);
+            if matches.get(start_idx).is_some_and(|(r, _)| *r == row_idx) {
+                let text = row_text(row);
+                for (offset, (_, range)) in matches[start_idx..]
+                    .iter()
+                    .enumerate()
+                    .take_while(|(_, (r, _))| *r == row_idx)
+                {
+                    let match_idx = start_idx + offset;
+                    let (start_col, end_col) = byte_range_to_cols(&text, range);
+                    if start_col >= cols {
+                        continue;
+                    }
+                    let end_col = end_col.min(cols);
+                    let color = if active_idx == Some(match_idx) {
+                        active_search_bg
+                    } else {
+                        normal_search_bg
+                    };
+                    window.paint_quad(fill(
+                        cell_bounds(
+                            origin,
+                            PAD_X + start_col as f32 * cell_w,
+                            y,
+                            (end_col - start_col) as f32 * cell_w,
+                            cell_h,
+                        ),
+                        color,
+                    ));
                 }
-                let (start_col, end_col) = byte_range_to_cols(&text, range);
-                if start_col >= cols {
-                    continue;
-                }
-                let end_col = end_col.min(cols);
-                let color = if active_idx == Some(match_idx) {
-                    active_search_bg
-                } else {
-                    normal_search_bg
-                };
-                window.paint_quad(fill(
-                    cell_bounds(
-                        origin,
-                        PAD_X + start_col as f32 * cell_w,
-                        y,
-                        (end_col - start_col) as f32 * cell_w,
-                        cell_h,
-                    ),
-                    color,
-                ));
             }
         }
 

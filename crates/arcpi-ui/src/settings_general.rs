@@ -2,13 +2,13 @@
 
 use gpui::{div, prelude::*, px, AnyElement, Context};
 
-use crate::components::{button, icon, ButtonSize, ButtonVariant};
+use crate::components::{button, keycap, ButtonSize, ButtonVariant};
 use crate::fm_state::FmState;
 use crate::icons::LucideIcon;
 use crate::settings_page::switch;
 use crate::settings_page::{setting_row, settings_group_card};
 use crate::shell::ArcPiShell;
-use crate::theme::{FmPalette, FS_13, S_12, S_20, S_6, S_8};
+use crate::theme::{FmPalette, S_20, S_6};
 
 pub(crate) fn render_general_settings(
     fm: &FmState,
@@ -24,25 +24,10 @@ pub(crate) fn render_general_settings(
             vec![setting_row(
                 LucideIcon::Globe,
                 "语言",
-                None,
+                Some("当前跟随系统语言，暂不支持手动切换"),
                 false,
                 palette,
-                div()
-                    .h(px(32.0))
-                    .min_w(px(148.0))
-                    .px(px(S_12))
-                    .rounded(px(8.0))
-                    .bg(palette.card())
-                    .border_1()
-                    .border_color(palette.line_strong())
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(S_8))
-                    .text_size(px(FS_13))
-                    .text_color(palette.text())
-                    .child("跟随系统")
-                    .child(icon(LucideIcon::ChevronDown, 13.0, palette.text_subtle())),
+                keycap("跟随系统", palette),
             )],
             palette,
         ))

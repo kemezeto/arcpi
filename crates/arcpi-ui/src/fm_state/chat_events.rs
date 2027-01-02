@@ -47,6 +47,8 @@ impl FmState {
         let mut cached_commands: Option<(String, Vec<arcpi_contract::AgentCommandInfo>)> = None;
         let mut resume_handoff_label: Option<String> = None;
         let mut reset_fork_snapshot = false;
+        let prev_items_len = thread.items.len();
+        let mut tail_only_update = false;
         match event {
             AgentEvent::SessionStarted {
                 external_session_id,
@@ -94,7 +96,16 @@ impl FmState {
                     } else if let Some(last) = step.thought_body.last_mut() {
                         last.push_str(text);
                     }
-                    step.detail = summarize_inline(&step.thought_body.join(" "));
+                    step.detail = if step.thought_body.len() == 1 {
+                        let body = &step.thought_body[0];
+                        let mut end = body.len().min(256);
+                        while !body.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        summarize_inline(&body[..end])
+                    } else {
+                        summarize_inline(&step.thought_body.join(" "))
+                    };
                     if step.status != TraceStatus::Running {
                         step.mark_running();
                     }
@@ -111,6 +122,11 @@ impl FmState {
                     group.steps.push(step);
                 }
                 refresh_trace_summary(group);
+                if thread.items.len() == prev_items_len
+                    && matches!(thread.items.last(), Some(ChatMessageItem::Trace(_)))
+                {
+                    tail_only_update = true;
+                }
             }
             AgentEvent::MessageDelta { text } => {
                 thread.is_streaming = true;
@@ -119,16 +135,25 @@ impl FmState {
                     .telemetry
                     .first_token_at
                     .get_or_insert_with(Instant::now);
+                let was_replying = thread.live_phase == LivePhase::Replying;
                 thread.live_phase = LivePhase::Replying;
                 thread.live_status_hint = "正在流式输出回复…".to_owned();
-                for item in thread.items.iter_mut() {
-                    if let ChatMessageItem::Trace(group) = item {
-                        for step in group.steps.iter_mut() {
-                            if step.kind == TraceKind::Thought
-                                && step.status == TraceStatus::Running
-                            {
-                                step.finish(TraceStatus::Completed);
+                let mut closed_running_thought = false;
+                if !was_replying {
+                    for item in thread.items.iter_mut().rev() {
+                        match item {
+                            ChatMessageItem::Trace(group) => {
+                                for step in group.steps.iter_mut() {
+                                    if step.kind == TraceKind::Thought
+                                        && step.status == TraceStatus::Running
+                                    {
+                                        step.finish(TraceStatus::Completed);
+                                        closed_running_thought = true;
+                                    }
+                                }
                             }
+                            ChatMessageItem::User { .. } => break,
+                            _ => {}
                         }
                     }
                 }
@@ -144,6 +169,12 @@ impl FmState {
                         meta: format!("{} · 流式生成中…", thread.agent_label),
                         changes: None,
                     });
+                }
+                if thread.items.len() == prev_items_len
+                    && !closed_running_thought
+                    && matches!(thread.items.last(), Some(ChatMessageItem::Assistant { .. }))
+                {
+                    tail_only_update = true;
                 }
             }
             AgentEvent::ToolCallStarted {
@@ -701,7 +732,11 @@ impl FmState {
                 }
             }
         }
-        thread.touch_view();
+        if tail_only_update {
+            thread.touch_tail();
+        } else {
+            thread.touch_view();
+        }
         if let Some(label) = resume_handoff_label {
             self.pending_agent_handoff.insert(key.to_owned(), label);
         }

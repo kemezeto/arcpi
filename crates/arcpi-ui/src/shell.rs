@@ -4,7 +4,7 @@ use arcpi_contract::{
 };
 use arcpi_core::{AppCore, ThemeMode};
 use gpui::{
-    actions, canvas, div, img, point, prelude::*, px, rgb, size, AnyElement, Bounds, ClipboardItem,
+    actions, canvas, div, img, point, prelude::*, px, size, AnyElement, Bounds, ClipboardItem,
     Context, ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, KeyBinding,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point,
     Rgba, ScrollEvent, ScrollHandle, SharedString, UTF16Selection, Window, WindowControlArea,
@@ -88,14 +88,17 @@ mod git_ops;
 mod host_switcher;
 mod init;
 mod input_ops;
+mod input_overlay_ops;
 mod overlay;
 mod overlay_dialogs;
+mod overlay_menus;
 mod panels;
 mod persistence_ops;
 mod remote_ops;
 mod render_root;
 mod runtime_poller;
 mod sidebar;
+mod sidebar_hosts;
 mod split_ops;
 mod terminal_blocks_ops;
 mod terminal_ops;
@@ -103,6 +106,7 @@ mod terminal_poll;
 mod text_input;
 mod titlebar;
 mod workspace;
+mod workspace_canvas;
 mod workspace_panels;
 
 #[derive(Clone, Copy)]
@@ -124,9 +128,11 @@ struct DraggedHostProject {
     host: HostKind,
     id: u64,
     name: SharedString,
+    palette: FmPalette,
 }
 struct DragProjectGhost {
     label: SharedString,
+    palette: FmPalette,
 }
 #[derive(Clone)]
 pub(crate) struct DraggedSession {
@@ -134,9 +140,11 @@ pub(crate) struct DraggedSession {
     title: String,
     agent: String,
     db_session_id: Option<SessionId>,
+    palette: FmPalette,
 }
 struct DragSessionGhost {
     label: SharedString,
+    palette: FmPalette,
 }
 impl Render for DragSessionGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
@@ -144,16 +152,14 @@ impl Render for DragSessionGhost {
             .px(px(S_8))
             .py(px(S_4))
             .rounded(px(R_8))
-            .bg(rgb(0x222326))
+            .bg(self.palette.overlay())
             .border_1()
-            .border_color(palette_signal_fallback())
+            .border_color(self.palette.signal_line())
+            .shadow(self.palette.elev_float())
             .text_size(px(FS_12))
-            .text_color(rgb(0xcdd0d5))
+            .text_color(self.palette.text())
             .child(self.label.clone())
     }
-}
-fn palette_signal_fallback() -> Rgba {
-    rgb(0xfb923c)
 }
 impl Render for DragProjectGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
@@ -161,11 +167,12 @@ impl Render for DragProjectGhost {
             .px(px(S_8))
             .py(px(S_4))
             .rounded(px(R_8))
-            .bg(rgb(0x222326))
+            .bg(self.palette.overlay())
             .border_1()
-            .border_color(rgb(0xfb923c))
+            .border_color(self.palette.signal_line())
+            .shadow(self.palette.elev_float())
             .text_size(px(FS_12))
-            .text_color(rgb(0xcdd0d5))
+            .text_color(self.palette.text())
             .child(self.label.clone())
     }
 }

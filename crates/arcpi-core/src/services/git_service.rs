@@ -124,6 +124,8 @@ fn git_command_inner(dir: &Path, readonly: bool) -> Command {
             posix_cwd.as_str(),
             "--exec",
             "git",
+            "-c",
+            "core.quotepath=false",
         ])
         .env("WSL_UTF8", "1");
         if readonly {
@@ -132,6 +134,7 @@ fn git_command_inner(dir: &Path, readonly: bool) -> Command {
         cmd
     } else {
         let mut cmd = Command::new("git");
+        cmd.args(["-c", "core.quotepath=false"]);
         if readonly {
             cmd.arg("--no-optional-locks");
         }
@@ -1793,5 +1796,30 @@ u UU N... 100644 100644 100644 100644 aa bb cc src/conflict.rs
         assert_eq!(map.len(), 2);
         assert!(map["src/a.rs"].contains("+new"));
         assert!(map["src/deleted.rs"].contains("-bye"));
+    }
+
+    #[test]
+    fn git_command_disables_quotepath_for_non_ascii_filenames() {
+        let dir = std::env::temp_dir().join(format!(
+            "arcpi-git-utf8-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let init = git_command(&dir).args(["init"]).output().unwrap();
+        assert!(init.status.success(), "git init failed");
+        let name = "说明文档.md";
+        fs::write(dir.join(name), "你好\n").unwrap();
+        let info = detect_git_repo(&dir).expect("detect_git_repo");
+        assert!(
+            info.changes.iter().any(|c| c.path == name),
+            "expected unquoted utf8 filename {name}, got {:?}",
+            info.changes.iter().map(|c| &c.path).collect::<Vec<_>>()
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

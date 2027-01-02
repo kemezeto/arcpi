@@ -32,7 +32,7 @@ impl ArcPiShell {
                     .children(self.fm.tabs.iter().enumerate().map(|(idx, tab)| {
                         let is_active = idx == self.fm.active_tab_idx;
                         let title = tab.display_title();
-                        let show_close = self.fm.tabs.len() > 1 || is_active;
+                        let show_close = self.fm.tabs.len() > 1;
                         let tab_icon = if tab.kind == TabKind::Settings {
                             icon(
                                 LucideIcon::Settings,
@@ -100,10 +100,10 @@ impl ArcPiShell {
                             .when_some(fav_drag, |el, fav| {
                                 let payload =
                                     crate::pinned_favorites::DraggedTopTab::from_pinned(fav);
-                                el.on_drag(payload, |dragged, _, _, cx| {
+                                el.on_drag(payload, move |dragged, _, _, cx| {
                                     cx.new(|_| {
                                         crate::pinned_favorites::DragTopTabGhost::from_dragged(
-                                            dragged,
+                                            dragged, palette,
                                         )
                                     })
                                 })

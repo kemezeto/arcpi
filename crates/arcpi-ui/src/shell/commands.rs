@@ -319,37 +319,36 @@ impl ArcPiShell {
                 .chars()
                 .take(24)
                 .collect();
+            let Some(manager) = self.remote_peers.as_ref() else {
+                self.fm.toast = Some(ToastNotice {
+                    message: "远程主机客户端未装配".to_owned(),
+                    can_undo: false,
+                });
+                self.ensure_runtime_poller(cx);
+                cx.notify();
+                return;
+            };
             self.fm.new_chat.input.clear();
             self.fm.composer_attachments.clear();
             self.fm
                 .pending_remote_first_prompts
                 .insert(prompt_key, raw_prompt);
-            match self.remote_peers.as_ref() {
-                Some(manager) => {
-                    manager.create_session_async(
-                        &host_id,
-                        &space_id,
-                        &proj.path,
-                        &proj.name,
-                        kind,
-                        if title.trim().is_empty() {
-                            "新会话"
-                        } else {
-                            &title
-                        },
-                    );
-                    self.fm.toast = Some(ToastNotice {
-                        message: format!("正在远程项目 {} 创建 {} 会话…", proj.name, kind.as_str()),
-                        can_undo: false,
-                    });
-                }
-                None => {
-                    self.fm.toast = Some(ToastNotice {
-                        message: "远程主机客户端未装配".to_owned(),
-                        can_undo: false,
-                    });
-                }
-            }
+            manager.create_session_async(
+                &host_id,
+                &space_id,
+                &proj.path,
+                &proj.name,
+                kind,
+                if title.trim().is_empty() {
+                    "新会话"
+                } else {
+                    &title
+                },
+            );
+            self.fm.toast = Some(ToastNotice {
+                message: format!("正在远程项目 {} 创建 {} 会话…", proj.name, kind.as_str()),
+                can_undo: false,
+            });
             self.ensure_runtime_poller(cx);
             cx.notify();
             return;
@@ -742,7 +741,7 @@ impl ArcPiShell {
                     Ok(()) => {
                         let wt_path = wt_dir.to_string_lossy().into_owned();
                         let host = crate::fm_state::HostKind::for_project_path(&wt_path);
-                        let pid = self.fm.add_host_project(host, wt_path);
+                        let pid = self.add_project_persisted(host, wt_path);
                         if let Some(pid) = pid {
                             self.fm.open_new_chat_tab(Some(pid));
                             self.nav_open_spring.snap_to(0.0);
@@ -865,6 +864,11 @@ impl ArcPiShell {
             } else {
                 ApprovalDecision::Deny
             };
+            self.decision_selections
+                .remove(&crate::decision_card::decision_selection_key(
+                    tab_key,
+                    external_request_id,
+                ));
             self.decision_selections.remove(external_request_id);
             self.fm.approval_text_answers.remove(external_request_id);
             if let Some(manager) = self.remote_peers.as_ref() {
@@ -895,6 +899,11 @@ impl ArcPiShell {
         } else {
             ApprovalDecision::Deny
         };
+        self.decision_selections
+            .remove(&crate::decision_card::decision_selection_key(
+                tab_key,
+                external_request_id,
+            ));
         self.decision_selections.remove(external_request_id);
         self.fm.approval_text_answers.remove(external_request_id);
         // C3：先在 SQLite 原子落定，仅 changed == 1 才允许回传子进程

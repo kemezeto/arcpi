@@ -869,7 +869,9 @@ fn relay_host_loop(
             map.clear();
         }
         let _ = stream.shutdown(std::net::Shutdown::Both);
-        set_relay_status(&state, false, None);
+        if !shutdown.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_secs(2));
+        }
     }
 }
 

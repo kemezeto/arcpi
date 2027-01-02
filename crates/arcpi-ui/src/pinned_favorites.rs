@@ -2,7 +2,7 @@
 
 use arcpi_contract::SessionId;
 use gpui::{
-    div, prelude::*, px, rgb, svg, AnyElement, Context, DragMoveEvent, MouseButton, Pixels, Point,
+    div, prelude::*, px, svg, AnyElement, Context, DragMoveEvent, MouseButton, Pixels, Point,
     Render, Rgba, SharedString, Window,
 };
 use serde::{Deserialize, Serialize};
@@ -241,41 +241,31 @@ impl DraggedTopTab {
 pub(crate) struct DragTopTabGhost {
     title: SharedString,
     agent: String,
+    palette: FmPalette,
 }
 
 impl DragTopTabGhost {
-    pub(crate) fn from_dragged(dragged: &DraggedTopTab) -> Self {
+    pub(crate) fn from_dragged(dragged: &DraggedTopTab, palette: FmPalette) -> Self {
         Self {
             title: dragged.title.clone().into(),
             agent: dragged.agent.clone(),
+            palette,
         }
-    }
-}
-
-pub(crate) fn agent_tint(agent: &str) -> Rgba {
-    let lower = agent.to_lowercase();
-    if lower.contains("claude") {
-        rgb(0xd97757)
-    } else if lower.contains("codex") || lower.contains("openai") {
-        rgb(0x10a37f)
-    } else if lower.contains("pi") {
-        rgb(0xa78bfa)
-    } else {
-        rgb(0x8b95a5)
     }
 }
 
 impl Render for DragTopTabGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let color = agent_tint(&self.agent);
+        let color = crate::components::agent_brand_color(&self.agent, &self.palette);
         div()
             .max_w(px(220.0))
             .px(px(S_8 + 2.0))
             .py(px(S_4))
             .rounded(px(R_8))
-            .bg(rgb(0x222326))
+            .bg(self.palette.overlay())
             .border_1()
             .border_color(color.alpha(0.75))
+            .shadow(self.palette.elev_float())
             .flex()
             .items_center()
             .gap(px(6.0))
@@ -291,7 +281,7 @@ impl Render for DragTopTabGhost {
                     .min_w_0()
                     .truncate()
                     .text_size(px(FS_12))
-                    .text_color(rgb(0xe5e7eb))
+                    .text_color(self.palette.text())
                     .child(self.title.clone()),
             )
     }

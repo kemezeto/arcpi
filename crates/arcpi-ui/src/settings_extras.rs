@@ -250,17 +250,18 @@ use crate::fm_state::{SettingsCategory, SettingsState, TabStripPlace};
 
 impl SettingsState {
     pub fn general_modified_count(&self) -> usize {
+        let def = Self::default();
         let mut n = self.ext.general_modified_count();
         if self.launch_on_startup {
             n += 1;
         }
-        if !self.show_tray_icon {
+        if self.show_tray_icon != def.show_tray_icon {
             n += 1;
         }
-        if !self.keep_running_in_bg {
+        if self.keep_running_in_bg != def.keep_running_in_bg {
             n += 1;
         }
-        if !self.show_floating_ball {
+        if self.show_floating_ball != def.show_floating_ball {
             n += 1;
         }
         n
@@ -319,6 +320,7 @@ impl SettingsState {
                 self.ext.restore_prompt_on_cancel = def.ext.restore_prompt_on_cancel;
                 self.ext.show_speed_indicator = def.ext.show_speed_indicator;
                 self.ext.show_context_indicator = def.ext.show_context_indicator;
+                self.ext.prompt_suggestions = def.ext.prompt_suggestions;
             }
             SettingsCategory::Notifications => {
                 self.notify_on_approval = def.notify_on_approval;

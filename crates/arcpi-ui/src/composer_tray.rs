@@ -1,4 +1,4 @@
-use gpui::{div, prelude::*, px, rgb, AnyElement, ClipboardItem, Context, SharedString};
+use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, SharedString};
 
 use crate::components::{circular_progress_ring, icon};
 use crate::fm_state::{FmOverlay, HostKind, ToastNotice};
@@ -102,11 +102,7 @@ pub(crate) fn render_active_chat_tray(
     let ring_fill = if props.context_pct >= 90 {
         palette.danger
     } else if props.context_pct >= 70 {
-        if palette.is_dark {
-            rgb(0xf59e0b)
-        } else {
-            rgb(0xd97706)
-        }
+        palette.warning
     } else {
         palette.text_muted()
     };

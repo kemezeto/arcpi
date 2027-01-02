@@ -269,7 +269,13 @@ impl ArcPiShell {
         }
         let start_error = tab.term_start_error.clone();
         let started = tab.term_started;
-        let output = tab.term_output.clone();
+        let pty_snapshot = tab.term_snapshot.clone();
+        let pty_mode = pty_snapshot.is_some();
+        let output = if pty_mode {
+            String::new()
+        } else {
+            tab.term_output.clone()
+        };
         let input_focused = fm.right_terminal_focused;
         let search_open = tab.term_search_open;
         let search_focused = tab.term_search_focused;
@@ -339,22 +345,17 @@ impl ArcPiShell {
             .into_any_element()
         };
         let show_search = search_open || !search_query.trim().is_empty();
-        let display_source = if search_query.trim().is_empty() {
-            tab.term_snapshot
-                .as_ref()
-                .map(crate::right_panel::terminal_pty::snapshot_plain_text)
-                .unwrap_or_else(|| output.clone())
+        let (display_source, display_output, hidden_lines) = if pty_mode {
+            (String::new(), String::new(), 0usize)
         } else {
-            let raw = tab
-                .term_snapshot
-                .as_ref()
-                .map(crate::right_panel::terminal_pty::snapshot_plain_text)
-                .unwrap_or_else(|| output.clone());
-            filter_terminal_output(&raw, &search_query)
+            let source = if search_query.trim().is_empty() {
+                output.clone()
+            } else {
+                filter_terminal_output(&output, &search_query)
+            };
+            let (windowed, hidden) = terminal_display_window(&source, 1200);
+            (source, windowed, hidden)
         };
-        let (display_output, hidden_lines) = terminal_display_window(&display_source, 1200);
-        let pty_snapshot = tab.term_snapshot.clone();
-        let pty_mode = pty_snapshot.is_some();
         let visible_matches = pty_snapshot
             .as_ref()
             .map(|snap| {
@@ -478,7 +479,7 @@ impl ArcPiShell {
         let probe_down = text_probe;
         let block_id_down = selection_block_id.clone();
         let block_text_down = display_output.clone();
-        let text_element: AnyElement = if display_output.is_empty() {
+        let text_element: AnyElement = if pty_mode || display_output.is_empty() {
             div().into_any_element()
         } else if let Some(range) = selection_range {
             let len = display_output.len();

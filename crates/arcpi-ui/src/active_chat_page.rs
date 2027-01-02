@@ -1,6 +1,6 @@
 use gpui::{
-    canvas, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, Animation,
-    AnimationExt as _, ClipboardItem, Context, ScrollHandle, SharedString, Window,
+    canvas, div, linear_color_stop, linear_gradient, prelude::*, px, Animation, AnimationExt as _,
+    ClipboardItem, Context, ScrollHandle, SharedString, Window,
 };
 use std::time::Duration;
 
@@ -84,14 +84,14 @@ pub fn render_active_chat_page(
         crate::agent_install_ui::render_missing_cli_banner(fm, &tab_key, missing, &palette, cx)
     });
     let render_limit = thread.render_limit.max(40);
-    let expanded_long = thread.expanded_long_messages.clone();
+    let expanded_long = &thread.expanded_long_messages;
     let current_turn_plan = crate::plan_progress::extract_current_turn_plan(&thread.items);
-    let queued_prompts = thread.queued_prompts.clone();
+    let queued_prompts = &thread.queued_prompts;
     let draft = &fm.new_chat;
     let reply_value = &fm.chat_reply_input.value;
     let has_text = !reply_value.trim().is_empty();
     let input_focused = fm.chat_reply_focused && pane_focused;
-    let send_lit = has_text;
+    let send_lit = has_text || !fm.composer_attachments.is_empty();
     fm.chat_reply_input.prepare_layout(15.0);
     let reply_layout_paint = fm.chat_reply_input.layout_cell();
 
@@ -209,12 +209,12 @@ pub fn render_active_chat_page(
     let nav_open = thread.nav_open;
     let nav_active = thread.nav_active_idx;
     let nav_hover = thread.nav_hover_tick;
-    let nav_items = thread.nav_items.clone();
+    let nav_items = &thread.nav_items;
     let nav_item_count = nav_items.len();
     let view_cache = fm.ensure_chat_view_index(&tab_key);
     let viewport_h = f32::from(chat_scroll.bounds().size.height);
     let scroll_offset = f32::from(chat_scroll.offset().y);
-    let (chat_window, total_display, visible_items, item_to_display_idx) = {
+    let (chat_window, total_display, visible_items, item_to_display_idx, outline_items) = {
         let mut index = view_cache.borrow_mut();
         let total_display = index.len();
         let chat_window = index.window(scroll_offset, viewport_h, render_limit >= total_display);
@@ -225,12 +225,29 @@ pub fn render_active_chat_page(
             .enumerate()
             .map(|(offset, item)| (chat_window.start + offset, item))
             .collect();
-        let item_to_display_idx = index.item_to_display_idx.clone();
+        let item_to_display_idx = if find_active {
+            index.item_to_display_idx.clone()
+        } else {
+            Vec::new()
+        };
+        let outline_items: Vec<OutlineItem> = nav_items
+            .iter()
+            .map(|c| OutlineItem {
+                label: crate::chat_attachments::outline_preview_label(&c.label),
+                meta: c.date.clone(),
+                target_idx: index
+                    .item_to_display_idx
+                    .get(c.item_idx)
+                    .copied()
+                    .unwrap_or(0),
+            })
+            .collect();
         (
             chat_window,
             total_display,
             visible_items,
             item_to_display_idx,
+            outline_items,
         )
     };
     let last_msg_idx = total_display.saturating_sub(1);
@@ -245,7 +262,7 @@ pub fn render_active_chat_page(
     let live_elapsed_label = thread
         .stream_started_at
         .map(|t| format_elapsed(t.elapsed().as_secs_f32()));
-    let pending_approvals = thread.pending_approvals.clone();
+    let pending_approvals = &thread.pending_approvals;
 
     let _ = nav_item_count;
     let outline_glide = anim.outline_glide;
@@ -803,35 +820,25 @@ pub fn render_active_chat_page(
             ))
         })
         // Codex 风格磁吸鱼眼左侧对话导航栏（悬浮展开曲线 + 实时预览卡片 + 点击精准滚动跳转）
-        .child({
-            let outline_items: Vec<OutlineItem> = nav_items
-                .into_iter()
-                .map(|c| OutlineItem {
-                    label: crate::chat_attachments::outline_preview_label(&c.label),
-                    meta: c.date,
-                    target_idx: item_to_display_idx.get(c.item_idx).copied().unwrap_or(0),
-                })
-                .collect();
-            render_outline_rail(
-                OutlineRailProps {
-                    scope: &tab_key,
-                    items: outline_items,
-                    active_idx: nav_active,
-                    hover_idx: nav_hover,
-                    open: nav_open,
-                    wave_center: nav_wave_center,
-                    spread_t: nav_spread_t,
-                    open_t: nav_open_t,
-                    glide: outline_glide,
-                    compact: rail_compact,
-                    viewport_h: 720.0,
-                    hit_counts: (!find_hits.is_empty()).then_some(find_hits.as_slice()),
-                    scroll_handle: anim.outline_scroll,
-                },
-                &palette,
-                cx,
-            )
-        })
+        .child(render_outline_rail(
+            OutlineRailProps {
+                scope: &tab_key,
+                items: outline_items,
+                active_idx: nav_active,
+                hover_idx: nav_hover,
+                open: nav_open,
+                wave_center: nav_wave_center,
+                spread_t: nav_spread_t,
+                open_t: nav_open_t,
+                glide: outline_glide,
+                compact: rail_compact,
+                viewport_h: 720.0,
+                hit_counts: (!find_hits.is_empty()).then_some(find_hits.as_slice()),
+                scroll_handle: anim.outline_scroll,
+            },
+            &palette,
+            cx,
+        ))
         .when_some(missing_cli_banner, |el, banner| el.child(banner))
         .when_some(background_dock, |el, dock| el.child(dock))
         // 非聚焦分屏栏保留底部操作提示（输入草稿按会话线程键独立保存）
@@ -922,25 +929,27 @@ pub fn render_active_chat_page(
                         .when(!queued_prompts.is_empty(), |el| {
                             el.child(crate::prompt_queue::render_prompt_queue_bar(
                                 &tab_key,
-                                &queued_prompts,
+                                queued_prompts,
                                 &palette,
                                 cx,
                             ))
                         })
                         // 权限审批内联卡片（C4：仅由用户显式允许或拒绝；结构化问题使用决策卡片）
-                        .children(pending_approvals.into_iter().map(|req| {
+                        .children(pending_approvals.iter().map(|req| {
                             let questions =
                                 crate::decision_card::parse_decision_questions(&req.raw_details_json);
                             if !questions.is_empty() {
-                                let selected = anim
-                                    .decision_selections
-                                    .get(&req.external_request_id);
+                                let sel_key = crate::decision_card::decision_selection_key(
+                                    &tab_key,
+                                    &req.external_request_id,
+                                );
+                                let selected = anim.decision_selections.get(&sel_key);
                                 let answers = fm
                                     .approval_text_answers
                                     .get(&req.external_request_id);
                                 return crate::decision_card::render_decision_card(
                                     &tab_key,
-                                    &req,
+                                    req,
                                     &questions,
                                     selected,
                                     answers,
@@ -949,7 +958,7 @@ pub fn render_active_chat_page(
                                 );
                             }
                             crate::approval_card::render_approval_card(
-                                &tab_key, &req, &palette, cx,
+                                &tab_key, req, &palette, cx,
                             )
                         }))
                         .child(
@@ -1278,11 +1287,7 @@ pub fn render_active_chat_page(
                                                     let approval_color = if is_full_access {
                                                         palette.danger
                                                     } else if is_auto {
-                                                        if palette.is_dark {
-                                                            rgb(0xf59e0b)
-                                                        } else {
-                                                            rgb(0xd97706)
-                                                        }
+                                                        palette.warning
                                                     } else {
                                                         palette.text_muted()
                                                     };

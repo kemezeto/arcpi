@@ -510,16 +510,32 @@ pub(super) fn should_show_model_filter(catalog_len: usize, query: &str) -> bool 
     catalog_len > 6 || !query.trim().is_empty()
 }
 
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        return haystack
+            .as_bytes()
+            .windows(nb.len())
+            .any(|w| w.eq_ignore_ascii_case(nb));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
 pub(super) fn row_display_name(info: &arcpi_contract::AgentModelInfo) -> String {
     let name = info.display_name.trim();
     let name = if name.is_empty() { &info.value } else { name };
     // Claude 的 opus/sonnet/haiku 别名可能都解析到同一个自定义模型：在行首补上别名区分。
+    let starts_with_alias_space = name.len() > info.value.len()
+        && name.is_char_boundary(info.value.len())
+        && name[..info.value.len()].eq_ignore_ascii_case(&info.value)
+        && name.as_bytes()[info.value.len()] == b' ';
     let is_alias = !info.value.contains('/')
         && !info.value.eq_ignore_ascii_case("default")
         && !name.eq_ignore_ascii_case(&info.value)
-        && !name
-            .to_ascii_lowercase()
-            .starts_with(&format!("{} ", info.value.to_ascii_lowercase()));
+        && !starts_with_alias_space;
     if is_alias {
         let mut alias_chars = info.value.chars();
         let alias = match alias_chars.next() {
@@ -649,18 +665,29 @@ pub(super) fn filter_menu_catalog(
     if keyword.is_empty() {
         return catalog.to_vec();
     }
+    let has_whitespace = keyword.contains(char::is_whitespace);
     catalog
         .iter()
         .filter(|info| {
-            let haystack = format!(
-                "{} {} {} {}",
-                info.value,
-                info.display_name,
-                info.description,
-                info.resolved_model.as_deref().unwrap_or("")
-            )
-            .to_lowercase();
-            haystack.contains(&keyword)
+            if !has_whitespace {
+                contains_ignore_case(&info.value, &keyword)
+                    || contains_ignore_case(&info.display_name, &keyword)
+                    || contains_ignore_case(&info.description, &keyword)
+                    || info
+                        .resolved_model
+                        .as_deref()
+                        .is_some_and(|m| contains_ignore_case(m, &keyword))
+            } else {
+                let haystack = format!(
+                    "{} {} {} {}",
+                    info.value,
+                    info.display_name,
+                    info.description,
+                    info.resolved_model.as_deref().unwrap_or("")
+                )
+                .to_lowercase();
+                haystack.contains(&keyword)
+            }
         })
         .cloned()
         .collect()
@@ -820,7 +847,7 @@ pub(crate) fn render_project_menu(
         .host_projects
         .iter()
         .filter(|p| !p.archived)
-        .filter(|p| q.is_empty() || p.name.to_lowercase().contains(&q))
+        .filter(|p| contains_ignore_case(&p.name, &q))
         .map(|p| (p.id, p.name.clone(), p.host))
         .collect();
     fm.new_chat.project_search.prepare_layout(13.0);

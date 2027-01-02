@@ -190,6 +190,8 @@ pub struct PiAdapter {
     turn_aborted: bool,
     /// 启动握手（get_state 响应）是否完成。
     handshake_done: bool,
+    /// 当前回合已发射 `ToolCallStarted` 的 `call_id` 集合，防止 `toolcall_end` 与 `tool_execution_start` 重复上报。
+    started_tool_call_ids: std::collections::HashSet<String>,
 }
 
 impl PiAdapter {
@@ -287,7 +289,7 @@ impl PiAdapter {
         AgentEvent::SessionConfig {
             models: self.models.clone(),
             current_model: self.current_model.clone(),
-            permission_mode: None,
+            permission_mode: Some(self.permission_mode),
             fast_mode_state: None,
             claude_code_version: None,
             commands: self.commands.clone(),
@@ -1353,5 +1355,28 @@ mod tests {
             })
             .expect_err("bare model must be rejected");
         assert_eq!(err.code, AppErrorCode::AdapterProtocolError);
+    }
+
+    #[test]
+    fn pi_deduplicates_tool_call_started_across_toolcall_end_and_execution_start() {
+        let mut adapter = PiAdapter::new();
+        let first = adapter.parse_line(
+            r#"{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","toolCall":{"id":"tc-dup","name":"bash","arguments":{"command":"ls"}}}}"#,
+        );
+        assert!(matches!(
+            first.as_slice(),
+            [AgentEvent::ToolCallStarted { call_id, .. }] if call_id == "tc-dup"
+        ));
+        let second = adapter.parse_line(
+            r#"{"type":"tool_execution_start","toolCallId":"tc-dup","toolName":"bash","args":{"command":"ls"}}"#,
+        );
+        assert!(second.is_empty());
+        assert!(matches!(
+            adapter.session_config_event(),
+            AgentEvent::SessionConfig {
+                permission_mode: Some(PermissionMode::Manual),
+                ..
+            }
+        ));
     }
 }

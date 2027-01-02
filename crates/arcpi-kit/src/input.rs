@@ -334,21 +334,14 @@ pub fn shape_field_text(
         .collect()
 }
 
-/// 光标在文本坐标系内的位置（相对文本区域左上角，未减横向滚动）。
-fn caret_local_point(
-    window: &Window,
-    field: &TextFieldState,
+/// 光标在已排版文本行内的位置（相对文本区域左上角，未减横向滚动）。
+fn caret_local_point_in_lines(
+    text: &str,
+    lines: &[gpui::WrappedLine],
     byte: usize,
-    font_size: f32,
     line_height: f32,
-    wrap_width: Option<f32>,
 ) -> (f32, f32) {
-    let text = field.value.as_str();
-    if text.is_empty() {
-        return (0.0, 0.0);
-    }
-    let lines = shape_field_text(window, text, font_size, wrap_width);
-    if lines.is_empty() {
+    if text.is_empty() || lines.is_empty() {
         return (0.0, 0.0);
     }
     let byte = clamp_boundary(text, byte);
@@ -370,6 +363,23 @@ fn caret_local_point(
         line_start = line_end + 1;
     }
     (0.0, 0.0)
+}
+
+/// 光标在文本坐标系内的位置（相对文本区域左上角，未减横向滚动）。
+fn caret_local_point(
+    window: &Window,
+    field: &TextFieldState,
+    byte: usize,
+    font_size: f32,
+    line_height: f32,
+    wrap_width: Option<f32>,
+) -> (f32, f32) {
+    let text = field.value.as_str();
+    if text.is_empty() {
+        return (0.0, 0.0);
+    }
+    let lines = shape_field_text(window, text, font_size, wrap_width);
+    caret_local_point_in_lines(text, &lines, byte, line_height)
 }
 
 fn line_visual_end(line: &gpui::WrappedLine, local_start: usize, line_height: f32) -> usize {
@@ -431,6 +441,26 @@ pub fn render_field_text_content(
     font_size_px: f32,
     window: &Window,
 ) -> gpui::AnyElement {
+    render_field_text_content_shared(
+        field,
+        palette,
+        focused,
+        SharedString::from(caret_id),
+        caret_height,
+        font_size_px,
+        window,
+    )
+}
+
+fn render_field_text_content_shared(
+    field: &TextFieldState,
+    palette: &FmPalette,
+    focused: bool,
+    caret_id: SharedString,
+    caret_height: f32,
+    font_size_px: f32,
+    window: &Window,
+) -> gpui::AnyElement {
     let value = field.value.as_str();
     if value.is_empty() {
         return div().into_any_element();
@@ -449,14 +479,8 @@ pub fn render_field_text_content(
         None
     };
     let lines = shape_field_text(window, value, font_size_px, wrap_width);
-    let (caret_x_raw, caret_y) = caret_local_point(
-        window,
-        field,
-        field.cursor,
-        font_size_px,
-        line_height,
-        wrap_width,
-    );
+    let (caret_x_raw, caret_y) =
+        caret_local_point_in_lines(value, &lines, field.cursor, line_height);
     let mut scroll_x = if field.multiline {
         0.0
     } else {
@@ -1155,11 +1179,16 @@ impl TextFieldState {
             return;
         }
         if class == TextClass::Other {
-            let start = prev_grapheme_boundary(&self.value, pos.max(1));
-            let end = next_grapheme_boundary(&self.value, pos);
+            let start = if pos < self.value.len() {
+                pos
+            } else {
+                prev_grapheme_boundary(&self.value, pos)
+            };
+            let end = next_grapheme_boundary(&self.value, start);
             self.anchor = start;
             self.cursor = end;
             self.last_edit = None;
+            self.marked_range = None;
             return;
         }
         let mut start = pos;
@@ -1267,6 +1296,7 @@ impl TextFieldState {
         new_text: &str,
         new_selected_range_utf16: Option<Range<usize>>,
     ) {
+        let starting_composition = self.marked_range.is_none();
         let byte_range = match range_utf16 {
             Some(r) => utf16_range_to_utf8(&self.value, r),
             None => {
@@ -1277,7 +1307,6 @@ impl TextFieldState {
                 }
             }
         };
-        let starting_composition = self.marked_range.is_none();
         if starting_composition && !new_text.is_empty() {
             self.push_undo();
         }
@@ -1404,18 +1433,22 @@ impl TextFieldState {
         let layout_cell = self.layout_cell();
         let is_empty = self.value.is_empty();
         let aria_label: SharedString = aria_label.into();
+        let elem_id = id.into();
+        let caret_key = format!("{elem_id}-caret");
+        let caret_empty_id = SharedString::from(format!("{caret_key}-empty"));
+        let caret_id = SharedString::from(caret_key);
         let inner = if is_empty {
             let mut row = div().flex().items_center().gap(px(1.0));
             if focused {
-                row = row.child(blinking_caret("tf-caret-empty", 16.0, palette.signal()));
+                row = row.child(blinking_caret(caret_empty_id, 16.0, palette.signal()));
             }
             row.child(self.placeholder.clone()).into_any_element()
         } else {
-            render_field_text_content(self, palette, focused, "tf-caret", 16.0, 14.0, window)
+            render_field_text_content_shared(self, palette, focused, caret_id, 16.0, 14.0, window)
         };
 
         div()
-            .id(id)
+            .id(elem_id)
             .role(gpui::Role::TextInput)
             .aria_label(aria_label)
             .relative()
@@ -1720,5 +1753,22 @@ mod tests {
         field.handle_edit_key("left", false, false, false);
         assert_eq!(field.cursor, 2);
         assert!(!field.has_selection());
+    }
+
+    #[test]
+    fn ime_preedit_updates_coalesce_single_undo_and_punctuation_select_is_exact() {
+        let mut field = TextFieldState::new("输入");
+        field.replace_and_mark_text_in_range(None, "n", None);
+        field.replace_and_mark_text_in_range(None, "ni", None);
+        field.replace_and_mark_text_in_range(None, "nih", None);
+        assert_eq!(field.undo_stack.len(), 1);
+        field.replace_text_in_range(None, "你");
+        assert_eq!(field.value, "你");
+
+        let mut punct = TextFieldState::new("输入");
+        punct.set_value("a,");
+        punct.select_word_at_byte(1);
+        assert_eq!(punct.selected_text(), Some(","));
+        assert_eq!(punct.marked_range, None);
     }
 }

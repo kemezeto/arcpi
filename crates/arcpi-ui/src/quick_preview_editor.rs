@@ -90,61 +90,68 @@ impl ArcPiShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = match self.fm.overlay.as_ref() {
+        let (full_path, name, text_ref) = match self.fm.overlay.as_ref() {
             Some(FmOverlay::QuickPreview {
                 entry,
                 preview: Some(text),
-            }) if !is_preview_image(&entry.name) => {
-                Some((entry.full_path(), entry.name.clone(), text.clone()))
-            }
-            _ => None,
-        };
-        if let Some((full_path, name, text)) = target {
-            let needs_init = self
-                .quick_preview_editor
-                .as_ref()
-                .is_none_or(|slot| slot.path != full_path);
-            if needs_init {
-                let lang = language_for_filename(&name);
-                let state = cx.new(|cx| {
-                    let s = EditorState::new(window, cx);
-                    let s = if lang.is_empty() { s } else { s.language(lang) };
-                    s.default_value(&text)
-                });
-                self.quick_preview_editor = Some(QuickPreviewEditorSlot {
-                    path: full_path.clone(),
-                    state,
-                    applied_target: None,
-                });
-                self.quick_preview_editable = false;
-            }
-            let target_pos = self
-                .preview_target_line
-                .as_ref()
-                .filter(|(path, _, _)| {
-                    path == &full_path
-                        || std::path::Path::new(path) == std::path::Path::new(&full_path)
-                })
-                .map(|(_, line, col)| (*line, *col));
-            if let (Some((target_line, target_col)), Some(slot)) =
-                (target_pos, self.quick_preview_editor.as_mut())
-            {
-                if slot.applied_target != Some((target_line, target_col)) {
-                    let (pos_line, pos_col) = clamp_editor_position(&text, target_line, target_col);
-                    slot.state.update(cx, |state, cx| {
-                        state.set_cursor_position(
-                            gpui_component::input::Position::new(pos_line, pos_col),
-                            window,
-                            cx,
-                        );
-                    });
-                    slot.applied_target = Some((target_line, target_col));
+            }) if !is_preview_image(&entry.name) => (entry.full_path(), entry.name.as_str(), text),
+            _ => {
+                if self.quick_preview_editor.is_some() {
+                    self.quick_preview_editor = None;
+                    self.quick_preview_editable = false;
+                    self.preview_target_line = None;
                 }
+                return;
             }
-        } else if self.quick_preview_editor.is_some() {
-            self.quick_preview_editor = None;
+        };
+        let target_pos = self
+            .preview_target_line
+            .as_ref()
+            .filter(|(path, _, _)| {
+                path == &full_path || std::path::Path::new(path) == std::path::Path::new(&full_path)
+            })
+            .map(|(_, line, col)| (*line, *col));
+        let needs_init = self
+            .quick_preview_editor
+            .as_ref()
+            .is_none_or(|slot| slot.path != full_path);
+        let needs_jump = match (target_pos, self.quick_preview_editor.as_ref()) {
+            (Some(pos), Some(slot)) if !needs_init => slot.applied_target != Some(pos),
+            (Some(_), _) => true,
+            (None, _) => false,
+        };
+        if !needs_init && !needs_jump {
+            return;
+        }
+        let lang = language_for_filename(name);
+        let text = text_ref.clone();
+        if needs_init {
+            let state = cx.new(|cx| {
+                let s = EditorState::new(window, cx);
+                let s = if lang.is_empty() { s } else { s.language(lang) };
+                s.default_value(&text)
+            });
+            self.quick_preview_editor = Some(QuickPreviewEditorSlot {
+                path: full_path,
+                state,
+                applied_target: None,
+            });
             self.quick_preview_editable = false;
-            self.preview_target_line = None;
+        }
+        if let (Some((target_line, target_col)), Some(slot)) =
+            (target_pos, self.quick_preview_editor.as_mut())
+        {
+            if slot.applied_target != Some((target_line, target_col)) {
+                let (pos_line, pos_col) = clamp_editor_position(&text, target_line, target_col);
+                slot.state.update(cx, |state, cx| {
+                    state.set_cursor_position(
+                        gpui_component::input::Position::new(pos_line, pos_col),
+                        window,
+                        cx,
+                    );
+                });
+                slot.applied_target = Some((target_line, target_col));
+            }
         }
     }
 

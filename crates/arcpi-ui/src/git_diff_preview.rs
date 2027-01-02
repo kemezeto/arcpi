@@ -1,7 +1,7 @@
 //! Git 文件 Diff 预览卡片渲染（自 `git_panel_ext.rs` 拆分，保持单文件 `< 2000` 行）。
 //! 已接入 `gpui_component::diff::Diff`，支持行内/并排切换、虚拟滚动、词级高亮与复制/全选。
 
-use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Entity};
+use gpui::{div, prelude::*, px, AnyElement, Context, Entity, Rgba};
 use gpui_component::diff::{
     Diff, DiffChangeIndicator, DiffHoverHighlight, DiffHunkSeparator, DiffMode, DiffState,
 };
@@ -29,12 +29,12 @@ pub fn render_git_diff_preview(
     let limit = if expanded { total_lines } else { 120 };
     let visible_lines = &doc.lines[..doc.lines.len().min(limit)];
     let empty = visible_lines.is_empty();
-    let dark = palette.is_dark;
-    let add_bg = if dark { rgb(0x132b1c) } else { rgb(0xe7f6ec) };
-    let del_bg = if dark { rgb(0x351a1c) } else { rgb(0xfceaea) };
-    let add_fg = if dark { rgb(0x86efac) } else { rgb(0x166534) };
-    let del_fg = if dark { rgb(0xfca5a5) } else { rgb(0x991b1b) };
-    let hunk_fg = if dark { rgb(0x93c5fd) } else { rgb(0x1d4ed8) };
+    let add_bg = palette.diff_add_bg();
+    let del_bg = palette.diff_remove_bg();
+    let add_fg = palette.diff_add_fg();
+    let del_fg = palette.diff_remove_fg();
+    let hunk_fg = palette.inline_code();
+    let clear_bg: Rgba = palette.clear().into();
 
     let current_mode = diff_state.map(|state| state.read(cx).mode());
     let has_rich_diff = diff_state.is_some();
@@ -231,8 +231,8 @@ pub fn render_git_diff_preview(
                     let (bg, fg) = match kind {
                         DiffLineKind::Added => (add_bg, add_fg),
                         DiffLineKind::Deleted => (del_bg, del_fg),
-                        DiffLineKind::Hunk => (gpui::rgba(0x00000000), hunk_fg),
-                        DiffLineKind::Context => (gpui::rgba(0x00000000), palette.text_muted()),
+                        DiffLineKind::Hunk => (clear_bg, hunk_fg),
+                        DiffLineKind::Context => (clear_bg, palette.text_muted()),
                     };
                     div()
                         .w_full()

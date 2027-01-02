@@ -35,6 +35,8 @@ struct PeerEntry {
     spaces: Vec<RemotePeerSpaceView>,
     sessions: Vec<RemotePeerSessionView>,
     last_seen_seq: u64,
+    /// 单调递增的连接代次：用于丢弃已断开/已删除主机的迟到后台连接结果。
+    generation: u64,
     client: Option<Arc<RemotePeerClient>>,
 }
 
@@ -48,6 +50,7 @@ impl PeerEntry {
             spaces: Vec::new(),
             sessions: Vec::new(),
             last_seen_seq: 0,
+            generation: 0,
             client: None,
         }
     }
@@ -199,24 +202,26 @@ impl RemotePeerManager for RemotePeerRuntime {
             addresses: payload.addresses.clone(),
             relay_url: payload.relay.clone(),
         };
-        {
+        let expected_gen = {
             let mut state = self
                 .state
                 .lock()
                 .map_err(|_| peer_error("远程主机状态锁损坏"))?;
             let entry = state.upsert_record(placeholder);
+            entry.generation = entry.generation.wrapping_add(1);
             entry.status = RemotePeerStatus::Connecting;
             entry.last_error = None;
             if let Some(old) = entry.client.take() {
-                old.close();
+                close_client_async(old);
             }
-        }
+            entry.generation
+        };
 
         let cfg = self.client_config();
         let state_ref = Arc::clone(&self.state);
         thread::Builder::new()
             .name("arcpi-peer-pair".to_owned())
-            .spawn(move || run_pair_and_store(state_ref, host_id, payload, cfg))
+            .spawn(move || run_pair_and_store(state_ref, host_id, expected_gen, payload, cfg))
             .map_err(|err| peer_error(format!("启动配对线程失败：{err}")))?;
         Ok(())
     }
@@ -270,7 +275,7 @@ impl RemotePeerManager for RemotePeerRuntime {
                                 state.entries.remove(&placeholder_id);
                                 state.order.retain(|id| id != &placeholder_id);
                             }
-                            run_pair_and_store(state_ref, host_id, payload, cfg);
+                            run_pair_and_store(state_ref, host_id, 0, payload, cfg);
                         }
                         Err(err) => set_peer_error(&state_ref, &placeholder_id, err.message),
                     },
@@ -286,7 +291,7 @@ impl RemotePeerManager for RemotePeerRuntime {
             let distro = (rest != "default" && !rest.is_empty()).then(|| rest.to_owned());
             return self.connect_local_wsl_hostd(distro, Vec::new());
         }
-        let (record, since_seq) = {
+        let (record, since_seq, expected_gen) = {
             let mut state = self
                 .state
                 .lock()
@@ -299,11 +304,12 @@ impl RemotePeerManager for RemotePeerRuntime {
             }
             if let Some(old) = entry.client.take() {
                 entry.last_seen_seq = entry.last_seen_seq.max(old.last_seen_seq());
-                old.close();
+                close_client_async(old);
             }
+            entry.generation = entry.generation.wrapping_add(1);
             entry.status = RemotePeerStatus::Connecting;
             entry.last_error = None;
-            (entry.record.clone(), entry.last_seen_seq)
+            (entry.record.clone(), entry.last_seen_seq, entry.generation)
         };
 
         let pk_vec = URL_SAFE_NO_PAD
@@ -353,25 +359,40 @@ impl RemotePeerManager for RemotePeerRuntime {
                         let (spaces, sessions) = fetch_remote_summary(&client);
                         let resume = (since_seq > 0).then_some(since_seq);
                         let _ = client.subscribe(resume, None);
+                        let mut stale_client = None;
                         if let Ok(mut state) = state_ref.lock() {
-                            let dirty = state
-                                .entries
-                                .get(&host_id)
-                                .is_some_and(|e| e.record != updated_record);
-                            let entry = state.upsert_record(updated_record);
-                            entry.status = RemotePeerStatus::Online;
-                            entry.connected_addr = Some(connected_addr);
-                            entry.last_error = None;
-                            entry.spaces = spaces;
-                            entry.sessions = sessions;
-                            entry.client = Some(client);
-                            if dirty {
-                                state.dirty = true;
+                            match state.entries.get_mut(&host_id) {
+                                Some(existing) if existing.generation == expected_gen => {
+                                    let dirty = existing.record != updated_record;
+                                    existing.record = updated_record;
+                                    existing.status = RemotePeerStatus::Online;
+                                    existing.connected_addr = Some(connected_addr);
+                                    existing.last_error = None;
+                                    existing.spaces = spaces;
+                                    existing.sessions = sessions;
+                                    existing.client = Some(client);
+                                    if dirty {
+                                        state.dirty = true;
+                                    }
+                                }
+                                _ => {
+                                    stale_client = Some(client);
+                                }
                             }
+                        }
+                        if let Some(c) = stale_client {
+                            c.close();
                         }
                     }
                     Err(err) => {
-                        set_peer_error(&state_ref, &host_id, err.message);
+                        if let Ok(mut state) = state_ref.lock() {
+                            if let Some(entry) = state.entries.get_mut(&host_id) {
+                                if entry.generation == expected_gen {
+                                    entry.status = RemotePeerStatus::Offline;
+                                    entry.last_error = Some(err.message);
+                                }
+                            }
+                        }
                     }
                 }
             })
@@ -382,9 +403,10 @@ impl RemotePeerManager for RemotePeerRuntime {
     fn disconnect_peer(&mut self, host_id: &str) {
         if let Ok(mut state) = self.state.lock() {
             if let Some(entry) = state.entries.get_mut(host_id) {
+                entry.generation = entry.generation.wrapping_add(1);
                 if let Some(client) = entry.client.take() {
                     entry.last_seen_seq = entry.last_seen_seq.max(client.last_seen_seq());
-                    client.close();
+                    close_client_async(client);
                 }
                 entry.status = RemotePeerStatus::Offline;
                 entry.connected_addr = None;
@@ -396,7 +418,7 @@ impl RemotePeerManager for RemotePeerRuntime {
         if let Ok(mut state) = self.state.lock() {
             if let Some(mut entry) = state.entries.remove(host_id) {
                 if let Some(client) = entry.client.take() {
-                    client.close();
+                    close_client_async(client);
                 }
                 state.order.retain(|id| id != host_id);
                 state.dirty = true;
@@ -818,9 +840,19 @@ fn set_peer_error(state_ref: &Arc<Mutex<PeerManagerState>>, host_id: &str, messa
     }
 }
 
+fn close_client_async(client: Arc<RemotePeerClient>) {
+    let _ = thread::Builder::new()
+        .name("arcpi-peer-close".to_owned())
+        .spawn(move || {
+            client.close();
+            drop(client);
+        });
+}
+
 fn run_pair_and_store(
     state_ref: Arc<Mutex<PeerManagerState>>,
     host_id: String,
+    expected_gen: u64,
     payload: arcpi_remote::PairingPayload,
     cfg: RemoteClientConfig,
 ) {
@@ -845,19 +877,44 @@ fn run_pair_and_store(
             }
             let (spaces, sessions) = fetch_remote_summary(&client);
             let _ = client.subscribe(None, None);
+            let mut rejected = None;
             if let Ok(mut state) = state_ref.lock() {
-                let entry = state.upsert_record(record);
-                entry.status = RemotePeerStatus::Online;
-                entry.connected_addr = Some(outcome.connected_addr);
-                entry.last_error = None;
-                entry.spaces = spaces;
-                entry.sessions = sessions;
-                entry.client = Some(client);
-                state.dirty = true;
+                let matches = expected_gen == 0
+                    || state
+                        .entries
+                        .get(&host_id)
+                        .is_some_and(|e| e.generation == expected_gen);
+                if matches {
+                    let entry = state.upsert_record(record);
+                    entry.status = RemotePeerStatus::Online;
+                    entry.connected_addr = Some(outcome.connected_addr);
+                    entry.last_error = None;
+                    entry.spaces = spaces;
+                    entry.sessions = sessions;
+                    entry.client = Some(client);
+                    state.dirty = true;
+                } else {
+                    rejected = Some(client);
+                }
+            }
+            if let Some(c) = rejected {
+                c.close();
             }
         }
         Err(err) => {
-            set_peer_error(&state_ref, &host_id, err.message);
+            if let Ok(mut state) = state_ref.lock() {
+                if expected_gen == 0 {
+                    if let Some(entry) = state.entries.get_mut(&host_id) {
+                        entry.status = RemotePeerStatus::Offline;
+                        entry.last_error = Some(err.message);
+                    }
+                } else if let Some(entry) = state.entries.get_mut(&host_id) {
+                    if entry.generation == expected_gen {
+                        entry.status = RemotePeerStatus::Offline;
+                        entry.last_error = Some(err.message);
+                    }
+                }
+            }
         }
     }
 }

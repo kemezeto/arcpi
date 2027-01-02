@@ -17,40 +17,9 @@ pub fn os_icon(brand: crate::icons::OsBrandIcon, size_px: f32) -> impl IntoEleme
     gpui::img(brand.asset_path()).size(px(size_px)).flex_none()
 }
 
-/// 返回 Agent 对应的品牌强调色（注意先匹配 copilot 再按词界匹配 pi，防止误命中）。
+/// 返回 Agent 对应的品牌强调色（统一委托给 `FmPalette::agent_color`）。
 pub fn agent_brand_color(agent: &str, palette: &FmPalette) -> Rgba {
-    use crate::icons::{contains_ascii_ignore_case as contains, has_ascii_token};
-    if contains(agent, "claude") {
-        gpui::rgb(0xD97757)
-    } else if contains(agent, "codex") || contains(agent, "openai") || contains(agent, "chatgpt") {
-        if palette.is_dark {
-            gpui::rgb(0x3B82F6)
-        } else {
-            gpui::rgb(0x2563EB)
-        }
-    } else if contains(agent, "gemini") {
-        gpui::rgb(0x4285F4)
-    } else if contains(agent, "opencode") || contains(agent, "open code") {
-        gpui::rgb(0x10B981)
-    } else if contains(agent, "copilot") {
-        gpui::rgb(0x8B5CF6)
-    } else if contains(agent, "qwen") {
-        gpui::rgb(0x6366F1)
-    } else if contains(agent, "kimi") {
-        gpui::rgb(0x06B6D4)
-    } else if contains(agent, "cursor") {
-        gpui::rgb(0xF59E0B)
-    } else if contains(agent, "codebuddy") {
-        gpui::rgb(0x0EA5E9)
-    } else if contains(agent, "trae") {
-        gpui::rgb(0xEC4899)
-    } else if has_ascii_token(agent, "acp") {
-        gpui::rgb(0x64748B)
-    } else if has_ascii_token(agent, "pi") {
-        gpui::rgb(0x4D9ABF)
-    } else {
-        palette.text_muted()
-    }
+    palette.agent_color(agent)
 }
 
 fn acp_monogram(agent: &str) -> Option<&'static str> {

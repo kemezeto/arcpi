@@ -156,6 +156,7 @@ pub struct UsageDashboardState {
     pub table_state:
         Option<gpui::Entity<TableState<crate::usage_table::UsageBreakdownTableDelegate>>>,
     pub table_sig: u64,
+    pub cached_view: std::rc::Rc<std::cell::RefCell<Option<(u64, UsageViewData)>>>,
 }
 
 pub(crate) fn compute_usage_table_sig(
@@ -430,21 +431,27 @@ pub fn aggregate_usage_view(
     now_ms: i64,
 ) -> UsageViewData {
     let mut used_fallback = false;
-    let source_records: Vec<UsageRecord> = match state.scope {
+    let fallback_records: Vec<UsageRecord>;
+    let source_records: &[UsageRecord] = match state.scope {
         UsageScope::LocalLogs => {
             if let Some(scan) = &state.scan_result {
                 if !scan.records.is_empty() {
-                    scan.records.clone()
+                    &scan.records
                 } else {
                     used_fallback = true;
-                    records_from_fm(fm, now_ms)
+                    fallback_records = records_from_fm(fm, now_ms);
+                    &fallback_records
                 }
             } else {
                 used_fallback = true;
-                records_from_fm(fm, now_ms)
+                fallback_records = records_from_fm(fm, now_ms);
+                &fallback_records
             }
         }
-        UsageScope::ArcPiOnly => records_from_fm(fm, now_ms),
+        UsageScope::ArcPiOnly => {
+            fallback_records = records_from_fm(fm, now_ms);
+            &fallback_records
+        }
     };
 
     let today_key = timestamp_ms_to_day_key(now_ms);
@@ -833,7 +840,29 @@ pub fn render_usage_dashboard(
     cx: &mut Context<ArcPiShell>,
 ) -> AnyElement {
     let now_ms = now_unix_ms();
-    let view = aggregate_usage_view(fm, state, now_ms);
+    let view_sig = {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        compute_usage_table_sig(fm, state, palette.is_dark).hash(&mut hasher);
+        if state.range != UsageRange::All {
+            (now_ms / 60_000).hash(&mut hasher);
+        }
+        hasher.finish()
+    };
+    let view = if let Some((sig, cached)) = state.cached_view.borrow().as_ref() {
+        if *sig == view_sig {
+            cached.clone()
+        } else {
+            aggregate_usage_view(fm, state, now_ms)
+        }
+    } else {
+        aggregate_usage_view(fm, state, now_ms)
+    };
+    {
+        let mut cache = state.cached_view.borrow_mut();
+        if cache.as_ref().is_none_or(|(sig, _)| *sig != view_sig) {
+            *cache = Some((view_sig, view.clone()));
+        }
+    }
     let total_tok = view.total_tokens();
     let avg_tok_per_req = if view.requests > 0 {
         total_tok / view.requests as u64

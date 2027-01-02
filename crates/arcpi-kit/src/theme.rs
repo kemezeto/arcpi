@@ -647,15 +647,40 @@ impl FmPalette {
     }
 
     pub fn agent_color(&self, agent: &str) -> Rgba {
-        let lower = agent.to_lowercase();
-        if lower.contains("claude") {
+        use crate::icons::{contains_ascii_ignore_case as contains, has_ascii_token};
+        if contains(agent, "claude") {
             self.agent_claude()
-        } else if lower.contains("codex") || lower.contains("openai") {
-            self.agent_codex()
-        } else if lower.contains("pi") {
-            self.agent_pi()
+        } else if contains(agent, "codex")
+            || contains(agent, "openai")
+            || contains(agent, "chatgpt")
+        {
+            if self.is_dark {
+                rgb(0x3B82F6)
+            } else {
+                rgb(0x2563EB)
+            }
+        } else if contains(agent, "gemini") {
+            rgb(0x4285F4)
+        } else if contains(agent, "opencode") || contains(agent, "open code") {
+            rgb(0x10B981)
+        } else if contains(agent, "copilot") {
+            rgb(0x8B5CF6)
+        } else if contains(agent, "qwen") {
+            rgb(0x6366F1)
+        } else if contains(agent, "kimi") {
+            rgb(0x06B6D4)
+        } else if contains(agent, "cursor") {
+            rgb(0xF59E0B)
+        } else if contains(agent, "codebuddy") {
+            rgb(0x0EA5E9)
+        } else if contains(agent, "trae") {
+            rgb(0xEC4899)
+        } else if has_ascii_token(agent, "acp") {
+            rgb(0x64748B)
+        } else if has_ascii_token(agent, "pi") {
+            rgb(0x4D9ABF)
         } else {
-            self.agent_codex()
+            self.text_muted()
         }
     }
 
@@ -696,6 +721,30 @@ impl FmPalette {
             rgb(0x93c5fd)
         } else {
             rgb(0x1d4ed8)
+        }
+    }
+
+    pub fn cyan(&self) -> Rgba {
+        if self.is_dark {
+            rgb(0x38bdf8)
+        } else {
+            rgb(0x0284c7)
+        }
+    }
+
+    pub fn teal(&self) -> Rgba {
+        if self.is_dark {
+            rgb(0x2dd4bf)
+        } else {
+            rgb(0x0d9488)
+        }
+    }
+
+    pub fn pink(&self) -> Rgba {
+        if self.is_dark {
+            rgb(0xf472b6)
+        } else {
+            rgb(0xdb2777)
         }
     }
 

@@ -414,4 +414,41 @@ mod tests {
         assert_eq!(req["method"], "session/load");
         assert_eq!(req["params"]["sessionId"], "prev-ext-42");
     }
+
+    #[test]
+    fn rpc_error_during_init_or_session_new_completes_handshake_and_exits() {
+        let mut init_fail = AcpAdapter::new(AgentKind::Gemini);
+        let _ = init_fail.encode_command(&start_cmd(AgentKind::Gemini, None, Vec::new()));
+        let init_id = init_fail.pending_init_id.expect("pending init id");
+        let events = init_fail.parse_line(&format!(
+            r#"{{"jsonrpc":"2.0","id":{init_id},"error":{{"code":-32000,"message":"auth required"}}}}"#
+        ));
+        assert!(init_fail.handshake_complete());
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::ProcessExited {
+                stderr_summary: Some(msg),
+                ..
+            }] if msg.contains("auth required")
+        ));
+
+        let mut sess_fail = AcpAdapter::new(AgentKind::Gemini);
+        let _ = sess_fail.encode_command(&start_cmd(AgentKind::Gemini, None, Vec::new()));
+        let init_id = sess_fail.pending_init_id.expect("pending init id");
+        let _ = sess_fail.parse_line(&format!(
+            r#"{{"jsonrpc":"2.0","id":{init_id},"result":{{}}}}"#
+        ));
+        let sess_id = sess_fail.pending_session_id.expect("pending session id");
+        let events = sess_fail.parse_line(&format!(
+            r#"{{"jsonrpc":"2.0","id":{sess_id},"error":{{"code":-32602,"message":"bad cwd"}}}}"#
+        ));
+        assert!(sess_fail.handshake_complete());
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::ProcessExited {
+                stderr_summary: Some(msg),
+                ..
+            }] if msg.contains("bad cwd")
+        ));
+    }
 }
